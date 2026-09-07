@@ -14,7 +14,9 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	masterUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -53,18 +55,34 @@ type Parser struct {
 
 	// terragrunt makes the parser accept terragrunt.hcl units.
 	terragrunt bool
+	// Registry keeps track of the plan addresses and links them to files
+	registry *registry.AddressRegistry
 }
 
 // NewDefault initializes a parser with Parser default values
+//
+// Deprecated: use New() with a registry instance instead
 func NewDefault() *Parser {
 	return &Parser{
 		numOfRetries: RetriesDefaultValue,
 		convertFunc:  Convert,
 		fsys:         vfs.DiskFS{},
+		registry:     nil, // No registry - will log error if used
+	}
+}
+
+// New creates a new parser with an instance registry
+func New(reg *registry.AddressRegistry) *Parser {
+	return &Parser{
+		numOfRetries: RetriesDefaultValue,
+		convertFunc:  Convert,
+		fsys:         vfs.DiskFS{},
+		registry:     reg,
 	}
 }
 
 // nolint:gocritic
+// DEPRECATED: Use NewWithParams() with a registry instance instead
 func NewDefaultWithParams(fsys vfs.FS, sciInfo model.SCIInfo) *Parser {
 	parser := NewDefault()
 	if fsys != nil {
@@ -72,6 +90,21 @@ func NewDefaultWithParams(fsys vfs.FS, sciInfo model.SCIInfo) *Parser {
 	}
 	parser.sciInfo = sciInfo
 	return parser
+}
+
+// NewWithParams creates a parser with registry and sci info
+func NewWithParams(fsys vfs.FS, reg *registry.AddressRegistry, sciInfo *model.SCIInfo) *Parser {
+	p := &Parser{
+		numOfRetries: RetriesDefaultValue,
+		convertFunc:  Convert,
+		fsys:         vfs.DiskFS{},
+		registry:     reg,
+		sciInfo:      *sciInfo,
+	}
+	if fsys != nil {
+		p.fsys = fsys
+	}
+	return p
 }
 
 // Resolve resolves in-memory link-placeholder content before parsing.
@@ -182,6 +215,69 @@ func (p *Parser) addExtraInfo(ctx context.Context, json []model.Document, path s
 	return json, nil
 }
 
+// extractAndRegisterAddresses extracts Terraform resource and module addresses from the parsed HCL file
+// and registers them in the address registry for later tfplan mapping
+func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath string, reg *registry.AddressRegistry) {
+	// If no registry provided, silently skip address registration
+	// This allows NewDefault() to be used for non-scan scenarios (e.g., unit tests)
+	if reg == nil {
+		return
+	}
+
+	contextLogger := logger.FromContext(ctx)
+
+	// Get the body as hclsyntax.Body
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		contextLogger.Debug().Str("file", filePath).Msg("Could not cast HCL body to hclsyntax.Body")
+		return
+	}
+
+	resourceCount := 0
+	moduleCount := 0
+
+	// Iterate through all blocks in the file
+	for _, block := range body.Blocks {
+		var addressBlock tfaddress.Block
+		switch {
+		case block.Type == tfaddress.KindResource && len(block.Labels) >= 2:
+			// Resource blocks have format: resource "type" "name"
+			addressBlock = tfaddress.Block{Kind: block.Type, Type: block.Labels[0], Name: block.Labels[1]}
+			resourceCount++
+		case block.Type == tfaddress.KindModule && len(block.Labels) >= 1:
+			// Module blocks have format: module "name"
+			addressBlock = tfaddress.Block{Kind: block.Type, Name: block.Labels[0]}
+			moduleCount++
+		case block.Type == tfaddress.KindVariable && len(block.Labels) >= 1:
+			// Variable blocks are registered as "var.<name>" so the tfplan detector can resolve
+			// module_default findings to the variable's default = ... line in variables.tf
+			addressBlock = tfaddress.Block{Kind: block.Type, Name: block.Labels[0]}
+		default:
+			continue
+		}
+		address := tfaddress.Addr(addressBlock)
+		defRange := block.DefRange()
+		location := registry.Location{
+			FilePath: filePath,
+			Line:     defRange.Start.Line,
+			Column:   defRange.Start.Column,
+		}
+		reg.Register(address, location)
+		contextLogger.Debug().
+			Str("address", address).
+			Str("file", filePath).
+			Int("line", location.Line).
+			Msg("HCL: Registered block address")
+	}
+
+	contextLogger.Debug().
+		Str("file", filePath).
+		Int("resources", resourceCount).
+		Int("modules", moduleCount).
+		Int("totalRegistry", reg.GetMappingCount()).
+		Msg("HCL: Completed address registration for file")
+}
+
 // Parse execute parser for the content in a file
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	maxResolverDepth int) (
@@ -223,6 +319,9 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		err := diagnostics.Errs()[0]
 		return nil, nil, nil, nil, err
 	}
+
+	// Extract and register Terraform addresses for tfplan mapping
+	extractAndRegisterAddresses(ctx, file, path, p.registry)
 
 	lineInfoOnly := model.IsLineInfoOnly(ctx)
 	var linesToIgnore []int

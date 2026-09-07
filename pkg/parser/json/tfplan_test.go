@@ -16,7 +16,9 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	hcl_plan "github.com/hashicorp/terraform-json"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2752,4 +2754,452 @@ func TestParsePlanReportsPlan(t *testing.T) {
 			require.Equal(t, tt.isPlan, out.TerraformPlan)
 		})
 	}
+}
+
+// TestOriginHints_FromPlanConfig verifies that origin hints are correctly derived from
+// the plan's configuration section and recorded in the resource's _dd_tfplan_meta entry.
+func TestOriginHints_FromPlanConfig(t *testing.T) {
+	// Build a minimal plan document that exercises all three origin cases:
+	// 1. module_hardcoded: attribute has a constant value in the module resource
+	// 2. call: attribute references a variable that the call site sets
+	// 3. module_default: attribute references a variable that the call site omits
+	doc := model.Document{
+		"format_version":    "1.0",
+		"terraform_version": "1.5.0",
+		"planned_values": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"child_modules": []interface{}{
+					map[string]interface{}{
+						"address": "module.rds",
+						"resources": []interface{}{
+							map[string]interface{}{
+								"address": "module.rds.aws_db_instance.this",
+								"mode":    "managed",
+								"type":    "aws_db_instance",
+								"name":    "this",
+								"values": map[string]interface{}{
+									"publicly_accessible": false,
+									"storage_encrypted":   true,
+									"identifier":          "app-db",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"configuration": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"module_calls": map[string]interface{}{
+					"rds": map[string]interface{}{
+						"source": "./modules/rds",
+						// Call sets storage_encrypted but omits publicly_accessible
+						"expressions": map[string]interface{}{
+							"storage_encrypted": map[string]interface{}{
+								"constant_value": true,
+							},
+						},
+						"module": map[string]interface{}{
+							"resources": []interface{}{
+								map[string]interface{}{
+									"address": "aws_db_instance.this",
+									"type":    "aws_db_instance",
+									"name":    "this",
+									"expressions": map[string]interface{}{
+										// module_hardcoded: literal constant, no variable reference
+										"identifier": map[string]interface{}{
+											"constant_value": "hardcoded-db",
+										},
+										// call: references a variable that the call sets
+										"storage_encrypted": map[string]interface{}{
+											"references": []interface{}{"var.storage_encrypted"},
+										},
+										// module_default: references a variable the call does NOT set
+										"publicly_accessible": map[string]interface{}{
+											"references": []interface{}{"var.publicly_accessible"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got, err := parseTFPlan(doc)
+	require.NoError(t, err)
+
+	// Navigate to the resource's _dd_tfplan_meta entries
+	resourceSection, ok := got["_dd_tfplan_meta"]
+	require.True(t, ok, "expected '_dd_tfplan_meta' key in document")
+	resourceMap, ok := resourceSection.(map[string]interface{})
+	require.True(t, ok)
+	dbSection, ok := resourceMap["aws_db_instance"]
+	require.True(t, ok, "expected aws_db_instance in resource map")
+	dbMap, ok := dbSection.(map[string]interface{})
+	require.True(t, ok)
+
+	// Find the module.rds instance (stored under a key containing the module path)
+	var attrs map[string]interface{}
+	for _, v := range dbMap {
+		m, ok := v.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if addr, _ := m["address"].(string); tfaddress.Config(addr) == "module.rds.aws_db_instance.this" {
+			attrs = m
+			break
+		}
+	}
+	require.NotNil(t, attrs, "could not find module.rds.aws_db_instance.this in resource map")
+
+	// origin hints must be present
+	originRaw, ok := attrs["origin"]
+	require.True(t, ok, "origin hints should be attached to the resource")
+	originMap, ok := originRaw.(map[string]interface{})
+	require.True(t, ok)
+
+	getHint := func(attr string) map[string]interface{} {
+		h, ok := originMap[attr]
+		require.True(t, ok, "origin hint missing for attribute %q", attr)
+		m, ok := h.(map[string]interface{})
+		require.True(t, ok)
+		return m
+	}
+
+	// 1. identifier: hardcoded constant in module resource
+	identHint := getHint("identifier")
+	require.Equal(t, "module_hardcoded", identHint["origin"])
+	require.Equal(t, "./modules/rds", identHint["moduleDir"])
+
+	// 2. storage_encrypted: variable reference, call sets it
+	encHint := getHint("storage_encrypted")
+	require.Equal(t, "call", encHint["origin"])
+
+	// 3. publicly_accessible: variable reference, call omits it
+	pubHint := getHint("publicly_accessible")
+	require.Equal(t, "module_default", pubHint["origin"])
+	require.Equal(t, "publicly_accessible", pubHint["variable"])
+	require.Equal(t, "./modules/rds", pubHint["moduleDir"])
+}
+
+// TestOriginHints_AbsentAttribute verifies that when a module resource has no "tags" attribute
+// in its expressions, the parser still populates origin hints for the attributes it does know
+// about (so the detector can detect the absent-attribute case at query time).
+func TestOriginHints_AbsentAttribute(t *testing.T) {
+	doc := model.Document{
+		"format_version":    "1.0",
+		"terraform_version": "1.5.0",
+		"planned_values": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"child_modules": []interface{}{
+					map[string]interface{}{
+						"address": "module.asg",
+						"resources": []interface{}{
+							map[string]interface{}{
+								"address": "module.asg.aws_launch_template.this",
+								"mode":    "managed",
+								"type":    "aws_launch_template",
+								"name":    "this",
+								"values": map[string]interface{}{
+									"name":                   "web",
+									"vpc_security_group_ids": []interface{}{"sg-123"},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		"configuration": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"module_calls": map[string]interface{}{
+					"asg": map[string]interface{}{
+						"source": "./modules/asg",
+						"expressions": map[string]interface{}{
+							"security_group_id": map[string]interface{}{
+								"constant_value": []interface{}{"sg-123"},
+							},
+						},
+						"module": map[string]interface{}{
+							"resources": []interface{}{
+								map[string]interface{}{
+									"address": "aws_launch_template.this",
+									"type":    "aws_launch_template",
+									"name":    "this",
+									"expressions": map[string]interface{}{
+										// "name" is hardcoded: no variable
+										"name": map[string]interface{}{
+											"constant_value": "web",
+										},
+										// "vpc_security_group_ids" is driven by a variable the call sets
+										"vpc_security_group_ids": map[string]interface{}{
+											"references": []interface{}{"var.security_group_id"},
+										},
+										// "tags" is intentionally absent: the module resource never declares it
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got, err := parseTFPlan(doc)
+	require.NoError(t, err)
+
+	// Navigate to the resource's _dd_tfplan_meta entries
+	resourceSection := got["_dd_tfplan_meta"].(map[string]interface{})
+	ltSection := resourceSection["aws_launch_template"].(map[string]interface{})
+
+	var attrs map[string]interface{}
+	for _, v := range ltSection {
+		m, ok := v.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if addr, _ := m["address"].(string); tfaddress.Config(addr) == "module.asg.aws_launch_template.this" {
+			attrs = m
+			break
+		}
+	}
+	require.NotNil(t, attrs)
+
+	// origin hints must be present (populated for the attributes that ARE declared)
+	originRaw, ok := attrs["origin"]
+	require.True(t, ok, "origin hints should be present")
+	originMap := originRaw.(map[string]interface{})
+
+	// "name" should be module_hardcoded (constant in module resource)
+	nameHint := originMap["name"].(map[string]interface{})
+	require.Equal(t, "module_hardcoded", nameHint["origin"])
+	require.Equal(t, "./modules/asg", nameHint["moduleDir"])
+
+	// "vpc_security_group_ids" should be call (call sets security_group_id)
+	sgHint := originMap["vpc_security_group_ids"].(map[string]interface{})
+	require.Equal(t, "call", sgHint["origin"])
+
+	// "tags" must NOT appear in the origin map: its absence is what the detector checks at query time
+	_, tagsPresent := originMap["tags"]
+	require.False(t, tagsPresent, "tags should be absent from the origin hints since it is not declared in the module resource")
+}
+
+// TestOriginHints_NestedBlocks verifies that hardcoded attributes inside nested blocks
+// (e.g. metadata_options { http_endpoint = "enabled" }) are classified correctly.
+func TestOriginHints_NestedBlocks(t *testing.T) {
+	doc := model.Document{
+		"format_version":    "1.0",
+		"terraform_version": "1.5.0",
+		"planned_values": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"child_modules": []interface{}{
+					map[string]interface{}{
+						"address": "module.ec2",
+						"resources": []interface{}{
+							map[string]interface{}{
+								"address": "module.ec2.aws_instance.this",
+								"mode":    "managed",
+								"type":    "aws_instance",
+								"name":    "this",
+								"values":  map[string]interface{}{"ami": "ami-123"},
+							},
+						},
+					},
+				},
+			},
+		},
+		"configuration": map[string]interface{}{
+			"root_module": map[string]interface{}{
+				"module_calls": map[string]interface{}{
+					"ec2": map[string]interface{}{
+						"source": "./modules/ec2",
+						"expressions": map[string]interface{}{
+							"ami":         map[string]interface{}{"constant_value": "ami-123"},
+							"http_tokens": map[string]interface{}{"constant_value": "required"},
+						},
+						"module": map[string]interface{}{
+							"resources": []interface{}{
+								map[string]interface{}{
+									"address": "aws_instance.this",
+									"type":    "aws_instance",
+									"name":    "this",
+									"expressions": map[string]interface{}{
+										"ami": map[string]interface{}{
+											"references": []interface{}{"var.ami"},
+										},
+										// metadata_options is a nested block: expressed as a list of maps
+										"metadata_options": []interface{}{
+											map[string]interface{}{
+												"http_endpoint": map[string]interface{}{
+													"constant_value": "enabled",
+												},
+												"http_tokens": map[string]interface{}{
+													"references": []interface{}{"var.http_tokens"},
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got, err := parseTFPlan(doc)
+	require.NoError(t, err)
+
+	resourceSection := got["_dd_tfplan_meta"].(map[string]interface{})
+	instanceSection := resourceSection["aws_instance"].(map[string]interface{})
+
+	var attrs map[string]interface{}
+	for _, v := range instanceSection {
+		m, ok := v.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if addr, _ := m["address"].(string); tfaddress.Config(addr) == "module.ec2.aws_instance.this" {
+			attrs = m
+			break
+		}
+	}
+	require.NotNil(t, attrs)
+
+	originMap := attrs["origin"].(map[string]interface{})
+
+	// ami is set by call
+	amiHint := originMap["ami"].(map[string]interface{})
+	require.Equal(t, "call", amiHint["origin"])
+
+	// metadata_options.http_endpoint is hardcoded in the module
+	httpEndpointHint := originMap["metadata_options.http_endpoint"].(map[string]interface{})
+	require.Equal(t, "module_hardcoded", httpEndpointHint["origin"])
+	require.Equal(t, "./modules/ec2", httpEndpointHint["moduleDir"])
+
+	// metadata_options.http_tokens is set by call
+	httpTokensHint := originMap["metadata_options.http_tokens"].(map[string]interface{})
+	require.Equal(t, "call", httpTokensHint["origin"])
+}
+
+// TestClassifyExpression_ObjectVariable verifies that an attribute reading a member of an object
+// variable is classified by the variable itself, which is what a module call sets.
+func TestClassifyExpression_ObjectVariable(t *testing.T) {
+	expr := &hcl_plan.Expression{ExpressionData: &hcl_plan.ExpressionData{References: []string{"var.config.acl", "var.config"}}}
+	call := &hcl_plan.ModuleCall{Expressions: map[string]*hcl_plan.Expression{"config": {}}}
+	origin, variable := classifyExpression(expr, call)
+	require.Equal(t, "call", origin)
+	require.Equal(t, "config", variable)
+
+	origin, variable = classifyExpression(expr, &hcl_plan.ModuleCall{})
+	require.Equal(t, "module_default", origin)
+	require.Equal(t, "config", variable)
+}
+
+// Repeated nested blocks share an attribute's path: when they disagree on its origin, the hint
+// names none, rather than the origin of whichever block was read last.
+func TestOriginHints_RepeatedBlocksDisagree(t *testing.T) {
+	ingress := func(cidr map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"cidr_blocks": cidr, "from_port": map[string]interface{}{"constant_value": 22}}
+	}
+	doc := model.Document{
+		"format_version": "1.0",
+		"planned_values": map[string]interface{}{"root_module": map[string]interface{}{
+			"child_modules": []interface{}{map[string]interface{}{
+				"address": "module.net",
+				"resources": []interface{}{map[string]interface{}{
+					"address": "module.net.aws_security_group.this", "mode": "managed",
+					"type": "aws_security_group", "name": "this", "values": map[string]interface{}{},
+				}},
+			}},
+		}},
+		"configuration": map[string]interface{}{"root_module": map[string]interface{}{
+			"module_calls": map[string]interface{}{"net": map[string]interface{}{
+				"source": "./modules/net",
+				"module": map[string]interface{}{"resources": []interface{}{map[string]interface{}{
+					"address": "aws_security_group.this", "type": "aws_security_group", "name": "this",
+					"expressions": map[string]interface{}{"ingress": []interface{}{
+						ingress(map[string]interface{}{"constant_value": []interface{}{"0.0.0.0/0"}}),
+						ingress(map[string]interface{}{"references": []interface{}{"var.cidrs"}}),
+					}},
+				}}},
+			}},
+		}},
+	}
+
+	got, err := parseTFPlan(doc)
+	require.NoError(t, err)
+	meta := got["_dd_tfplan_meta"].(map[string]interface{})["aws_security_group"].(map[string]interface{})
+	var origins map[string]interface{}
+	for _, v := range meta {
+		origins, _ = v.(map[string]interface{})["origin"].(map[string]interface{})
+	}
+	require.NotNil(t, origins)
+	require.Equal(t, map[string]interface{}{"origin": "", "moduleDir": "./modules/net"}, origins["ingress.cidr_blocks"])
+	require.Equal(t, "module_hardcoded", origins["ingress.from_port"].(map[string]interface{})["origin"],
+		"blocks agreeing on an origin keep it")
+}
+
+// A value the module computes gets an explicit unknown hint, distinct from an argument the module
+// leaves out; it neither replaces nor contradicts a known origin of repeated blocks.
+func TestOriginHints_UnknownExpression(t *testing.T) {
+	doc := model.Document{
+		"format_version": "1.0",
+		"planned_values": map[string]interface{}{"root_module": map[string]interface{}{
+			"child_modules": []interface{}{map[string]interface{}{
+				"address": "module.s3",
+				"resources": []interface{}{map[string]interface{}{
+					"address": "module.s3.aws_s3_bucket.this", "mode": "managed",
+					"type": "aws_s3_bucket", "name": "this", "values": map[string]interface{}{},
+				}},
+			}},
+		}},
+		"configuration": map[string]interface{}{"root_module": map[string]interface{}{
+			"module_calls": map[string]interface{}{"s3": map[string]interface{}{
+				"source": "./modules/s3",
+				"module": map[string]interface{}{"resources": []interface{}{map[string]interface{}{
+					"address": "aws_s3_bucket.this", "type": "aws_s3_bucket", "name": "this",
+					"expressions": map[string]interface{}{
+						"acl":    map[string]interface{}{"references": []interface{}{"local.acl"}},
+						"bucket": map[string]interface{}{"constant_value": "logs"},
+						"grant": []interface{}{
+							map[string]interface{}{"id": map[string]interface{}{"references": []interface{}{"var.grantee"}}},
+							map[string]interface{}{"id": map[string]interface{}{"references": []interface{}{"local.grantee"}}},
+						},
+					},
+				}}},
+			}},
+		}},
+	}
+	got, err := parseTFPlan(doc)
+	require.NoError(t, err)
+	meta := got["_dd_tfplan_meta"].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})
+	var origins map[string]interface{}
+	for _, v := range meta {
+		origins, _ = v.(map[string]interface{})["origin"].(map[string]interface{})
+	}
+	require.NotNil(t, origins)
+	require.Equal(t, "unknown", origins["acl"].(map[string]interface{})["origin"])
+	require.Equal(t, "module_hardcoded", origins["bucket"].(map[string]interface{})["origin"])
+	require.Equal(t, "module_default", origins["grant.id"].(map[string]interface{})["origin"], "a computed block keeps the known origin")
+}
+
+// An expression reading several input variables (var.create ? var.kms_key : null) names none of
+// them: the finding is reported on the module call rather than on one guessed input.
+func TestClassifyExpression_SeveralVariables(t *testing.T) {
+	call := &hcl_plan.ModuleCall{Expressions: map[string]*hcl_plan.Expression{"create": {}, "kms_key": {}}}
+	expr := &hcl_plan.Expression{ExpressionData: &hcl_plan.ExpressionData{References: []string{"var.create", "var.kms_key"}}}
+	origin, variable := classifyExpression(expr, call)
+	require.Empty(t, origin)
+	require.Empty(t, variable)
+
+	same := &hcl_plan.Expression{ExpressionData: &hcl_plan.ExpressionData{References: []string{"var.kms_key", "local.default", "var.kms_key"}}}
+	origin, variable = classifyExpression(same, call)
+	require.Equal(t, "call", origin)
+	require.Equal(t, "kms_key", variable)
 }
