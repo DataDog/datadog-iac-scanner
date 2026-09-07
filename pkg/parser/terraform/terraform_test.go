@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -518,4 +519,58 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExtractAndRegisterAddresses_VariableBlocks verifies that variable blocks in .tf files
+// are registered under the "var.<name>" key so plan mapping can resolve module_default
+// findings to the variable's default line.
+func TestExtractAndRegisterAddresses_VariableBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	variablesTF := filepath.Join(tmpDir, "variables.tf")
+	content := `variable "publicly_accessible" {
+  description = "Whether publicly accessible."
+  type        = bool
+  default     = true
+}
+
+variable "storage_encrypted" {
+  type    = bool
+  default = false
+}
+`
+	err := os.WriteFile(variablesTF, []byte(content), 0644)
+	require.NoError(t, err)
+
+	reg := registry.New()
+	ctx := context.Background()
+	parser := NewDefault()
+	parser.SetAddressRegistry(reg)
+
+	_, _, _, _, parseErr := parser.Parse(ctx, []byte(content), variablesTF, 1)
+	require.NoError(t, parseErr)
+
+	// var.publicly_accessible should be registered at line 1
+	loc := registeredAt(t, reg, "var.publicly_accessible")
+	require.Equal(t, variablesTF, loc.FilePath)
+	require.Equal(t, 1, loc.Line)
+
+	// var.storage_encrypted should be registered at line 7
+	loc2 := registeredAt(t, reg, "var.storage_encrypted")
+	require.Equal(t, variablesTF, loc2.FilePath)
+	require.Equal(t, 7, loc2.Line)
+}
+
+// parserRegistering returns a parser registering the addresses of the blocks it reads in reg.
+func parserRegistering(reg *registry.AddressRegistry) *Parser {
+	p := NewDefault()
+	p.SetAddressRegistry(reg)
+	return p
+}
+
+// registeredAt returns the only location reg holds for address.
+func registeredAt(t *testing.T, reg *registry.AddressRegistry, address string) registry.Location {
+	t.Helper()
+	locations := reg.Locations(address)
+	require.Len(t, locations, 1, "%s should be registered once", address)
+	return locations[0]
 }

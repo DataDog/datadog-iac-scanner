@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -857,4 +858,57 @@ func TestSinkAnchorSectionNameCollisions(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestSink_TFPlanAddsNoReservedKeysToRuleInput verifies that what plan-to-HCL mapping records
+// about a plan's resources (addresses, origin hints, change actions) stays in the
+// _dd_tfplan_meta subtree of the rule input, without new reserved keys on the resources.
+func TestSink_TFPlanAddsNoReservedKeysToRuleInput(t *testing.T) {
+	planJSON := []byte(`{
+		"format_version": "1.2",
+		"terraform_version": "1.5.0",
+		"planned_values": {"root_module": {"child_modules": [{
+			"address": "module.store",
+			"resources": [{"address": "module.store.aws_s3_bucket.this[0]", "mode": "managed", "type": "aws_s3_bucket",
+				"name": "this", "index": 0, "values": {"acl": "public-read"}}]
+		}]}},
+		"resource_changes": [{"address": "module.store.aws_s3_bucket.this[0]", "type": "aws_s3_bucket", "name": "this",
+			"index": 0, "change": {"actions": ["update"]}}],
+		"configuration": {"root_module": {"module_calls": {"store": {
+			"source": "./store",
+			"expressions": {"acl": {"constant_value": "public-read"}},
+			"module": {"resources": [{"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket",
+				"name": "this", "expressions": {"acl": {"references": ["var.acl"]}}}],
+				"variables": {"acl": {}}}
+		}}}}
+	}`)
+	p := &jsonParser.Parser{}
+	_, docs, _, _, err := p.Parse(context.Background(), planJSON, "tfplan.json", 15)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	prepared := PrepareScanDocument(context.Background(), docs[0], model.KindTerraformPlan)
+
+	var reserved []string
+	var walk func(node interface{}, path string)
+	walk = func(node interface{}, path string) {
+		switch typed := node.(type) {
+		case map[string]interface{}:
+			for key, child := range typed {
+				if strings.HasPrefix(key, "_dd_") && path+key != "_dd_tfplan_meta" {
+					reserved = append(reserved, path+key)
+				}
+				walk(child, path+key+".")
+			}
+		case []interface{}:
+			for _, child := range typed {
+				walk(child, path)
+			}
+		}
+	}
+	walk(map[string]interface{}(prepared), "")
+	require.Empty(t, reserved, "the rule input must carry no reserved key besides _dd_tfplan_meta")
+
+	meta := prepared["_dd_tfplan_meta"].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})["module.store.this[0]"].(map[string]interface{})
+	require.Equal(t, "module.store.aws_s3_bucket.this[0]", meta["address"])
+	require.Contains(t, meta, "origin")
 }
