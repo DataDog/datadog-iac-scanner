@@ -514,6 +514,22 @@ func Test_terraformPlanPath(t *testing.T) {
 			searchKey: `aws_secretsmanager_secret[module.secrets["prod]eu"].test].kms_key_id`,
 			want:      []string{"resource", "aws_secretsmanager_secret", `module.secrets["prod]eu"].test`, "kms_key_id"},
 		},
+		{
+			// A change named by its position is a path from the plan's root.
+			name:      "change_by_position",
+			searchKey: "resource_changes[3].change.before.acl",
+			want:      []string{"resource_changes", "3", "change", "before", "acl"},
+		},
+		{
+			name:      "change_by_position_nested_attribute",
+			searchKey: "resource_changes[1].change.before.grant[0].permission",
+			want:      []string{"resource_changes", "1", "change", "before", "grant", "0", "permission"},
+		},
+		{
+			name:      "change_by_position_under_explicit_resource_root",
+			searchKey: "resource.resource_changes[3].change.before.acl",
+			want:      []string{"resource_changes", "3", "change", "before", "acl"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -711,6 +727,106 @@ func Test_detectLineTerraformPlanAnchoredChange(t *testing.T) {
 		got := defaultDetectLine{}.DetectLine(context.Background(), file,
 			"address={{aws_s3_bucket.main}}.change.actions[1]", 0)
 		require.Equal(t, 20, got.Line, name)
+	}
+}
+
+// Test_detectLineTerraformPlanChangeByPosition checks that a searchKey naming
+// a change by its position in resource_changes, as a finding on a deposed
+// object or on a resource only the change list holds does, points at that
+// change in the document of a whole parse and of a scan's line-info reparse.
+func Test_detectLineTerraformPlanChangeByPosition(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {}
+  },
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.kept",
+      "change": {
+        "actions": ["update"],
+        "before": {
+          "acl": "public-read",
+          "grant": [{"permission": "READ"}]
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.kept",
+      "deposed": "00000001",
+      "change": {
+        "actions": ["delete"],
+        "before": {
+          "acl": "public-read-write"
+        }
+      }
+    }
+  ]
+}`
+	p := &jsonParser.Parser{}
+	_, whole, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
+	require.NoError(t, err)
+	lineInfo, ok := p.ParseLineInfo([]byte(plan), "plan.json")
+	require.True(t, ok)
+	changes, ok := p.ParseLineInfoSection([]byte(plan), "plan.json", "resource_changes")
+	require.True(t, ok)
+	lineInfo[0]["resource_changes"] = changes
+
+	for searchKey, want := range map[string]int{
+		"resource_changes[0].change.before.acl":                 12,
+		"resource_changes[1].change.before.acl":                 23,
+		"resource_changes[0].change.before.grant[0].permission": 13,
+		"resource.resource_changes[1].change.before.acl":        23,
+	} {
+		require.Equal(t, []string{"resource_changes"}, LineInfoSections(model.KindTerraformPlan, searchKey), searchKey)
+		for name, doc := range map[string]model.Document{"whole parse": whole[0], "line-info reparse": lineInfo[0]} {
+			file := &model.FileMetadata{
+				Kind:              model.KindTerraformPlan,
+				LineInfoDocument:  doc,
+				LinesOriginalData: utils.SplitLines(plan),
+			}
+			require.Equal(t, want, defaultDetectLine{}.DetectLine(context.Background(), file, searchKey, 0).Line, "%s: %s", name, searchKey)
+		}
+	}
+
+	// A change the plan does not list stays undetected: it is not mistaken for
+	// another change.
+	file := &model.FileMetadata{
+		Kind:              model.KindTerraformPlan,
+		LineInfoDocument:  lineInfo[0],
+		LinesOriginalData: utils.SplitLines(plan),
+	}
+	require.Equal(t, undetectedVulnerabilityLine, defaultDetectLine{}.DetectLine(context.Background(), file, "resource_changes[2].change.before.acl", 0).Line)
+}
+
+// Test_detectLineTerraformPlanChangeByPositionMinified checks a change named
+// by position in a minified plan. Markers computed from the minified bytes
+// are all 1, which the detector never reports, and the text matcher cannot
+// step through the change's index, so the finding stays undetected. A scan
+// reparses the pretty-printed plan for its markers, which locate the change.
+func Test_detectLineTerraformPlanChangeByPositionMinified(t *testing.T) {
+	minified := `{"format_version":"1.2","planned_values":{"root_module":{}},"resource_changes":[` +
+		`{"address":"aws_s3_bucket.kept","change":{"actions":["update"],"before":{"acl":"public-read"}}},` +
+		`{"address":"aws_s3_bucket.kept","deposed":"00000001","change":{"actions":["delete"],"before":{"acl":"public-read-write"}}}]}`
+	p := &jsonParser.Parser{}
+	prettified, err := p.StringifyContent([]byte(minified))
+	require.NoError(t, err)
+	lines := utils.SplitLines(prettified)
+	for name, tt := range map[string]struct {
+		content string
+		want    int
+	}{
+		"minified line markers": {minified, undetectedVulnerabilityLine},
+		"pretty-printed plan":   {prettified, 26},
+	} {
+		lineInfo, ok := p.ParseLineInfo([]byte(tt.content), "plan.json")
+		require.True(t, ok)
+		changes, ok := p.ParseLineInfoSection([]byte(tt.content), "plan.json", "resource_changes")
+		require.True(t, ok)
+		lineInfo[0]["resource_changes"] = changes
+		file := &model.FileMetadata{Kind: model.KindTerraformPlan, LineInfoDocument: lineInfo[0], LinesOriginalData: lines}
+		got := defaultDetectLine{}.DetectLine(context.Background(), file, "resource_changes[1].change.before.acl", 0)
+		require.Equal(t, tt.want, got.Line, name)
 	}
 }
 
@@ -917,6 +1033,7 @@ func Test_LineInfoSections(t *testing.T) {
 		"anchored change key":     {model.KindTerraformPlan, "address={{aws_s3_bucket.main}}.change.actions[0]", []string{"data", "resource_changes"}},
 		"key rooted at data":      {model.KindTerraformPlan, "data.kubernetes_pod[web].capabilities.add[1]", []string{"data"}},
 		"key rooted at changes":   {model.KindTerraformPlan, "resource_changes[0].change.actions", []string{"resource_changes"}},
+		"explicit root, changes":  {model.KindTerraformPlan, "resource.resource_changes[0].change.actions", []string{"resource_changes"}},
 		"resource key":            {model.KindTerraformPlan, "aws_s3_bucket[main].acl", nil},
 		"declaration key":         {model.KindTerraformPlan, "configuration.root_module.outputs.name", nil},
 		"encoded attribute key":   {model.KindTerraformPlan, "aws_iam_role[deploy].assume_role_policy.Statement[0]", nil},
