@@ -16,8 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	hcl_plan "github.com/hashicorp/terraform-json"
 	"github.com/tidwall/gjson"
 )
@@ -306,34 +305,13 @@ func varReferenceName(ref string) (string, bool) {
 	return name, true
 }
 
-// canonicalConfigAddress strips "[...]" instance-key suffixes, e.g.
-// "module.staging[\"prod\"].aws_instance.web[2]" -> "module.staging.aws_instance.web".
-func canonicalConfigAddress(address string) string {
-	traversal, diags := hclsyntax.ParseTraversalAbs([]byte(address), "", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return address
-	}
-
-	canonical := ""
-	for _, step := range traversal {
-		switch t := step.(type) {
-		case hcl.TraverseRoot:
-			canonical = t.Name
-		case hcl.TraverseAttr:
-			canonical += "." + t.Name
-		case hcl.TraverseIndex:
-		}
-	}
-	return canonical
-}
-
 // resourceMetaFor returns the _dd_tfplan_meta entry of the resource at address.
 func resourceMetaFor(address string, c *resourceChangeCorrelation) map[string]interface{} {
 	meta := map[string]interface{}{planAddressKey: address}
 	if afterUnknown := c.afterUnknownByAddress[address]; afterUnknown != nil {
 		meta["after_unknown"] = afterUnknown
 	}
-	configAddress := canonicalConfigAddress(address)
+	configAddress := tfaddress.Config(address)
 	if expressions := c.expressionsByAddress[configAddress]; expressions != nil {
 		meta["configuration_expressions"] = expressions
 	}

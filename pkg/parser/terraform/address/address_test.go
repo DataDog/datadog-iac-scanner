@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package tfeval
+package address
 
 import (
 	"testing"
@@ -53,5 +53,17 @@ func TestInstanceSuffixRoundTripsHCLTraversal(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, index.Key.RawEquals(cty.StringVal(key)), "%q round-tripped as %#v", key, index.Key)
 		})
+	}
+}
+
+func TestConfigStripsInstanceKeys(t *testing.T) {
+	for in, want := range map[string]string{
+		`module.staging["prod"].aws_instance.web[2]`: "module.staging.aws_instance.web",
+		`module.secrets["prod]eu"].aws_instance.web`: "module.secrets.aws_instance.web",
+		`module.b["$${literal}"].data.aws_vpc.v`:     "module.b.data.aws_vpc.v",
+		"aws_s3_bucket.logs":                         "aws_s3_bucket.logs",
+		`logs[{{x}}]`:                                "logs",
+	} {
+		require.Equal(t, want, Config(in), in)
 	}
 }
