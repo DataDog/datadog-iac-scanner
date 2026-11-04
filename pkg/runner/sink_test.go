@@ -308,7 +308,8 @@ func TestSink_TFPlanExposesAfterUnknownAndConfiguration(t *testing.T) {
 						"bucket": {
 							"references": ["random_id.suffix"]
 						}
-					}
+					},
+					"plan_action": "create"
 				}
 			}
 		},

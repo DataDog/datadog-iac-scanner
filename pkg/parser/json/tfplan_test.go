@@ -180,6 +180,7 @@ func TestJson_parseTFPlan(t *testing.T) {
 									"references": []interface{}{"random_id.suffix"},
 								},
 							},
+							"plan_action": "create",
 						},
 					},
 				},
@@ -3088,6 +3089,70 @@ func TestOriginHints_NestedBlocks(t *testing.T) {
 	// metadata_options.http_tokens is set by call
 	httpTokensHint := originMap["metadata_options.http_tokens"].(map[string]interface{})
 	require.Equal(t, "call", httpTokensHint["origin"])
+}
+
+func TestPlanAction(t *testing.T) {
+	tests := map[string]string{
+		`["create"]`:          "create",
+		`["update"]`:          "update",
+		`["delete","create"]`: "replace",
+		`["create","delete"]`: "replace",
+		`["delete"]`:          "delete",
+		`["read"]`:            "read",
+		`["no-op"]`:           "no_op",
+		`[]`:                  "",
+		`["update","create"]`: "",
+		`["forget"]`:          "",
+		`null`:                "",
+	}
+	for actions, want := range tests {
+		var decoded any
+		require.NoError(t, json.Unmarshal([]byte(actions), &decoded))
+		list, _ := decoded.([]any)
+		require.Equal(t, want, planAction(list), actions)
+	}
+}
+
+func TestParseTFPlan_PlanActionInMeta(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "index": 0, "values": {}},
+    {"address": "aws_s3_bucket.c", "mode": "managed", "type": "aws_s3_bucket", "name": "c", "values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b[0]", "type": "aws_s3_bucket", "name": "b", "index": 0,
+     "change": {"actions": ["delete", "create"]}},
+    {"address": "aws_s3_bucket.c", "type": "aws_s3_bucket", "name": "c", "change": {"actions": ["no-op"]}}
+  ]
+}`
+	_, docs, _, _, err := (&Parser{}).Parse(context.Background(), []byte(plan), "plan.json", 1)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	meta := docs[0]["_dd_tfplan_meta"].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})
+	require.Equal(t, "replace", meta["b[0]"].(map[string]interface{})["plan_action"])
+	require.Equal(t, "no_op", meta["c"].(map[string]interface{})["plan_action"])
+}
+
+// A deposed object left by an interrupted replacement shares its resource's address: its own change
+// (a delete) is not the live resource's action.
+func TestParseTFPlan_PlanActionIgnoresDeposed(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "change": {"actions": ["update"]}},
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "deposed": "00000001",
+     "change": {"actions": ["delete"]}}
+  ]
+}`
+	_, docs, _, _, err := (&Parser{}).Parse(context.Background(), []byte(plan), "plan.json", 1)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	meta := docs[0]["_dd_tfplan_meta"].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})
+	require.Equal(t, "update", meta["b"].(map[string]interface{})["plan_action"])
 }
 
 // TestClassifyExpression_ObjectVariable verifies that an attribute reading a member of an object
