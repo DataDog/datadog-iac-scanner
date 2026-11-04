@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/pkg/errors"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
@@ -238,25 +239,15 @@ func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath s
 
 	// Iterate through all blocks in the file
 	for _, block := range body.Blocks {
-		var addressBlock tfaddress.Block
-		switch {
-		case block.Type == tfaddress.KindResource && len(block.Labels) >= 2:
-			// Resource blocks have format: resource "type" "name"
-			addressBlock = tfaddress.Block{Kind: block.Type, Type: block.Labels[0], Name: block.Labels[1]}
-			resourceCount++
-		case block.Type == tfaddress.KindData && len(block.Labels) >= 2:
-			// Data blocks have format: data "type" "name", addressed as data.<type>.<name> in plans
-			addressBlock = tfaddress.Block{Kind: block.Type, Type: block.Labels[0], Name: block.Labels[1]}
-		case block.Type == tfaddress.KindModule && len(block.Labels) >= 1:
-			// Module blocks have format: module "name"
-			addressBlock = tfaddress.Block{Kind: block.Type, Name: block.Labels[0]}
-			moduleCount++
-		case block.Type == tfaddress.KindVariable && len(block.Labels) >= 1:
-			// Variable blocks are registered as "var.<name>" so the tfplan detector can resolve
-			// module_default findings to the variable's default = ... line in variables.tf
-			addressBlock = tfaddress.Block{Kind: block.Type, Name: block.Labels[0]}
-		default:
+		addressBlock, ok := addressBlockOf(block.Type, block.Labels)
+		if !ok {
 			continue
+		}
+		switch block.Type {
+		case tfaddress.KindResource:
+			resourceCount++
+		case tfaddress.KindModule:
+			moduleCount++
 		}
 		address := tfaddress.Addr(addressBlock)
 		defRange := block.DefRange()
@@ -265,6 +256,9 @@ func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath s
 			Line:     defRange.Start.Line,
 			Column:   defRange.Start.Column,
 		}
+		// Literals tell roots apart: resource and data arguments copies of one root, module call
+		// sources, versions and arguments, and variable defaults.
+		location.Literals = registry.BlockLiterals(block.Body)
 		reg.Register(address, location)
 		contextLogger.Debug().
 			Str("address", address).
@@ -279,6 +273,62 @@ func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath s
 		Int("modules", moduleCount).
 		Int("totalRegistry", reg.GetMappingCount()).
 		Msg("HCL: Completed address registration for file")
+}
+
+// addressBlockOf returns the address block of a top-level configuration block the plan mapping
+// registers: resource "type" "name", data "type" "name" (data.<type>.<name> in plans), module
+// "name", and variable "name" (var.<name>, so a module_default finding maps to its default).
+func addressBlockOf(typ string, labels []string) (tfaddress.Block, bool) {
+	switch {
+	case (typ == tfaddress.KindResource || typ == tfaddress.KindData) && len(labels) >= 2:
+		return tfaddress.Block{Kind: typ, Type: labels[0], Name: labels[1]}, true
+	case (typ == tfaddress.KindModule || typ == tfaddress.KindVariable) && len(labels) >= 1:
+		return tfaddress.Block{Kind: typ, Name: labels[0]}, true
+	default:
+		return tfaddress.Block{}, false
+	}
+}
+
+// jsonAddressSchema selects the blocks of a Terraform JSON configuration addressBlockOf registers.
+var jsonAddressSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+	{Type: tfaddress.KindResource, LabelNames: []string{"type", "name"}},
+	{Type: tfaddress.KindData, LabelNames: []string{"type", "name"}},
+	{Type: tfaddress.KindModule, LabelNames: []string{"name"}},
+	{Type: tfaddress.KindVariable, LabelNames: []string{"name"}},
+}}
+
+// registerJSONAddresses is extractAndRegisterAddresses for a Terraform JSON configuration
+// (.tf.json, .tofu.json), read with the HCL JSON parser: each block is located at its name's key.
+func registerJSONAddresses(ctx context.Context, src []byte, filePath string, reg *registry.AddressRegistry) {
+	if reg == nil {
+		return
+	}
+	file, diags := hcljson.Parse(src, filePath)
+	if diags.HasErrors() || file == nil {
+		return
+	}
+	content, _, _ := file.Body.PartialContent(jsonAddressSchema)
+	if content == nil {
+		return
+	}
+	contextLogger := logger.FromContext(ctx)
+	for _, block := range content.Blocks {
+		addressBlock, ok := addressBlockOf(block.Type, block.Labels)
+		if !ok {
+			continue
+		}
+		attributes, _ := block.Body.JustAttributes()
+		location := registry.Location{
+			FilePath: filePath,
+			Line:     block.DefRange.Start.Line,
+			Column:   block.DefRange.Start.Column,
+			Literals: registry.AttributeLiterals(attributes),
+		}
+		address := tfaddress.Addr(addressBlock)
+		reg.Register(address, location)
+		contextLogger.Debug().Str("address", address).Str("file", filePath).Int("line", location.Line).
+			Msg("HCL: Registered JSON block address")
+	}
 }
 
 // Parse execute parser for the content in a file
@@ -302,6 +352,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	}
 
 	if tfpath.IsJSONConfig(path) {
+		registerJSONAddresses(ctx, resolved, path, p.registry)
 		fc, parseErr := parseJSONConfig(resolved, path, inputVariables)
 		json, extraErr := p.addExtraInfo(ctx, []model.Document{fc}, path)
 		if extraErr != nil {

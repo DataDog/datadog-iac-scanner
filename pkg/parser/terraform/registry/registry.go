@@ -6,6 +6,7 @@
 package registry
 
 import (
+	"sort"
 	"strings"
 	"sync"
 
@@ -19,6 +20,14 @@ type Location struct {
 	FilePath string
 	Line     int
 	Column   int
+	// Literals holds a block's top-level arguments set to a literal
+	// scalar, by name, as Literal writes them.
+	Literals map[string]string
+}
+
+// samePlace reports whether l and o locate the same block.
+func (l *Location) samePlace(o *Location) bool {
+	return l.FilePath == o.FilePath && l.Line == o.Line && l.Column == o.Column
 }
 
 // AddressRegistry stores mappings from Terraform addresses to source locations
@@ -26,6 +35,14 @@ type Location struct {
 type AddressRegistry struct {
 	mutex    sync.RWMutex
 	mappings map[string][]Location // Stores ALL locations per address
+	// dirs groups mappings by directory, and planScopes memoizes ScopeForPlan per plan file.
+	// Both are built on first use and dropped when the mappings change.
+	dirs       *dirIndex
+	planScopes map[string]*PlanScope
+	// remoteResolver and remoteRoots locate the non-local modules the scan downloaded (see
+	// SetRemoteModules).
+	remoteResolver RemoteModuleResolver
+	remoteRoots    []string
 }
 
 func New() *AddressRegistry {
@@ -48,7 +65,12 @@ func (r *AddressRegistry) Register(address string, location Location) {
 		}
 	}
 
-	r.mappings[normalizedAddr] = append(existingLocations, location)
+	// Kept sorted, so which of an address's locations comes first does not depend on the order
+	// files were parsed in.
+	existingLocations = append(existingLocations, location)
+	sort.SliceStable(existingLocations, func(i, j int) bool { return locationLess(existingLocations[i], existingLocations[j]) })
+	r.mappings[normalizedAddr] = existingLocations
+	r.dirs, r.planScopes = nil, nil
 
 	if len(r.mappings[normalizedAddr]) > 1 {
 		log.Debug().
@@ -192,6 +214,7 @@ func (r *AddressRegistry) Clear() {
 	defer r.mutex.Unlock()
 
 	r.mappings = make(map[string][]Location)
+	r.dirs, r.planScopes = nil, nil
 }
 
 func (r *AddressRegistry) GetMappingCount() int {
