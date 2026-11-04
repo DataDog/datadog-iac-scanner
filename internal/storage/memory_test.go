@@ -391,3 +391,31 @@ func TestNewMemoryStorage(t *testing.T) {
 		})
 	}
 }
+
+// TestMemoryStorage_GetVulnerabilities_MergesChangeAction verifies that a merged finding carries the
+// plan's action, and that collapsing plan findings of several instances keeps the action that
+// matters most, whatever the order they are saved in.
+func TestMemoryStorage_GetVulnerabilities_MergesChangeAction(t *testing.T) {
+	finding := func(source, action string) model.Vulnerability {
+		return model.Vulnerability{
+			FileName: "main.tf", Platform: "Terraform", ResourceType: "aws_instance", ResourceName: "web",
+			QueryID: "q", TerraformSource: source, ChangeAction: action,
+		}
+	}
+	saved := []model.Vulnerability{
+		finding(model.TerraformSourceHCL, ""),
+		finding(model.TerraformSourceTFPlan, "no_op"),
+		finding(model.TerraformSourceTFPlan, "update"),
+	}
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 0, 2}} {
+		m := &MemoryStorage{}
+		for _, i := range order {
+			m.vulnerabilities = append(m.vulnerabilities, saved[i])
+		}
+		got, err := m.GetVulnerabilities(context.Background(), "")
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, model.TerraformSourceTFPlanHCL, got[0].TerraformSource)
+		require.Equal(t, "update", got[0].ChangeAction)
+	}
+}

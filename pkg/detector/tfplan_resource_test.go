@@ -557,3 +557,26 @@ func TestHCLResourceSearchKey_Indices(t *testing.T) {
 	require.Equal(t, "data.aws_ami[ubuntu].filter[1].name",
 		hclResourceSearchKey("data.aws_ami.ubuntu", []string{"filter", "1", "name"}))
 }
+
+// A resource the plan deletes is only in resource_changes, without metadata: its change entry,
+// not a deposed object's, gives its action.
+func TestPlanResourceAction_ChangeOnlyResource(t *testing.T) {
+	file := planFileMetadata(t, `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept", "values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept",
+     "change": {"actions": ["update"]}},
+    {"address": "aws_s3_bucket.gone", "mode": "managed", "type": "aws_s3_bucket", "name": "gone", "deposed": "00000001",
+     "change": {"actions": ["update"]}},
+    {"address": "aws_s3_bucket.gone", "mode": "managed", "type": "aws_s3_bucket", "name": "gone",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read"}}}
+  ]
+}`)
+	doc := file.LineInfoDocument
+	require.Equal(t, "update", PlanResourceAction(doc, &PlanResource{Address: "aws_s3_bucket.kept", Type: "aws_s3_bucket"}))
+	require.Equal(t, "delete", PlanResourceAction(doc, &PlanResource{Address: "aws_s3_bucket.gone", Type: "aws_s3_bucket"}))
+	require.Empty(t, PlanResourceAction(doc, &PlanResource{Address: "aws_s3_bucket.unknown", Type: "aws_s3_bucket"}))
+}

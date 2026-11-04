@@ -18,7 +18,9 @@ import (
 // findings the HCL finding's identity, the finding is reported as the HCL scan reports it
 // (location, module attribution, fix): the first HCL finding in CompareFindings order, marked
 // TerraformSourceTFPlanHCL and carrying the value the plans computed rather than the static HCL
-// text, the least of them when they differ. The result does not depend on the order of findings.
+// text, the least of them when they differ. Either way, a finding standing for plan findings
+// carries the change action that matters most among them, such as for the instances of a counted
+// resource. The result does not depend on the order of findings.
 func MergeDuplicates(findings ...*Vulnerability) Vulnerability {
 	first := firstFinding(findings, nil)
 	if firstFinding(findings, hasPlanSource) == nil {
@@ -26,10 +28,13 @@ func MergeDuplicates(findings ...*Vulnerability) Vulnerability {
 	}
 	base := firstFinding(findings, hasHCLSource)
 	if base == nil {
-		return *first
+		out := *first
+		out.ChangeAction = mostSignificantChangeAction(findings)
+		return out
 	}
 	out := *base
 	out.TerraformSource = TerraformSourceTFPlanHCL
+	out.ChangeAction = mostSignificantChangeAction(findings)
 	if value := leastPlanValue(findings); value != nil {
 		out.Value = value
 	}
@@ -49,6 +54,23 @@ func firstFinding(findings []*Vulnerability, source func(string) bool) *Vulnerab
 		}
 	}
 	return first
+}
+
+// mostSignificantChangeAction returns the change action that matters most among the plan findings of
+// findings (see MostSignificantChangeAction).
+func mostSignificantChangeAction(findings []*Vulnerability) string {
+	action, found := "", false
+	for _, v := range findings {
+		if !hasPlanSource(v.TerraformSource) {
+			continue
+		}
+		if !found {
+			action, found = v.ChangeAction, true
+			continue
+		}
+		action = MostSignificantChangeAction(action, v.ChangeAction)
+	}
+	return action
 }
 
 // leastPlanValue returns the least value a plan finding among findings carries, nil when none

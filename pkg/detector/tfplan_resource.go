@@ -402,6 +402,25 @@ func attributePathAfterName(comps []string, name string) []string {
 	return nil
 }
 
+// PlanResourceAction returns the plan's normalized change action for the resource instance res
+// (see pkg/parser/json/tfplan.go), "" when the plan does not say. A resource only resource_changes
+// lists (one the plan deletes, say) has no metadata: its change entry tells.
+func PlanResourceAction(doc map[string]interface{}, res *PlanResource) string {
+	if action, _ := planMetaEntry(doc, res)["plan_action"].(string); action != "" {
+		return action
+	}
+	changes, _ := doc["resource_changes"].([]interface{})
+	for _, c := range changes {
+		change, _ := c.(map[string]interface{})
+		if address, _ := change["address"].(string); address == res.Address {
+			if action := jsonParser.ResourceChangeAction(change); action != "" {
+				return action
+			}
+		}
+	}
+	return ""
+}
+
 // templatePattern matches the {{...}} templates rules wrap names in.
 var templatePattern = regexp.MustCompile(`\{\{(.*?)\}\}`)
 

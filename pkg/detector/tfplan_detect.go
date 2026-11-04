@@ -134,13 +134,14 @@ func (t *TFPlanDetectLine) DetectResourceLine(
 	if !ok {
 		contextLogger.Debug().Str("address", res.Address).Str("tfplanFile", file.FilePath).Str("strategy", scope.Strategy).
 			Msg("TFPlan: no HCL block declares the address, detecting it in the plan file")
-		return t.defaultDetector.DetectLine(ctx, file, searchKey, outputLines)
+		return t.unmappedLines(ctx, file, searchKey, &res, outputLines)
 	}
 	lines, ok := t.linesAt(ctx, scope, &target, outputLines)
 	if !ok {
-		return t.defaultDetector.DetectLine(ctx, file, searchKey, outputLines)
+		return t.unmappedLines(ctx, file, searchKey, &res, outputLines)
 	}
 	lines.TFPlanResource = t.planResourceIdentity(ctx, scope, &res)
+	lines.TFPlanResource.PlanAction = PlanResourceAction(file.LineInfoDocument, &res)
 	return lines
 }
 
@@ -841,6 +842,16 @@ func (t *TFPlanDetectLine) hclSource(ctx context.Context, scope *registry.PlanSc
 		}
 	}).(*hclSourceFile)
 	return source
+}
+
+// unmappedLines detects a finding located in the plan but not mapped to HCL in the plan file,
+// keeping the plan resource it was located on.
+func (t *TFPlanDetectLine) unmappedLines(
+	ctx context.Context, file *model.FileMetadata, searchKey string, res *PlanResource, outputLines int,
+) model.VulnerabilityLines {
+	lines := t.defaultDetector.DetectLine(ctx, file, searchKey, outputLines)
+	lines.TFPlanResource = &model.TFPlanResource{Address: res.Address, PlanAction: PlanResourceAction(file.LineInfoDocument, res)}
+	return lines
 }
 
 // resolveNestedOrigin returns the origin standing for a nested attribute from the hints of its

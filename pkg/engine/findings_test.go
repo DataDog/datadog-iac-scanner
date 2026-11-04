@@ -450,3 +450,22 @@ func TestFindingSet_KeepsEachTerraformSource(t *testing.T) {
 		require.Equal(t, model.TerraformSourceTFPlanHCL, merged[0].TerraformSource)
 	}
 }
+
+// A kept finding stands for the instances it was kept over: the change action
+// that matters most among them is kept, whichever instance raised it, and it
+// is carried by the HCL finding of the same identity once storage merges them.
+func TestFindingSet_MergesChangeActions(t *testing.T) {
+	raised := instanceFindings(4, 10)
+	for i, action := range []string{"no_op", "update", "no_op"} {
+		raised[i].TerraformSource = model.TerraformSourceTFPlan
+		raised[i].ChangeAction = action
+	}
+	raised[3].TerraformSource = model.TerraformSourceHCL
+	got := decodeAll(newFindingSet(true, nil), raised)
+	require.Len(t, got, 2, "one finding per identity and source")
+	merged := model.FirstFindingPerIdentity(got)
+	require.Len(t, merged, 1)
+	require.Equal(t, 13, merged[0].Line, "the HCL finding is the one reported")
+	require.Equal(t, model.TerraformSourceTFPlanHCL, merged[0].TerraformSource)
+	require.Equal(t, "update", merged[0].ChangeAction)
+}

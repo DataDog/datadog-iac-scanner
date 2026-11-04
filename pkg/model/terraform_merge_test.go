@@ -153,3 +153,22 @@ func TestUnkeyedChains(t *testing.T) {
 		"main.tf|module.a.module.b",
 	}, unkeyedChains(`main.tf|module.a["k|v"].module.b["x.y"]`))
 }
+
+// The change action that matters most is kept in every order, an HCL finding having none.
+func TestMergeDuplicates_ChangeActionAnyOrder(t *testing.T) {
+	h := terraformFinding(TerraformSourceHCL, "main.tf|module.s3", "static")
+	noOp := terraformFinding(TerraformSourceTFPlan, "main.tf|module.s3", "computed")
+	noOp.ChangeAction = "no_op"
+	update := noOp
+	update.ChangeAction = "update"
+	for _, order := range allOrders([]Vulnerability{h, noOp, update}) {
+		got := FirstFindingPerIdentity(append([]Vulnerability(nil), order...))
+		require.Len(t, got, 1)
+		require.Equal(t, "update", got[0].ChangeAction)
+		stepped := MergeDuplicates(&order[0], &order[1])
+		require.Equal(t, got[0], MergeDuplicates(&stepped, &order[2]), "merged in steps")
+	}
+	for _, order := range allOrders([]Vulnerability{noOp, update}) {
+		require.Equal(t, "update", FirstFindingPerIdentity(append([]Vulnerability(nil), order...))[0].ChangeAction)
+	}
+}
