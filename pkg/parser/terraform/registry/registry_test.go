@@ -34,6 +34,7 @@ func TestConcurrentRegistration(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			reg.Register("aws_instance.web", Location{FilePath: mainTF(i), Line: 1})
+			_ = reg.Version()
 		}()
 	}
 	wg.Wait()
@@ -42,4 +43,7 @@ func TestConcurrentRegistration(t *testing.T) {
 	for i, location := range locations {
 		require.Equal(t, mainTF(i), location.FilePath)
 	}
+	snapshot, version := reg.Snapshot()
+	require.Equal(t, locations, snapshot["aws_instance.web"])
+	require.Equal(t, reg.Version(), version)
 }
