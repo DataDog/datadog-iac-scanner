@@ -13,6 +13,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -95,7 +96,7 @@ func allWrittenAndMergedProviders(dp *dirParse) []*hclsyntax.Block {
 	var out []*hclsyntax.Block
 	for _, body := range dp.bodies {
 		for _, block := range body.Blocks {
-			if block.Type == KindProvider && len(block.Labels) >= 1 {
+			if block.Type == tfaddress.KindProvider && len(block.Labels) >= 1 {
 				out = append(out, block)
 			}
 		}

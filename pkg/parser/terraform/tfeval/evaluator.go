@@ -26,6 +26,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	tffunctions "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
@@ -600,7 +601,7 @@ func shallowBlocksReadData(parsed *dirParse) bool {
 	}
 	for _, body := range parsed.bodies {
 		for _, blk := range body.Blocks {
-			if blk.Type == KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
+			if blk.Type == tfaddress.KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
 				return true
 			}
 		}
@@ -613,7 +614,7 @@ func bodyReadsData(body *hclsyntax.Body, dataLocals map[string]bool) bool {
 		switch trav.RootName() {
 		case blockTypeData:
 			return true
-		case KindLocal:
+		case tfaddress.KindLocal:
 			if name, ok := terraform.LocalTraversalName(trav); ok && dataLocals[name] {
 				return true
 			}
@@ -1286,9 +1287,9 @@ func isStaticMetaExpr(expr hcl.Expression, locals map[string]hclsyntax.Expressio
 	}
 	for _, trav := range expr.Variables() {
 		switch trav.RootName() {
-		case rootVar, "path", KindTerraform:
+		case rootVar, "path", tfaddress.KindTerraform:
 			continue
-		case KindLocal:
+		case tfaddress.KindLocal:
 			if len(locals) == 0 || len(trav) < 2 {
 				return false
 			}
