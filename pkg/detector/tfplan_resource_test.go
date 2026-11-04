@@ -298,6 +298,20 @@ func TestPlanResourceIndex(t *testing.T) {
 	require.False(t, ok, "the plan's opening line is in no resource")
 }
 
+// The module instance of a plan address is written as the HCL scan's module evaluation writes it,
+// with raw rather than HCL-escaped string keys, so it matches the HCL finding's call chain.
+func TestHCLModuleInstance(t *testing.T) {
+	for address, want := range map[string]string{
+		"aws_s3_bucket.logs[0]":                                   "",
+		"module.vpc.aws_s3_bucket.logs":                           "module.vpc",
+		`module.fe["x"].module.inner[2].aws_s3_bucket.inner["k"]`: `module.fe["x"].module.inner[2]`,
+		`module.bucket["$${literal}"].aws_s3_bucket.this`:         `module.bucket["${literal}"]`,
+		`module.bucket["a\"b"].data.aws_iam_policy_document.p`:    `module.bucket["a"b"]`,
+	} {
+		require.Equal(t, want, hclModuleInstance(address), address)
+	}
+}
+
 // A data source sharing its type and name with a managed resource is told apart by the data
 // section its search key names, though rules report both under the bare resource type.
 func TestLocatePlanResource_DataSourceNamedLikeAResource(t *testing.T) {
@@ -342,4 +356,204 @@ func TestLocatePlanResource_SearchKeyOverReportedName(t *testing.T) {
 	got, ok := LocatePlanResource(context.Background(), file, "aws_s3_bucket[logs].acl", "aws_s3_bucket", "archive", nil)
 	require.True(t, ok)
 	require.Equal(t, PlanResource{Address: "aws_s3_bucket.logs", Type: "aws_s3_bucket", AttributePath: []string{"acl"}}, got)
+}
+
+// An origin repeated blocks disagree on names no input: the finding is reported on the module call.
+func TestResolveAttributeOrigin_Undecided(t *testing.T) {
+	hints := map[string]interface{}{
+		"ingress.cidr_blocks": map[string]interface{}{"origin": ""},
+		"ingress.from_port":   map[string]interface{}{"origin": originModuleHardcoded},
+		"tags":                map[string]interface{}{"origin": originCall, "variable": "tags"},
+	}
+	for _, attr := range []string{"ingress", "ingress.cidr_blocks"} {
+		origin, varName := resolveAttributeOrigin(hints, attr)
+		require.Empty(t, origin, attr)
+		require.Empty(t, varName, attr)
+	}
+	origin, varName := resolveAttributeOrigin(hints, "tags")
+	require.Equal(t, originCall, origin)
+	require.Equal(t, "tags", varName)
+}
+
+// A plan element is matched to the HCL block whose constant arguments it agrees with, whatever
+// its position in the plan's list (Terraform orders a set by value), and only when one block does.
+func TestHCLBlockIndices(t *testing.T) {
+	constant := func(v interface{}) map[string]interface{} { return map[string]interface{}{"constant_value": v} }
+	reference := map[string]interface{}{"references": []interface{}{"var.cidr"}}
+	element := func(port float64, cidr string) map[string]interface{} {
+		return map[string]interface{}{
+			"from_port": port, "protocol": "tcp", "cidr_blocks": []interface{}{cidr},
+			"_dd_lines": map[string]interface{}{"_dd_from_port": map[string]interface{}{"_dd_line": 3}},
+		}
+	}
+	values := map[string]interface{}{"ingress": []interface{}{element(22, "0.0.0.0/0"), element(8080, "10.0.0.0/8")}}
+	block := func(port float64, cidr interface{}) interface{} {
+		return map[string]interface{}{"from_port": constant(port), "protocol": constant("tcp"), "cidr_blocks": cidr}
+	}
+
+	tests := []struct {
+		name    string
+		blocks  []interface{}
+		indexed []string
+		want    []string
+	}{
+		{
+			name:    "unique match in another position",
+			blocks:  []interface{}{block(8080, constant([]interface{}{"10.0.0.0/8"})), block(22, reference)},
+			indexed: []string{"ingress[0]", "from_port"},
+			want:    []string{"ingress[1]", "from_port"},
+		},
+		{
+			name:    "a constant list must agree too",
+			blocks:  []interface{}{block(22, constant([]interface{}{"10.1.0.0/16"})), block(22, constant([]interface{}{"0.0.0.0/0"}))},
+			indexed: []string{"ingress[0]", "from_port"},
+			want:    []string{"ingress[1]", "from_port"},
+		},
+		{
+			name:    "blocks with the same constants",
+			blocks:  []interface{}{block(22, reference), block(22, reference)},
+			indexed: []string{"ingress[0]", "from_port"},
+		},
+		{
+			name: "blocks without constants",
+			blocks: []interface{}{
+				map[string]interface{}{"from_port": reference}, map[string]interface{}{"from_port": reference},
+			},
+			indexed: []string{"ingress[0]"},
+		},
+		{
+			name:    "no block agrees",
+			blocks:  []interface{}{block(443, reference), block(80, reference)},
+			indexed: []string{"ingress[1]"},
+		},
+		{
+			name:    "no configuration",
+			indexed: []string{"ingress[0]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var expressions map[string]interface{}
+			if tt.blocks != nil {
+				expressions = map[string]interface{}{"ingress": tt.blocks}
+			}
+			got, ok := hclBlockIndices(values, expressions, tt.indexed)
+			require.Equal(t, tt.want != nil, ok)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestConfigResourceExpressions(t *testing.T) {
+	expressions := map[string]interface{}{"acl": map[string]interface{}{"constant_value": "private"}}
+	doc := map[string]interface{}{"configuration": map[string]interface{}{"root_module": map[string]interface{}{
+		"module_calls": map[string]interface{}{"a": map[string]interface{}{"module": map[string]interface{}{
+			"resources": []interface{}{map[string]interface{}{"address": "aws_s3_bucket.b", "expressions": expressions}},
+		}}},
+	}}}
+	require.Equal(t, expressions, configResourceExpressions(doc, `module.a["x"].aws_s3_bucket.b[0]`))
+	require.Nil(t, configResourceExpressions(doc, "aws_s3_bucket.b"))
+}
+
+// Repeated blocks nested under single blocks (default_action { forward { target_group {} x2 } })
+// are found through the plan's one-element lists of the single blocks.
+func TestPlanResourceIndex_ListIndicesUnderSingleBlocks(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_lb_listener.l", "mode": "managed", "type": "aws_lb_listener", "name": "l",
+     "values": {"default_action": [{"forward": [{"target_group": [
+       {"arn": "a",
+        "weight": 1},
+       {"arn": "b",
+        "weight": 2}
+     ]}]}]}}
+  ]}}
+}`
+	index := NewPlanResourceIndex(*utils.SplitLines(plan))
+	got, ok := index.listIndices("aws_lb_listener.l", 9, []string{"default_action", "forward", "target_group", "weight"})
+	require.True(t, ok)
+	require.Equal(t, []string{"default_action", "forward", "target_group[1]", "weight"}, got)
+}
+
+// A search key that already names the element (ingress[1], or forward[0] for a single block) has
+// that index consumed, not kept as an attribute after the inferred one.
+func TestPlanResourceIndex_ListIndicesExplicitIndex(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_lb_listener.l", "mode": "managed", "type": "aws_lb_listener", "name": "l",
+     "values": {"default_action": [{"forward": [{"target_group": [
+       {"arn": "a",
+        "weight": 1},
+       {"arn": "b",
+        "weight": 2}
+     ]}]}]}}
+  ]}}
+}`
+	index := NewPlanResourceIndex(*utils.SplitLines(plan))
+	got, ok := index.listIndices("aws_lb_listener.l", 9,
+		[]string{"default_action", "0", "forward", "target_group", "1", "weight"})
+	require.True(t, ok)
+	require.Equal(t, []string{"default_action", "forward", "target_group[1]", "weight"}, got)
+}
+
+// A list argument is not a repeated block: its element index is dropped, so the finding stays on
+// the argument, and the blocks above it are still matched.
+func TestHCLBlockIndices_ListArgument(t *testing.T) {
+	values := map[string]interface{}{"ingress": []interface{}{
+		map[string]interface{}{"from_port": float64(22), "cidr_blocks": []interface{}{"10.0.0.0/8", "0.0.0.0/0"}},
+		map[string]interface{}{"from_port": float64(80), "cidr_blocks": []interface{}{"10.1.0.0/16", "0.0.0.0/0"}},
+	}}
+	expressions := map[string]interface{}{"ingress": []interface{}{
+		map[string]interface{}{"from_port": map[string]interface{}{"constant_value": float64(80)}},
+		map[string]interface{}{
+			"from_port":   map[string]interface{}{"constant_value": float64(22)},
+			"cidr_blocks": map[string]interface{}{"constant_value": []interface{}{"10.0.0.0/8", "0.0.0.0/0"}},
+		},
+	}}
+	got, ok := hclBlockIndices(values, expressions, []string{"ingress[0]", "cidr_blocks[1]"})
+	require.True(t, ok)
+	require.Equal(t, []string{"ingress[1]", "cidr_blocks"}, got)
+}
+
+// A computed sub-attribute does not weigh in a whole block's ranking, nor makes it undecided.
+func TestResolveAttributeOrigin_UnknownChildren(t *testing.T) {
+	hints := map[string]interface{}{
+		"metadata_options.http_endpoint": map[string]interface{}{"origin": originUnknown},
+		"metadata_options.http_tokens":   map[string]interface{}{"origin": originCall, "variable": "tokens"},
+		"acl":                            map[string]interface{}{"origin": originUnknown},
+	}
+	origin, varName := resolveAttributeOrigin(hints, "metadata_options")
+	require.Equal(t, originCall, origin)
+	require.Equal(t, "tokens", varName)
+	origin, _ = resolveAttributeOrigin(hints, "acl")
+	require.Equal(t, originUnknown, origin)
+	origin, _ = resolveAttributeOrigin(hints, "versioning")
+	require.Equal(t, originModuleHardcoded, origin, "an argument the module leaves out is still its own")
+}
+
+// The line information the plan document carries in configuration constants is not compared.
+func TestHCLBlockIndices_ConstantMapsIgnoreLineInfo(t *testing.T) {
+	env := func(value string, line int) map[string]interface{} {
+		return map[string]interface{}{"MODE": value, "_dd_lines": map[string]interface{}{"_dd_MODE": map[string]interface{}{"_dd_line": line}}}
+	}
+	values := map[string]interface{}{"container": []interface{}{
+		map[string]interface{}{"environment": env("debug", 40)},
+		map[string]interface{}{"environment": env("prod", 41)},
+	}}
+	expressions := map[string]interface{}{"container": []interface{}{
+		map[string]interface{}{"environment": map[string]interface{}{"constant_value": env("prod", 3)}},
+		map[string]interface{}{"environment": map[string]interface{}{"constant_value": env("debug", 7)}},
+	}}
+	got, ok := hclBlockIndices(values, expressions, []string{"container[0]", "environment"})
+	require.True(t, ok)
+	require.Equal(t, []string{"container[1]", "environment"}, got)
+}
+
+func TestHCLResourceSearchKey_Indices(t *testing.T) {
+	require.Equal(t, "aws_instance[web].metadata_options[0].http_tokens",
+		hclResourceSearchKey("aws_instance.web", []string{"metadata_options", "0", "http_tokens"}))
+	require.Equal(t, "data.aws_ami[ubuntu].filter[1].name",
+		hclResourceSearchKey("data.aws_ami.ubuntu", []string{"filter", "1", "name"}))
 }

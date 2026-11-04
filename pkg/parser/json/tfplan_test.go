@@ -2657,7 +2657,10 @@ func TestReducedPlanLineInfoCoversWholeDetectorDocument(t *testing.T) {
 		}
 	}
 	expected := whole[0]
-	delete(expected, TfplanMetaKey) // detector deliberately skips metadata
+	// The metadata section is read for its values, not its lines.
+	require.JSONEq(t, withoutLineMarkers(t, expected[TfplanMetaKey]), mustJSON(t, reduced[0][TfplanMetaKey]))
+	delete(expected, TfplanMetaKey)
+	delete(reduced[0], TfplanMetaKey)
 	require.JSONEq(t, mustJSON(t, expected), mustJSON(t, reduced[0]))
 }
 

@@ -583,8 +583,21 @@ var lineInfoSections = []string{"configuration"}
 
 // lazyLineInfoSections are the sections built only for the findings that need
 // them: resource_changes and prior-state data are searched by deep anchored
-// keys, while ordinary resource findings need neither.
-var lazyLineInfoSections = []string{"resource_changes", "data"}
+// keys, while ordinary resource findings need neither, and the plan's
+// resource metadata is read by plan-to-HCL mapping (see parseTFPlanMetaLineInfo).
+var lazyLineInfoSections = []string{"resource_changes", "data", TfplanMetaKey}
+
+// parseTFPlanMetaLineInfo returns the _dd_tfplan_meta section of a plan, the
+// one parseTFPlanContent gives the plan's documents: it is built from the
+// plan's changes and configuration, which the line-info document leaves out.
+func parseTFPlanMetaLineInfo(content []byte) (interface{}, bool) {
+	doc, ok := parseTFPlanContent(content)
+	if !ok {
+		return nil, false
+	}
+	meta, ok := doc[TfplanMetaKey].(map[string]interface{})
+	return meta, ok && len(meta) > 0
+}
 
 // parseTFPlanLineInfo builds the line-info document of a plan for line
 // detection: the "resource" section of the parseTFPlan document, read from

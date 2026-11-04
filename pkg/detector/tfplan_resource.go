@@ -245,6 +245,8 @@ type PlanResourceIndex struct {
 	lineStarts []int
 	// spans are the resource objects, sorted by start; they do not overlap.
 	spans []planResourceSpan
+	// content is the plan JSON the offsets point into.
+	content string
 }
 
 type planResourceSpan struct {
@@ -261,6 +263,7 @@ func NewPlanResourceIndex(lines []string) *PlanResourceIndex {
 		offset += len(l) + 1
 	}
 	content := strings.Join(lines, "\n")
+	index.content = content
 	add := func(res gjson.Result) {
 		if address := res.Get("address").String(); address != "" && res.Index > 0 {
 			index.spans = append(index.spans, planResourceSpan{
@@ -301,6 +304,75 @@ func (index *PlanResourceIndex) at(line int, comps []string) (PlanResource, bool
 		attributePath = attributePathAfterName(comps, span.name)
 	}
 	return PlanResource{Address: span.address, Type: span.typ, AttributePath: attributePath}, true
+}
+
+// listIndices returns attributePath with, after each segment naming a list of several elements in
+// the plan's values of the resource instance at address, the index of the element enclosing line,
+// e.g. ["ingress[1]", "from_port"]. ok is false when line is not inside such an element of that
+// resource.
+func (index *PlanResourceIndex) listIndices(address string, line int, attributePath []string) (indexed []string, ok bool) {
+	if index == nil || line < 1 || line > len(index.lineStarts) {
+		return nil, false
+	}
+	offset := index.lineStarts[line-1]
+	for _, span := range index.spans {
+		if span.address != address || offset < span.start || offset >= span.end {
+			continue
+		}
+		return elementIndices(index.content[span.start:span.end], offset-span.start, attributePath)
+	}
+	return nil, false
+}
+
+// elementIndices is listIndices inside raw, one resource object of the plan, for the line
+// starting at offset in it.
+func elementIndices(raw string, offset int, attributePath []string) (indexed []string, found bool) {
+	path := planValuesKey
+	if !gjson.Get(raw, path).Exists() {
+		path = "change.after"
+	}
+	for i := 0; i < len(attributePath); i++ {
+		segment := attributePath[i]
+		path += "." + gjson.Escape(segment)
+		indexed = append(indexed, segment)
+		if gjson.Get(raw, path).IsArray() && i+1 < len(attributePath) {
+			// An index the search key gives is the one this loop infers: it is consumed.
+			if _, err := strconv.Atoi(attributePath[i+1]); err == nil {
+				i++
+			}
+		}
+		at, repeated := elementAt(raw, path, offset)
+		if !repeated {
+			// A single nested block is a one-element list: its blocks are under its element.
+			if elements := gjson.Get(raw, path); elements.IsArray() && len(elements.Array()) == 1 {
+				path += ".0"
+			}
+			continue
+		}
+		if at < 0 {
+			return nil, false
+		}
+		indexed[len(indexed)-1] += "[" + strconv.Itoa(at) + "]"
+		path += "." + strconv.Itoa(at)
+		found = true
+	}
+	return indexed, found
+}
+
+// elementAt returns, when path names a list of several elements in raw, the index of the element
+// enclosing offset, -1 when none does. repeated is false when path names no such list.
+func elementAt(raw, path string, offset int) (at int, repeated bool) {
+	elements := gjson.Get(raw, path)
+	if !elements.IsArray() || len(elements.Array()) < 2 {
+		return -1, false
+	}
+	for i := range elements.Array() {
+		element := gjson.Get(raw, path+"."+strconv.Itoa(i))
+		if element.Index > 0 && offset >= element.Index && offset < element.Index+len(element.Raw) {
+			return i, true
+		}
+	}
+	return -1, true
 }
 
 // forEachStateResource calls fn on every resource of a planned_values/prior_state module tree.

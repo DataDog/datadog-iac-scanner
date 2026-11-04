@@ -118,7 +118,7 @@ func buildServices(
 	combinedParser, err := parser.NewBuilder(ctx).
 		WithFS(fsys).
 		Add(&yamlParser.Parser{}).
-		Add(terraformParser.NewDefault()).
+		Add(terraformParser.NewWithoutRegistry()).
 		Add(&bicepParser.Parser{}).
 		Add(&cicdParser.Parser{}).
 		Add(&dockerParser.Parser{}).

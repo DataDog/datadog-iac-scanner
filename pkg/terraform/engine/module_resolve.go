@@ -527,6 +527,15 @@ func deduplicatedCallerCount(res *moduleResolutionResult) int {
 	return count
 }
 
+// LookupRemoteModule returns the remote module the module call made from root with source,
+// version and call name resolved to.
+func LookupRemoteModule(
+	modules map[string]RemoteModuleProvenance,
+	root, source, version, name string,
+) (RemoteModuleProvenance, bool) {
+	return lookupRemoteModule(modules, root, source, version, name)
+}
+
 func lookupRemoteModule(
 	modules map[string]RemoteModuleProvenance,
 	root, source, version, name string,

@@ -41,8 +41,9 @@ type AddressRegistry struct {
 	planScopes map[string]*PlanScope
 	// remoteResolver and remoteRoots locate the non-local modules the scan downloaded (see
 	// SetRemoteModules).
-	remoteResolver RemoteModuleResolver
-	remoteRoots    []string
+	remoteResolver  RemoteModuleResolver
+	remoteRoots     []string
+	emptyLookupOnce sync.Once
 }
 
 func New() *AddressRegistry {
@@ -222,6 +223,17 @@ func (r *AddressRegistry) GetMappingCount() int {
 	defer r.mutex.RUnlock()
 
 	return len(r.mappings)
+}
+
+// IfNeverPopulated invokes note exactly once per registry instance, the first
+// time it is checked while still empty: a scan of plans without HCL, or a
+// parser and tracker that ended up with different registry instances, where
+// every lookup misses silently.
+func (r *AddressRegistry) IfNeverPopulated(note func()) {
+	if r.GetMappingCount() > 0 {
+		return
+	}
+	r.emptyLookupOnce.Do(note)
 }
 
 func (r *AddressRegistry) GetDuplicateCount() int {

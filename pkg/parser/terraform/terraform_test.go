@@ -133,7 +133,7 @@ func TestParser_SupportedExtensions(t *testing.T) {
 // Test_Parser tests the functions [Parser()] and all the methods called by them
 func Test_Parser(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, linesToIgnore, _, err := parser.Parse(ctx, []byte(have), "test.tf", 15)
 
 	require.Equal(t, []int{8, 9, 10, 11, 5, 4, 6}, linesToIgnore)
@@ -153,7 +153,7 @@ func Test_Parser(t *testing.T) {
 // Test_Count tests resources with count set to 0
 func Test_Count(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, _, _, err := parser.Parse(ctx, []byte(count), "count.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
@@ -165,7 +165,7 @@ func Test_Count(t *testing.T) {
 // Test_Parentheses_Expr tests if parentheses expr is well parsed
 func Test_Parentheses_Expr(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	// Call Resolve first to set up input variables
 	fullPath := filepath.FromSlash("../../../test/fixtures/test-tf-parentheses/parentheses.tf")
 	_, _, err := parser.Resolve(ctx, []byte(parentheses), fullPath, 0)
@@ -181,7 +181,7 @@ func Test_Parentheses_Expr(t *testing.T) {
 // Test_namelessResource tests the case of the nameless resource where the resource name is not specified and model.Document resource is a list
 func Test_namelessResource(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, _, _, err := parser.Parse(ctx, []byte(namelessResource), "namelessResource.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
@@ -195,7 +195,7 @@ func Test_namelessResource(t *testing.T) {
 
 func Test_Parser_Tofu(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	require.Equal(t, model.KindTerraform, parser.GetKind())
 	require.Contains(t, parser.SupportedExtensions(), ".tofu")
 
@@ -208,7 +208,7 @@ func Test_Parser_Tofu(t *testing.T) {
 
 func Test_Resolve(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 
 	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.tf", 15)
 	require.NoError(t, err)
@@ -418,7 +418,7 @@ resource "aws_s3_bucket" "b%d" {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	}
 
-	p := NewDefault()
+	p := NewWithoutRegistry()
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
@@ -453,7 +453,7 @@ func TestParser_EvaluatesFileFunction(t *testing.T) {
 				fsys = vfs.NewMemFS(map[string][]byte{tf: src, filepath.Join(dir, "note.txt"): []byte("owned")})
 				want, absent = "owned", "caught"
 			}
-			parser := NewDefaultWithParams(fsys, model.SCIInfo{})
+			parser := NewWithoutRegistryAndParams(fsys, model.SCIInfo{})
 			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
@@ -470,7 +470,7 @@ func TestParser_WrapsEscapingFileFunction(t *testing.T) {
 	dir := t.TempDir()
 	src := []byte(`resource "t" "x" { n = file("../secret") }`)
 	tf := filepath.Join(dir, "main.tf")
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
@@ -485,7 +485,7 @@ func TestParseUnavailableJSONLinkPlaceholder(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, placeholder, 0o644))
 	var logs bytes.Buffer
 	log := zerolog.New(&logs).Level(zerolog.DebugLevel)
-	_, docs, _, _, err := NewDefault().Parse(log.WithContext(t.Context()), placeholder, path, 0)
+	_, docs, _, _, err := NewWithoutRegistry().Parse(log.WithContext(t.Context()), placeholder, path, 0)
 	require.NoError(t, err)
 	require.Empty(t, docs)
 	require.Contains(t, logs.String(), `"level":"debug"`)
@@ -506,7 +506,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			require.NoError(t, os.WriteFile(cert, []byte("conflicting invalid host certificate"), 0600))
 			path := filepath.Join(dir, format.name)
 			source := []byte(format.source)
-			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
+			p := NewWithoutRegistryAndParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
 			for range 2 {
 				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)

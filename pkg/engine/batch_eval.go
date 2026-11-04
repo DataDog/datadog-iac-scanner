@@ -257,6 +257,8 @@ func (c *Inspector) evalQueryBatch(
 			discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 			findings:                newFindingSet(c.compactFindingsAtDecode, routing),
 			occurrences:             occurrences,
+			fsys:                    c.fsys,
+			repoPath:                c.repoPath,
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil
 

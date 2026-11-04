@@ -7,6 +7,7 @@ package registry
 
 import (
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -165,6 +166,14 @@ func (s *PlanScope) ModuleDir(modulePath string) (string, bool) {
 	return dir, ok
 }
 
+// Downloaded reports whether filePath is in a module the scan downloaded (see SetRemoteModules),
+// outside the scanned code.
+func (s *PlanScope) Downloaded(filePath string) bool {
+	s.registry.mutex.RLock()
+	defer s.registry.mutex.RUnlock()
+	return len(s.registry.remoteRoots) > 0 && underAny(path.Dir(slashPath(filePath)), s.registry.remoteRoots)
+}
+
 // Memo returns the value built for key once per plan scope.
 func (s *PlanScope) Memo(key string, build func() any) any {
 	if v, ok := s.memo.Load(key); ok {
@@ -193,6 +202,18 @@ func (s *PlanScope) Lookup(address string) (Location, bool) {
 		return Location{}, false
 	}
 	return s.registry.lookupClosest(address, s.planPath, s.index.shadowed)
+}
+
+// Declarations returns every block declaring address in the directory of the module that
+// declares it (a primary file's block and the override files' blocks merged into it, say), nil
+// when that module's directory is unknown.
+func (s *PlanScope) Declarations(address string) []Location {
+	modulePath, local := SplitModulePath(tfaddress.Config(address))
+	dir, ok := s.dirs[modulePath]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(s.index.byDir[dir][local])
 }
 
 // lookupClosest is LookupWithScope without its tie-break: a location is only returned when no

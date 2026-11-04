@@ -21,6 +21,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
@@ -48,6 +49,7 @@ type executeScanParameters struct {
 	moduleCleanup      func()
 	remoteModulePaths  []string
 	remotePackageRoots []string
+	registry           *registry.AddressRegistry
 }
 
 func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
@@ -80,6 +82,10 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		return nil, nil
 	}
 
+	// Fresh registry per scan; must be the same instance passed to both the tracker and
+	// NewWithParams in createService, or tfplan lookups miss silently.
+	addressRegistry := c.newAddressRegistry()
+
 	paramsPlatforms := c.ScanParams.GetEffectivePlatforms()
 
 	baselinePaths := extractedPaths.Path
@@ -99,6 +105,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 	if err != nil {
 		return nil, err
 	}
+	registerRemoteModules(addressRegistry, &tfModules)
 	initSucceeded := false
 	defer func() {
 		if initSucceeded {
@@ -165,6 +172,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		c.FlagEvaluator,
 		filePlatform,
 		extractedPaths.ExtractionMap,
+		addressRegistry,
 	)
 	if err != nil {
 		contextLogger.Err(err).Msgf("failed to create service %v", err)
@@ -179,6 +187,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		moduleCleanup:      tfModules.cleanup,
 		remoteModulePaths:  tfModules.scanPaths,
 		remotePackageRoots: tfModules.packageRoots,
+		registry:           addressRegistry,
 	}, nil
 }
 
@@ -330,7 +339,8 @@ func (c *Client) createService(
 	types []string,
 	flagEvaluator featureflags.FlagEvaluator,
 	filePlatform map[string]string,
-	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
+	pathExtractionMap map[string]model.ExtractedPathObject,
+	reg *registry.AddressRegistry) ([]*runner.Service, error) {
 	var filesSource provider.SourceProvider
 	var renderedFileFilter, reportFilter provider.FileFilter
 	if c.inMemory {
@@ -366,6 +376,7 @@ func (c *Client) createService(
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
 		FS:          c.fsys,
 		SCIInfo:     c.ScanParams.SCIInfo,
+		Registry:    reg,
 		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
 		Terragrunt:  c.ScanParams.ShouldScanTerragrunt,
 		Types:       types,
@@ -434,4 +445,16 @@ func (c *Client) getFileSystemSourceProvider(
 		return nil, err
 	}
 	return filesSource, nil
+}
+
+// newAddressRegistry returns this scan's address registry, injected into the tracker so the
+// vulnerability builder maps plan findings with it. Nil when plan scanning is off: the HCL
+// parser then skips address registration.
+func (c *Client) newAddressRegistry() *registry.AddressRegistry {
+	var addressRegistry *registry.AddressRegistry
+	if c.ScanParams.ShouldScanTfPlans {
+		addressRegistry = registry.New()
+	}
+	c.Tracker.SetTFPlanRegistry(addressRegistry)
+	return addressRegistry
 }

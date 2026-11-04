@@ -102,6 +102,41 @@ type VulnerabilityLines struct {
 	ResourceSource         string
 	FileSource             []string
 	BlockLocation          ResourceLocation
+	// TransformedSearchKey is set for TFPlan: the transformed searchKey after module mapping
+	// (e.g., "module.vpc.resource_tags" instead of "module.vpc.aws_instance.web.tags").
+	TransformedSearchKey string
+	// TFPlanResource is set for a Terraform plan finding mapped to HCL: the plan resource instance
+	// it was raised on.
+	TFPlanResource *TFPlanResource
+	// ReportedComments is set when the finding is reported in another file than the scanned one, as
+	// a plan finding mapped to HCL: that file's dd-iac-scan comments.
+	ReportedComments *FileComments
+}
+
+// TFPlanResource is the plan resource instance a Terraform plan finding mapped to HCL was raised
+// on, and where its HCL lives. The location fields are empty when unresolved.
+type TFPlanResource struct {
+	// Address is the full instance address, e.g. module.vpc.aws_s3_bucket.logs[0].
+	Address string
+	// DocumentKey is the resource's key under resource.<type> in the plan document, which rules
+	// may report as the resource name, e.g. module.vpc.logs[0].
+	DocumentKey string
+	// Name is the resource block's name label, e.g. logs.
+	Name string
+	// DeclarationFile is the HCL file declaring the resource block.
+	DeclarationFile string
+	// ModuleInstance is the address of the module instance declaring the resource, e.g.
+	// module.vpc[0], with its keys written as the HCL scan's module evaluation writes them;
+	// empty for a root module resource.
+	ModuleInstance string
+	// ModuleConfig is ModuleInstance without its instance keys, e.g. module.vpc.
+	ModuleConfig string
+	// ModuleCallFile is the HCL file of the root module's call leading to ModuleInstance.
+	ModuleCallFile string
+	// ModuleCallLine is the line of that call block.
+	ModuleCallLine int
+	// ModuleCallComments are the dd-iac-scan comments of ModuleCallFile.
+	ModuleCallComments *FileComments
 }
 
 // CommentCommand represents a command given from a comment
@@ -144,6 +179,13 @@ type ExtractedPathObject struct {
 
 // CommentsCommands list of commands on a file that will be parsed
 type CommentsCommands map[string]string
+
+// FileComments are the dd-iac-scan comments of a file: the directives at its beginning and the
+// lines its ignore-line and ignore-block comments suppress findings on.
+type FileComments struct {
+	Commands    CommentsCommands
+	IgnoreLines []int
+}
 
 // HelmIDLineRange is the inclusive source-line range owned by a Helm marker.
 type HelmIDLineRange struct {
@@ -1050,6 +1092,15 @@ type QueryMetadata struct {
 	Experimental bool
 }
 
+// TerraformSource values identify which document(s) produced a Terraform finding, surfaced in
+// SARIF as DATADOG_TERRAFORM_SOURCE. Only meaningful when Platform is "terraform"; empty for
+// every other platform.
+const (
+	TerraformSourceTFPlan    = "TFPLAN"
+	TerraformSourceHCL       = "HCL"
+	TerraformSourceTFPlanHCL = "TFPLAN_HCL"
+)
+
 // Vulnerability is a representation of a detected vulnerability in scanned files
 // after running a query
 type Vulnerability struct {
@@ -1142,6 +1193,27 @@ type Vulnerability struct {
 	// displayed resource name and the attribute highlighted by line detection.
 	TerraformBlock    TerraformBlock            `json:"-"`
 	TerraformOverride *TerraformOverrideFinding `json:"-"`
+	// TerraformSource marks which document(s) produced a Terraform finding (TerraformSourceTFPlan,
+	// TerraformSourceHCL, or TerraformSourceTFPlanHCL). Set regardless of whether a TFPlan finding
+	// was resolved back to an HCL source line (see pkg/detector/tfplan_detect.go) - it reflects
+	// which document(s) produced the finding, not where it's reported as pointing. When an
+	// HCL-sourced and a TFPlan-sourced finding for the same resource collapse into one during
+	// dedup (FirstFindingPerIdentity), the surviving record is marked
+	// TerraformSourceTFPlanHCL.
+	TerraformSource string `db:"terraform_source" json:"terraformSource,omitempty"`
+	// ReportedComments, when set, are the dd-iac-scan comments of the file the finding is reported
+	// in, that file not being the scanned one (a plan finding mapped to HCL).
+	ReportedComments *FileComments `json:"-" db:"-"`
+	// MappedModuleCall is, for a plan finding mapped into a local module's own files, the root
+	// module call reaching it (its file and line), and MappedModuleCallComments that file's
+	// dd-iac-scan comments: the caller's directives, ignore comments and rule path filters apply to
+	// the finding, as they do to the HCL scan's module findings.
+	MappedModuleCall         *SourceLocation `json:"-" db:"-"`
+	MappedModuleCallComments *FileComments   `json:"-" db:"-"`
+	// ConfigModuleCallChain is, for a plan finding mapped into a module instance, its call chain
+	// without instance keys: the one the HCL scan gives the instance when it cannot resolve the
+	// module's count or for_each (see FirstFindingPerIdentity).
+	ConfigModuleCallChain string `json:"-" db:"-"`
 }
 
 // Identity returns the file and line text that tell v apart from other

@@ -60,7 +60,7 @@ func TestParseJSONConfigCountZeroSkipped(t *testing.T) {
 
 func TestParser_JSONConfigAndTofuJSON(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	src := []byte(`{"resource":{"aws_s3_bucket":{"b":{"acl":"public-read"}}}}`)
 
 	for _, name := range []string{"main.tf.json", "main.tofu.json"} {

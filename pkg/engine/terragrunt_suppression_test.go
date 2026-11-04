@@ -51,7 +51,7 @@ func tgScanUnitWith(t *testing.T, root, unit string, setup func(*Inspector)) (*m
 	content, err := os.ReadFile(filepath.Clean(unit))
 	require.NoError(t, err)
 	ctx := tfmodules.WithLinkPlaceholderRoot(context.Background(), root)
-	p := terraformParser.NewDefaultWithParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
+	p := terraformParser.NewWithoutRegistryAndParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
 	p.EnableTerragrunt()
 	out, handled, err := p.ParseUnit(ctx, content, unit)
 	require.NoError(t, err)

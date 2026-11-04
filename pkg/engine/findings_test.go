@@ -433,3 +433,20 @@ func TestKustomizeIdentityRuleSubject(t *testing.T) {
 		})
 	}
 }
+
+// HCL and plan findings of one identity are all kept at decode time, in any
+// order, so storage merges them into the first HCL finding.
+func TestFindingSet_KeepsEachTerraformSource(t *testing.T) {
+	raised := instanceFindings(3, 10)
+	raised[0].TerraformSource, raised[1].TerraformSource = model.TerraformSourceHCL, model.TerraformSourceHCL
+	raised[2].TerraformSource = model.TerraformSourceTFPlan
+	for _, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		in := []model.Vulnerability{raised[order[0]], raised[order[1]], raised[order[2]]}
+		got := decodeAll(newFindingSet(true, nil), in)
+		require.Len(t, got, 2, "one finding per identity and source")
+		merged := model.FirstFindingPerIdentity(got)
+		require.Len(t, merged, 1)
+		require.Equal(t, 10, merged[0].Line, "the first HCL finding is the one reported")
+		require.Equal(t, model.TerraformSourceTFPlanHCL, merged[0].TerraformSource)
+	}
+}
