@@ -66,18 +66,7 @@ func (d defaultDetectLine) detect(ctx context.Context, file *model.FileMetadata,
 		return result, nil
 	}
 
-	// Terraform plan JSON is remapped under a top-level "resource" key, so the
-	// resource block has no source text to match. Resolve the searchKey path
-	// structurally (mirroring the legacy searchLine) before any text matching.
-	if file.Kind == model.KindTerraformPlan {
-		if result := detectTerraformPlanLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
-			return *result, nil
-		}
-	}
-
-	// Deep anchored keys (e.g. Ansible's "name={{task}}.{{module}}.policy.Statement[0].Principal")
-	// resolve structurally: the text matcher cannot advance through bracket indices.
-	if result := detectAnchoredLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
+	if result := structuralLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
 		return *result, nil
 	}
 
@@ -146,6 +135,36 @@ func (d defaultDetectLine) detect(ctx context.Context, file *model.FileMetadata,
 		VulnLines:    &[]model.CodeLine{},
 		ResolvedFile: detector.ResolvedFile,
 	}, unmatched
+}
+
+// structuralLine returns the lines of searchKey in file resolved from its line-info document, as a
+// Terraform plan's resource paths and deep anchored keys are, without text matching: nil for a key
+// the text matcher locates.
+func structuralLine(searchKey string, file *model.FileMetadata, resolvedFile string, outputLines int,
+	lines []string) *model.VulnerabilityLines {
+	// Terraform plan JSON is remapped under a top-level "resource" key, so the
+	// resource block has no source text to match. Resolve the searchKey path
+	// structurally (mirroring the legacy searchLine) before any text matching.
+	if file.Kind == model.KindTerraformPlan {
+		if result := detectTerraformPlanLine(searchKey, file, resolvedFile, outputLines, lines); result != nil {
+			return result
+		}
+	}
+	// Deep anchored keys (e.g. Ansible's "name={{task}}.{{module}}.policy.Statement[0].Principal")
+	// resolve structurally: the text matcher cannot advance through bracket indices.
+	return detectAnchoredLine(searchKey, file, resolvedFile, outputLines, lines)
+}
+
+// DetectedColumns returns the columns line detection gives searchKey on line of file, whose line-info
+// document it reads: none (0) for a key it resolves from that document, else, as for a line its
+// text matcher matches, the line's indent and its length.
+func DetectedColumns(file *model.FileMetadata, searchKey string, line int) (start, end int) {
+	lines := file.Lines()
+	if line < 1 || line > len(lines) || structuralLine(searchKey, file, file.FilePath, 0, lines) != nil {
+		return 0, 0
+	}
+	text := lines[line-1]
+	return strings.Index(text, strings.TrimSpace(text)), len(text)
 }
 
 // detectTerraformPlanLine resolves a plan searchKey (e.g. "type[name].attr")

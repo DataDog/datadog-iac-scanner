@@ -108,16 +108,19 @@ type VulnerabilityLines struct {
 	// TransformedSearchKey is set for TFPlan: the transformed searchKey after module mapping
 	// (e.g., "module.vpc.resource_tags" instead of "module.vpc.aws_instance.web.tags").
 	TransformedSearchKey string
-	// TFPlanResource is set for a Terraform plan finding mapped to HCL: the plan resource instance
-	// it was raised on.
+	// TFPlanResource is set for a Terraform plan finding located on a plan resource: the resource
+	// instance it was raised on, and its change, whether the finding is mapped to HCL or reported in
+	// the plan file.
 	TFPlanResource *TFPlanResource
 	// ReportedComments is set when the finding is reported in another file than the scanned one, as
 	// a plan finding mapped to HCL: that file's dd-iac-scan comments.
 	ReportedComments *FileComments
 }
 
-// TFPlanResource is the plan resource instance a Terraform plan finding mapped to HCL was raised
-// on, and where its HCL lives. The location fields are empty when unresolved.
+// TFPlanResource is the plan resource instance a Terraform plan finding was raised on, its change,
+// and, for a finding mapped to HCL, where its HCL lives. The location fields are empty when
+// unresolved, and for a finding reported in the plan file, which carries only Address and the
+// change.
 type TFPlanResource struct {
 	// Address is the full instance address, e.g. module.vpc.aws_s3_bucket.logs[0].
 	Address string
@@ -144,6 +147,10 @@ type TFPlanResource struct {
 	// ModuleCallChainFile is the file the HCL scan names that call by in its call chain, the first
 	// of the files declaring it by name, when it is not ModuleCallFile.
 	ModuleCallChainFile string
+	// PlanAction is the plan's normalized change action for the resource, empty when unknown.
+	PlanAction string
+	// PlanImporting is whether the plan's change also imports the resource into the state.
+	PlanImporting bool
 }
 
 // CommentCommand represents a command given from a comment
@@ -1212,6 +1219,12 @@ type Vulnerability struct {
 	// dedup (FirstFindingPerIdentity), the surviving record is marked
 	// TerraformSourceTFPlanHCL.
 	TerraformSource string `db:"terraform_source" json:"terraformSource,omitempty"`
+	// ChangeAction is, for a finding a plan produced, the plan's normalized change action for its
+	// resource (create, update, replace, delete, forget, read, no_op). Empty when unknown.
+	ChangeAction string `json:"changeAction,omitempty"`
+	// ChangeImporting is, for a finding a plan produced, whether the plan's change also imports its
+	// resource into the state, whatever its action: an imported resource can be left unchanged.
+	ChangeImporting bool `json:"changeImporting,omitempty"`
 	// ReportedComments, when set, are the dd-iac-scan comments of the file the finding is reported
 	// in, that file not being the scanned one (a plan finding mapped to HCL).
 	ReportedComments *FileComments `json:"-" db:"-"`

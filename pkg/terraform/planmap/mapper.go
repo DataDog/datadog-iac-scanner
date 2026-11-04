@@ -52,8 +52,12 @@ const (
 	tfplanConfigurationKey = "configuration"
 	// planResourceIndexMemo memoizes a plan's PlanResourceIndex in its scope.
 	planResourceIndexMemo = "plan_resource_index"
+	// planChangesMemo memoizes a plan's planChanges in its scope.
+	planChangesMemo = "plan_changes"
 	// planConfigBlocksMemo memoizes a plan's configBlockIndex in its scope.
 	planConfigBlocksMemo = "plan_config_blocks"
+	// planMetaKeysMemo memoizes a plan's metaKeyIndex in its scope.
+	planMetaKeysMemo = "plan_meta_keys"
 	// hclCommentToken starts the HCL comments dd-iac-scan directives are read from.
 	hclCommentToken = "#"
 )
@@ -147,8 +151,11 @@ func (m *Mapper) LineInfoSections(file *model.FileMetadata) []string {
 }
 
 // Locate maps a Terraform finding raised on a plan file to its HCL source line. resourceType and
-// resourceName are what the rule reported (see LocatePlanResource). ok is false for a finding of
-// another file or platform, and for one that cannot be mapped, which is detected in the plan file.
+// resourceName are what the rule reported (see LocatePlanResource), unused for a finding on a change
+// object of the plan's resource_changes, located by that object alone. A finding located on a plan
+// resource but not mapped is detected in the plan file, with the resource it was located on (see
+// MapResource). ok is false for a finding of another file or platform, and for one on no plan
+// resource, which the caller detects in the plan file as usual.
 func (m *Mapper) Locate(
 	ctx context.Context, file *model.FileMetadata, platform, searchKey, resourceType, resourceName string, d *detector.DetectLine,
 ) (model.VulnerabilityLines, bool) {
@@ -158,23 +165,35 @@ func (m *Mapper) Locate(
 		return model.VulnerabilityLines{}, false
 	}
 	scope := m.scopeFor(file)
-	res, ok := LocatePlanResource(ctx, file, searchKey, resourceType, resourceName, d, planResourceIndex(scope, file))
+	// The finding's line in the plan, detected at most once: to locate its resource, then to report it
+	// in the plan file when it is not mapped.
+	detect := planLineDetection(ctx, file, searchKey, d)
+	res, line, ok := locatePlanResource(file, searchKey, resourceType, resourceName, detect, planResourceIndex(scope, file),
+		func() *planChanges { return planChangesOf(scope, file) })
 	if !ok {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Str("searchKey", searchKey).Str("tfplanFile", file.FilePath).
 			Msg("TFPlan: finding is not inside a plan resource, detecting it in the plan file")
 		return model.VulnerabilityLines{}, false
 	}
-	return m.mapResource(ctx, scope, file, &res, searchKey, d)
+	if line > 0 {
+		detect = planLineAt(file, line, outputLines(d), searchKey)
+	}
+	res.elementValue, res.readsChange, res.searchKey = trailingAnchorValue(searchKey), readsChange(searchKey), searchKey
+	lines, _ := m.mapResource(ctx, scope, file, &res, detect, d)
+	return lines, true
 }
 
 // MapResource maps a finding on the plan resource res of plan to its HCL source line. searchKey,
 // the finding's search key in the plan, tells which of several repeated nested blocks the finding
-// is in. ok is false when the finding cannot be mapped, which is then detected in the plan file.
+// is in. mapped is false when the finding cannot be mapped: lines are then detected in the plan
+// file, with the resource and its change action.
 func (m *Mapper) MapResource(
-	ctx context.Context, plan *model.FileMetadata, res PlanResource, searchKey string, d *detector.DetectLine,
-) (model.VulnerabilityLines, bool) {
-	return m.mapResource(ctx, m.scopeFor(plan), plan, &res, searchKey, d)
+	ctx context.Context, plan *model.FileMetadata, res *PlanResource, searchKey string, d *detector.DetectLine,
+) (lines model.VulnerabilityLines, mapped bool) {
+	located := *res
+	located.elementValue, located.readsChange, located.searchKey = trailingAnchorValue(searchKey), readsChange(searchKey), searchKey
+	return m.mapResource(ctx, m.scopeFor(plan), plan, &located, planLineDetection(ctx, plan, searchKey, d), d)
 }
 
 // terraformPlatform is the platform of the rules whose plan findings are mapped.
@@ -195,13 +214,19 @@ func planResourceIndex(scope *PlanScope, file *model.FileMetadata) func() *PlanR
 	}
 }
 
+// mapResource is MapResource in the plan's scope, detect detecting the finding's line in the plan.
 func (m *Mapper) mapResource(
-	ctx context.Context, scope *PlanScope, file *model.FileMetadata, res *PlanResource, searchKey string, d *detector.DetectLine,
+	ctx context.Context, scope *PlanScope, file *model.FileMetadata, res *PlanResource,
+	detect func() model.VulnerabilityLines, d *detector.DetectLine,
 ) (model.VulnerabilityLines, bool) {
 	contextLogger := logger.FromContext(ctx)
 	target, ok := m.target(ctx, file, scope, res)
 	if target.resource {
-		if key, repeated := m.repeatedBlockKey(ctx, file, scope, searchKey, res, d); repeated {
+		if priorListElement(file, scope, res) {
+			// The element is one of the object's prior values, which the HCL blocks need not follow:
+			// the finding is reported on the resource block's own line.
+			target.searchKey = blockSearchKey(target.searchKey)
+		} else if key, repeated := m.repeatedBlockKey(file, scope, res, detect); repeated {
 			// Never the first of the blocks by default: the matched block, or else the resource
 			// block's own line, so another block's ignore comment cannot suppress the finding.
 			target.ruleKey = key
@@ -211,13 +236,14 @@ func (m *Mapper) mapResource(
 	if !ok {
 		contextLogger.Debug().Str("address", res.Address).Str("tfplanFile", file.FilePath).Str("strategy", scope.Strategy).
 			Msg("TFPlan: no HCL block declares the address, detecting it in the plan file")
-		return model.VulnerabilityLines{}, false
+		return m.unmappedLines(scope, file, res, detect, d), false
 	}
 	lines, ok := m.linesAt(ctx, scope, &target, d)
 	if !ok {
-		return model.VulnerabilityLines{}, false
+		return m.unmappedLines(scope, file, res, detect, d), false
 	}
 	lines.TFPlanResource = m.planResourceIdentity(ctx, scope, res)
+	setPlanChange(lines.TFPlanResource, scope, file, res)
 	return lines, true
 }
 
@@ -243,8 +269,8 @@ func (m *Mapper) target(
 		return hclTarget{location: location, searchKey: resourceKey, resource: true}, found && !scope.Downloaded(location.FilePath)
 	}
 
-	hints, _ := planMetaEntry(file.LineInfoDocument, res)[tfOriginKey].(map[string]interface{})
-	origin, varName := planResourceOrigin(file.LineInfoDocument, res, hintedAttribute(hints, res.AttributePath))
+	hints, _ := planMetaEntry(scope, file.LineInfoDocument, res)[tfOriginKey].(map[string]interface{})
+	origin, varName := planResourceOrigin(hints, hintedAttribute(hints, res.AttributePath))
 	switch origin {
 	case originModuleHardcoded:
 		if location, found := m.lookup(ctx, scope, address, attr); found && !scope.Downloaded(location.FilePath) {
@@ -273,19 +299,25 @@ func (m *Mapper) target(
 // configuration records them, it agrees with. key is "" when no single block matches. A finding
 // naming the whole list is not in one of its blocks: repeated is false for it.
 func (m *Mapper) repeatedBlockKey(
-	ctx context.Context, file *model.FileMetadata, scope *PlanScope, searchKey string, res *PlanResource,
-	d *detector.DetectLine,
+	file *model.FileMetadata, scope *PlanScope, res *PlanResource, detect func() model.VulnerabilityLines,
 ) (key string, repeated bool) {
-	values := planResourceValues(file.LineInfoDocument, res)
+	values := resourceValues(file.LineInfoDocument, res, planResourceIndex(scope, file))
 	if !inRepeatedBlock(values, res.AttributePath) {
 		return "", false
 	}
-	line := d.DetectLine(ctx, file, searchKey).Line
-	indexed, ok := planResourceIndex(scope, file)().listIndices(res.Address, line, res.AttributePath)
+	// A value the key gives the attribute tells the element; else the line the finding is detected at.
+	indexed, ok := planResourceIndex(scope, file)().valueIndices(res.Address, res.AttributePath, res.elementValue)
+	if !ok {
+		indexed, ok = planResourceIndex(scope, file)().listIndices(res.Address, detect().Line, res.AttributePath)
+	}
 	if !ok {
 		// The finding names the list, not one of its elements: it stays on the first block, as
 		// the HCL scan reports it.
 		return "", false
+	}
+	if indexed == nil {
+		// The line is in an element of other values no planned element is equal to: no block is known.
+		return "", true
 	}
 	blocks, _ := scope.Memo(planConfigBlocksMemo, func() any { return newConfigBlockIndex(file.LineInfoDocument) }).(configBlockIndex)
 	indexed, ok = hclBlockIndices(values, blocks.expressions(file.LineInfoDocument, res.Address), indexed)
@@ -294,6 +326,24 @@ func (m *Mapper) repeatedBlockKey(
 	}
 	_, local := SplitModulePath(tfaddress.Config(res.Address))
 	return hclResourceSearchKey(local, indexed), true
+}
+
+// priorListElement reports whether the finding on res is in an element of a list of the prior
+// values of an object: of one the plan has no planned values for (a deposed object, or a resource
+// it deletes or forgets), or of any object when the search key reads its prior values
+// (change.before). The element is named by its index, or in a list of several elements. No current
+// element tells which HCL block the element stands for: the planned values need not list the
+// elements as the prior ones do.
+func priorListElement(file *model.FileMetadata, scope *PlanScope, res *PlanResource) bool {
+	if res.Deposed == "" && !res.Prior && resourceValues(file.LineInfoDocument, res, planResourceIndex(scope, file)) != nil {
+		return false
+	}
+	indexed := slices.ContainsFunc(res.AttributePath, func(segment string) bool {
+		_, err := strconv.Atoi(segment)
+		_, _, indexed := splitListIndex(segment)
+		return err == nil || indexed
+	})
+	return indexed || planResourceIndex(scope, file)().priorList(changeObject{address: res.Address, deposed: res.Deposed}, res.AttributePath)
 }
 
 // hclBlockIndices rewrites the plan list indices of indexed (["ingress[1]", "from_port"]) as the
@@ -482,13 +532,26 @@ func (index configBlockIndex) expressions(doc map[string]interface{}, address st
 	return documentMap(documentMap(resources[at])["expressions"])
 }
 
-// planResourceValues returns the plan document values of the resource instance res.
-func planResourceValues(doc map[string]interface{}, res *PlanResource) map[string]interface{} {
-	key := PlanDocumentKey(res.Address)
-	if values := documentMap(documentMap(documentMap(doc[resourceKeyword])[res.Type])[key]); values != nil {
+// planResourceValues returns the plan document values of the resource instance res: a data
+// source's under data.<type>, never those of the managed resource of its type and name under
+// resource.<type>. held is false when the document does not hold the section, as the data section,
+// built only for the findings whose search key reads it (see detector.LineInfoSections).
+func planResourceValues(doc map[string]interface{}, res *PlanResource) (values map[string]interface{}, held bool) {
+	section := resourceKeyword
+	if typeSection, _, ok := addressType(res.Address); ok && typeSection != res.Type {
+		section = dataKeyword
+	}
+	types, held := doc[section]
+	return documentMap(documentMap(documentMap(types)[res.Type])[PlanDocumentKey(res.Address)]), held
+}
+
+// resourceValues returns the values planResourceValues gives res, read from the raw plan when the
+// document does not hold their section (see PlanResourceIndex.plannedValues).
+func resourceValues(doc map[string]interface{}, res *PlanResource, index func() *PlanResourceIndex) map[string]interface{} {
+	if values, held := planResourceValues(doc, res); held {
 		return values
 	}
-	return documentMap(documentMap(documentMap(doc[dataKeyword])[res.Type])[key])
+	return index().plannedValues(res.Address)
 }
 
 // inRepeatedBlock reports whether attributePath goes through a list of several elements of values.
@@ -645,11 +708,10 @@ func locationLines(location registry.Location, lines []string, outputLines int, 
 	}
 }
 
-// planResourceOrigin reads the origin hint of attrName on the plan resource (see
+// planResourceOrigin reads the origin hint of attrName among hints, a plan resource's (see
 // resolveAttributeOrigin), or the most significant hint of the resource for a resource-level
 // finding (see resolveResourceLevelOrigin). Returns ("", "") when the plan has no hint.
-func planResourceOrigin(doc map[string]interface{}, res *PlanResource, attrName string) (origin, varName string) {
-	hints, _ := planMetaEntry(doc, res)[tfOriginKey].(map[string]interface{})
+func planResourceOrigin(hints map[string]interface{}, attrName string) (origin, varName string) {
 	if !hasKnownOrigin(hints) {
 		// Without a constant or input the module is known to set, an argument the module leaves
 		// out is not told from one it computes.
@@ -664,23 +726,52 @@ func planResourceOrigin(doc map[string]interface{}, res *PlanResource, attrName 
 }
 
 // planMetaEntry returns the _dd_tfplan_meta entry of a resource instance, found under its plan
-// document key, in its type's section or, for a data source read from the prior state, its
-// data.<type> section.
-func planMetaEntry(doc map[string]interface{}, res *PlanResource) map[string]interface{} {
+// document key, in its type's section or, for a data source (read during the plan or at apply),
+// its data.<type> section. An entry under another key is found by the plan's metaKeyIndex, built once
+// per scope, so a resource without an entry (one the plan deletes, say) costs no scan of its
+// section.
+func planMetaEntry(scope *PlanScope, doc map[string]interface{}, res *PlanResource) map[string]interface{} {
 	meta, _ := doc[jsonParser.TfplanMetaKey].(map[string]interface{})
+	var keys metaKeyIndex
 	for _, section := range []string{res.Type, tfaddress.DataPrefix + res.Type} {
 		entries, _ := meta[section].(map[string]interface{})
 		if entry, _ := entries[PlanDocumentKey(res.Address)].(map[string]interface{}); entry["address"] == res.Address {
 			return entry
 		}
-		for _, e := range entries {
-			entry, _ := e.(map[string]interface{})
-			if address, _ := entry["address"].(string); address == res.Address {
-				return entry
-			}
+		if len(entries) == 0 {
+			continue
+		}
+		if keys == nil {
+			keys, _ = scope.Memo(planMetaKeysMemo, func() any { return newMetaKeyIndex(meta) }).(metaKeyIndex)
+		}
+		if key, found := keys[section][res.Address]; found {
+			entry, _ := entries[key].(map[string]interface{})
+			return entry
 		}
 	}
 	return nil
+}
+
+// metaKeyIndex locates the _dd_tfplan_meta entries of a plan: by section and resource instance
+// address, the key of the entry. It holds keys rather than the entries, so it keeps no part of a
+// line-info document the scan may discard and load again.
+type metaKeyIndex map[string]map[string]string
+
+// newMetaKeyIndex indexes the entries of meta, a plan's _dd_tfplan_meta section.
+func newMetaKeyIndex(meta map[string]interface{}) metaKeyIndex {
+	index := make(metaKeyIndex, len(meta))
+	for section, e := range meta {
+		entries, _ := e.(map[string]interface{})
+		keys := make(map[string]string, len(entries))
+		for key, e := range entries {
+			entry, _ := e.(map[string]interface{})
+			if address, _ := entry["address"].(string); address != "" {
+				keys[address] = key
+			}
+		}
+		index[section] = keys
+	}
+	return index
 }
 
 // resolveAttributeOrigin looks up the origin hint for one specific attribute, including a
@@ -972,6 +1063,82 @@ func (m *Mapper) hclSource(ctx context.Context, scope *PlanScope, path string) *
 	return source
 }
 
+// unmappedLines detects a finding located in the plan but not mapped to HCL in the plan file,
+// keeping the plan resource it was located on, and on a line of its object (see objectLine). A
+// finding on an attribute of the planned values the plan document holds is reported on that
+// attribute's line, which the document gives (see plannedAttributeLine): the raw plan is indexed
+// only for any other, as a finding on a deposed object, on prior values or on a change, or on an
+// attribute the planned values lack.
+func (m *Mapper) unmappedLines(
+	scope *PlanScope, file *model.FileMetadata, res *PlanResource, detect func() model.VulnerabilityLines, d *detector.DetectLine,
+) model.VulnerabilityLines {
+	var lines model.VulnerabilityLines
+	if line, ok := plannedAttributeLine(file.LineInfoDocument, res); ok {
+		lines = planLineAt(file, line, outputLines(d), res.searchKey)()
+	} else {
+		index := planResourceIndex(scope, file)()
+		if line, ok := index.attributeLineOf(res); ok {
+			// Not detected: the text matcher can land anywhere, and costs a read of the plan.
+			lines = planLineAt(file, line, outputLines(d), res.searchKey)()
+		} else {
+			lines = detect()
+			if line := index.objectLine(lines.Line, res); line != lines.Line {
+				relocate(file, &lines, line, outputLines(d), res.searchKey)
+			}
+		}
+	}
+	lines.TFPlanResource = &model.TFPlanResource{Address: res.Address}
+	setPlanChange(lines.TFPlanResource, scope, file, res)
+	return lines
+}
+
+// setPlanChange gives resource, the plan resource of a finding on res, the change the plan makes
+// to the change object res is on: none when that object is not known.
+func setPlanChange(resource *model.TFPlanResource, scope *PlanScope, file *model.FileMetadata, res *PlanResource) {
+	if res.unknownChange {
+		return
+	}
+	change := planChange(scope, file, res)
+	resource.PlanAction, resource.PlanImporting = change.action, change.importing
+}
+
+// planChange returns the plan's change for the change object res is on: its normalized action, ""
+// when the plan does not say, and whether it also imports the object. The current object's change
+// is in its metadata entry. A deposed object, a resource only the plan's resource_changes lists
+// (one it deletes, say) and an unknown action are looked up in the plan's change objects, read once
+// per plan.
+func planChange(scope *PlanScope, file *model.FileMetadata, res *PlanResource) objectChange {
+	if res.Deposed == "" {
+		if change := planMetaChange(file.LineInfoDocument, res); change.action != "" {
+			return change
+		}
+	}
+	return planChangesOf(scope, file).change(res.Address, res.Deposed)
+}
+
+// planMetaChange returns the plan_action and plan_importing of the metadata entry of the resource
+// instance res, found by its key alone: a resource without an entry is not looked for among the
+// others.
+func planMetaChange(doc map[string]interface{}, res *PlanResource) objectChange {
+	meta, _ := doc[jsonParser.TfplanMetaKey].(map[string]interface{})
+	for _, section := range []string{res.Type, tfaddress.DataPrefix + res.Type} {
+		entries, _ := meta[section].(map[string]interface{})
+		if entry, _ := entries[PlanDocumentKey(res.Address)].(map[string]interface{}); entry["address"] == res.Address {
+			action, _ := entry["plan_action"].(string)
+			importing, _ := entry["plan_importing"].(bool)
+			return objectChange{action: action, importing: importing}
+		}
+	}
+	return objectChange{}
+}
+
+// planChangesOf returns the plan's change objects, read once per scope from the raw plan, without
+// their values.
+func planChangesOf(scope *PlanScope, file *model.FileMetadata) *planChanges {
+	changes, _ := scope.Memo(planChangesMemo, func() any { return newPlanChanges([]byte(planContent(file))) }).(*planChanges)
+	return changes
+}
+
 // resolveNestedOrigin returns the origin standing for a nested attribute from the hints of its
 // sub-attributes: a value taken from a variable (its default, then the module call) over a value
 // the module hardcodes, as the variable is what the finding depends on. Ties go to the first
@@ -1208,4 +1375,40 @@ func outputLines(d *detector.DetectLine) int {
 		return 0
 	}
 	return d.OutputLines()
+}
+
+// plannedAttributeLine returns the plan line of res's attribute in its planned values, as the plan
+// document holds them with their lines (see planResourceValues): the line attributeLineOf gives, in
+// the object holding them, a data source's own and not the managed resource's of its type and name,
+// without indexing the raw plan. ok is false for a finding on a deposed object, on prior values or
+// on a change, which another object holds, and for an attribute the document does not hold below
+// maps alone.
+func plannedAttributeLine(doc map[string]interface{}, res *PlanResource) (int, bool) {
+	if res.Deposed != "" || res.Prior || res.readsChange || len(res.AttributePath) == 0 {
+		return 0, false
+	}
+	node, _ := planResourceValues(doc, res)
+	last := len(res.AttributePath) - 1
+	for _, segment := range res.AttributePath[:last] {
+		node = documentMap(node[segment])
+	}
+	if _, held := node[res.AttributePath[last]]; !held {
+		return 0, false
+	}
+	return documentLine(node["_dd_lines"], "_dd_"+res.AttributePath[last])
+}
+
+// documentLine returns the line a document node's line markers, lines, give its key marked key.
+func documentLine(lines interface{}, key string) (int, bool) {
+	switch lines := lines.(type) {
+	case map[string]*model.LineObject:
+		if line := lines[key]; line != nil && line.Line > 0 {
+			return line.Line, true
+		}
+	case map[string]interface{}:
+		if line, ok := documentMap(lines[key])["_dd_line"].(float64); ok && line > 0 {
+			return int(line), true
+		}
+	}
+	return 0, false
 }

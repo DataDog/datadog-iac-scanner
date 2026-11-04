@@ -157,3 +157,26 @@ func TestUnkeyedChains(t *testing.T) {
 		"main.tf|module.a.module.b",
 	}, unkeyedChains(`main.tf|module.a["k|v"].module.b["x.y"]`))
 }
+
+// The change action that matters most is kept in every order, an HCL finding having none, and the
+// merged finding is importing when any plan finding is, not only the one whose action is kept.
+func TestMergeDuplicates_ChangeActionAnyOrder(t *testing.T) {
+	h := terraformFinding(TerraformSourceHCL, "main.tf|module.s3", "static")
+	noOp := terraformFinding(TerraformSourceTFPlan, "main.tf|module.s3", "computed")
+	noOp.ChangeAction, noOp.ChangeImporting = "no_op", true
+	update := noOp
+	update.ChangeAction, update.ChangeImporting = "update", false
+	for _, order := range allOrders([]Vulnerability{h, noOp, update}) {
+		got := FirstFindingPerIdentity(append([]Vulnerability(nil), order...))
+		require.Len(t, got, 1)
+		require.Equal(t, "update", got[0].ChangeAction)
+		require.True(t, got[0].ChangeImporting)
+		stepped := MergeDuplicates(&order[0], &order[1])
+		require.Equal(t, got[0], MergeDuplicates(&stepped, &order[2]), "merged in steps")
+	}
+	for _, order := range allOrders([]Vulnerability{noOp, update}) {
+		got := FirstFindingPerIdentity(append([]Vulnerability(nil), order...))[0]
+		require.Equal(t, "update", got.ChangeAction)
+		require.True(t, got.ChangeImporting)
+	}
+}

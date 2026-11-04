@@ -7,6 +7,8 @@ package planmap
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
@@ -618,3 +620,436 @@ func TestHCLResourceSearchKey_Indices(t *testing.T) {
 
 // planDetector detects lines in plan files, as the scan's line detector does.
 var planDetector = detector.NewDetectLine(0)
+
+// A plan's change objects are told apart by address and deposed key: a resource the plan deletes
+// or forgets, only in resource_changes, and a deposed object at the address of a live resource
+// each have their own action and import, and an unknown action is known to be unknown.
+func TestPlanChanges(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept", "values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept",
+     "change": {"actions": ["update"]}},
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept", "deposed": "00000001",
+     "change": {"actions": ["delete"]}},
+    {"address": "aws_s3_bucket.gone", "mode": "managed", "type": "aws_s3_bucket", "name": "gone",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.unplanned", "mode": "managed", "type": "aws_s3_bucket", "name": "unplanned",
+     "change": {"actions": ["update", "create"]}},
+    {"address": "aws_s3_bucket.forgotten", "mode": "managed", "type": "aws_s3_bucket", "name": "forgotten",
+     "change": {"actions": ["forget"], "before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.imported", "mode": "managed", "type": "aws_s3_bucket", "name": "imported",
+     "change": {"actions": ["no-op"], "importing": {"id": "imported"}}}
+  ]
+}`
+	changes := newPlanChanges([]byte(plan))
+	require.Equal(t, "update", changes.change("aws_s3_bucket.kept", "").action)
+	require.Equal(t, "delete", changes.change("aws_s3_bucket.kept", "00000001").action)
+	require.Equal(t, "delete", changes.change("aws_s3_bucket.gone", "").action)
+	require.Equal(t, "forget", changes.change("aws_s3_bucket.forgotten", "").action, "a forgotten object is not deleted")
+	require.Empty(t, changes.change("aws_s3_bucket.unplanned", "").action)
+	require.Contains(t, changes.changes, changeObject{address: "aws_s3_bucket.unplanned"}, "an unknown action is kept")
+	require.Empty(t, changes.change("aws_s3_bucket.unknown", "").action)
+	require.Equal(t, objectChange{action: "no_op", importing: true}, changes.change("aws_s3_bucket.imported", ""))
+	require.False(t, changes.change("aws_s3_bucket.kept", "").importing)
+	object, ok := changes.at(1)
+	require.True(t, ok)
+	require.Equal(t, changeObject{address: "aws_s3_bucket.kept", deposed: "00000001"}, object)
+	_, ok = changes.at(6)
+	require.False(t, ok)
+
+	lines := *utils.SplitLines(plan)
+	res, ok := NewPlanResourceIndex(lines).at(10, nil)
+	require.True(t, ok)
+	require.Equal(t, "00000001", res.Deposed, "a finding detected in a deposed object is on it: %s", lines[9])
+	res, ok = NewPlanResourceIndex(lines).at(8, nil)
+	require.True(t, ok)
+	require.Empty(t, res.Deposed, lines[7])
+}
+
+func TestAnchoredChangeObject(t *testing.T) {
+	plan := `{
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b",
+     "change": {"actions": ["update"], "before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "deposed": "00000001",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read-write"}}}
+  ]
+}`
+	index := NewPlanResourceIndex(*utils.SplitLines(plan))
+	// The line of the finding is never detected: line is the one of the key's path in the object.
+	tests := map[string]struct {
+		searchKey string
+		want      PlanResource
+		line      int
+		ok        bool
+	}{
+		"deposed key": {"deposed={{00000001}}.change.before.acl", PlanResource{
+			Address: "aws_s3_bucket.b", Type: "aws_s3_bucket", AttributePath: []string{"acl"}, Deposed: "00000001", Prior: true,
+		}, 6, true},
+		// The current object holds the address too: an address selects no single change object.
+		"address of a deposed object": {"address={{aws_s3_bucket.b}}.change.before.acl", PlanResource{}, 0, false},
+		// A value of the prior values only the deposed object holds selects it.
+		"prior value of a deposed object": {"acl={{public-read-write}}", PlanResource{
+			Address: "aws_s3_bucket.b", Type: "aws_s3_bucket", AttributePath: []string{"acl"}, Deposed: "00000001", Prior: true,
+		}, 6, true},
+		// No object, or several, holding the value.
+		"value no object holds":      {"acl={{private}}", PlanResource{}, 0, false},
+		"field several objects hold": {"type={{aws_s3_bucket}}.change.before.acl", PlanResource{}, 0, false},
+		"another deposed key":        {"deposed={{00000002}}.change.before.acl", PlanResource{}, 0, false},
+		"no anchor":                  {"resource_changes[1].change.before.acl", PlanResource{}, 0, false},
+		"literal equals sign":        {"deposed=00000001.change.before.acl", PlanResource{}, 0, false},
+		// An anchor whose path does not continue into the change is on an ordinary attribute.
+		"attribute anchor": {"deposed={{00000001}}.acl", PlanResource{}, 0, false},
+		// No deposed object holds the anchor's value.
+		"address of a resource without a deposed object": {"address={{aws_s3_bucket.c}}.change.before.acl", PlanResource{}, 0, false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			res, line, ok, _ := anchoredChangeObject(tc.searchKey, reportedResource{}, func() *PlanResourceIndex { return index })
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.want, res)
+			require.Equal(t, tc.line, line)
+		})
+	}
+}
+
+// A finding the plan document or its metadata locates neither indexes the raw plan nor detects its
+// line: only an anchored key, a positional key on a change object and a text match need them.
+func TestLocatePlanResource_IndexOnlyWhenNeeded(t *testing.T) {
+	file := planFileMetadata(t, planWithModules)
+	noIndex := func() *PlanResourceIndex {
+		t.Fatal("the plan is indexed")
+		return nil
+	}
+	res, _, ok := locatePlanResource(file, "bucket[storage]", "aws_s3_bucket", "root",
+		func() model.VulnerabilityLines {
+			t.Fatal("the line is detected")
+			return model.VulnerabilityLines{}
+		}, noIndex, func() *planChanges {
+			t.Fatal("the change objects are read")
+			return nil
+		})
+	require.True(t, ok)
+	require.Equal(t, "aws_s3_bucket.root", res.Address)
+
+	_, ok = planResourceOfChange(newPlanChanges([]byte(planWithModules)), noIndex, 2, planSearchKeyComponents("resource_changes[2].change.after.acl"))
+	require.False(t, ok, "no change object at the position")
+}
+
+// A finding no HCL maps, on an attribute of a resource's planned values, is reported on the line the
+// plan document gives the attribute, the line the raw plan's index gives it, without indexing the
+// raw plan. An attribute the planned values lack is reported on a line of its object, which only
+// the index tells. A data source read during the plan, named like the managed resource, is reported
+// on its own attribute, not on the managed resource's.
+func TestMapper_UnmappedIndexOnlyWhenNeeded(t *testing.T) {
+	const plan = `{"format_version": "1.2",
+ "planned_values": {"root_module": {"resources": [{"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a",
+  "values": {"acl": "private", "bucket": "managed-a", "tags": {"Name": "a"}}}]}},
+ "resource_changes": [{"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a",
+  "change": {"actions": ["create"], "before": null, "after": {"acl": "private", "bucket": "managed-a", "tags": {"Name": "a"}}}}],
+ "prior_state": {"format_version": "1.0", "values": {"root_module": {"resources": [{"address": "data.aws_s3_bucket.a", "mode": "data",
+  "type": "aws_s3_bucket", "name": "a", "values": {"bucket": "data-a"}}]}}}}`
+	tests := map[string]struct {
+		attributePath []string
+		indexed       bool
+		// data is set for a finding on the data source.
+		data bool
+	}{
+		"attribute":                           {[]string{"acl"}, false, false},
+		"nested attribute":                    {[]string{"tags", "Name"}, false, false},
+		"attribute it lacks":                  {[]string{"versioning"}, true, false},
+		"nested one it lacks":                 {[]string{"tags", "Owner"}, true, false},
+		"below a scalar value":                {[]string{"acl", "grant"}, true, false},
+		"data source named like the resource": {[]string{"bucket"}, false, true},
+	}
+	d := detector.NewDetectLine(0)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			key := "aws_s3_bucket[a]." + strings.Join(tc.attributePath, ".")
+			address, action := "aws_s3_bucket.a", "create"
+			if tc.data {
+				key, address, action = "data."+key, "data.aws_s3_bucket.a", ""
+			}
+			file := scanPlanFile(t, "/repo/plan.json", []byte(plan))
+			mapper := newTestRegistry().mapping(nil, d).mapper
+			var lines model.VulnerabilityLines
+			var ok bool
+			sections := append(detector.LineInfoSections(file.Kind, key), mapper.LineInfoSections(file)...)
+			require.NoError(t, file.UseLineInfoDocumentSections(ctx, sections, func(map[string]interface{}) error {
+				lines, ok = mapper.Locate(ctx, file, "terraform", key, "aws_s3_bucket", "a", d)
+				return nil
+			}))
+			require.True(t, ok)
+			require.Equal(t, address, lines.TFPlanResource.Address)
+			require.Equal(t, action, lines.TFPlanResource.PlanAction)
+			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
+			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
+
+			want, held := NewPlanResourceIndex(file.Lines()).attributeLineOf(
+				&PlanResource{Address: address, Type: "aws_s3_bucket", AttributePath: tc.attributePath})
+			require.Equal(t, !tc.indexed, held)
+			if held {
+				require.Equal(t, want, lines.Line)
+			}
+			// The plan document read whole, its line markers decoded from JSON, gives the same lines.
+			eager := planFileMetadata(t, plan)
+			res := &PlanResource{Address: address, Type: "aws_s3_bucket", AttributePath: tc.attributePath}
+			line, ok := plannedAttributeLine(eager.LineInfoDocument, res)
+			want, held = NewPlanResourceIndex(eager.Lines()).attributeLineOf(res)
+			require.Equal(t, [2]any{want, held}, [2]any{line, ok})
+		})
+	}
+}
+
+// A key anchored on an address of the plan is on the current object at that address, whatever name
+// the rule reported, with the attribute path the key gives below its change: the plan is neither
+// indexed nor the line detected for an address without a deposed object, unless the key anchors
+// on an ordinary attribute.
+func TestLocatePlanResource_AddressAnchor(t *testing.T) {
+	file := planFileMetadata(t, planWithModules)
+	tests := map[string]struct {
+		searchKey, name string
+		want            PlanResource
+		ok              bool
+	}{
+		"module resource under another name": {`address={{module.vpc["a"].aws_s3_bucket.logs[0]}}.change.after.tags.Name`, "root", PlanResource{
+			Address: `module.vpc["a"].aws_s3_bucket.logs[0]`, Type: "aws_s3_bucket", AttributePath: []string{"tags", "Name"},
+		}, true},
+		"root resource": {"address={{aws_s3_bucket.root}}.change.before.acl", "root", PlanResource{
+			Address: "aws_s3_bucket.root", Type: "aws_s3_bucket", AttributePath: []string{"acl"}, Prior: true,
+		}, true},
+		// An address the plan has no object at is located by the reported name, as before.
+		"address not in the plan": {"address={{aws_s3_bucket.other}}.change.before.acl", "root", PlanResource{
+			Address: "aws_s3_bucket.root", Type: "aws_s3_bucket",
+		}, true},
+		// An anchor on an ordinary attribute, whose value is another resource's address, is not on a
+		// change object, whose prior and planned values hold no such attribute: the finding stays on
+		// the resource the rule reported, on the attribute the key names below the anchor. The plan is
+		// indexed to tell, not the line detected.
+		"attribute anchor on another resource's address": {`address={{module.vpc["a"].aws_s3_bucket.logs[0]}}.tags.Name`, "root", PlanResource{
+			Address: "aws_s3_bucket.root", Type: "aws_s3_bucket", AttributePath: []string{"tags", "Name"},
+		}, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			res, _, ok := locatePlanResource(file, tc.searchKey, "aws_s3_bucket", tc.name,
+				func() model.VulnerabilityLines {
+					t.Fatal("the line is detected")
+					return model.VulnerabilityLines{}
+				},
+				func() *PlanResourceIndex {
+					if !strings.Contains(name, "attribute anchor") {
+						t.Fatal("the plan is indexed")
+					}
+					return NewPlanResourceIndex(file.Lines())
+				}, nil)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.want, res)
+		})
+	}
+}
+
+// A data source's change object is named under its type and its data. type, which names no
+// managed resource: the plan document lists a data source read at apply under its bare type, and
+// a rule may report it under either.
+func TestPlanResourceIndex_ReportedDataSource(t *testing.T) {
+	index := NewPlanResourceIndex(planFileMetadata(t, dataSourcePlan).Lines())
+	for _, typ := range []string{"aws_s3_bucket", "data.aws_s3_bucket"} {
+		span, ok := index.reportedChangeObject(typ, "lookup")
+		require.True(t, ok, typ)
+		require.Equal(t, "data.aws_s3_bucket.lookup", span.address, typ)
+	}
+	_, ok := index.reportedChangeObject("data.aws_s3_bucket", "dst")
+	require.False(t, ok, "a managed resource is not a data source")
+	require.False(t, index.nameConsistent("data.aws_s3_bucket", "lookup", &PlanResource{Address: "aws_s3_bucket.dst"}))
+}
+
+func TestAddressType(t *testing.T) {
+	tests := map[string][3]string{
+		"aws_s3_bucket.b":                       {"aws_s3_bucket", "aws_s3_bucket", "true"},
+		`module.vpc["a"].aws_s3_bucket.logs[0]`: {"aws_s3_bucket", "aws_s3_bucket", "true"},
+		"data.aws_ami.a":                        {"data.aws_ami", "aws_ami", "true"},
+		"module.m.data.aws_ami.a":               {"data.aws_ami", "aws_ami", "true"},
+		"module.m":                              {"", "", "false"},
+		"00000001":                              {"", "", "false"},
+	}
+	for address, want := range tests {
+		section, typ, ok := addressType(address)
+		require.Equal(t, want, [3]string{section, typ, strconv.FormatBool(ok)}, address)
+	}
+}
+
+// LocatePlanResource locates a positional key as Mapper.Locate does: on the change object at the
+// position, a deposed one included, not on the current object the reported name gives.
+func TestLocatePlanResource_ChangeByPosition(t *testing.T) {
+	file := planFileMetadata(t, `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "values": {"acl": "private"}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "change": {"actions": ["update"], "before": {"acl": "public-read"}, "after": {"acl": "private"}}},
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "deposed": "00000001",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read-write"}, "after": null}}
+  ]
+}`)
+	got, ok := LocatePlanResource(context.Background(), file, "resource_changes[1].change.before.acl", "aws_s3_bucket", "b", planDetector, nil)
+	require.True(t, ok)
+	require.Equal(t, PlanResource{
+		Address: "aws_s3_bucket.b", Type: "aws_s3_bucket", AttributePath: []string{"acl"}, Deposed: "00000001", Prior: true,
+	}, got)
+}
+
+// A line in another object at the address, its prior state here, is in an element of values that
+// need not list the elements as the planned values do: the planned element equal to it is the one,
+// and no block is known when none is. Neither is it for a line outside the object at the address.
+func TestPlanResourceIndex_ListIndicesOfOtherValues(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_security_group.g", "mode": "managed", "type": "aws_security_group", "name": "g",
+     "values": {"ingress": [
+       {"from_port": 22},
+       {"from_port": 8080}]}}
+  ]}},
+  "prior_state": {"values": {"root_module": {"resources": [
+    {"address": "aws_security_group.g", "mode": "managed", "type": "aws_security_group", "name": "g",
+     "values": {"ingress": [
+       {"from_port": 8080},
+       {"from_port": 22},
+       {"from_port": 443}]}}
+  ]}}}
+}`
+	index := NewPlanResourceIndex(*utils.SplitLines(plan))
+	path := []string{"ingress", "from_port"}
+	tests := map[string]struct {
+		line int
+		want []string
+	}{
+		"planned element":                   {6, []string{"ingress[0]", "from_port"}},
+		"prior element equal to the second": {12, []string{"ingress[1]", "from_port"}},
+		"prior element equal to none":       {14, nil},
+		"outside the object":                {2, nil},
+	}
+	for name, tc := range tests {
+		got, ok := index.listIndices("aws_security_group.g", tc.line, path)
+		require.True(t, ok, name)
+		require.Equal(t, tc.want, got, name)
+	}
+}
+
+// A search key ending in a value anchor (ingress.from_port={{8080}}) gives the element holding the
+// value, wherever its line is detected.
+func TestPlanResourceIndex_ValueIndices(t *testing.T) {
+	index := NewPlanResourceIndex(*utils.SplitLines(`{
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_security_group.g", "type": "aws_security_group", "name": "g",
+     "values": {"ingress": [{"from_port": 22}, {"from_port": 8080}, {"from_port": 22}]}}
+  ]}}
+}`))
+	path := []string{"ingress", "from_port"}
+	got, ok := index.valueIndices("aws_security_group.g", path, "8080")
+	require.True(t, ok)
+	require.Equal(t, []string{"ingress[1]", "from_port"}, got)
+	for _, value := range []string{"22", "443", ""} {
+		_, ok = index.valueIndices("aws_security_group.g", path, value)
+		require.False(t, ok, "no single element holds %q", value)
+	}
+	require.Equal(t, "8080", trailingAnchorValue("aws_security_group[g].ingress.from_port={{8080}}"))
+	require.Empty(t, trailingAnchorValue("acl={{public-read}}"), "an anchor on the first segment is no element's")
+}
+
+// Of several change objects holding an anchor's value, the one of the resource reported is, when
+// it is the only one; else none is, and the finding's change is not known.
+func TestAnchoredChangeObject_ReportedHolder(t *testing.T) {
+	index := NewPlanResourceIndex(*utils.SplitLines(`{
+  "resource_changes": [
+    {"address": "aws_s3_bucket.kept", "type": "aws_s3_bucket", "name": "kept", "change": {"before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.other", "type": "aws_s3_bucket", "name": "other", "change": {"before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.this", "type": "aws_s3_bucket", "name": "this", "change": {"before": {"acl": "private"}}}
+  ]
+}`))
+	tests := map[string]struct {
+		reported  reportedResource
+		want      PlanResource
+		ambiguous bool
+	}{
+		"reported holder": {reportedResource{"aws_s3_bucket", "kept"}, PlanResource{
+			Address: "aws_s3_bucket.kept", Type: "aws_s3_bucket", AttributePath: []string{"acl"}, Prior: true,
+		}, false},
+		"reported resource holding no value": {reportedResource{"aws_s3_bucket", "this"}, PlanResource{}, true},
+		"reported type of no holder":         {reportedResource{"aws_instance", "kept"}, PlanResource{}, true},
+		// A data source named like a managed holder is not that holder.
+		"reported data source of a managed holder": {reportedResource{"data.aws_s3_bucket", "kept"}, PlanResource{}, true},
+	}
+	for name, tc := range tests {
+		res, _, ok, ambiguous := anchoredChangeObject("acl={{public-read}}", tc.reported, func() *PlanResourceIndex { return index })
+		require.Equal(t, !tc.ambiguous, ok, name)
+		require.Equal(t, tc.ambiguous, ambiguous, name)
+		require.Equal(t, tc.want, res, name)
+	}
+}
+
+// A state lists a deposed object under its deposed_key: a line in the prior_state copy of a deposed
+// object is in that deposed object, not in the current one at its address.
+func TestPlanResourceIndex_PriorStateDeposedObject(t *testing.T) {
+	plan := `{
+  "prior_state": {"values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "values": {"acl": "public-read"}},
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "deposed_key": "00000001",
+     "values": {"acl": "public-read-write"}}
+  ]}}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "change": {"before": {"acl": "public-read"}}},
+    {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket", "name": "b", "deposed": "00000001",
+     "change": {"before": {"acl": "public-read-write"}}}
+  ]
+}`
+	index := NewPlanResourceIndex(*utils.SplitLines(plan))
+	res, ok := index.at(5, nil)
+	require.True(t, ok)
+	require.Equal(t, "00000001", res.Deposed)
+	planned, ok := index.spanOf("aws_s3_bucket.b")
+	require.True(t, ok)
+	require.Empty(t, planned.deposed, "the deposed copy does not give the planned values")
+}
+
+// The values of a data source are its own, never those of the managed resource of its type and
+// name. When the plan document does not hold the data section, built only for the findings whose
+// search key reads it, they are read from the raw plan: the values it would hold.
+func TestResourceValues_DataSection(t *testing.T) {
+	whole := planFileMetadata(t, sameNamePlan).LineInfoDocument
+	docs, ok := (&jsonParser.Parser{}).ParseLineInfo([]byte(sameNamePlan), "plan.json")
+	require.True(t, ok)
+	lazy := map[string]interface{}(docs[0])
+	require.NotContains(t, lazy, dataKeyword, "the data section is not built")
+	index := func() *PlanResourceIndex { return NewPlanResourceIndex(*utils.SplitLines(sameNamePlan)) }
+	for name, tc := range map[string]struct {
+		address string
+		want    map[string]interface{}
+	}{
+		"managed resource": {"aws_s3_bucket.logs", map[string]interface{}{"acl": "public-read-write", "bucket": "logs"}},
+		"data source":      {"data.aws_s3_bucket.logs", map[string]interface{}{"bucket": "logs-lookup"}},
+	} {
+		res := &PlanResource{Address: tc.address, Type: "aws_s3_bucket"}
+		values, held := planResourceValues(whole, res)
+		require.True(t, held, name)
+		lazyValues := resourceValues(lazy, res, index)
+		for attribute, want := range tc.want {
+			require.Equal(t, want, values[attribute], name)
+			require.Equal(t, want, lazyValues[attribute], name)
+		}
+		if tc.address != "aws_s3_bucket.logs" {
+			require.NotContains(t, values, "acl", "not the managed resource's values")
+			require.NotContains(t, lazyValues, "acl", "not the managed resource's values")
+		}
+	}
+	_, held := planResourceValues(lazy, &PlanResource{Address: "data.aws_s3_bucket.logs", Type: "aws_s3_bucket"})
+	require.False(t, held)
+}

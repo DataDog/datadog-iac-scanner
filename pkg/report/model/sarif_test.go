@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -549,4 +550,62 @@ func TestBuildSarifIssue_TerraformSourceTag(t *testing.T) {
 		}
 		require.Contains(t, tags, want, "resource %q should carry %q", file.ResourceName, want)
 	}
+}
+
+// TestBuildSarifIssue_IaCResourceProperty verifies that a Terraform finding carries
+// properties.iac_resource with its detection sources and, for a finding a plan produced, its change
+// action and import, never its address, and that a non-Terraform finding carries none.
+func TestBuildSarifIssue_IaCResourceProperty(t *testing.T) {
+	file := func(name, source, action string) model.VulnerableFile {
+		return model.VulnerableFile{
+			FileName: "main.tf", Line: 1, ResourceType: "aws_s3_bucket", ResourceName: name,
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1}, End: model.ResourceLine{Line: 1, Col: 10},
+			},
+			TerraformSource: source,
+			ChangeAction:    action,
+		}
+	}
+	imported := file("imported", model.TerraformSourceTFPlanHCL, "no_op")
+	imported.ChangeImporting = true
+	issue := model.QueryResult{
+		QueryName: "test-iac-resource-rule", QueryID: "1", Severity: model.SeverityHigh, Platform: "terraform",
+		Files: []model.VulnerableFile{
+			file("hcl", model.TerraformSourceHCL, ""),
+			file("plan", model.TerraformSourceTFPlan, "no_op"),
+			file("merged", model.TerraformSourceTFPlanHCL, "update"),
+			file("unknown", model.TerraformSourceTFPlan, ""),
+			file("other", "", "create"),
+			imported,
+		},
+	}
+	stampFingerprints(&issue)
+
+	report := NewSarifReport().(*sarifReport)
+	err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+	require.NoError(t, err)
+	results := report.Runs[0].Results
+	require.Len(t, results, 6)
+
+	want := []*model.IaCResourceSARIF{
+		{DetectionSources: []string{"hcl"}},
+		{DetectionSources: []string{"plan"}, Change: &model.IaCResourceChange{Action: "no_op"}},
+		{DetectionSources: []string{"hcl", "plan"}, Change: &model.IaCResourceChange{Action: "update"}},
+		{DetectionSources: []string{"plan"}},
+	}
+	for i, w := range want {
+		require.Equal(t, w, results[i].ResultProperties["iac_resource"], issue.Files[i].ResourceName)
+	}
+	require.NotContains(t, results[4].ResultProperties, "iac_resource", "a non-Terraform finding carries no iac_resource")
+	require.Equal(t, &model.IaCResourceSARIF{
+		DetectionSources: []string{"hcl", "plan"}, Change: &model.IaCResourceChange{Action: "no_op", IsImporting: true},
+	}, results[5].ResultProperties["iac_resource"], "an unchanged resource the plan imports")
+
+	encoded, err := json.Marshal(results[2].ResultProperties["iac_resource"])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"detection_sources":["hcl","plan"],"change":{"action":"update","is_importing":false}}`,
+		string(encoded), "is_importing is false, not omitted")
+	encoded, err = json.Marshal(results[5].ResultProperties["iac_resource"])
+	require.NoError(t, err)
+	require.JSONEq(t, `{"detection_sources":["hcl","plan"],"change":{"action":"no_op","is_importing":true}}`, string(encoded))
 }
