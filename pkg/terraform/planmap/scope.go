@@ -6,6 +6,7 @@
 package planmap
 
 import (
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -78,6 +79,8 @@ type PlanScope struct {
 	index *dirIndex
 	// dirs maps a normalized module path ("" for the root, "module.a.module.b") to its directory.
 	dirs map[string]string
+	// modules maps a module path of dirs to what the plan says the module declares.
+	modules map[string]*ConfigModule
 	// Strategy is how the root was resolved, one of the ScopeStrategy constants.
 	Strategy string
 	memo     sync.Map
@@ -125,7 +128,8 @@ func (m *Mapper) ScopeForPlan(planPath string, root func() *ConfigModule) *PlanS
 		return scope
 	}
 	scope := &PlanScope{
-		mapper: m, planPath: planPath, index: m.index, dirs: make(map[string]string), Strategy: ScopeStrategyProximity,
+		mapper: m, planPath: planPath, index: m.index, dirs: make(map[string]string), modules: make(map[string]*ConfigModule),
+		Strategy: ScopeStrategyProximity,
 	}
 	var tied []string
 	if module := root(); module != nil {
@@ -161,6 +165,12 @@ func (s *PlanScope) RootDir() string {
 	return s.dirs[""]
 }
 
+// Downloaded reports whether filePath is in a module the scan downloaded, outside the scanned
+// code.
+func (s *PlanScope) Downloaded(filePath string) bool {
+	return s.mapper.external(filePath)
+}
+
 // Memo returns the value built for key once per plan scope.
 func (s *PlanScope) Memo(key string, build func() any) any {
 	if v, ok := s.memo.Load(key); ok {
@@ -189,6 +199,56 @@ func (s *PlanScope) Lookup(address string) (registry.Location, bool) {
 		return registry.Location{}, false
 	}
 	return s.index.lookupClosest(address, s.planPath)
+}
+
+// Declarations returns every block declaring address in the directory of the module that
+// declares it (a primary file's block and the override files' blocks merged into it, say), nil
+// when that module's directory is unknown.
+func (s *PlanScope) Declarations(address string) []registry.Location {
+	modulePath, local := SplitModulePath(tfaddress.Config(address))
+	dir, ok := s.dirs[modulePath]
+	if !ok {
+		return nil
+	}
+	return slices.Clone(s.index.byDir[dir][local])
+}
+
+// planLiterals returns the constant scalars the plan's configuration gives the block declaring
+// address, as the registry writes a block's literals: a resource's or data source's constant
+// arguments, a module call's with its source and version, a variable's default. Nil when the
+// plan's configuration records none, or does not hold the module declaring address.
+func (s *PlanScope) planLiterals(address string) map[string]string {
+	modulePath, local := SplitModulePath(tfaddress.Config(address))
+	module := s.modules[modulePath]
+	if module == nil {
+		return nil
+	}
+	kind, name, _ := strings.Cut(local, ".")
+	switch kind {
+	case tfaddress.KindModule:
+		call, ok := module.ModuleCalls[name]
+		if !ok {
+			return nil
+		}
+		literals := maps.Clone(call.Literals)
+		if literals == nil {
+			literals = make(map[string]string, 2)
+		}
+		if call.Source != "" {
+			literals["source"] = "s:" + call.Source
+		}
+		if call.Version != "" {
+			literals["version"] = "s:" + call.Version
+		}
+		return literals
+	case "var":
+		if def, ok := module.VariableDefaults[name]; ok {
+			return map[string]string{"default": def}
+		}
+		return nil
+	default:
+		return module.Literals[local]
+	}
 }
 
 // lookupClosest returns the location of address closest to scopeFilePath, without a tie-break: a
@@ -308,9 +368,11 @@ func SplitModulePath(address string) (modulePath, local string) {
 	return strings.Join(parts[:end], "."), strings.Join(parts[end:], ".")
 }
 
-// resolveModuleDirs records dir for modulePath and resolves the directories of its module calls.
+// resolveModuleDirs records dir and module for modulePath and resolves the directories of its
+// module calls.
 func (m *Mapper) resolveModuleDirs(scope *PlanScope, modulePath, dir string, module *ConfigModule) {
 	scope.dirs[modulePath] = dir
+	scope.modules[modulePath] = module
 	names := make([]string, 0, len(module.ModuleCalls))
 	for name := range module.ModuleCalls {
 		names = append(names, name)
@@ -680,6 +742,12 @@ func (index *dirIndex) absoluteSourceDir(source string) string {
 
 func slashPath(p string) string {
 	return strings.ReplaceAll(p, "\\", "/")
+}
+
+// samePath reports whether a and b name the same file, whatever separators each uses: tfeval joins
+// file names with the OS separator, while registered locations may use either.
+func samePath(a, b string) bool {
+	return a != "" && path.Clean(slashPath(a)) == path.Clean(slashPath(b))
 }
 
 // dirCandidates scores every directory registering an address module declares, among the

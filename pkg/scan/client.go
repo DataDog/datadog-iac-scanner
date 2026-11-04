@@ -21,6 +21,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
@@ -158,6 +159,9 @@ type Client struct {
 	contentCache map[string][]byte
 	// inventory is set while a scan that asked for an inventory runs.
 	inventory *inventoryRun
+	// addressRegistry receives the HCL block addresses plan findings are mapped to, for the scan
+	// initScan prepares. Nil when plan scanning is off.
+	addressRegistry *registry.AddressRegistry
 }
 
 // ClientOption customizes a Client at construction time.

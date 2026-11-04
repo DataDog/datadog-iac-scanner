@@ -209,7 +209,8 @@ func compareAttribution(a, b *ModuleAttribution) int {
 
 // FirstFindingPerIdentity keeps, of the findings sharing an identity (see
 // FindingIdentity), the first one in CompareFindings order, and returns the
-// kept findings in that order. It reorders findings in place.
+// kept findings in that order. HCL and plan findings of one identity merge
+// instead (see MergeDuplicates). It reorders findings in place.
 func FirstFindingPerIdentity(findings []Vulnerability) []Vulnerability {
 	return firstFindingPerIdentity(findings, false)
 }
@@ -221,33 +222,53 @@ func FirstFindingPerIdentityRecording(findings []Vulnerability) []Vulnerability 
 }
 
 func firstFindingPerIdentity(findings []Vulnerability, record bool) []Vulnerability {
+	alignUnresolvedModuleInstances(findings)
 	SortFindings(findings)
 	seen := make(map[[sha256.Size]byte]int, len(findings))
 	// The occurrences of each identity with duplicates, by kept finding.
 	var occurrences map[int]OccurrenceSet
 	kept := findings[:0]
+	// duplicates holds, by kept position, the other findings of the identity
+	// when one of them comes from a plan; the others need no merge.
+	var duplicates map[int][]*Vulnerability
 	for i := range findings {
 		digest := sha256.Sum256([]byte(FindingIdentity(&findings[i])))
-		if k, duplicate := seen[digest]; duplicate {
-			if record && len(findings[i].ResourceOccurrences) > 0 {
-				if occurrences == nil {
-					occurrences = make(map[int]OccurrenceSet)
-				}
-				p := occurrences[k]
-				if p == nil {
-					p = OccurrenceSet{}
-					p.Add(&kept[k])
-					occurrences[k] = p
-				}
-				p.Add(&findings[i])
-			}
+		at, duplicate := seen[digest]
+		if !duplicate {
+			seen[digest] = len(kept)
+			kept = append(kept, findings[i])
 			continue
 		}
-		seen[digest] = len(kept)
-		kept = append(kept, findings[i])
+		if record && len(findings[i].ResourceOccurrences) > 0 {
+			if occurrences == nil {
+				occurrences = make(map[int]OccurrenceSet)
+			}
+			p := occurrences[at]
+			if p == nil {
+				p = OccurrenceSet{}
+				p.Add(&kept[at])
+				occurrences[at] = p
+			}
+			p.Add(&findings[i])
+		}
+		if hasPlanSource(findings[i].TerraformSource) || duplicates[at] != nil || hasPlanSource(kept[at].TerraformSource) {
+			if duplicates == nil {
+				duplicates = make(map[int][]*Vulnerability)
+			}
+			dup := findings[i]
+			duplicates[at] = append(duplicates[at], &dup)
+		}
+	}
+	for at, others := range duplicates {
+		first := kept[at]
+		kept[at] = MergeDuplicates(append(others, &first)...)
 	}
 	for k, p := range occurrences {
 		p.Assign(&kept[k])
+	}
+	if duplicates != nil {
+		// A merged finding is reported as its HCL finding, which can move it in the order.
+		SortFindings(kept)
 	}
 	clear(findings[len(kept):])
 	return kept

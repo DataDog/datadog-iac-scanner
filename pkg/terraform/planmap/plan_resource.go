@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
-
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
@@ -22,10 +21,10 @@ import (
 
 const (
 	dataKeyword = tfaddress.KindData
-	// resourceKeyword is the top-level "resource" key plan documents are remapped under.
-	resourceKeyword = "resource"
 	// moduleKeyword is the "module" path segment in a dotted Terraform address.
 	moduleKeyword = "module"
+	// resourceKeyword is the top-level "resource" key plan documents are remapped under.
+	resourceKeyword = "resource"
 	// resourceChangesKey is the plan JSON list of planned changes, one object per resource instance.
 	resourceChangesKey = "resource_changes"
 	// planValuesKey holds a resource object's values in planned_values and prior_state.
@@ -252,6 +251,8 @@ type PlanResourceIndex struct {
 	lineStarts []int
 	// spans are the resource objects, sorted by start; they do not overlap.
 	spans []planResourceSpan
+	// content is the plan JSON the offsets point into.
+	content string
 }
 
 type planResourceSpan struct {
@@ -268,6 +269,7 @@ func NewPlanResourceIndex(lines []string) *PlanResourceIndex {
 		offset += len(l) + 1
 	}
 	content := strings.Join(lines, "\n")
+	index.content = content
 	add := func(res gjson.Result) {
 		if address := res.Get("address").String(); address != "" && res.Index > 0 {
 			index.spans = append(index.spans, planResourceSpan{
@@ -297,17 +299,115 @@ func (index *PlanResourceIndex) at(line int, comps []string) (PlanResource, bool
 	if index == nil || line < 1 || line > len(index.lineStarts) {
 		return PlanResource{}, false
 	}
-	offset := index.lineStarts[line-1]
-	i := sort.Search(len(index.spans), func(i int) bool { return index.spans[i].start > offset }) - 1
-	if i < 0 || offset >= index.spans[i].end {
+	span, ok := index.spanAt(index.lineStarts[line-1])
+	if !ok {
 		return PlanResource{}, false
 	}
-	span := index.spans[i]
 	attributePath, native := planNativeAttributePath(comps)
 	if !native {
 		attributePath = attributePathAfterName(comps, span.name)
 	}
 	return PlanResource{Address: span.address, Type: span.typ, AttributePath: attributePath}, true
+}
+
+// listIndices returns attributePath with, after each segment naming a list of several elements in
+// the plan's values of the resource instance at address, the index of the element: the one the
+// search key gives after the segment, else the one enclosing line, e.g. ["ingress[1]",
+// "from_port"]. ok is false when a list's element is neither given nor enclosing line.
+func (index *PlanResourceIndex) listIndices(address string, line int, attributePath []string) (indexed []string, ok bool) {
+	if index == nil {
+		return nil, false
+	}
+	offset := -1
+	span, ok := planResourceSpan{}, false
+	if line >= 1 && line <= len(index.lineStarts) {
+		offset = index.lineStarts[line-1]
+		span, ok = index.spanAt(offset)
+	}
+	if !ok || span.address != address {
+		// The plan's line detection does not follow element indices: a search key naming every
+		// element by index is placed outside them, if at all, and those indices are enough.
+		if span, ok = index.spanOf(address); !ok {
+			return nil, false
+		}
+		offset = -1
+	}
+	return elementIndices(index.content[span.start:span.end], offset-span.start, attributePath)
+}
+
+// spanAt returns the resource object enclosing offset. The objects do not overlap: at most one
+// does.
+func (index *PlanResourceIndex) spanAt(offset int) (planResourceSpan, bool) {
+	i := sort.Search(len(index.spans), func(i int) bool { return index.spans[i].start > offset }) - 1
+	if i < 0 || offset >= index.spans[i].end {
+		return planResourceSpan{}, false
+	}
+	return index.spans[i], true
+}
+
+// spanOf returns the first resource object of the resource instance at address.
+func (index *PlanResourceIndex) spanOf(address string) (planResourceSpan, bool) {
+	for _, span := range index.spans {
+		if span.address == address {
+			return span, true
+		}
+	}
+	return planResourceSpan{}, false
+}
+
+// elementIndices is listIndices inside raw, one resource object of the plan, for the line
+// starting at offset in it (negative for no line).
+func elementIndices(raw string, offset int, attributePath []string) (indexed []string, found bool) {
+	path := planValuesKey
+	if !gjson.Get(raw, path).Exists() {
+		path = "change.after"
+	}
+	for i := 0; i < len(attributePath); i++ {
+		segment := attributePath[i]
+		path += "." + gjson.Escape(segment)
+		indexed = append(indexed, segment)
+		elements := gjson.Get(raw, path)
+		given := -1
+		if elements.IsArray() && i+1 < len(attributePath) {
+			// An index the search key gives names the element, as the rule read the plan's list:
+			// it is consumed.
+			if at, err := strconv.Atoi(attributePath[i+1]); err == nil {
+				given = at
+				i++
+			}
+		}
+		count := len(elements.Array())
+		if !elements.IsArray() || count < 2 {
+			// A single nested block is a one-element list: its blocks are under its element.
+			if elements.IsArray() && count == 1 {
+				path += ".0"
+			}
+			continue
+		}
+		at := given
+		if at < 0 {
+			at = elementAt(raw, path, count, offset)
+		}
+		if at < 0 || at >= count {
+			return nil, false
+		}
+		indexed[len(indexed)-1] += "[" + strconv.Itoa(at) + "]"
+		path += "." + strconv.Itoa(at)
+		found = true
+	}
+	return indexed, found
+}
+
+// elementAt returns the index of the element of the list of count elements at path in raw that
+// encloses offset, -1 when none does.
+func elementAt(raw, path string, count, offset int) int {
+	for i := range count {
+		element := gjson.Get(raw, path+"."+strconv.Itoa(i))
+		if element.Index > 0 && offset >= element.Index && offset < element.Index+len(element.Raw) {
+			return i
+		}
+	}
+	return -1
 }
 
 // forEachStateResource calls fn on every resource of a planned_values/prior_state module tree.

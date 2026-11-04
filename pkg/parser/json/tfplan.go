@@ -583,8 +583,182 @@ var lineInfoSections = []string{"configuration"}
 
 // lazyLineInfoSections are the sections built only for the findings that need
 // them: resource_changes and prior-state data are searched by deep anchored
-// keys, while ordinary resource findings need neither.
-var lazyLineInfoSections = []string{"resource_changes", "data"}
+// keys, while ordinary resource findings need neither, and the plan's
+// resource metadata is read by plan-to-HCL mapping (see parseTFPlanMetaLineInfo).
+var lazyLineInfoSections = []string{"resource_changes", "data", TfplanMetaKey}
+
+// parseTFPlanMetaLineInfo returns the _dd_tfplan_meta section of a plan, the
+// one parseTFPlanContent gives the plan's documents: it is built from the
+// plan's changes and configuration, which the line-info document leaves out.
+// Only what the section is built from is decoded: the addresses of the plan's
+// resources, the actions and unknown values of its changes, and its
+// configuration. The resources' values, most of a plan, are skipped.
+func parseTFPlanMetaLineInfo(content []byte) (interface{}, bool) {
+	sections, ok := topLevelSections(content)
+	if !ok || !sections["planned_values"].IsObject() {
+		return nil, false
+	}
+	meta, err := readPlanMeta(content, sections)
+	return meta, err == nil && len(meta) > 0
+}
+
+// metaStateView is a planned_values or prior_state.values section without the
+// values of its resources.
+type metaStateView struct {
+	RootModule *metaModuleView `json:"root_module"`
+}
+
+// metaModuleView is a state module without the values of its resources.
+type metaModuleView struct {
+	Address   string `json:"address"`
+	Resources []struct {
+		Address string                `json:"address"`
+		Mode    hcl_plan.ResourceMode `json:"mode"`
+		Type    string                `json:"type"`
+		Name    string                `json:"name"`
+		Index   any                   `json:"index"`
+	} `json:"resources"`
+	ChildModules []*metaModuleView `json:"child_modules"`
+}
+
+// stateModule returns m as a state module whose resources have no values.
+func (m *metaModuleView) stateModule() *hcl_plan.StateModule {
+	if m == nil {
+		return nil
+	}
+	module := &hcl_plan.StateModule{Address: m.Address}
+	for i := range m.Resources {
+		r := &m.Resources[i]
+		module.Resources = append(module.Resources,
+			&hcl_plan.StateResource{Address: r.Address, Mode: r.Mode, Type: r.Type, Name: r.Name, Index: r.Index})
+	}
+	for _, child := range m.ChildModules {
+		module.ChildModules = append(module.ChildModules, child.stateModule())
+	}
+	return module
+}
+
+// resourceChangeMetaView is a resource change without its values.
+type resourceChangeMetaView struct {
+	Address string            `json:"address"`
+	Change  changeActionsMeta `json:"change"`
+}
+
+// changeActionsMeta is the actions and after_unknown value of a change, kept
+// encoded so a null value is told apart from none. Of a repeated "change" key,
+// the actions are read as resourceChangeView reads them, and the unknown
+// values from the last one, as the decoded document holds it. A null change
+// has neither.
+type changeActionsMeta struct {
+	actions      hcl_plan.Actions
+	afterUnknown json.RawMessage
+}
+
+func (c *changeActionsMeta) UnmarshalJSON(data []byte) error {
+	if bytes.Equal(data, []byte("null")) {
+		*c = changeActionsMeta{}
+		return nil
+	}
+	var change struct {
+		Actions      *hcl_plan.Actions `json:"actions"`
+		AfterUnknown json.RawMessage   `json:"after_unknown"`
+	}
+	if err := json.Unmarshal(data, &change); err != nil {
+		return err
+	}
+	if change.Actions != nil {
+		c.actions = *change.Actions
+	}
+	c.afterUnknown = change.AfterUnknown
+	return nil
+}
+
+// readPlanMeta builds the _dd_tfplan_meta section readPlanJSON gives a
+// JSON-encoded plan whose top-level sections are sections, validating the
+// plan as readPlanJSON does. topLevelSections rejects a repeated top-level
+// key, so each section is decoded on its own.
+func readPlanMeta(content []byte, sections map[string]planSection) (map[string]interface{}, error) {
+	decode := func(name string, v any) error {
+		section, ok := sections[name]
+		if !ok {
+			return nil
+		}
+		return json.Unmarshal(content[section.Index:section.Index+len(section.Raw)], v)
+	}
+	plan, priorStateRoot, err := decodePlanMetaStates(decode)
+	if err != nil {
+		return nil, err
+	}
+	var changes []resourceChangeMetaView
+	if err := decode("resource_changes", &changes); err != nil {
+		return nil, err
+	}
+	var configuration any
+	if err := decode("configuration", &configuration); err != nil {
+		return nil, err
+	}
+	if configuration != nil {
+		if err := decode("configuration", &plan.Config); err != nil {
+			return nil, err
+		}
+	}
+	correlation := buildResourceChangeCorrelation(nil, configuration)
+	for i := range changes {
+		change := &changes[i]
+		view := resourceChangeView{Address: change.Address}
+		view.Change = &struct {
+			Actions hcl_plan.Actions `json:"actions"`
+		}{Actions: change.Change.actions}
+		plan.ResourceChanges = append(plan.ResourceChanges, view)
+		if change.Address == "" || change.Change.afterUnknown == nil {
+			continue
+		}
+		var afterUnknown any
+		if err := json.Unmarshal(change.Change.afterUnknown, &afterUnknown); err != nil {
+			return nil, err
+		}
+		correlation.afterUnknownByAddress[change.Address] = afterUnknown
+	}
+	doc := readPlan(plan, priorStateRoot, nil, nil, resourceHeaderLines{}, &correlation)
+	meta, _ := doc[TfplanMetaKey].(map[string]interface{})
+	return meta, nil
+}
+
+// decodePlanMetaStates decodes, with decode, the format version, planned
+// values and prior state of a plan, without their resources' values.
+func decodePlanMetaStates(decode func(name string, v any) error) (*planView, *hcl_plan.StateModule, error) {
+	var formatVersion string
+	if err := decode("format_version", &formatVersion); err != nil {
+		return nil, nil, err
+	}
+	if err := (&hcl_plan.Plan{FormatVersion: formatVersion}).Validate(); err != nil {
+		return nil, nil, err
+	}
+	var planned metaStateView
+	if err := decode("planned_values", &planned); err != nil {
+		return nil, nil, err
+	}
+	if planned.RootModule == nil {
+		return nil, nil, errors.New("terraform plan has no planned_values.root_module")
+	}
+	var prior *struct {
+		FormatVersion string         `json:"format_version"`
+		Values        *metaStateView `json:"values"`
+	}
+	if err := decode("prior_state", &prior); err != nil {
+		return nil, nil, err
+	}
+	var priorStateRoot *hcl_plan.StateModule
+	if prior != nil {
+		if err := (&hcl_plan.State{FormatVersion: prior.FormatVersion}).Validate(); err != nil {
+			return nil, nil, err
+		}
+		if prior.Values != nil {
+			priorStateRoot = prior.Values.RootModule.stateModule()
+		}
+	}
+	return &planView{PlannedValues: &hcl_plan.StateValues{RootModule: planned.RootModule.stateModule()}}, priorStateRoot, nil
+}
 
 // parseTFPlanLineInfo builds the line-info document of a plan for line
 // detection: the "resource" section of the parseTFPlan document, read from
@@ -783,7 +957,7 @@ func readPlan(
 		meta:     make(map[string]interface{}),
 	}
 	d.readModule(plan.PlannedValues.RootModule, "", lines.planned, correlation)
-	if plan.PriorState != nil && plan.PriorState.Values != nil {
+	if priorStateRoot != nil {
 		d.readPriorStateData(priorStateRoot, "", lines.priorState, deletedAddresses(plan.ResourceChanges))
 	}
 

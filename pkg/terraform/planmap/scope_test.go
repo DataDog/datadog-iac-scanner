@@ -677,3 +677,11 @@ func (r *testRegistry) ScopeForPlan(planPath string, root func() *ConfigModule) 
 	}
 	return r.mapper.ScopeForPlan(planPath, root)
 }
+
+// tfeval names files with the OS separator, which a registered location may not use.
+func TestSamePath(t *testing.T) {
+	require.True(t, samePath(`C:\repo\override.tf`, "C:/repo/override.tf"))
+	require.True(t, samePath("/repo/./override.tf", "/repo/override.tf"))
+	require.False(t, samePath(`C:\repo\main.tf`, "C:/repo/override.tf"))
+	require.False(t, samePath("", ""))
+}

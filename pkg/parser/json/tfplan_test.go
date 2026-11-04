@@ -2445,6 +2445,9 @@ func TestParseUnannotated_tfplanDuplicateMetadataKeys(t *testing.T) {
 			require.True(t, ok)
 			require.Len(t, got, 1)
 			require.JSONEq(t, withoutLineMarkers(t, whole), mustJSON(t, got[0]))
+			meta, ok := parseTFPlanMetaLineInfo(content)
+			require.True(t, ok)
+			require.Equal(t, got[0][TfplanMetaKey], meta, "the metadata-only parse reads the keys a whole parse keeps")
 
 			// Adding provenance must not mutate either source section.
 			var decoded model.Document
@@ -2452,6 +2455,65 @@ func TestParseUnannotated_tfplanDuplicateMetadataKeys(t *testing.T) {
 			for _, section := range []string{"resource_changes", "configuration"} {
 				require.Equal(t, decoded[section], got[0][section], section)
 			}
+		})
+	}
+}
+
+// The metadata-only parse gives the metadata section of a whole parse, for every plan fixture.
+func TestParseTFPlanMetaLineInfoMatchesWholeParse(t *testing.T) {
+	var plans []string
+	for _, root := range []string{"../../../test/fixtures", "../../../e2e/fixtures"} {
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, ".json") {
+				plans = append(plans, path)
+			}
+			return nil
+		})
+	}
+	compared := 0
+	for _, path := range append(plans, "sectionsPlan") {
+		content := []byte(sectionsPlan)
+		if path != "sectionsPlan" {
+			var err error
+			content, err = os.ReadFile(path)
+			require.NoError(t, err)
+		}
+		whole, ok := parseTFPlanContent(content)
+		if !ok {
+			continue
+		}
+		compared++
+		want, _ := whole[TfplanMetaKey].(map[string]interface{})
+		got, ok := parseTFPlanMetaLineInfo(content)
+		require.Equal(t, len(want) > 0, ok, path)
+		if ok {
+			require.Equal(t, want, got, path)
+		}
+	}
+	require.NotZero(t, compared)
+}
+
+// A deleted data source is left out of the metadata whichever way its change is repeated.
+func TestParseTFPlanMetaLineInfoRepeatedChangeKeys(t *testing.T) {
+	for name, change := range map[string]string{
+		"delete":              `"change":{"actions":["delete"]}`,
+		"delete then null":    `"change":{"actions":["delete"]},"change":null`,
+		"null then delete":    `"change":null,"change":{"actions":["delete"]}`,
+		"delete then unknown": `"change":{"actions":["delete"]},"change":{"after_unknown":{"id":true}}`,
+		"unknown then delete": `"change":{"after_unknown":{"id":true}},"change":{"actions":["delete"]}`,
+		"read then unknown":   `"change":{"actions":["read"],"after_unknown":{"id":true}},"change":{"after_unknown":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := []byte(`{"format_version":"1.2",
+  "planned_values":{"root_module":{"resources":[{"address":"aws_s3_bucket.b","mode":"managed","type":"aws_s3_bucket","name":"b","values":{}}]}},
+  "prior_state":{"format_version":"1.0","values":{"root_module":{"resources":[
+    {"address":"data.aws_ami.a","mode":"data","type":"aws_ami","name":"a","values":{"id":"x"}}]}}},
+  "resource_changes":[{"address":"data.aws_ami.a",` + change + `},{"address":"aws_s3_bucket.b",` + change + `}]}`)
+			whole, ok := parseTFPlanContent(content)
+			require.True(t, ok)
+			got, ok := parseTFPlanMetaLineInfo(content)
+			require.True(t, ok)
+			require.Equal(t, whole[TfplanMetaKey], got)
 		})
 	}
 }
@@ -2657,7 +2719,10 @@ func TestReducedPlanLineInfoCoversWholeDetectorDocument(t *testing.T) {
 		}
 	}
 	expected := whole[0]
-	delete(expected, TfplanMetaKey) // detector deliberately skips metadata
+	// The metadata section is read for its values, not its lines.
+	require.JSONEq(t, withoutLineMarkers(t, expected[TfplanMetaKey]), mustJSON(t, reduced[0][TfplanMetaKey]))
+	delete(expected, TfplanMetaKey)
+	delete(reduced[0], TfplanMetaKey)
 	require.JSONEq(t, mustJSON(t, expected), mustJSON(t, reduced[0]))
 }
 
