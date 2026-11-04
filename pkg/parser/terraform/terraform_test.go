@@ -560,6 +560,28 @@ variable "storage_encrypted" {
 	require.Equal(t, 7, loc2.Line)
 }
 
+// TestExtractAndRegisterAddresses_DataBlocks verifies that data blocks are registered under
+// "data.<type>.<name>", the address plans give them.
+func TestExtractAndRegisterAddresses_DataBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	mainTF := filepath.Join(tmpDir, "main.tf")
+	content := `data "aws_iam_policy_document" "assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+  }
+}
+`
+	require.NoError(t, os.WriteFile(mainTF, []byte(content), 0644))
+
+	reg := registry.New()
+	_, _, _, _, err := parserRegistering(reg).Parse(context.Background(), []byte(content), mainTF, 1)
+	require.NoError(t, err)
+
+	loc := registeredAt(t, reg, "data.aws_iam_policy_document.assume")
+	require.Equal(t, mainTF, loc.FilePath)
+	require.Equal(t, 1, loc.Line)
+}
+
 // parserRegistering returns a parser registering the addresses of the blocks it reads in reg.
 func parserRegistering(reg *registry.AddressRegistry) *Parser {
 	p := NewDefault()

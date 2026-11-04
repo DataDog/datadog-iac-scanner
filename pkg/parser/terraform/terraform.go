@@ -222,6 +222,9 @@ func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath s
 			// Resource blocks have format: resource "type" "name"
 			addressBlock = tfaddress.Block{Kind: block.Type, Type: block.Labels[0], Name: block.Labels[1]}
 			resourceCount++
+		case block.Type == tfaddress.KindData && len(block.Labels) >= 2:
+			// Data blocks have format: data "type" "name", addressed as data.<type>.<name> in plans
+			addressBlock = tfaddress.Block{Kind: block.Type, Type: block.Labels[0], Name: block.Labels[1]}
 		case block.Type == tfaddress.KindModule && len(block.Labels) >= 1:
 			// Module blocks have format: module "name"
 			addressBlock = tfaddress.Block{Kind: block.Type, Name: block.Labels[0]}
