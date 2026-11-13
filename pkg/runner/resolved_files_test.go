@@ -490,8 +490,8 @@ func TestUnrenderedHelmChartsSummary(t *testing.T) {
 
 func TestIsUnderFailedHelmChart(t *testing.T) {
 	svc := &Service{}
-	svc.recordFailedHelmChart("/repo/charts/watchdog")
-	svc.recordFailedHelmChart("/repo/charts/ingester/")
+	svc.recordFailedHelmChart("/repo/charts/watchdog", nil)
+	svc.recordFailedHelmChart("/repo/charts/ingester/", nil)
 
 	tests := []struct {
 		name     string
@@ -527,7 +527,7 @@ func TestIsUnderFailedHelmChart_RelativeRoot(t *testing.T) {
 	// filepath.Walk(".") reports children as "templates/deploy.yaml" (no leading "./"),
 	// so prefix matching must work even when the chart dir is relative.
 	svc := &Service{}
-	svc.recordFailedHelmChart(".")
+	svc.recordFailedHelmChart(".", nil)
 
 	require.True(t, svc.isUnderFailedHelmChart("templates/deploy.yaml"))
 	require.True(t, svc.isUnderFailedHelmChart("templates/subdir/cm.yaml"))
@@ -712,7 +712,11 @@ data:
 			close(webStarted)
 		}
 		files, err := resolver.Resolve(ctx, chartRoot)
-		if !assert.NoError(t, err) || !assert.Len(t, files.File, 1) {
+		wantFiles := 1
+		if chartRoot == lib {
+			wantFiles = 2
+		}
+		if !assert.NoError(t, err) || !assert.Len(t, files.File, wantFiles) {
 			return resolvedChart{}, false
 		}
 		return resolvedChart{path: chartRoot, kind: model.KindHELM, files: files}, true
@@ -736,13 +740,17 @@ data:
 	require.NoError(t, err)
 	require.Len(t, files, 2)
 	files.SortByDocumentKey()
-	for i, chart := range []string{"app", "web"} {
+	for i, chart := range []string{"app", "lib"} {
+		renderedPath := chart + "/charts/lib/templates/cm.yaml"
+		if chart == "lib" {
+			renderedPath = "lib/templates/cm.yaml"
+		}
 		key := model.DocumentKey{
 			Path:          model.DocumentPath("lib/templates/cm.yaml", "", nil),
 			Kind:          model.KindHELM,
 			Platform:      service.Parser.DocumentPlatform(),
 			ResolverRoot:  model.DocumentPath(chart, "", nil),
-			RenderedPath:  chart + "/charts/lib/templates/cm.yaml",
+			RenderedPath:  renderedPath,
 			SplitPosition: 1,
 		}
 		require.Equal(t, key, files[i].DocumentKey)

@@ -113,7 +113,7 @@ func TestAttachMissingDependencies_UnpushedFileRepositoryIsRequested(t *testing.
 		"app/Chart.yaml": []byte("apiVersion: v2\nname: app\nversion: 1.0.0\n" +
 			"dependencies:\n  - name: lib\n    repository: file://../lib\n    version: 1.0.0\n"),
 	})
-	ch, err := loadChart(context.Background(), memfs, "app")
+	ch, err := loadChart(context.Background(), memfs, "app", nil)
 	require.NoError(t, err)
 	attachMissingDependencies(context.Background(), memfs, newChartIndex(memfs, []string{"app"}), ch, "app")
 	require.Empty(t, ch.Dependencies())
@@ -130,7 +130,7 @@ func TestAttachMissingDependencies_FileRepositoryOutsideWorkspaceIsNotRequested(
 			"  - name: up\n    repository: file://../..\n    version: 1.0.0\n" +
 			"  - name: lib\n    repository: file://../lib\n    version: 1.0.0\n"),
 	})
-	ch, err := loadChart(context.Background(), memfs, "apps/app")
+	ch, err := loadChart(context.Background(), memfs, "apps/app", nil)
 	require.NoError(t, err)
 	attachMissingDependencies(context.Background(), memfs, newChartIndex(memfs, []string{"apps/app"}), ch, "apps/app")
 	var requested []string
@@ -170,7 +170,7 @@ func TestAttachMissingDependencies_BackslashRepository(t *testing.T) {
 				"apps/app/Chart.yaml": []byte("apiVersion: v2\nname: app\nversion: 1.0.0\n" +
 					"dependencies:\n  - name: lib\n    repository: " + repo + "\n    version: 1.0.0\n"),
 			})
-			ch, err := loadChart(context.Background(), memfs, "apps/app")
+			ch, err := loadChart(context.Background(), memfs, "apps/app", nil)
 			require.NoError(t, err)
 			attachMissingDependencies(context.Background(), memfs, newChartIndex(memfs, []string{"apps/app"}), ch, "apps/app")
 			var requested []string
@@ -311,7 +311,7 @@ func TestAttachMissingDependencies_VendoredOrderAtCap(t *testing.T) {
 		"zeta-lib/Chart.yaml":               []byte(fmt.Sprintf(chartYAML, "zeta-lib")),
 	})
 	ctx := context.Background()
-	ch, err := loadChart(ctx, memfs, "app")
+	ch, err := loadChart(ctx, memfs, "app", nil)
 	require.NoError(t, err)
 
 	attacher := newAttacher(ctx, memfs, newChartIndex(memfs, []string{"alpha-lib", "zeta-lib"}), "app", true)
@@ -339,7 +339,7 @@ func TestSortChartDependencies_IdenticalUnpackedCopies(t *testing.T) {
 		"app/charts/second/templates/service.yaml": []byte(service),
 	})
 	ctx := context.Background()
-	ch, err := loadChart(ctx, fsys, "app")
+	ch, err := loadChart(ctx, fsys, "app", nil)
 	require.NoError(t, err)
 	require.Len(t, ch.Dependencies(), 2)
 

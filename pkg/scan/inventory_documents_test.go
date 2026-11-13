@@ -110,14 +110,14 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 	require.Equal(t, lineOf(t, inventoryK8sYAML, "apiVersion: v1"), service.LineStart)
 	require.Equal(t, lineOf(t, inventoryK8sYAML, "- port: 80"), service.LineEnd)
 
-	helm, ok := rows["apps/v1/Deployment//dd-helm-api"]
+	helm, ok := rows["apps/v1/Deployment//api-api"]
 	require.True(t, ok, "rows: %v", rows)
 	require.Equal(t, inventory.Resource{
-		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//dd-helm-api",
-		ResourcePath:       "apps/v1/Deployment//dd-helm-api",
+		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//api-api",
+		ResourcePath:       "apps/v1/Deployment//api-api",
 		Platform:           "kubernetes",
 		ResourceType:       "Deployment",
-		ResourceName:       "dd-helm-api",
+		ResourceName:       "api-api",
 		File:               "charts/api/templates/deployment.yaml",
 		LineStart:          1,
 		Completeness:       inventory.CompletenessComplete,
@@ -173,13 +173,14 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 
 func TestInventoryKeepsAFailedChartRender(t *testing.T) {
 	// The parent's values make its dependency fail; the dependency's own
-	// defaults do not, so the dependency renders on its own.
+	// defaults do not. The descriptor also installs the dependency on its own.
 	root := writeRepo(t, map[string]string{
+		"helmfile.yaml":                        "releases:\n- name: parent\n  chart: ./charts/parent\n- name: dep\n  chart: ./charts/parent/charts/dep\n",
 		"charts/parent/Chart.yaml":             "apiVersion: v2\nname: parent\nversion: 0.1.0\n",
 		"charts/parent/values.yaml":            "dep:\n  shared:\n    fail: true\n",
 		"charts/parent/charts/dep/Chart.yaml":  "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
 		"charts/parent/charts/dep/values.yaml": "shared:\n  fail: false\n",
-		"charts/parent/charts/dep/templates/cm.yaml": "{{- if .Values.shared.fail }}{{ fail \"not in this configuration\" }}{{- end }}\n" +
+		"charts/parent/charts/dep/templates/cm.yaml": "{{- if .Values.shared.fail }}{{ index (list) 2 }}{{- end }}\n" +
 			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dep-config\ndata:\n  a: b\n",
 	})
 	params := documentParams(root)
