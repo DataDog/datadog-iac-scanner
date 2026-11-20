@@ -1,0 +1,23 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "variables": {"monitoring": {"value": false}},
+  "planned_values": {"root_module": {"child_modules": [{"address": "module.web", "resources": [
+    {"address": "module.web.aws_instance.this", "mode": "managed", "type": "aws_instance", "name": "this",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+     "values": {"ami": "ami-1", "monitoring": false}}
+  ]}]}},
+  "resource_changes": [
+    {"address": "module.web.aws_instance.this", "module_address": "module.web", "mode": "managed",
+     "type": "aws_instance", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"ami": "ami-1", "monitoring": false}}}
+  ],
+  "configuration": {"root_module": {"variables": {"monitoring": {}}, "module_calls": {"web": {
+    "source": "./modules/web",
+    "expressions": {"monitoring": {"references": ["var.monitoring"]}},
+    "module": {"resources": [
+      {"address": "aws_instance.this", "mode": "managed", "type": "aws_instance", "name": "this",
+       "expressions": {"ami": {"constant_value": "ami-1"}, "monitoring": {"references": ["var.monitoring"]}}}
+    ], "variables": {"monitoring": {}}}
+  }}}}
+}

@@ -1,0 +1,209 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.17.2",
+  "planned_values": {
+    "root_module": {
+      "child_modules": [
+        {
+          "resources": [
+            {
+              "address": "module.m.aws_s3_bucket.this",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "a-bucket",
+                "force_destroy": false,
+                "region": "us-east-1",
+                "tags": null,
+                "timeouts": null,
+                "acl": "public-read"
+              },
+              "sensitive_values": {
+                "cors_rule": [],
+                "grant": [],
+                "lifecycle_rule": [],
+                "logging": [],
+                "object_lock_configuration": [],
+                "replication_configuration": [],
+                "server_side_encryption_configuration": [],
+                "tags_all": {},
+                "versioning": [],
+                "website": []
+              },
+              "identity_schema_version": 0,
+              "identity": {
+                "account_id": null,
+                "bucket": null,
+                "region": null
+              }
+            }
+          ],
+          "address": "module.m"
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "module.m.aws_s3_bucket.this",
+      "module_address": "module.m",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "a-bucket",
+          "force_destroy": false,
+          "region": "us-east-1",
+          "tags": null,
+          "timeouts": null,
+          "acl": "public-read"
+        },
+        "after_unknown": {
+          "acceleration_status": true,
+          "acl": true,
+          "arn": true,
+          "bucket_domain_name": true,
+          "bucket_namespace": true,
+          "bucket_prefix": true,
+          "bucket_region": true,
+          "bucket_regional_domain_name": true,
+          "cors_rule": true,
+          "grant": true,
+          "hosted_zone_id": true,
+          "id": true,
+          "lifecycle_rule": true,
+          "logging": true,
+          "object_lock_configuration": true,
+          "object_lock_enabled": true,
+          "policy": true,
+          "replication_configuration": true,
+          "request_payer": true,
+          "server_side_encryption_configuration": true,
+          "tags_all": true,
+          "versioning": true,
+          "website": true,
+          "website_domain": true,
+          "website_endpoint": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "cors_rule": [],
+          "grant": [],
+          "lifecycle_rule": [],
+          "logging": [],
+          "object_lock_configuration": [],
+          "replication_configuration": [],
+          "server_side_encryption_configuration": [],
+          "tags_all": {},
+          "versioning": [],
+          "website": []
+        },
+        "after_identity": {
+          "account_id": null,
+          "bucket": null,
+          "region": null
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "aws": {
+        "name": "aws",
+        "full_name": "registry.terraform.io/hashicorp/aws",
+        "expressions": {
+          "access_key": {
+            "constant_value": "dummy"
+          },
+          "endpoints": [
+            {
+              "ec2": {
+                "constant_value": "http://127.0.0.1:4599"
+              },
+              "iam": {
+                "constant_value": "http://127.0.0.1:4599"
+              },
+              "sts": {
+                "constant_value": "http://127.0.0.1:4599"
+              }
+            }
+          ],
+          "region": {
+            "constant_value": "us-east-1"
+          },
+          "secret_key": {
+            "constant_value": "dummy"
+          },
+          "skip_credentials_validation": {
+            "constant_value": true
+          },
+          "skip_metadata_api_check": {
+            "constant_value": true
+          },
+          "skip_region_validation": {
+            "constant_value": true
+          },
+          "skip_requesting_account_id": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "module_calls": {
+        "m": {
+          "source": "../mods/x",
+          "expressions": {
+            "name": {
+              "constant_value": "a-bucket"
+            },
+            "acl": {
+              "constant_value": "public-read"
+            }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket.this",
+                "mode": "managed",
+                "type": "aws_s3_bucket",
+                "name": "this",
+                "provider_config_key": "aws",
+                "expressions": {
+                  "bucket": {
+                    "references": [
+                      "var.name"
+                    ]
+                  },
+                  "acl": {
+                    "references": [
+                      "var.acl"
+                    ]
+                  }
+                },
+                "schema_version": 0
+              }
+            ],
+            "variables": {
+              "name": {},
+              "acl": {}
+            }
+          }
+        }
+      }
+    }
+  },
+  "timestamp": "2026-12-04T10:32:06Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

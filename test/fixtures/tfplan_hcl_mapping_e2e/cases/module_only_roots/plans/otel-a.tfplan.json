@@ -1,0 +1,40 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "variables": {"env": {"value": "a"}},
+  "planned_values": {
+    "root_module": {
+      "child_modules": [{
+        "address": "module.collector",
+        "resources": [
+          {"address": "module.collector.aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+           "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+           "values": {"bucket": "otel-a", "acl": "public-read"}}
+        ]
+      }]
+    }
+  },
+  "resource_changes": [
+    {"address": "module.collector.aws_s3_bucket.this", "module_address": "module.collector", "mode": "managed",
+     "type": "aws_s3_bucket", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"bucket": "otel-a", "acl": "public-read"}}}
+  ],
+  "configuration": {
+    "root_module": {
+      "variables": {"env": {"default": "a"}},
+      "module_calls": {
+        "collector": {
+          "source": "../../mods/collector",
+          "expressions": {"name": {"references": ["var.env"]}, "acl": {"constant_value": "public-read"}},
+          "module": {
+            "resources": [
+              {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+               "expressions": {"bucket": {"references": ["var.name"]}, "acl": {"references": ["var.acl"]}}}
+            ],
+            "variables": {"name": {}, "acl": {}}
+          }
+        }
+      }
+    }
+  }
+}

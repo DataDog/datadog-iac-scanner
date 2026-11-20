@@ -1,0 +1,383 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {
+    "root_module": {
+      "resources": [],
+      "child_modules": [
+        {
+          "address": "module.defaulted",
+          "resources": [
+            {
+              "address": "module.defaulted.aws_s3_bucket.d",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "d",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "d",
+                "acl": "public-read"
+              }
+            }
+          ],
+          "child_modules": []
+        },
+        {
+          "address": "module.fe[\"x\"]",
+          "resources": [
+            {
+              "address": "module.fe[\"x\"].aws_s3_bucket.this",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "storage",
+                "acl": "public-read"
+              }
+            }
+          ],
+          "child_modules": [
+            {
+              "address": "module.fe[\"x\"].module.inner",
+              "resources": [
+                {
+                  "address": "module.fe[\"x\"].module.inner.aws_s3_bucket.inner",
+                  "mode": "managed",
+                  "type": "aws_s3_bucket",
+                  "name": "inner",
+                  "provider_name": "registry.terraform.io/hashicorp/aws",
+                  "schema_version": 0,
+                  "values": {
+                    "bucket": "inner",
+                    "acl": "public-read"
+                  }
+                }
+              ],
+              "child_modules": []
+            }
+          ]
+        },
+        {
+          "address": "module.fe[\"y\"]",
+          "resources": [
+            {
+              "address": "module.fe[\"y\"].aws_s3_bucket.this",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "storage",
+                "acl": "public-read"
+              }
+            }
+          ],
+          "child_modules": []
+        },
+        {
+          "address": "module.storage",
+          "resources": [
+            {
+              "address": "module.storage.aws_s3_bucket.this",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "storage",
+                "acl": "public-read"
+              }
+            }
+          ],
+          "child_modules": [
+            {
+              "address": "module.storage.module.inner",
+              "resources": [
+                {
+                  "address": "module.storage.module.inner.aws_s3_bucket.inner",
+                  "mode": "managed",
+                  "type": "aws_s3_bucket",
+                  "name": "inner",
+                  "provider_name": "registry.terraform.io/hashicorp/aws",
+                  "schema_version": 0,
+                  "values": {
+                    "bucket": "inner",
+                    "acl": "public-read"
+                  }
+                }
+              ],
+              "child_modules": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "module.storage.aws_s3_bucket.this",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "storage",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.storage"
+    },
+    {
+      "address": "module.storage.module.inner.aws_s3_bucket.inner",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "inner",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "inner",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.storage.module.inner"
+    },
+    {
+      "address": "module.defaulted.aws_s3_bucket.d",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "d",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "d",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.defaulted"
+    },
+    {
+      "address": "module.fe[\"x\"].aws_s3_bucket.this",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "storage",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.fe[\"x\"]"
+    },
+    {
+      "address": "module.fe[\"y\"].aws_s3_bucket.this",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "storage",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.fe[\"y\"]"
+    },
+    {
+      "address": "module.fe[\"x\"].module.inner.aws_s3_bucket.inner",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "inner",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "inner",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.fe[\"x\"].module.inner"
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "storage": {
+          "source": "./modules/storage",
+          "expressions": {
+            "acl": {
+              "constant_value": "public-read"
+            }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket.this",
+                "mode": "managed",
+                "type": "aws_s3_bucket",
+                "name": "this",
+                "expressions": {
+                  "bucket": {
+                    "constant_value": "storage"
+                  },
+                  "acl": {
+                    "references": [
+                      "var.acl"
+                    ]
+                  }
+                }
+              }
+            ],
+            "variables": {
+              "acl": {
+                "default": "private"
+              }
+            },
+            "module_calls": {
+              "inner": {
+                "source": "../inner",
+                "module": {
+                  "resources": [
+                    {
+                      "address": "aws_s3_bucket.inner",
+                      "mode": "managed",
+                      "type": "aws_s3_bucket",
+                      "name": "inner",
+                      "expressions": {
+                        "bucket": {
+                          "constant_value": "inner"
+                        },
+                        "acl": {
+                          "constant_value": "public-read"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "defaulted": {
+          "source": "./modules/defaulted",
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket.d",
+                "mode": "managed",
+                "type": "aws_s3_bucket",
+                "name": "d",
+                "expressions": {
+                  "bucket": {
+                    "constant_value": "d"
+                  },
+                  "acl": {
+                    "references": [
+                      "var.acl"
+                    ]
+                  }
+                }
+              }
+            ],
+            "variables": {
+              "acl": {
+                "default": "public-read"
+              }
+            }
+          }
+        },
+        "fe": {
+          "source": "./modules/storage",
+          "for_each_expression": {
+            "constant_value": [
+              "x",
+              "y"
+            ]
+          },
+          "expressions": {
+            "acl": {
+              "constant_value": "public-read"
+            }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket.this",
+                "mode": "managed",
+                "type": "aws_s3_bucket",
+                "name": "this",
+                "expressions": {
+                  "bucket": {
+                    "constant_value": "storage"
+                  },
+                  "acl": {
+                    "references": [
+                      "var.acl"
+                    ]
+                  }
+                }
+              }
+            ],
+            "variables": {
+              "acl": {
+                "default": "private"
+              }
+            },
+            "module_calls": {
+              "inner": {
+                "source": "../inner",
+                "module": {
+                  "resources": [
+                    {
+                      "address": "aws_s3_bucket.inner",
+                      "mode": "managed",
+                      "type": "aws_s3_bucket",
+                      "name": "inner",
+                      "expressions": {
+                        "bucket": {
+                          "constant_value": "inner"
+                        },
+                        "acl": {
+                          "constant_value": "public-read"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

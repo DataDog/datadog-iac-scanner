@@ -1,0 +1,1 @@
+{"id":"terraform-lambda-include-body","queryName":"CloudFront Lambda association reads the body","severity":"MEDIUM","category":"Insecure Configurations","descriptionText":"A CloudFront Lambda association gives the function the request body.","descriptionUrl":"https://example.invalid/lambda-include-body","platform":"Terraform","descriptionID":"e5f6a7b8","cwe":"200"}

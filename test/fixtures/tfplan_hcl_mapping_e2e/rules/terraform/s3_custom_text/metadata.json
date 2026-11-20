@@ -1,0 +1,1 @@
+{"id":"review-s3_custom_text","legacyId":"review-s3_custom_text","queryName":"Review s3_custom_text","severity":"HIGH","category":"Insecure Configurations","descriptionText":"review","descriptionUrl":"https://example.com","platform":"Terraform","descriptionID":"e36df28d","cloudProvider":"aws","cwe":"693"}
