@@ -600,3 +600,26 @@ func TestBuildSarifIssue_IaCResourceProperty(t *testing.T) {
 	require.JSONEq(t, `{"detection_sources":["hcl","plan"],"change":{"action":"update"}}`,
 		string(encoded))
 }
+
+// TestBuildSarifIssue_NoIaCResourceOutsideTerraform verifies that findings of other platforms carry
+// no properties.iac_resource.
+func TestBuildSarifIssue_NoIaCResourceOutsideTerraform(t *testing.T) {
+	for _, platform := range []string{"kubernetes", "dockerfile", "cloudformation"} {
+		issue := model.QueryResult{
+			QueryName: "test-iac-resource-rule", QueryID: "1", Severity: model.SeverityHigh, Platform: platform,
+			Files: []model.VulnerableFile{{
+				FileName: "main.yaml", Line: 1, ResourceType: "Pod", ResourceName: "web",
+				ResourceLocation: model.ResourceLocation{
+					Start: model.ResourceLine{Line: 1, Col: 1}, End: model.ResourceLine{Line: 1, Col: 10},
+				},
+			}},
+		}
+		stampFingerprints(&issue)
+
+		report := NewSarifReport().(*sarifReport)
+		err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+		require.NoError(t, err)
+		require.Len(t, report.Runs[0].Results, 1)
+		require.NotContains(t, report.Runs[0].Results[0].ResultProperties, "iac_resource", platform)
+	}
+}
