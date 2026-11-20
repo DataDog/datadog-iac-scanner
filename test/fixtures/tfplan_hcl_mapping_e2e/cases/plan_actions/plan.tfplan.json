@@ -1,0 +1,778 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.7.0",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_instance.created",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "created",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.updated",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "updated",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.replaced",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.replaced_first",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced_first",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.unchanged",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "unchanged",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted[0]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted",
+          "index": 0,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted[1]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted",
+          "index": 1,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_reversed[0]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_reversed",
+          "index": 0,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_reversed[1]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_reversed",
+          "index": 1,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_replaced[0]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_replaced",
+          "index": 0,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_replaced[1]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_replaced",
+          "index": 1,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.replaced_forgotten",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced_forgotten",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.imported",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "imported",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_imported[0]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_imported",
+          "index": 0,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.counted_imported[1]",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_imported",
+          "index": 1,
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_instance.not_imported",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "not_imported",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "ami": "ami-1"
+          }
+        },
+        {
+          "address": "aws_s3_bucket.this",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "this",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "acl": "private"
+          }
+        },
+        {
+          "address": "data.aws_ami.deferred",
+          "mode": "data",
+          "type": "aws_ami",
+          "name": "deferred",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "most_recent": true
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_instance.created",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "created",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.updated",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "updated",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.replaced",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "replaced",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "delete",
+          "create"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.replaced_first",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "replaced_first",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create",
+          "delete"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.unchanged",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "unchanged",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_s3_bucket.deleted",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "deleted",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "acl": "public-read-write"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_s3_bucket.forgotten",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "forgotten",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "forget"
+        ],
+        "before": {
+          "acl": "public-read-write"
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "data.aws_ami.deferred",
+      "mode": "data",
+      "type": "aws_ami",
+      "name": "deferred",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "action_reason": "read_because_dependency_pending",
+      "change": {
+        "actions": [
+          "read"
+        ],
+        "before": null,
+        "after": {
+          "most_recent": true
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted[0]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted[1]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted",
+      "index": 1,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_reversed[0]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_reversed",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_reversed[1]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_reversed",
+      "index": 1,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_replaced[0]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_replaced",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_replaced[1]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_replaced",
+      "index": 1,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create",
+          "delete"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.replaced_forgotten",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "replaced_forgotten",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create",
+          "forget"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.imported",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "imported",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        },
+        "importing": {
+          "id": "i-imported"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_imported[0]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_imported",
+      "index": 0,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "after": {
+          "ami": "ami-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.counted_imported[1]",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "counted_imported",
+      "index": 1,
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        },
+        "importing": {
+          "id": "i-counted-1"
+        }
+      }
+    },
+    {
+      "address": "aws_instance.not_imported",
+      "mode": "managed",
+      "type": "aws_instance",
+      "name": "not_imported",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "ami": "ami-1"
+        },
+        "importing": null
+      }
+    },
+    {
+      "address": "aws_s3_bucket.this",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "before": {
+          "acl": "private"
+        },
+        "after": {
+          "acl": "private"
+        }
+      }
+    },
+    {
+      "address": "module.logs.aws_s3_bucket.this",
+      "module_address": "module.logs",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "before": {
+          "acl": "public-read-write"
+        },
+        "after": null
+      }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_instance.created",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "created",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.updated",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "updated",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.replaced",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.replaced_first",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced_first",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.unchanged",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "unchanged",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.counted",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted",
+          "count_expression": {
+            "constant_value": 2
+          },
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.counted_reversed",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_reversed",
+          "count_expression": {
+            "constant_value": 2
+          },
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.counted_replaced",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_replaced",
+          "count_expression": {
+            "constant_value": 2
+          },
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.replaced_forgotten",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "replaced_forgotten",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.imported",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "imported",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.counted_imported",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "counted_imported",
+          "count_expression": {
+            "constant_value": 2
+          },
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.not_imported",
+          "mode": "managed",
+          "type": "aws_instance",
+          "name": "not_imported",
+          "expressions": {
+            "ami": {
+              "constant_value": "ami-1"
+            }
+          }
+        },
+        {
+          "address": "data.aws_ami.refreshed",
+          "mode": "data",
+          "type": "aws_ami",
+          "name": "refreshed",
+          "expressions": {
+            "most_recent": {
+              "constant_value": true
+            }
+          }
+        },
+        {
+          "address": "data.aws_ami.deferred",
+          "mode": "data",
+          "type": "aws_ami",
+          "name": "deferred",
+          "expressions": {
+            "most_recent": {
+              "constant_value": true
+            }
+          }
+        },
+        {
+          "address": "aws_s3_bucket.this",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "this",
+          "expressions": {
+            "acl": {
+              "constant_value": "private"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.7.0",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "data.aws_ami.refreshed",
+            "mode": "data",
+            "type": "aws_ami",
+            "name": "refreshed",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "most_recent": true,
+              "id": "ami-1"
+            }
+          },
+          {
+            "address": "data.aws_ami.deferred",
+            "mode": "data",
+            "type": "aws_ami",
+            "name": "deferred",
+            "provider_name": "registry.terraform.io/hashicorp/aws",
+            "schema_version": 0,
+            "values": {
+              "most_recent": true,
+              "id": "ami-1"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
