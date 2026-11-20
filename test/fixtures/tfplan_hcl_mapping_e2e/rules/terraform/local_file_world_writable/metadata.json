@@ -1,0 +1,11 @@
+{
+  "id": "terraform-local-file-world-writable",
+  "queryName": "Local file is world writable",
+  "severity": "MEDIUM",
+  "category": "Access Control",
+  "descriptionText": "A local file is created with a world writable permission.",
+  "descriptionUrl": "https://example.invalid/local-file-world-writable",
+  "platform": "Terraform",
+  "descriptionID": "f1e2d3c4",
+  "cwe": "732"
+}

@@ -1,0 +1,1 @@
+{"id":"review-instance_monitoring","legacyId":"review-instance_monitoring","queryName":"Review instance_monitoring","severity":"HIGH","category":"Insecure Configurations","descriptionText":"review","descriptionUrl":"https://example.com","platform":"Terraform","descriptionID":"ffd4dad3","cloudProvider":"aws","cwe":"693"}

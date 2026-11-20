@@ -1,0 +1,71 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {
+    "root_module": {
+      "child_modules": [
+        {
+          "address": "module.db",
+          "resources": [
+            {
+              "address": "module.db.aws_db_instance.this",
+              "mode": "managed",
+              "type": "aws_db_instance",
+              "name": "this",
+              "values": {
+                "engine": "postgres",
+                "storage_encrypted": false
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "module.db.aws_db_instance.this",
+      "module_address": "module.db",
+      "mode": "managed",
+      "type": "aws_db_instance",
+      "name": "this",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "engine": "postgres",
+          "storage_encrypted": false
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "db": {
+          "source": "./modules/db",
+          "module": {
+            "resources": [
+              {
+                "address": "aws_db_instance.this",
+                "mode": "managed",
+                "type": "aws_db_instance",
+                "name": "this",
+                "expressions": {
+                  "engine": {
+                    "constant_value": "postgres"
+                  },
+                  "storage_encrypted": {
+                    "constant_value": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

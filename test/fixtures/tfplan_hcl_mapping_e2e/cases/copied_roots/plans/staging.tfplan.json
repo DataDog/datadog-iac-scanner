@@ -1,0 +1,18 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+     "values": {"bucket": "staging-logs", "acl": "public-read"}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["no-op"], "after": {"bucket": "staging-logs", "acl": "public-read"}}}
+  ],
+  "configuration": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs",
+     "expressions": {"bucket": {"constant_value": "staging-logs"}, "acl": {"constant_value": "public-read"}}}
+  ]}}
+}
