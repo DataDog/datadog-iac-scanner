@@ -37,8 +37,9 @@ func mustAbs(t *testing.T, p string) string {
 }
 
 var fingerprintRuleIDByQueryID = map[string]string{
-	"kubernetes-container-is-privileged": "dd29336b-fe57-445b-a26e-e6aa867ae609",
-	"test-kubernetes-secret-with-data":   "00000000-0000-4000-8000-00000000c1de",
+	"kubernetes-container-is-privileged":                "dd29336b-fe57-445b-a26e-e6aa867ae609",
+	"test-kubernetes-secret-with-data":                  "00000000-0000-4000-8000-00000000c1de",
+	"test-kubernetes-deployment-without-network-policy": "00000000-0000-4000-8000-00000000c0de",
 }
 
 type sarifFindingFingerprint struct {
@@ -1057,5 +1058,35 @@ func Test_E2EKustomize(t *testing.T) {
 	t.Run("flag off scans files as written", func(t *testing.T) {
 		got, _ := scanKustomize(t, tree(nil), false, nil)
 		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("rules relating documents only see one render root", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":          "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":             safeBase,
+			"overlays/dev/kustomization.yaml":  "resources:\n  - ../../base\n",
+			"overlays/prod/kustomization.yaml": "resources:\n  - ../../base\n  - netpol.yaml\n",
+			"overlays/prod/netpol.yaml": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: deny\n" +
+				"spec:\n  podSelector: {}\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}, "k8s_scoped")
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 4}}, got)
+	})
+
+	t.Run("rules relating documents keep raw and rendered documents apart", func(t *testing.T) {
+		netpol := "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: deny\nspec:\n  podSelector: {}\n"
+		// A raw NetworkPolicy does not cover a rendered Deployment.
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"app/deployment.yaml":    safeBase,
+			"raw/netpol.yaml":        netpol,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_scoped")
+		require.Equal(t, []kustomizeFinding{{"app/deployment.yaml", "app", 4}}, got)
+		// A rendered NetworkPolicy does not cover a raw Deployment.
+		got, _ = scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "resources:\n  - netpol.yaml\n",
+			"app/netpol.yaml":        netpol,
+			"raw/deployment.yaml":    safeBase,
+		}, true, nil, "k8s_scoped")
+		require.Equal(t, []kustomizeFinding{{"raw/deployment.yaml", "", 4}}, got)
 	})
 }
