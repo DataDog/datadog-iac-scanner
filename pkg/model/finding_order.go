@@ -206,9 +206,35 @@ func compareAttribution(a, b *ModuleAttribution) int {
 	)
 }
 
-// FirstFindingPerIdentity keeps, of the findings sharing an identity (see
-// FindingIdentity), the first one in CompareFindings order, and returns the
-// kept findings in that order. It reorders findings in place.
+// PreferFinding reports whether candidate is preferred to current for the
+// same finding identity. A Kustomize writer beats source attribution only for
+// the same source document and rendered object; among writers, the lower rank
+// in the last-applied-first list wins, then the lower line. Findings on one
+// rendered subject from different documents compare by line first. Every other
+// tie uses CompareFindings.
+func PreferFinding(candidate, current *Vulnerability) bool {
+	if candidate.RenderRoot != "" && candidate.RenderRoot == current.RenderRoot &&
+		candidate.KustomizeResourceID != "" && candidate.KustomizeResourceID == current.KustomizeResourceID {
+		if candidate.FileID == current.FileID && candidate.KustomizeWriterRank != current.KustomizeWriterRank {
+			switch {
+			case candidate.KustomizeWriterRank == 0:
+				return false
+			case current.KustomizeWriterRank == 0:
+				return true
+			default:
+				return candidate.KustomizeWriterRank < current.KustomizeWriterRank
+			}
+		}
+		if candidate.Line != current.Line {
+			return candidate.Line < current.Line
+		}
+	}
+	return CompareFindings(candidate, current) < 0
+}
+
+// FirstFindingPerIdentity keeps the preferred finding of each identity (see
+// FindingIdentity) and returns the kept findings in CompareFindings order. It
+// reorders findings in place.
 func FirstFindingPerIdentity(findings []Vulnerability) []Vulnerability {
 	return firstFindingPerIdentity(findings, false)
 }
@@ -220,9 +246,31 @@ func FirstFindingPerIdentityRecording(findings []Vulnerability) []Vulnerability 
 }
 
 func firstFindingPerIdentity(findings []Vulnerability, record bool) []Vulnerability {
+	if !hasPerDocumentKustomize(findings) {
+		return firstFindingPerRawIdentity(findings, record)
+	}
+	SortFindings(findings)
+	kept := firstFindingPerDocument(findings, record)
+	kept = firstFindingAcrossDocuments(kept, record)
+	SortFindings(kept)
+	clear(findings[len(kept):])
+	return kept
+}
+
+func hasPerDocumentKustomize(findings []Vulnerability) bool {
+	for i := range findings {
+		v := &findings[i]
+		if v.RenderRoot != "" && v.KustomizeResourceID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// firstFindingPerRawIdentity preserves the base path for raw-only scans.
+func firstFindingPerRawIdentity(findings []Vulnerability, record bool) []Vulnerability {
 	SortFindings(findings)
 	seen := make(map[[sha256.Size]byte]int, len(findings))
-	// The occurrences of each identity with duplicates, by kept finding.
 	var occurrences map[int]OccurrenceSet
 	kept := findings[:0]
 	for i := range findings {
@@ -250,6 +298,89 @@ func firstFindingPerIdentity(findings []Vulnerability, record bool) []Vulnerabil
 	}
 	clear(findings[len(kept):])
 	return kept
+}
+
+type documentIdentity struct {
+	digest [sha256.Size]byte
+	fileID string
+}
+
+func firstFindingPerDocument(findings []Vulnerability, record bool) []Vulnerability {
+	seen := make(map[documentIdentity]int, len(findings))
+	// The occurrences of each (identity, source document) pair, by kept finding.
+	var occurrences map[int]OccurrenceSet
+	kept := findings[:0]
+	for i := range findings {
+		v := &findings[i]
+		key := documentIdentity{digest: sha256.Sum256([]byte(FindingIdentity(v)))}
+		if v.RenderRoot != "" && v.KustomizeResourceID != "" {
+			key.fileID = v.FileID
+		}
+		if k, duplicate := seen[key]; duplicate {
+			occurrences = addFindingOccurrences(record, occurrences, k, &kept[k], v)
+			if PreferFinding(v, &kept[k]) {
+				kept[k] = *v
+			}
+			continue
+		}
+		seen[key] = len(kept)
+		kept = append(kept, *v)
+	}
+	assignFindingOccurrences(occurrences, kept)
+	return kept
+}
+
+func firstFindingAcrossDocuments(findings []Vulnerability, record bool) []Vulnerability {
+	// The source-document winners are now comparable: lower line wins across
+	// documents that share a Kustomize identity, with reported order as a tie-break.
+	seen := make(map[[sha256.Size]byte]int, len(findings))
+	var occurrences map[int]OccurrenceSet
+	kept := findings[:0]
+	for i := range findings {
+		v := &findings[i]
+		digest := sha256.Sum256([]byte(FindingIdentity(v)))
+		if k, duplicate := seen[digest]; duplicate {
+			occurrences = addFindingOccurrences(record, occurrences, k, &kept[k], v)
+			if preferFindingAcrossKustomizeDocuments(v, &kept[k]) {
+				kept[k] = *v
+			}
+			continue
+		}
+		seen[digest] = len(kept)
+		kept = append(kept, *v)
+	}
+	assignFindingOccurrences(occurrences, kept)
+	return kept
+}
+
+func addFindingOccurrences(record bool, groups map[int]OccurrenceSet, index int, kept, candidate *Vulnerability) map[int]OccurrenceSet {
+	if !record || (len(kept.ResourceOccurrences) == 0 && len(candidate.ResourceOccurrences) == 0) {
+		return groups
+	}
+	if groups == nil {
+		groups = make(map[int]OccurrenceSet)
+	}
+	set := groups[index]
+	if set == nil {
+		set = OccurrenceSet{}
+		set.Add(kept)
+		groups[index] = set
+	}
+	set.Add(candidate)
+	return groups
+}
+
+func assignFindingOccurrences(groups map[int]OccurrenceSet, findings []Vulnerability) {
+	for i, set := range groups {
+		set.Assign(&findings[i])
+	}
+}
+
+func preferFindingAcrossKustomizeDocuments(candidate, current *Vulnerability) bool {
+	if candidate.Line != current.Line {
+		return candidate.Line < current.Line
+	}
+	return CompareFindings(candidate, current) < 0
 }
 
 // SortFindings sorts findings in CompareFindings order.

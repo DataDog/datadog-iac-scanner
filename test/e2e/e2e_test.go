@@ -583,6 +583,42 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
 	})
 
+	t.Run("the last patch writer is reported over a privileged base container", func(t *testing.T) {
+		base := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: a
+          image: nginx
+          securityContext:
+            privileged: true
+`
+		patch := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: b
+          image: nginx
+          securityContext:
+            privileged: true
+`
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":          "resources: [deployment.yaml]\n",
+			"base/deployment.yaml":             base,
+			"overlays/prod/kustomization.yaml": "resources: [../../base]\npatches:\n  - path: add-b.yaml\n",
+			"overlays/prod/add-b.yaml":         patch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"overlays/prod/add-b.yaml", "overlays/prod", 12}}, got)
+	})
+
 	t.Run("a remote base falls back to the raw scan", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"app/kustomization.yaml": "resources:\n  - deployment.yaml\n  - https://example.invalid/base.yaml\n",
@@ -710,6 +746,64 @@ func Test_E2EKustomize(t *testing.T) {
 			"ignored/deployment.yaml": privilegedDeployment,
 		}, true, nil)
 		require.Empty(t, got)
+	})
+
+	t.Run("same-kind resources of one file report their own lines", func(t *testing.T) {
+		dep := func(name, privileged string) string {
+			return strings.ReplaceAll(strings.Replace(privilegedDeployment, "name: web\n", "name: "+name+"\n", 1),
+				"privileged: true", "privileged: "+privileged)
+		}
+		// Empty and comment-only documents separate the resources: the YAML
+		// parser skips them when it indexes documents.
+		base := dep("one", "true") + "---\n# a comment\n---\n---\n" + dep("two", "false") + "---\n" + dep("three", "true")
+		expected := []model.KustomizeIdentity{
+			{RenderRoot: "overlay", ResourceID: "apps/Deployment|team|one"},
+			{RenderRoot: "overlay", ResourceID: "apps/Deployment|team|two"},
+			{RenderRoot: "overlay", ResourceID: "apps/Deployment|team|three"},
+		}
+		lines := func(files map[string]string) []string {
+			_, raw := scanKustomize(t, files, true, expected)
+			var sarif struct {
+				Runs []struct {
+					Results []struct {
+						Locations []struct {
+							PhysicalLocation struct {
+								ArtifactLocation struct{ URI string }    `json:"artifactLocation"`
+								Region           struct{ StartLine int } `json:"region"`
+							} `json:"physicalLocation"`
+						} `json:"locations"`
+					} `json:"results"`
+				} `json:"runs"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &sarif))
+			var out []string
+			for _, r := range sarif.Runs[0].Results {
+				l := r.Locations[0].PhysicalLocation
+				out = append(out, fmt.Sprintf("%s:%d", l.ArtifactLocation.URI, l.Region.StartLine))
+			}
+			sort.Strings(out)
+			return out
+		}
+		files := map[string]string{
+			"base/kustomization.yaml":    "namespace: team\nresources:\n  - app.yaml\n",
+			"base/app.yaml":              base,
+			"overlay/kustomization.yaml": "namespace: team\nresources:\n  - ../base\n",
+		}
+		require.Equal(t, []string{"base/app.yaml:12", "base/app.yaml:41"}, lines(files))
+
+		files["base/app.yaml"] = strings.Replace(base, dep("two", "false"), dep("two", "true"), 1)
+		require.Equal(t, []string{"base/app.yaml:12", "base/app.yaml:28", "base/app.yaml:41"}, lines(files))
+
+		files["base/app.yaml"] = base
+		files["overlay/kustomization.yaml"] += "patches:\n  - path: fix.yaml\n"
+		// The patch file holds an empty and a comment-only document before
+		// the patches, which the patch document index must skip too.
+		patch := func(name string) string {
+			return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n" +
+				"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+		}
+		files["overlay/fix.yaml"] = "---\n# a comment\n---\n" + patch("one") + "---\n" + patch("two") + "---\n" + patch("three")
+		require.Equal(t, []string{"overlay/fix.yaml:14", "overlay/fix.yaml:26", "overlay/fix.yaml:38"}, lines(files))
 	})
 
 	t.Run("flag off scans files as written", func(t *testing.T) {

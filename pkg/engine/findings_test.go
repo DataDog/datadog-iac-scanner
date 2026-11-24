@@ -104,6 +104,84 @@ func TestFindingSet_KeepsTheFirstFindingWhateverTheArrivalOrder(t *testing.T) {
 
 // What the set keeps must be what the scan reports, so that keeping findings
 // as they are decoded cannot change a report.
+func TestFindingSet_PrefersKustomizeWriterWhateverTheArrivalOrder(t *testing.T) {
+	base := model.Vulnerability{
+		FileName: "base/deployment.yaml", Line: 12, Platform: "Kubernetes", QueryID: "q",
+		ResourceType: "Deployment", ResourceName: "web", RenderRoot: "overlays/prod",
+		KustomizeResourceID: "apps/Deployment||web",
+	}
+	writer1 := base
+	writer1.FileName, writer1.Line, writer1.KustomizeWriterRank = "overlays/prod/patch-1.yaml", 7, 2
+	writer0Later := base
+	writer0Later.FileName, writer0Later.Line, writer0Later.KustomizeWriterRank = "overlays/prod/patch-0.yaml", 9, 1
+	writer0Earlier := writer0Later
+	writer0Earlier.Line = 5
+	findings := []model.Vulnerability{base, writer1, writer0Later, writer0Earlier}
+
+	var visit func(int)
+	current := append([]model.Vulnerability(nil), findings...)
+	visit = func(at int) {
+		if at == len(current) {
+			arriving := append([]model.Vulnerability(nil), current...)
+			got := decodeAll(newFindingSet(true, nil), arriving)
+			require.Len(t, got, 1)
+			require.Equal(t, "overlays/prod/patch-0.yaml", got[0].FileName)
+			require.Equal(t, 5, got[0].Line)
+			storage := model.FirstFindingPerIdentity(append([]model.Vulnerability(nil), arriving...))
+			require.Equal(t, storage, got, "engine and storage must keep the same writer-ranked finding")
+			return
+		}
+		for i := at; i < len(current); i++ {
+			current[at], current[i] = current[i], current[at]
+			visit(at + 1)
+			current[at], current[i] = current[i], current[at]
+		}
+	}
+	visit(0)
+
+	// A/B first reduce within doc-1 by writer rank; C then wins across the
+	// two document winners by line, regardless of decode order.
+	subject := model.Vulnerability{
+		Platform: "Kubernetes", QueryID: "q", ResourceType: "ServiceAccount", ResourceName: "shared",
+		RenderRoot: "app", KustomizeResourceID: "/ServiceAccount||shared",
+	}
+	a, b, c := subject, subject, subject
+	a.FileID, a.FileName, a.Line, a.KustomizeWriterRank = "doc-1", "patch.yaml", 10, 1
+	b.FileID, b.FileName, b.Line = "doc-1", "a.yaml", 2
+	c.FileID, c.FileName, c.Line = "doc-2", "b.yaml", 5
+	cycle := []model.Vulnerability{a, b, c}
+	orders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	for _, order := range orders {
+		arriving := []model.Vulnerability{cycle[order[0]], cycle[order[1]], cycle[order[2]]}
+		got := decodeAll(newFindingSet(true, nil), arriving)
+		stored := model.FirstFindingPerIdentity(append([]model.Vulnerability(nil), arriving...))
+		require.Len(t, got, 1)
+		require.Len(t, stored, 1)
+		require.Equal(t, "doc-2", got[0].FileID)
+		require.Equal(t, "b.yaml", got[0].FileName)
+		require.Equal(t, 5, got[0].Line)
+		require.Equal(t, stored, got, "engine and storage must pick C for every permutation")
+	}
+}
+
+func TestFindingSet_PrefersLowerLineAcrossDifferentKustomizeDocumentsWhateverTheArrivalOrder(t *testing.T) {
+	source := model.Vulnerability{
+		FileID: "doc-a", FileName: "a.yaml", Line: 2, Platform: "Kubernetes", QueryID: "q",
+		ResourceType: "ServiceAccount", ResourceName: "shared", RenderRoot: "app",
+		KustomizeResourceID: "/ServiceAccount||shared",
+	}
+	writer := source
+	writer.FileID, writer.FileName, writer.Line, writer.KustomizeWriterRank = "doc-b", "z-patch.yaml", 8, 1
+	for _, raised := range [][]model.Vulnerability{{source, writer}, {writer, source}} {
+		got := decodeAll(newFindingSet(true, nil), raised)
+		require.Len(t, got, 1)
+		require.Equal(t, "doc-a", got[0].FileID, "lower line wins across different source documents")
+		require.Equal(t, 2, got[0].Line)
+		stored := model.FirstFindingPerIdentity(append([]model.Vulnerability(nil), raised...))
+		require.Equal(t, stored, got, "engine and storage must choose the same cross-document winner")
+	}
+}
+
 func TestFindingSet_KeepsWhatStorageReports(t *testing.T) {
 	ctx := context.Background()
 	raised := append(instanceFindings(3, 10), instanceFindings(2, 40)...)
@@ -531,6 +609,33 @@ func TestFindingSet_KeepsOccurrencesOfDroppedDuplicates(t *testing.T) {
 		again := decodeAll(set, order)
 		require.Equal(t, got[0].Line, again[0].Line)
 		require.Equal(t, got[0].ResourceOccurrences, again[0].ResourceOccurrences)
+	}
+
+	// Kustomize first selects within each source document, then across those
+	// winners; occurrence recording still preserves every declaration.
+	subject := model.Vulnerability{
+		Platform: "Kubernetes", QueryID: "q", ResourceType: "ServiceAccount", ResourceName: "shared",
+		RenderRoot: "app", KustomizeResourceID: "/ServiceAccount||shared",
+	}
+	a, b, c := subject, subject, subject
+	a.FileID, a.FileName, a.Line, a.KustomizeWriterRank = "doc-1", "patch.yaml", 10, 1
+	b.FileID, b.FileName, b.Line = "doc-1", "a.yaml", 2
+	c.FileID, c.FileName, c.Line = "doc-2", "b.yaml", 5
+	a.ResourceOccurrences = []*model.ResourceOccurrence{{DocumentID: "a"}}
+	b.ResourceOccurrences = []*model.ResourceOccurrence{{DocumentID: "b"}}
+	c.ResourceOccurrences = []*model.ResourceOccurrence{{DocumentID: "c"}}
+	cycle := []model.Vulnerability{a, b, c}
+	orders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	for _, order := range orders {
+		set := newFindingSet(true, nil)
+		set.recordDuplicates = true
+		arriving := []model.Vulnerability{cycle[order[0]], cycle[order[1]], cycle[order[2]]}
+		got := decodeAll(set, arriving)
+		require.Len(t, got, 1)
+		require.Equal(t, "doc-2", got[0].FileID)
+		require.ElementsMatch(t, []*model.ResourceOccurrence{
+			a.ResourceOccurrences[0], b.ResourceOccurrences[0], c.ResourceOccurrences[0],
+		}, got[0].ResourceOccurrences)
 	}
 
 	// Many occurrences arriving in reverse order replace the kept finding

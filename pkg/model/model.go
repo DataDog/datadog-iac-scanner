@@ -94,6 +94,7 @@ var (
 // VulnerabilityLines is the representation of the found line for issue
 type VulnerabilityLines struct {
 	Line                   int
+	KustomizeWriterRank    int
 	VulnLines              *[]CodeLine
 	LineWithVulnerability  string
 	ResolvedFile           string
@@ -1071,6 +1072,8 @@ type Vulnerability struct {
 	// KustomizeIdentity); with RenderRoot it replaces file, resource type and
 	// resource name in the fingerprint.
 	KustomizeResourceID string `json:"-"`
+	// KustomizeWriterRank prefers findings attributed to a Kustomize writer.
+	KustomizeWriterRank int `json:"-"`
 	// ModuleAttribution: provenance for instantiated module findings, serialized
 	// so content-push consumers can anchor them on the call site like SARIF does.
 	ModuleAttribution *ModuleAttribution `json:"moduleAttribution,omitempty"`
@@ -1245,6 +1248,18 @@ type KustomizeWriter struct {
 	// replicas entry's name.
 	Line int
 	Name string
+	// Targeted reports that the patch entry carried an explicit target
+	// selector, which already selected the resource when the writer was
+	// recorded; the patch document's own name may differ.
+	Targeted bool
+	// Templates and Selectors report whether a label or annotation entry
+	// also reaches pod templates and selectors; the resource's own metadata
+	// is always reached.
+	Templates bool
+	Selectors bool
+	// NewName is an images entry's newName, which renames the image for the
+	// steps applied after it.
+	NewName string
 }
 
 // KustomizeGenerator names the generator entry that produced an object.

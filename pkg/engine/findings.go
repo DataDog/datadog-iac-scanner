@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"sort"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -16,18 +17,17 @@ import (
 // findingSet collects the findings of one rule as they are decoded and
 // routed, optionally keeping one per identity.
 //
-// A compacting set keeps the first finding of each identity in
-// model.CompareFindings order, the same finding storage reports (see
-// Inspector.SetCompactFindingsAtDecode). The scan reports the first finding
-// of each identity (see model.FindingIdentity), and a module instantiated per
-// count or for_each instance raises the same finding once per instance: one
-// rule can raise hundreds of thousands of findings that the report then
-// collapses to a few thousand. Keeping each identity's first finding as they
-// are decoded gives the report the same findings without holding the others
-// until the scan ends.
+// A compacting set first keeps one candidate per raw identity or per
+// Kustomize identity and source document, then applies model's shared
+// two-stage reduction in findings(). A module instantiated per count or
+// for_each instance raises the same finding once per instance:
+// one rule can raise hundreds of thousands of findings that the report then
+// collapses to a few thousand. Keeping each preferred identity as it is decoded
+// gives the report the same findings without holding the others until the scan
+// ends.
 //
-// That reduction is only valid for a caller that, like storage, keeps the
-// first finding of each identity in CompareFindings order and drops the rest.
+// That reduction is only valid for a caller that, like storage, uses
+// model.PreferFinding to keep one finding of each identity and drops the rest.
 // It must stay off for a caller that reads Inspect's return value directly,
 // such as the test-rules rule harness, because identity does not include the
 // line for most platforms and collapsing at decode would silently drop a
@@ -36,13 +36,21 @@ import (
 // Routing runs before the identity is recorded. Two instances that share an
 // identity can stand for different callers, and recording the identity first
 // would drop the callers of every instance but the first.
+type findingSetKey struct {
+	digest [sha256.Size]byte
+	fileID string
+}
+
 type findingSet struct {
 	out     []model.Vulnerability
 	routing *findingRouting
-	// kept maps the identities of the findings in out to their index. Nil
-	// when the set is not reducing by identity, so every finding is appended.
-	kept   map[[sha256.Size]byte]int
-	keyBuf []byte
+	// kept maps raw identities to one index. Nil when the set is not reducing.
+	kept map[[sha256.Size]byte]int
+	// perDocumentKept maps Kustomize identities to one index per source FileID.
+	perDocumentKept map[findingSetKey]int
+	keyBuf          []byte
+	// perDocument gates the Kustomize-only cross-document reduction.
+	perDocument bool
 	// recordDuplicates merges occurrence references by finding identity.
 	// The union is assigned once, after the reporting winner is known.
 	recordDuplicates bool
@@ -61,8 +69,8 @@ func newFindingSet(compact bool, routing *findingRouting) *findingSet {
 }
 
 // addRouted routes v to the module callers it stands for and keeps what
-// routing produced. A compacting set keeps, of the findings sharing an
-// identity, the first one in model.CompareFindings order.
+// routing produced. A compacting set reduces Kustomize findings within their
+// source document using model.PreferFinding before cross-document reduction.
 func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulnerability) {
 	var routed []model.Vulnerability
 	if s.routing == nil {
@@ -89,9 +97,23 @@ func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulne
 	}
 }
 
-// keep records v, unless the set already keeps a finding of identity digest
-// that comes first in model.CompareFindings order.
+// keep retains one candidate per raw identity or per Kustomize source document.
+// The final cross-document Kustomize choice is made in findings().
 func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
+	if v.RenderRoot != "" && v.KustomizeResourceID != "" {
+		s.perDocument = true
+		if s.perDocumentKept == nil {
+			s.perDocumentKept = make(map[findingSetKey]int)
+		}
+		key := findingSetKey{digest: digest, fileID: v.FileID}
+		if i, ok := s.perDocumentKept[key]; ok {
+			s.keepDuplicate(i, v)
+			return
+		}
+		s.perDocumentKept[key] = len(s.out)
+		s.out = append(s.out, *v)
+		return
+	}
 	if i, ok := s.kept[digest]; ok {
 		if s.recordDuplicates && (len(v.ResourceOccurrences) > 0 || len(s.out[i].ResourceOccurrences) > 0) {
 			if s.occurrences == nil {
@@ -114,13 +136,57 @@ func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
 	s.out = append(s.out, *v)
 }
 
+func (s *findingSet) keepDuplicate(i int, v *model.Vulnerability) {
+	if s.recordDuplicates && (len(v.ResourceOccurrences) > 0 || len(s.out[i].ResourceOccurrences) > 0) {
+		if s.occurrences == nil {
+			s.occurrences = make(map[int]model.OccurrenceSet)
+		}
+		p := s.occurrences[i]
+		if p == nil {
+			p = model.OccurrenceSet{}
+			p.Add(&s.out[i])
+			s.occurrences[i] = p
+		}
+		p.Add(v)
+	}
+	if model.PreferFinding(v, &s.out[i]) {
+		s.out[i] = *v
+	}
+}
+
 // findings returns what the set kept and empties the set.
 func (s *findingSet) findings() []model.Vulnerability {
 	for i, p := range s.occurrences {
 		p.Assign(&s.out[i])
 	}
 	out := s.out
-	s.out, s.kept, s.keyBuf, s.occurrences = nil, nil, nil, nil
+	if s.kept != nil && s.perDocument {
+		// Raw-only sets already hold the same first finding per identity as the
+		// base path. The second stage is only needed when Kustomize adds a
+		// source-document key.
+		// Keep the decode order of distinct identities, as before compaction;
+		// model's shared reducer sorts for storage, so remember first appearance
+		// and restore it after selecting the cross-document winner.
+		firstSeen := make(map[[sha256.Size]byte]int, len(out))
+		for i := range out {
+			digest := sha256.Sum256([]byte(model.FindingIdentity(&out[i])))
+			if _, exists := firstSeen[digest]; !exists {
+				firstSeen[digest] = i
+			}
+		}
+		if s.recordDuplicates {
+			out = model.FirstFindingPerIdentityRecording(out)
+		} else {
+			out = model.FirstFindingPerIdentity(out)
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			digestI := sha256.Sum256([]byte(model.FindingIdentity(&out[i])))
+			digestJ := sha256.Sum256([]byte(model.FindingIdentity(&out[j])))
+			return firstSeen[digestI] < firstSeen[digestJ]
+		})
+	}
+	s.out, s.kept, s.perDocumentKept, s.keyBuf, s.occurrences = nil, nil, nil, nil, nil
+	s.perDocument = false
 	return out
 }
 

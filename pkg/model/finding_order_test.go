@@ -30,6 +30,25 @@ func orderedFindings() []Vulnerability {
 	}
 }
 
+func everyPermutation(findings []Vulnerability) [][]Vulnerability {
+	var out [][]Vulnerability
+	var visit func(int)
+	current := slices.Clone(findings)
+	visit = func(at int) {
+		if at == len(current) {
+			out = append(out, slices.Clone(current))
+			return
+		}
+		for i := at; i < len(current); i++ {
+			current[at], current[i] = current[i], current[at]
+			visit(at + 1)
+			current[at], current[i] = current[i], current[at]
+		}
+	}
+	visit(0)
+	return out
+}
+
 func permutations(findings []Vulnerability) [][]Vulnerability {
 	orders := [][]int{{0, 1, 2, 3}, {3, 2, 1, 0}, {2, 0, 3, 1}, {1, 3, 0, 2}}
 	out := make([][]Vulnerability, 0, len(orders))
@@ -41,6 +60,88 @@ func permutations(findings []Vulnerability) [][]Vulnerability {
 		out = append(out, p)
 	}
 	return out
+}
+
+func TestFirstFindingPerIdentity_PrefersKustomizeWriterAcrossEveryArrivalOrder(t *testing.T) {
+	base := Vulnerability{
+		FileName: "base/deployment.yaml", Line: 12, SearchKey: "containers[name={{a}}].securityContext.privileged",
+		QueryID: "q", QueryName: "q", Platform: "Kubernetes", ResourceType: "Deployment", ResourceName: "web",
+		RenderRoot: "overlays/prod", KustomizeResourceID: "apps/Deployment||web",
+	}
+	writer1 := base
+	writer1.FileName, writer1.Line, writer1.KustomizeWriterRank = "overlays/prod/patch-1.yaml", 7, 2
+	writer0Later := base
+	writer0Later.FileName, writer0Later.Line, writer0Later.KustomizeWriterRank = "overlays/prod/patch-0.yaml", 9, 1
+	writer0Earlier := writer0Later
+	writer0Earlier.Line = 5
+	findings := []Vulnerability{base, writer1, writer0Later, writer0Earlier}
+
+	for _, raised := range everyPermutation(findings) {
+		kept := FirstFindingPerIdentity(raised)
+		require.Len(t, kept, 1)
+		require.Equal(t, "overlays/prod/patch-0.yaml", kept[0].FileName)
+		require.Equal(t, 5, kept[0].Line)
+		require.Equal(t, 1, kept[0].KustomizeWriterRank)
+	}
+
+	// A and B share one source document, so the writer wins within that
+	// document. C is the lower-line winner across the two document winners.
+	subject := Vulnerability{
+		Platform: "Kubernetes", QueryID: "q", ResourceType: "ServiceAccount", ResourceName: "shared",
+		RenderRoot: "app", KustomizeResourceID: "/ServiceAccount||shared",
+	}
+	a, b, c := subject, subject, subject
+	a.FileID, a.FileName, a.Line, a.KustomizeWriterRank = "doc-1", "patch.yaml", 10, 1
+	b.FileID, b.FileName, b.Line = "doc-1", "a.yaml", 2
+	c.FileID, c.FileName, c.Line = "doc-2", "b.yaml", 5
+	for _, raised := range everyPermutation([]Vulnerability{a, b, c}) {
+		kept := FirstFindingPerIdentity(raised)
+		require.Len(t, kept, 1)
+		require.Equal(t, "doc-2", kept[0].FileID)
+		require.Equal(t, "b.yaml", kept[0].FileName)
+		require.Equal(t, 5, kept[0].Line)
+	}
+}
+
+func TestPreferFindingWriterRankThenLine(t *testing.T) {
+	source := Vulnerability{FileName: "base/deployment.yaml", Line: 1, RenderRoot: "overlays/prod",
+		KustomizeResourceID: "apps/Deployment||web"}
+	writer2 := source
+	writer2.FileName, writer2.Line, writer2.KustomizeWriterRank = "overlays/prod/patch-2.yaml", 2, 2
+	writer1 := source
+	writer1.FileName, writer1.Line, writer1.KustomizeWriterRank = "overlays/prod/patch-1.yaml", 99, 1
+	require.True(t, PreferFinding(&writer1, &source), "a writer beats source attribution even at a later line")
+	require.True(t, PreferFinding(&writer1, &writer2), "the lower rank in the last-applied-first list wins")
+
+	earlier := writer1
+	earlier.Line = 7
+	require.True(t, PreferFinding(&earlier, &writer1), "the lower line breaks equal-rank ties")
+}
+
+func TestPreferFindingUsesReportedOrderOutsideTheSameRenderedDocument(t *testing.T) {
+	first := Vulnerability{FileName: "a.yaml", Line: 1, KustomizeWriterRank: 99}
+	sameLocation := first
+	sameLocation.KustomizeWriterRank = 0
+	require.Zero(t, CompareFindings(&first, &sameLocation), "writer rank must not affect reported ordering")
+	later := Vulnerability{FileName: "b.yaml", Line: 2}
+	require.Equal(t, CompareFindings(&first, &later) < 0, PreferFinding(&first, &later), "raw findings keep existing order")
+	require.Equal(t, CompareFindings(&later, &first) < 0, PreferFinding(&later, &first))
+
+	writer := Vulnerability{FileID: "doc-b", FileName: "z.yaml", Line: 8, RenderRoot: "root",
+		KustomizeResourceID: "subject", KustomizeWriterRank: 1}
+	source := Vulnerability{FileID: "doc-a", FileName: "a.yaml", Line: 2, RenderRoot: "root",
+		KustomizeResourceID: "subject"}
+	require.True(t, PreferFinding(&source, &writer), "the lower line wins across distinct documents even when the later line has a writer rank")
+	require.False(t, PreferFinding(&writer, &source), "writer ranks from different documents are incomparable")
+
+	differentIdentityWriter := Vulnerability{FileID: "doc", FileName: "z.yaml", Line: 8, RenderRoot: "root",
+		KustomizeResourceID: "other-object", KustomizeWriterRank: 1}
+	differentIdentitySource := Vulnerability{FileID: "doc", FileName: "a.yaml", Line: 2, RenderRoot: "root",
+		KustomizeResourceID: "object"}
+	require.True(t, PreferFinding(&differentIdentitySource, &differentIdentityWriter),
+		"different resource IDs fall back to CompareFindings")
+	require.False(t, PreferFinding(&differentIdentityWriter, &differentIdentitySource),
+		"different resource IDs do not compare writer ranks")
 }
 
 func TestFirstFindingPerIdentity_KeepsTheFirstLocation(t *testing.T) {
@@ -291,6 +392,26 @@ func TestFirstFindingPerIdentityRecording_KeepsOccurrencesOfDuplicates(t *testin
 	second.FileID += "\x00layer"
 	second.ResourceOccurrences = expected[1:2]
 	require.ElementsMatch(t, expected[:2], FirstFindingPerIdentityRecording([]Vulnerability{first, second})[0].ResourceOccurrences)
+
+	subject := Vulnerability{
+		Platform: "Kubernetes", QueryID: "q", ResourceType: "ServiceAccount", ResourceName: "shared",
+		RenderRoot: "app", KustomizeResourceID: "/ServiceAccount||shared",
+	}
+	a, b, c := subject, subject, subject
+	a.FileID, a.FileName, a.Line, a.KustomizeWriterRank = "doc-1", "patch.yaml", 10, 1
+	b.FileID, b.FileName, b.Line = "doc-1", "a.yaml", 2
+	c.FileID, c.FileName, c.Line = "doc-2", "b.yaml", 5
+	a.ResourceOccurrences = []*ResourceOccurrence{{DocumentID: "a"}}
+	b.ResourceOccurrences = []*ResourceOccurrence{{DocumentID: "b"}}
+	c.ResourceOccurrences = []*ResourceOccurrence{{DocumentID: "c"}}
+	for _, raised := range everyPermutation([]Vulnerability{a, b, c}) {
+		kept := FirstFindingPerIdentityRecording(raised)
+		require.Len(t, kept, 1)
+		require.Equal(t, "doc-2", kept[0].FileID)
+		require.ElementsMatch(t, []*ResourceOccurrence{
+			a.ResourceOccurrences[0], b.ResourceOccurrences[0], c.ResourceOccurrences[0],
+		}, kept[0].ResourceOccurrences)
+	}
 }
 
 func TestRenderedFindingOrder(t *testing.T) {
