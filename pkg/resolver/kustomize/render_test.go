@@ -1775,6 +1775,100 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    map[string]string
+		wantDirs []string
+	}{
+		{
+			name: "refused root",
+			files: map[string]string{
+				"root/kustomization.yaml":   "resources: [../middle, https://example.invalid/extra.yaml, /etc/passwd]\n",
+				"middle/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":   "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "leaf"},
+		},
+		{
+			name: "refused middle and sibling continuation",
+			files: map[string]string{
+				"root/kustomization.yaml":    "resources: [../middle, ../sibling]\n",
+				"middle/kustomization.yaml":  "resources: [../base, git::https://example.invalid/repo.git//base]\n",
+				"base/kustomization.yaml":    "resources: []\n",
+				"sibling/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":    "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "base", "sibling", "leaf"},
+		},
+		{
+			name: "refused leaf",
+			files: map[string]string{
+				"root/kustomization.yaml":   "resources: [../middle]\n",
+				"middle/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":   "resources: [../base, https://example.invalid/extra.yaml]\n",
+				"base/kustomization.yaml":   "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "leaf", "base"},
+		},
+		{
+			name: "cycle does not stop siblings",
+			files: map[string]string{
+				"root/kustomization.yaml":       "resources: [../a, ../b]\n",
+				"a/kustomization.yaml":          "resources: [../cycle-a, ../cycle-leaf]\n",
+				"cycle-a/kustomization.yaml":    "resources: [../cycle-b]\n",
+				"cycle-b/kustomization.yaml":    "resources: [../cycle-a]\n",
+				"b/kustomization.yaml":          "resources: [../leaf]\n",
+				"cycle-leaf/kustomization.yaml": "resources: []\n",
+				"leaf/kustomization.yaml":       "resources: []\n",
+			},
+			wantDirs: []string{"root", "a", "cycle-a", "cycle-b", "cycle-leaf", "b", "leaf"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, tt.files)
+			var dirs []string
+			for path := range tt.files {
+				if IsKustomizationFile(filepath.Base(path)) {
+					dirs = append(dirs, filepath.Join(dir, filepath.Dir(path)))
+				}
+			}
+			r := NewRenderer(nil, dir, 5<<20)
+			bounded := r.BoundedRead()
+			var nonLocal []string
+			read := func(path string) ([]byte, error) {
+				if strings.Contains(path, "https:") || strings.Contains(path, "git::") || strings.Contains(path, "passwd") {
+					nonLocal = append(nonLocal, path)
+				}
+				return bounded(path)
+			}
+			canonical := func(path string) (string, bool) {
+				if strings.Contains(path, "https:") || strings.Contains(path, "git::") || strings.Contains(path, "passwd") {
+					nonLocal = append(nonLocal, path)
+				}
+				return r.Canonical(path)
+			}
+			roots := Plan(dirs, nil, read, canonical)
+			if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "root") || roots[0].Skip != ReasonPlanSkip {
+				t.Fatalf("roots %+v", roots)
+			}
+			got := make([]string, 0, len(roots[0].Closure))
+			for path := range roots[0].Closure {
+				rel, err := filepath.Rel(dir, path)
+				require.NoError(t, err)
+				got = append(got, filepath.ToSlash(rel))
+			}
+			sort.Strings(got)
+			want := append([]string(nil), tt.wantDirs...)
+			sort.Strings(want)
+			require.Equal(t, want, got)
+			require.Empty(t, nonLocal, "non-plain entries must not be joined, read, or canonicalized")
+		})
+	}
+}
+
 func TestPlanDiamond(t *testing.T) {
 	// A 24-level diamond: top fans out to a1 and b1, and every level
 	// converges back on a(i+1) and b(i+1). 49 directories, 94 edges. A walk

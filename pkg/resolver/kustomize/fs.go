@@ -229,6 +229,34 @@ func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 	return content, nil
 }
 
+// loadForPlan serves bounded raw bytes so planning can inspect local children
+// of a readable kustomization that the renderer will refuse to execute.
+func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
+	c := a.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if content, ok := c.files[abs]; ok {
+		return content, nil
+	}
+	info, err := a.fsys.Stat(lookup)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fs.ErrNotExist
+	}
+	if info.Size() > c.maxFile {
+		return nil, errRefused
+	}
+	if c.served+info.Size() > maxServedBytes {
+		return nil, errRefused
+	}
+	content, err := a.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, fs.ErrNotExist
+	}
+	c.served += int64(len(content))
+	c.files[abs] = content
+	return content, nil
+}
+
 func (a *adapter) Open(p string) (filesys.File, error) {
 	content, err := a.ReadFile(p)
 	if err != nil {

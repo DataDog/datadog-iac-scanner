@@ -190,13 +190,14 @@ func (c *Client) generateMetadata(scanResults *Results, startTime, endTime time.
 	ruleStats := c.generateRuleStats(scanResults)
 
 	metadata := ScanMetadata{
-		StartTime:      startTime,
-		EndTime:        endTime,
-		CoresAvailable: int(consoleHelpers.GetNumCPU()),
-		DiffAware:      c.ScanParams.SCIInfo.DiffAware.Enabled,
-		Stats:          stats,
-		RuleStats:      ruleStats,
-		Incomplete:     scanResults.Incomplete(),
+		StartTime:          startTime,
+		EndTime:            endTime,
+		CoresAvailable:     int(consoleHelpers.GetNumCPU()),
+		DiffAware:          c.ScanParams.SCIInfo.DiffAware.Enabled,
+		Stats:              stats,
+		RuleStats:          ruleStats,
+		Incomplete:         scanResults.Incomplete(),
+		KustomizeSafetyNet: scanResults.kustomizeSafetyNet,
 	}
 
 	return metadata

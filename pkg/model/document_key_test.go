@@ -27,6 +27,7 @@ func TestDocumentKeyIdentityAndOrdering(t *testing.T) {
 	}{
 		{"document index", func(k *DocumentKey) { k.DocumentIndex++ }},
 		{"split position", func(k *DocumentKey) { k.SplitPosition++ }},
+		{"Kustomize root", func(k *DocumentKey) { k.KustomizeRoot = "overlays/dev" }},
 		{"rendered path", func(k *DocumentKey) { k.RenderedPath += "s" }},
 		{"resolver root", func(k *DocumentKey) { k.ResolverRoot = DocumentPath("charts", "", nil) }},
 		{"platform", func(k *DocumentKey) { k.Platform = "b" }},
@@ -72,6 +73,7 @@ func TestDocumentKeyComponentBoundaries(t *testing.T) {
 		{"kind and platform", DocumentKey{Kind: "ab", Platform: "c"}, DocumentKey{Kind: "a", Platform: "bc"}},
 		{"platform and root", DocumentKey{Platform: "ab", ResolverRoot: path("c")}, DocumentKey{Platform: "a", ResolverRoot: path("bc")}},
 		{"root and rendered path", DocumentKey{ResolverRoot: path("ab"), RenderedPath: "c"}, DocumentKey{ResolverRoot: path("a"), RenderedPath: "bc"}},
+		{"rendered path and Kustomize root", DocumentKey{RenderedPath: "ab", KustomizeRoot: "c"}, DocumentKey{RenderedPath: "a", KustomizeRoot: "bc"}},
 		{"positions", DocumentKey{SplitPosition: 1, DocumentIndex: 23}, DocumentKey{SplitPosition: 12, DocumentIndex: 3}},
 	} {
 		t.Run(pair.name, func(t *testing.T) {

@@ -2,7 +2,12 @@ package test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/console"
@@ -17,6 +22,80 @@ func mustAbs(t *testing.T, p string) string {
 	abs, err := filepath.Abs(p)
 	require.NoError(t, err)
 	return abs
+}
+
+var fingerprintRuleIDByQueryID = map[string]string{
+	"kubernetes-container-is-privileged": "dd29336b-fe57-445b-a26e-e6aa867ae609",
+	"test-kubernetes-secret-with-data":   "00000000-0000-4000-8000-00000000c1de",
+}
+
+type sarifFindingFingerprint struct {
+	URI         string
+	RuleID      string
+	Tags        []string
+	Fingerprint string
+}
+
+func classifyKustomizeSARIFFingerprint(sci model.SCIInfo, finding sarifFindingFingerprint, expected []model.KustomizeIdentity) (string, bool) {
+	resourceType, resourceName := "", ""
+	for _, tag := range finding.Tags {
+		if value, ok := strings.CutPrefix(tag, "IAC_RESOURCE_TYPE:"); ok {
+			resourceType = value
+		}
+		if value, ok := strings.CutPrefix(tag, "IAC_RESOURCE_NAME:"); ok {
+			resourceName = value
+		}
+	}
+	fingerprint := func(identity ...model.KustomizeIdentity) string {
+		return model.GetDatadogFingerprintHash(sci, finding.URI, "Kubernetes", resourceType, resourceName, finding.RuleID, "", "", identity...)
+	}
+	if finding.Fingerprint == fingerprint() {
+		return "", true
+	}
+	for _, identity := range expected {
+		if finding.Fingerprint == fingerprint(identity) {
+			return identity.RenderRoot, true
+		}
+	}
+	return "", false
+}
+
+func TestClassifyKustomizeSARIFFingerprint(t *testing.T) {
+	sci := model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "repo"}}
+	finding := sarifFindingFingerprint{
+		URI: "base/deployment.yaml", RuleID: "rule", Tags: []string{"IAC_RESOURCE_TYPE:Deployment", "IAC_RESOURCE_NAME:web"},
+	}
+	expected := []model.KustomizeIdentity{
+		{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|dev|dev-web"},
+		{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment|prod|prod-web"},
+	}
+	tests := []struct {
+		name     string
+		identity *model.KustomizeIdentity
+		known    bool
+		wantRoot string
+		unknown  bool
+	}{
+		{name: "raw fingerprint", known: true},
+		{name: "rendered dev fingerprint", identity: &expected[0], known: true, wantRoot: "overlays/dev"},
+		{name: "rendered prod fingerprint", identity: &expected[1], known: true, wantRoot: "overlays/prod"},
+		{name: "unrecognized fingerprint", known: false, unknown: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			switch {
+			case tt.unknown:
+				finding.Fingerprint = "unrecognized"
+			case tt.identity == nil:
+				finding.Fingerprint = model.GetDatadogFingerprintHash(sci, finding.URI, "Kubernetes", "Deployment", "web", finding.RuleID, "", "")
+			default:
+				finding.Fingerprint = model.GetDatadogFingerprintHash(sci, finding.URI, "Kubernetes", "Deployment", "web", finding.RuleID, "", "", *tt.identity)
+			}
+			root, known := classifyKustomizeSARIFFingerprint(sci, finding, expected)
+			require.Equal(t, tt.known, known)
+			require.Equal(t, tt.wantRoot, root)
+		})
+	}
 }
 
 // Test_E2EExclusions checks inline-disable silences exactly the requested rule per fixture pair.
@@ -239,5 +318,402 @@ func Test_E2ETerraformPlanFlag(t *testing.T) {
 		// The CloudFormation JSON file is filtered out by the analyzer because
 		// it's a JSON file but not a Terraform plan
 		require.Equal(t, 1, metadata.Stats.Files, "Should scan exactly 1 file (tfplan.json), CloudFormation JSON excluded")
+	})
+}
+
+type kustomizeFinding struct {
+	file, root string
+	line       int
+}
+
+// scanKustomize scans files written to a temporary tree (a value starting with
+// "symlink:" is written as a symlink to the rest of it) and returns the
+// privileged-container findings and the raw SARIF.
+func scanKustomize(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity, rules ...string) ([]kustomizeFinding, string) {
+	findings, raw, _ := scanKustomizeWithMetadata(t, files, enable, expected, rules...)
+	return findings, raw
+}
+
+func scanKustomizeWithMetadata(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity, rules ...string) ([]kustomizeFinding, string, scan.ScanMetadata) {
+	t.Helper()
+	dir := t.TempDir()
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	for p, c := range files {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		// A "symlink:" value makes the file a symlink to the rest of it.
+		if target, ok := strings.CutPrefix(c, "symlink:"); ok {
+			if err := os.Symlink(filepath.FromSlash(target), full); err != nil {
+				t.Skipf("symlinks unsupported: %v", err)
+			}
+			continue
+		}
+		require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
+	}
+	params, ctx := scan.GetDefaultParameters(context.Background(), "")
+	params.Path = []string{dir}
+	params.RepoPath = dir
+	params.OutputPath = t.TempDir()
+	params.OutputName = "kics-result"
+	params.ReportFormats = []string{"sarif", "json", "simple-json"}
+	if len(rules) == 0 {
+		rules = []string{"k8s"}
+	}
+	params.QueriesPath = nil
+	for _, r := range rules {
+		params.QueriesPath = append(params.QueriesPath, mustAbs(t, filepath.Join("testdata", "rules", r)))
+	}
+	params.ChangedDefaultQueryPath = true
+	params.EnableKustomize = enable
+	params.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url"}}
+	sci := params.SCIInfo
+	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	metadata, err := console.ExecuteScan(ctx, params)
+	require.NoError(t, err)
+	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+	require.NoError(t, err)
+	var sarif struct {
+		Runs []struct {
+			Tool struct {
+				Driver struct {
+					Rules []struct {
+						Properties struct {
+							Tags []string `json:"tags"`
+						} `json:"properties"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleIndex int    `json:"ruleIndex"`
+				RuleID    string `json:"ruleId"`
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string } `json:"artifactLocation"`
+						Region           struct {
+							StartLine int `json:"startLine"`
+						} `json:"region"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+				PartialFingerprints struct {
+					DatadogFingerprint string `json:"DATADOG_FINGERPRINT"`
+				} `json:"partialFingerprints"`
+				Suppressions []json.RawMessage `json:"suppressions"`
+				Properties   struct {
+					Tags []string `json:"tags"`
+				} `json:"properties"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &sarif))
+	var out []kustomizeFinding
+	seenLocations := map[string]bool{}
+	seenFingerprints := map[string]string{}
+	expectedFingerprints := map[string]bool{}
+	suppressedFingerprints := map[string]bool{}
+	for _, run := range sarif.Runs {
+		for _, result := range run.Results {
+			location := result.Locations[0].PhysicalLocation
+			content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(location.ArtifactLocation.URI)))
+			require.NoError(t, err)
+			require.True(t, location.Region.StartLine >= 1 && location.Region.StartLine <= strings.Count(string(content), "\n")+1,
+				"line %d outside %s", location.Region.StartLine, location.ArtifactLocation.URI)
+			ruleID := result.RuleID
+			if result.RuleIndex >= 0 && result.RuleIndex < len(run.Tool.Driver.Rules) {
+				for _, tag := range run.Tool.Driver.Rules[result.RuleIndex].Properties.Tags {
+					if value, ok := strings.CutPrefix(tag, "KICS_RuleID:"); ok {
+						ruleID = value
+						if legacyID, ok := fingerprintRuleIDByQueryID[value]; ok {
+							ruleID = legacyID
+						}
+					}
+				}
+			}
+			finding := sarifFindingFingerprint{
+				URI: location.ArtifactLocation.URI, RuleID: ruleID, Tags: result.Properties.Tags,
+				Fingerprint: result.PartialFingerprints.DatadogFingerprint,
+			}
+			if len(result.Suppressions) > 0 {
+				suppressedFingerprints[finding.Fingerprint] = true
+			}
+			root, known := classifyKustomizeSARIFFingerprint(sci, finding, expected)
+			require.True(t, known, "finding fingerprint must resolve to raw or an expected render root: %+v", finding)
+			expectedFingerprints[finding.Fingerprint] = true
+			category := root != ""
+			locationKey := fmt.Sprintf("%s:%d:%s", finding.URI, location.Region.StartLine, finding.RuleID)
+			if previous, ok := seenLocations[locationKey]; ok {
+				require.Equal(t, previous, category, "one (file,line,rule) finding cannot be both raw and rendered")
+			} else {
+				seenLocations[locationKey] = category
+			}
+			if category {
+				if previousRoot, ok := seenFingerprints[finding.Fingerprint]; ok {
+					require.Equal(t, previousRoot, root, "distinct render roots must have distinct fingerprints")
+				} else {
+					seenFingerprints[finding.Fingerprint] = root
+				}
+			}
+			out = append(out, kustomizeFinding{finding.URI, root, location.Region.StartLine})
+		}
+	}
+	for _, name := range []string{"kics-result.sarif", "kics-result.json", "kics-result.simple.json"} {
+		data, err := os.ReadFile(filepath.Join(params.OutputPath, name))
+		require.NoError(t, err)
+		requireKustomizeReportContract(t, data, name, expectedFingerprints, suppressedFingerprints, name == "kics-result.sarif")
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].file != out[j].file {
+			return out[i].file < out[j].file
+		}
+		if out[i].root != out[j].root {
+			return out[i].root < out[j].root
+		}
+		return out[i].line < out[j].line
+	})
+	return out, string(raw), metadata
+}
+
+func requireKustomizeReportContract(t *testing.T, data []byte, report string, fingerprints map[string]bool,
+	suppressed map[string]bool, includeSuppressed bool) {
+	t.Helper()
+	var value any
+	require.NoError(t, json.Unmarshal(data, &value))
+	validated := map[string]bool{}
+	var visit func(any)
+	visit = func(value any) {
+		switch value := value.(type) {
+		case map[string]interface{}:
+			// Kustomize context stays internal; report consumers retain their existing schema.
+			for _, key := range []string{"render_root", "resource_id", "kustomize"} {
+				require.NotContains(t, value, key, "%s must not export internal Kustomize identity", report)
+			}
+			fingerprint, isFinding := "", false
+			for _, key := range []string{"fingerprint", "fingerPrint"} {
+				if s, ok := value[key].(string); ok {
+					fingerprint, isFinding = s, true
+					break
+				}
+			}
+			if partial, ok := value["partialFingerprints"].(map[string]interface{}); ok {
+				if s, ok := partial["DATADOG_FINGERPRINT"].(string); ok {
+					fingerprint, isFinding = s, true
+				}
+			}
+			if isFinding {
+				require.NotEmpty(t, fingerprint, "%s must retain finding fingerprints", report)
+				require.True(t, fingerprints[fingerprint], "%s finding has unrecognized fingerprint %s", report, fingerprint)
+				validated[fingerprint] = true
+			}
+			for _, child := range value {
+				visit(child)
+			}
+		case []interface{}:
+			for _, child := range value {
+				visit(child)
+			}
+		}
+	}
+	visit(value)
+	for fingerprint := range fingerprints {
+		if suppressed[fingerprint] && !includeSuppressed {
+			continue
+		}
+		require.True(t, validated[fingerprint], "%s must serialize finding fingerprint %s", report, fingerprint)
+	}
+}
+
+const privilegedDeployment = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          image: nginx
+          securityContext:
+            privileged: true
+`
+
+func Test_E2EKustomize(t *testing.T) {
+	tree := func(extra map[string]string) map[string]string {
+		files := map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "namePrefix: dev-\nnamespace: dev\nresources:\n  - ../../base\n",
+			"overlays/prod/kustomization.yaml": "namespace: prod\nresources:\n  - ../../base\n" +
+				"secretGenerator:\n  - name: creds\n    literals:\n      - PASSWORD=canary-e2e-literal\n",
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	devIdentity := model.KustomizeIdentity{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|dev|dev-web"}
+	prodIdentity := model.KustomizeIdentity{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment|prod|web"}
+
+	t.Run("one finding per overlay on the base line", func(t *testing.T) {
+		got, raw := scanKustomize(t, tree(nil), true, []model.KustomizeIdentity{devIdentity, prodIdentity})
+		require.Equal(t, []kustomizeFinding{
+			{"base/deployment.yaml", "overlays/dev", 12}, {"base/deployment.yaml", "overlays/prod", 12},
+		}, got)
+		require.NotContains(t, raw, "canary-e2e-literal")
+		require.NotContains(t, raw, "Y2FuYXJ5LWUyZS1saXRlcmFs") // base64 of the canary
+	})
+
+	t.Run("normal scan omits Kustomize safety-net metadata", func(t *testing.T) {
+		_, _, metadata := scanKustomizeWithMetadata(t, tree(nil), true, []model.KustomizeIdentity{devIdentity, prodIdentity})
+		require.False(t, metadata.KustomizeSafetyNet)
+		require.False(t, metadata.Incomplete)
+		encoded, err := json.Marshal(metadata)
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(encoded, &fields))
+		require.NotContains(t, fields, "KustomizeSafetyNet")
+	})
+
+	t.Run("a patch fixing prod leaves dev", func(t *testing.T) {
+		got, _ := scanKustomize(t, tree(map[string]string{
+			"overlays/prod/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix.yaml\n",
+			"overlays/prod/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n" +
+				"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: false\n",
+		}), true, []model.KustomizeIdentity{devIdentity})
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+	})
+
+	t.Run("a remote base falls back to the raw scan", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deployment.yaml\n  - https://example.invalid/base.yaml\n",
+			"app/deployment.yaml":    privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"app/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("a refused sole overlay leaves its base scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":          "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":             privilegedDeployment,
+			"overlays/prod/kustomization.yaml": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n",
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("a nested refusal keeps its base raw", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"root/kustomization.yaml":   "resources:\n  - ../middle\n",
+			"middle/kustomization.yaml": "resources:\n  - ../base\n  - https://example.invalid/extra.yaml\n",
+			"base/kustomization.yaml":   "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":      privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("a cycle does not stop sibling planning or duplicate raw findings", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"root/kustomization.yaml":       "resources: [../a, ../b]\n",
+			"a/kustomization.yaml":          "resources: [../cycle-a, ../cycle-leaf]\n",
+			"cycle-a/kustomization.yaml":    "resources: [../cycle-b]\n",
+			"cycle-b/kustomization.yaml":    "resources: [../cycle-a]\n",
+			"cycle-leaf/kustomization.yaml": "resources: [../base]\n",
+			"b/kustomization.yaml":          "resources: []\n",
+			"base/kustomization.yaml":       "resources: [deployment.yaml]\n",
+			"base/deployment.yaml":          privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
+	})
+
+	for name, prod := range map[string]string{
+		"refused by the planner": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n",
+		"failing to render":      "resources:\n  - ../../base\n  - missing.yaml\n",
+	} {
+		t.Run("a root "+name+" does not duplicate its shared base", func(t *testing.T) {
+			got, _ := scanKustomize(t, tree(map[string]string{"overlays/prod/kustomization.yaml": prod}), true, []model.KustomizeIdentity{devIdentity})
+			require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+		})
+	}
+
+	t.Run("a failed root does not duplicate manifests it lists outside its directories", func(t *testing.T) {
+		got, _ := scanKustomize(t, tree(map[string]string{
+			"base/kustomization.yaml":          "resources:\n  - deployment.yaml\n  - ../shared/side.yaml\n",
+			"shared/side.yaml":                 strings.Replace(privilegedDeployment, "name: web\nspec", "name: side\nspec", 1),
+			"overlays/prod/kustomization.yaml": "resources:\n  - ../../base\n  - missing.yaml\n",
+		}), true, []model.KustomizeIdentity{
+			devIdentity,
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|dev|dev-side"},
+		})
+		require.Equal(t, []kustomizeFinding{
+			{"base/deployment.yaml", "overlays/dev", 12}, {"shared/side.yaml", "overlays/dev", 12},
+		}, got)
+	})
+
+	t.Run("a symlinked manifest shared with a failed root is reported once", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"shared/deployment.yaml":           privilegedDeployment,
+			"overlays/dev/kustomization.yaml":  "resources:\n  - ../../shared/deployment.yaml\n",
+			"overlays/prod/kustomization.yaml": "resources:\n  - link.yaml\n  - missing.yaml\n",
+			"overlays/prod/link.yaml":          "symlink:../../shared/deployment.yaml",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"shared/deployment.yaml", "overlays/dev", 12}}, got)
+	})
+
+	t.Run("a symlinked base shared with a failed root is reported once",
+		func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"base/kustomization.yaml":          "resources:\n  - ../shared/deployment.yaml\n",
+				"shared/deployment.yaml":           privilegedDeployment,
+				"overlays/dev/kustomization.yaml":  "resources:\n  - ../../base\n",
+				"overlays/prod/kustomization.yaml": "resources:\n  - alias\n  - missing.yaml\n",
+				"overlays/prod/alias":              "symlink:../../base",
+			}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+			require.Equal(t, []kustomizeFinding{{"shared/deployment.yaml", "overlays/dev", 12}}, got)
+		})
+
+	t.Run("an extensionless Kustomization renders and reports", func(t *testing.T) {
+		safeBase := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"app/Kustomization":   "secretGenerator:\n  - name: creds\n    literals:\n      - PASSWORD=canary-e2e-literal\n",
+			"app/deployment.yaml": safeBase,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "/Secret||creds"}}, "k8s_secret")
+		require.Len(t, got, 1)
+		require.Equal(t, kustomizeFinding{file: "app/Kustomization", root: "app", line: 2}, got[0])
+		require.NotContains(t, raw, "canary-e2e-literal")
+	})
+
+	safeBase := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+	t.Run("an extensionless source under gitignore stays unscanned", func(t *testing.T) {
+		got, raw := scanKustomize(t, map[string]string{
+			".gitignore":          "secret.*\n",
+			"app/Kustomization":   "secretGenerator:\n  - name: creds\n    literals:\n      - PASSWORD=canary-e2e-literal\n",
+			"app/deployment.yaml": safeBase,
+			"secret.credentials":  "apiVersion: v1\nkind: Secret\nmetadata:\n  name: leaked\nstringData:\n  k: canary-secret-value\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "/Secret||creds"}}, "k8s_secret")
+		for _, f := range got {
+			require.NotEqual(t, "secret.credentials", f.file)
+		}
+		require.NotContains(t, raw, "canary-secret-value")
+	})
+
+	t.Run("an in-scope extensionless resource is still reported", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/Kustomization": "resources:\n  - deployment\n",
+			"app/deployment":    privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s")
+		require.NotEmpty(t, got)
+	})
+
+	t.Run("a gitignored dependency stays out of the rendered scan", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			".gitignore":              "ignored/\n",
+			"app/kustomization.yaml":  "resources:\n  - ../ignored/deployment.yaml\n",
+			"ignored/deployment.yaml": privilegedDeployment,
+		}, true, nil)
+		require.Empty(t, got)
+	})
+
+	t.Run("flag off scans files as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, tree(nil), false, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
 	})
 }

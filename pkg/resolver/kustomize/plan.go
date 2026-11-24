@@ -7,6 +7,11 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 )
 
+type plannedKustomization struct {
+	k       *types.Kustomization
+	refused bool
+}
+
 // Affixes are the name prefix and suffix the kustomizations from a render
 // root down to one directory add, outermost first. MultiChain marks a
 // directory reached through several chains, where path-dependent affixes
@@ -56,9 +61,10 @@ func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonica
 			charts[node] = true
 		}
 	}
-	kusts := make(map[string]*types.Kustomization, len(known))
+	kusts := make(map[string]plannedKustomization, len(known))
 	for d := range known {
-		kusts[d] = loadKustomization(d, read)
+		k, refused := loadKustomization(d, read)
+		kusts[d] = plannedKustomization{k: k, refused: refused}
 	}
 	return selectRoots(known, display, charts, kusts, canonical)
 }
@@ -66,18 +72,18 @@ func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonica
 // selectRoots keeps the kustomization directories nothing references, that
 // are not components and that are not Helm charts, and plans each one.
 func selectRoots(known map[string]bool, display map[string]string, charts map[string]bool,
-	kusts map[string]*types.Kustomization, canonical func(string) (string, bool)) []PlannedRoot {
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) []PlannedRoot {
 	referenced := map[string]bool{}
-	for d, k := range kusts {
-		for _, child := range canonicalChildren(d, k, canonical) {
+	for d, node := range kusts {
+		for _, child := range canonicalChildren(d, node.k, canonical) {
 			if known[child] && child != d {
 				referenced[child] = true
 			}
 		}
 	}
 	var out []PlannedRoot
-	for node, k := range kusts {
-		if referenced[node] || charts[node] || (k != nil && k.Kind == types.ComponentKind) {
+	for node, kustomization := range kusts {
+		if referenced[node] || charts[node] || (kustomization.k != nil && kustomization.k.Kind == types.ComponentKind) {
 			continue
 		}
 		root := PlannedRoot{Dir: display[node], Closure: map[string]Affixes{}}
@@ -90,19 +96,15 @@ func selectRoots(known map[string]bool, display map[string]string, charts map[st
 	return out
 }
 
-func loadKustomization(dir string, read func(string) ([]byte, error)) *types.Kustomization {
+func loadKustomization(dir string, read func(string) ([]byte, error)) (*types.Kustomization, bool) {
 	for _, n := range KustomizationFileNames {
 		content, err := read(filepath.Join(dir, n))
 		if err != nil {
 			continue
 		}
-		k, err := decodeKustomization(content)
-		if err != nil {
-			return nil
-		}
-		return k
+		return decodeKustomizationForPlan(content)
 	}
-	return nil
+	return nil, true
 }
 
 // canonicalChildren lists the entries a kustomization references, as paths
@@ -111,9 +113,14 @@ func canonicalChildren(dir string, k *types.Kustomization, canonical func(string
 	if k == nil {
 		return nil
 	}
-	out := make([]string, 0, len(k.Resources)+len(k.Components))
-	for _, e := range append(append([]string{}, k.Resources...), k.Components...) {
-		if node, ok := canonical(filepath.Join(dir, filepath.FromSlash(e))); ok {
+	entries := append(append([]string{}, k.Resources...), k.Bases...) //nolint:staticcheck // legacy input still uses bases
+	entries = append(entries, k.Components...)
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !isPlainLocalPath(entry) {
+			continue
+		}
+		if node, ok := canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok {
 			out = append(out, node)
 		}
 	}
@@ -126,7 +133,7 @@ func canonicalChildren(dir string, k *types.Kustomization, canonical func(string
 // A directory reached through several chains, or below one, is marked
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
-func planClosure(dir string, kusts map[string]*types.Kustomization, known map[string]bool,
+func planClosure(dir string, kusts map[string]plannedKustomization, known map[string]bool,
 	canonical func(string) (string, bool), closure map[string]Affixes, steps *int) bool {
 	// states: 1 visiting (on the current path), 2 done.
 	state := make(map[string]int, len(kusts))
@@ -141,25 +148,26 @@ func planClosure(dir string, kusts map[string]*types.Kustomization, known map[st
 			return true
 		}
 		*steps++
-		k := kusts[d]
-		if k == nil {
+		node := kusts[d]
+		if node.k == nil {
 			return false
 		}
 		state[d] = 1
-		closure[d] = Affixes{Prefix: outer.Prefix + k.NamePrefix, Suffix: k.NameSuffix + outer.Suffix}
-		kids := canonicalChildren(d, k, canonical)
+		closure[d] = Affixes{Prefix: outer.Prefix + node.k.NamePrefix, Suffix: node.k.NameSuffix + outer.Suffix}
+		kids := canonicalChildren(d, node.k, canonical)
 		*steps += len(kids)
+		ok := !node.refused
 		for _, child := range kids {
 			if known[child] {
 				edges[d] = append(edges[d], child)
 				if !walk(child, closure[d]) {
-					return false
+					ok = false
 				}
 			}
 		}
 		state[d] = 2
 		postorder = append(postorder, d)
-		return true
+		return ok
 	}
 	if !walk(dir, Affixes{}) {
 		return false

@@ -19,6 +19,8 @@ type ScanMetadata struct {
 	RuleStats RuleStats
 	// Incomplete reports that an unexpected duplicate ID caused a document to be rejected.
 	Incomplete bool `json:",omitempty"`
+	// KustomizeSafetyNet reports that a Kustomize render exceeded a root or phase deadline.
+	KustomizeSafetyNet bool `json:",omitempty"`
 	// PeakRSSBytes is the scanner process high-water resident set size.
 	PeakRSSBytes uint64 `json:",omitempty"`
 	// PeakRSSPhase is the scan phase in which PeakRSSBytes was reached.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -24,6 +25,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/kustomize"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -47,6 +49,95 @@ func buildDiskServices(t *testing.T, ctx context.Context, paths []string) ([]*Se
 	fsp, err := provider.NewFileSystemSourceProvider(ctx, paths, nil, nil)
 	require.NoError(t, err)
 	return buildServices(t, ctx, vfs.DiskFS{}, fsp)
+}
+
+type safetyNetOverrideRenderer struct {
+	kustomizeRenderer
+	tripped   bool
+	renderErr error
+}
+
+func (r safetyNetOverrideRenderer) SafetyNetTripped() bool { return r.tripped }
+
+func (r safetyNetOverrideRenderer) Render(ctx context.Context, root string) (*kustomize.Result, error) {
+	if r.renderErr != nil {
+		return nil, r.renderErr
+	}
+	return r.kustomizeRenderer.Render(ctx, root)
+}
+
+func TestRenderKustomizeRootsReportsSafetyNetOnce(t *testing.T) {
+	originalFactory := newKustomizeRenderer
+	t.Cleanup(func() { newKustomizeRenderer = originalFactory })
+	for _, tt := range []struct {
+		name               string
+		tripped            bool
+		wantWarnCount      int
+		wantSkippedTimeout bool
+		renderErr          error
+	}{
+		{name: "tripped", tripped: true, wantWarnCount: 1},
+		{name: "not tripped", tripped: false, wantWarnCount: 0},
+		{
+			name:               "tripped with timed-out root",
+			tripped:            true,
+			renderErr:          &kustomize.RenderError{Reason: kustomize.ReasonTimeout},
+			wantWarnCount:      1,
+			wantSkippedTimeout: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			kustomization := filepath.Join(root, "app", "kustomization.yaml")
+			manifest := filepath.Join(root, "app", "deployment.yaml")
+			writeFile(t, kustomization, "resources: [deployment.yaml]\n")
+			writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+
+			services, _ := buildDiskServices(t, t.Context(), []string{root})
+			var service *Service
+			for _, candidate := range services {
+				if candidate.Parser.Parsers.GetKind() != model.KindYAML {
+					continue
+				}
+				candidate.Parser.Platform = []string{"kubernetes"}
+				candidate.Platforms = []string{"kubernetes"}
+				candidate.ScanRoot = root
+				candidate.FilePlatform = map[string]string{
+					filepath.ToSlash(kustomization): "kubernetes",
+					filepath.ToSlash(manifest):      "kubernetes",
+				}
+				service = candidate
+				break
+			}
+			require.NotNil(t, service)
+
+			newKustomizeRenderer = func(fsys vfs.FS, confine string, maxFileBytes int64) kustomizeRenderer {
+				return safetyNetOverrideRenderer{
+					kustomizeRenderer: originalFactory(fsys, confine, maxFileBytes),
+					tripped:           tt.tripped,
+					renderErr:         tt.renderErr,
+				}
+			}
+			var logBuf bytes.Buffer
+			ctx, state := scanstate.WithState(zerolog.New(&logBuf).Level(zerolog.DebugLevel).WithContext(t.Context()))
+			files := []provider.InventoryFile{{Path: kustomization, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"}}
+			_ = renderKustomizeRoots(ctx, &provider.KustomizeSettings{
+				Roots: []string{filepath.Join(root, "app")}, RepoPath: root, MaxFileBytes: 5 << 20,
+			}, nil, []*Service{service}, files, "safety-net", false, 15)
+
+			require.Equal(t, tt.tripped, state.KustomizeSafetyNet())
+			if tt.wantSkippedTimeout {
+				require.Contains(t, logBuf.String(), `"skipped_timeout":1`)
+			}
+			require.Equal(t, tt.wantWarnCount, strings.Count(logBuf.String(), `"level":"warn"`), logBuf.String())
+			if tt.tripped {
+				require.Contains(t, logBuf.String(), "Kustomize rendering safety net tripped")
+			} else {
+				require.NotContains(t, logBuf.String(), "Kustomize rendering safety net tripped")
+			}
+		})
+		newKustomizeRenderer = originalFactory
+	}
 }
 
 func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {
