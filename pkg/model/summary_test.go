@@ -23,8 +23,13 @@ func TestModuleAttributionSerializationContract(t *testing.T) {
 	// Vulnerability is the content-push wire type: the IDE anchors instantiated
 	// findings on the call-site declaration, so the attribution must serialize.
 	location := &SourceLocation{Filename: "infra/main.tf", LineStart: 2, LineEnd: 2}
-	vulnerabilityJSON, err := json.Marshal(Vulnerability{ModuleAttribution: attribution, ReportLocation: location})
+	vulnerabilityJSON, err := json.Marshal(Vulnerability{
+		ModuleAttribution: attribution, ReportLocation: location,
+		RenderRoot: "overlays/dev", KustomizeResourceID: "apps/Deployment|prod|web",
+	})
 	require.NoError(t, err)
+	require.NotContains(t, string(vulnerabilityJSON), "renderRoot")
+	require.NotContains(t, string(vulnerabilityJSON), "kustomizeResourceId")
 	require.Contains(t, string(vulnerabilityJSON), "moduleAttribution")
 	require.Contains(t, string(vulnerabilityJSON), "call_site")
 	require.Contains(t, string(vulnerabilityJSON), "reportLocation")
@@ -69,6 +74,27 @@ func TestCreateSummary_ReportedFindingsKeepTheirIdentity(t *testing.T) {
 	require.NotNil(t, pkgFile,
 		"the fingerprint stays the detected file's and line's, so it is the one main computes")
 	require.Equal(t, "- name: pkg", pkgFile.LineWithVulnerability)
+}
+
+func TestCreateSummary_KustomizeIdentityStaysInternalToFingerprint(t *testing.T) {
+	finding := func(root, id string) Vulnerability {
+		return Vulnerability{FileName: "/repo/base/deploy.yaml", QueryID: "q", QueryName: "q", Severity: SeverityHigh,
+			Platform: "Kubernetes", ResourceType: "Deployment", ResourceName: "web", RenderRoot: root, KustomizeResourceID: id}
+	}
+	s := CreateSummary(context.Background(), Counters{}, []Vulnerability{finding(".", "apps/Deployment||web"), finding("overlays/prod", "apps/Deployment|prod|web")}, "scan", nil, "/repo", SCIInfo{})
+	files := s.Queries[0].Files
+	require.Len(t, files, 2)
+	for i, f := range files {
+		want := GetDatadogFingerprintHash(SCIInfo{}, "base/deploy.yaml", "Kubernetes", "Deployment", "web", "q", "", "",
+			KustomizeIdentity{RenderRoot: []string{".", "overlays/prod"}[i], ResourceID: []string{"apps/Deployment||web", "apps/Deployment|prod|web"}[i]})
+		require.Equal(t, want, f.Fingerprint)
+		encoded, err := json.Marshal(f)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), "render_root")
+		require.NotContains(t, string(encoded), "resource_id")
+	}
+	require.NotEqual(t, files[0].Fingerprint, files[1].Fingerprint,
+		"internal Kustomize identities keep findings from separate roots distinct")
 }
 
 // TestCreateSummary tests the functions [CreateSummary()] and all the methods called by them

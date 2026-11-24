@@ -397,6 +397,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			ruleID,
 			identityLine,
 			item.ModuleCallChain,
+			vulnerabilityKustomizeIdentity(&item),
 		)
 
 		var reportLocation *SourceLocation

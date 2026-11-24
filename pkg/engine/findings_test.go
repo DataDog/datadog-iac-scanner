@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
+	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
+	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -604,4 +606,103 @@ func TestFindingRouting_ResolvesOnlyScannedRepositoryCallSites(t *testing.T) {
 	}}
 	_, ok := routing.resolveLocation(&v)
 	require.False(t, ok)
+}
+
+// One base line rendered by two kustomizations is two findings that both
+// survive compaction and storage.
+func TestFindingSet_KeepsOneFindingPerRenderRoot(t *testing.T) {
+	ctx := context.Background()
+	base := model.Vulnerability{
+		FileName: "base/deployment.yaml", Platform: "Kubernetes", QueryID: "q",
+		ResourceType: "Deployment", ResourceName: "web", KustomizeResourceID: "apps/Deployment||web", Line: 9, SearchKey: "metadata.name={{web}}",
+	}
+	dev, prod := base, base
+	dev.RenderRoot, prod.RenderRoot = "overlays/dev", "overlays/prod"
+	kept := decodeAll(newFindingSet(true, nil), []model.Vulnerability{dev, prod, dev})
+	require.Len(t, kept, 2)
+
+	s := storage.NewMemoryStorage()
+	require.NoError(t, s.SaveVulnerabilities(ctx, kept))
+	got, err := s.GetVulnerabilities(ctx, "")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+}
+
+// Two same-name objects of one file rendered into different namespaces are
+// two findings: a rendered finding is identified by the rendered object, not
+// by the rule's resource name. A rule reporting n/a cannot merge known objects.
+func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
+	ctx := context.Background()
+	files := map[string]*model.FileMetadata{}
+	for _, ns := range []string{"a", "b"} {
+		f := &model.FileMetadata{
+			ID: ns, FilePath: "o/cm.yaml", Kind: model.KindYAML, RenderRoot: "o",
+			LinesOriginalData: &[]string{"kind: ConfigMap"},
+			Kustomize: &model.KustomizeAttribution{Kind: "ConfigMap", RenderedName: "app", RenderedNamespace: ns,
+				ResourceID: "/ConfigMap|" + ns + "|app"},
+		}
+		f.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+			return map[string]interface{}{}, nil
+		})
+		files[ns] = f
+	}
+	qCtx := &QueryContext{
+		scanID: "scan",
+		Query: &PreparedQuery{Metadata: model.QueryMetadata{Query: "q", Metadata: map[string]interface{}{
+			"severity": model.SeverityInfo, "platform": "Kubernetes", "id": "rule-id",
+		}}},
+		Files:         files,
+		FlagEvaluator: featureflags.NewLocalEvaluator(),
+	}
+	build := func(doc, name string) model.Vulnerability {
+		v, err := DefaultVulnerabilityBuilder(ctx, qCtx, &tracker.CITracker{}, map[string]interface{}{
+			"documentId": doc, "searchKey": "metadata.name={{app}}", "resourceType": "ConfigMap", "resourceName": name,
+		}, detector.NewDetectLine(3), false, 0)
+		require.NoError(t, err)
+		return *v
+	}
+	a, b := build("a", "app"), build("b", "app")
+	require.Equal(t, "/ConfigMap|a|app", a.KustomizeResourceID)
+	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{a, b, a}), 2)
+
+	unnamed := build("a", "n/a")
+	require.Equal(t, "/ConfigMap|a|app", unnamed.KustomizeResourceID)
+	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{unnamed, build("b", "n/a")}), 2)
+}
+
+// A relational Kustomize finding uses a subject only when that subject resolves
+// to one different object in the same render.
+func TestKustomizeIdentityRuleSubject(t *testing.T) {
+	objects := []model.KustomizeObject{
+		{Kind: "ServiceAccount", Namespace: "prod", Name: "shared", ResourceID: "/ServiceAccount|prod|shared"},
+		{Kind: "ServiceAccount", Namespace: "dev", Name: "shared", ResourceID: "/ServiceAccount|dev|shared"},
+		{Kind: "ServiceAccount", Name: "sa", ResourceID: "/ServiceAccount||sa"},
+		{Kind: "ServiceAccount", Name: "generated", ResourceID: "source:base/serviceaccount.yaml#0"},
+	}
+
+	tests := []struct {
+		name, documentKind, documentID, resourceType, resourceName, want string
+		objects                                                          []model.KustomizeObject
+	}{
+		{name: "unique in-render subject", documentKind: "Deployment", documentID: "apps/Deployment|prod|web", resourceType: "ServiceAccount", resourceName: "prod/shared", objects: objects[:1], want: "/ServiceAccount|prod|shared"},
+		{name: "absent subject", documentKind: "Deployment", documentID: "apps/Deployment|prod|web", resourceType: "ServiceAccount", resourceName: "prod/external", objects: objects[:1], want: "apps/Deployment|prod|web"},
+		{name: "self reference", documentKind: "ServiceAccount", documentID: "/ServiceAccount|prod|shared", resourceType: "ServiceAccount", resourceName: "prod/shared", objects: objects[:1], want: "/ServiceAccount|prod|shared"},
+		{name: "ambiguous bare name", documentKind: "Deployment", documentID: "apps/Deployment|prod|web", resourceType: "ServiceAccount", resourceName: "shared", objects: objects[:2], want: "apps/Deployment|prod|web"},
+		{name: "not applicable type", documentKind: "Deployment", documentID: "apps/Deployment|prod|web", resourceType: "n/a", resourceName: "prod/shared", objects: objects[:1], want: "apps/Deployment|prod|web"},
+		{name: "empty namespace matches default", documentKind: "Deployment", documentID: "apps/Deployment|default|web", resourceType: "ServiceAccount", resourceName: "default/sa", objects: objects[2:3], want: "/ServiceAccount||sa"},
+		{name: "fallback ID subject", documentKind: "Deployment", documentID: "apps/Deployment|prod|web", resourceType: "ServiceAccount", resourceName: "default/generated", objects: objects[3:], want: "source:base/serviceaccount.yaml#0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := &model.FileMetadata{RenderRoot: "overlays/prod", Kustomize: &model.KustomizeAttribution{
+				Kind: tt.documentKind, ResourceID: tt.documentID,
+				Objects: &model.KustomizeObjects{Objects: tt.objects},
+			}}
+			got := kustomizeIdentity(doc, "Kubernetes", tt.resourceType, tt.resourceName)
+			require.Equal(t, "overlays/prod", got.RenderRoot)
+			require.Equal(t, tt.want, got.ResourceID)
+			require.NotContains(t, got.ResourceID, "subject:")
+		})
+	}
 }
