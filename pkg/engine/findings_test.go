@@ -668,6 +668,25 @@ func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
 	unnamed := build("a", "n/a")
 	require.Equal(t, "/ConfigMap|a|app", unnamed.KustomizeResourceID)
 	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{unnamed, build("b", "n/a")}), 2)
+
+	// Display names can overlap another object's rendered name. Binding must
+	// use the rule's rendered subject before source-facing display conversion.
+	objects := &model.KustomizeObjects{Objects: []model.KustomizeObject{
+		{Kind: "ConfigMap", Name: "dev-app", ResourceID: "/ConfigMap||dev-app"},
+		{Kind: "ConfigMap", Name: "app", ResourceID: "/ConfigMap||app"},
+	}}
+	for i, key := range []string{"a", "b"} {
+		object := objects.Objects[i]
+		files[key].Kustomize = &model.KustomizeAttribution{
+			Kind: object.Kind, RenderedName: object.Name, SourceName: "app",
+			ResourceID: object.ResourceID, Objects: objects,
+		}
+	}
+	a, b = build("a", "dev-app"), build("b", "app")
+	require.Equal(t, "app", a.ResourceName)
+	require.Equal(t, "/ConfigMap||dev-app", a.KustomizeResourceID)
+	require.Equal(t, "/ConfigMap||app", b.KustomizeResourceID)
+	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{a, b}), 2)
 }
 
 // A relational Kustomize finding uses a subject only when that subject resolves

@@ -54,14 +54,14 @@ func (s *Service) storeResolvedFiles(
 	openAPIResolveReferences bool,
 	maxResolverDepth int) []string {
 	contextLogger := logger.FromContext(ctx)
-	sourceCache := make(map[string]*resolvedSourceData)
+	sourceCache := s.resolvedSourceCache(kind)
 	var storedPaths []string
 	for i := range resFiles.File {
 		rfile := &resFiles.File[i]
 		if !s.supportsResolvedFile(kind, rfile.FileName) {
 			continue
 		}
-		s.Tracker.TrackFileFound(rfile.FileName)
+		tracked := s.trackResolvedFileFound(kind, rfile.FileName)
 
 		isMinified := minified.IsMinified(rfile.FileName, rfile.Content)
 		documents, err := s.parseResolvedFile(
@@ -90,12 +90,8 @@ func (s *Service) storeResolvedFiles(
 		if len(documents.IgnoreLines) > 0 {
 			sort.Ints(documents.IgnoreLines)
 		}
-		platform := s.classifyPlatform(ctx, kind, rfile.FileName, rfile.Content)
+		platform := s.classifyResolvedPlatform(ctx, kind, rfile.FileName, rfile.Content)
 		ownedRenderedContent := ownedHelmRenderedContent(kind, rfile.IsCRD, rfile.Content)
-		key := s.documentKey(rfile.FileName, kind, 0)
-		key.ResolverRoot = s.documentPath(rfile.ResolverRoot)
-		key.RenderedPath = rfile.RenderedPath
-		key.SplitPosition = cmp.Or(rfile.SplitPosition, i+1)
 
 		for docIdx, document := range documents.Docs {
 			preparedDocument, prepareErr := prepareResolvedScanDocument(document, kind)
@@ -105,44 +101,15 @@ func (s *Service) storeResolvedFiles(
 				continue
 			}
 
-			lineInfoDocument := document
-			if kind == model.KindHELM {
-				lineInfoDocument = nil
-			}
-			key.DocumentIndex = docIdx
-			file := model.FileMetadata{
-				DocumentKey:       key,
-				ID:                key.ID(),
-				ScanID:            scanID,
-				Document:          preparedDocument,
-				OriginalData:      cached.originalData,
-				LineInfoDocument:  lineInfoDocument,
-				Kind:              kind,
-				HasYAMLAliases:    documents.HasYAMLAliases(docIdx),
-				ParseDiagnostics:  documents.ParseDiagnostics,
-				FilePath:          rfile.FileName,
-				Reported:          rfile.Reported,
-				Archive:           rfile.Archive,
-				HelmID:            rfile.SplitID,
-				HelmAttribution:   model.NewHelmAttribution(rfile.HelmInvocations, ownedRenderedContent),
-				Commands:          cached.commands,
-				IDInfo:            rfile.IDInfo,
-				LinesIgnore:       documents.IgnoreLines,
-				ResolvedFiles:     documents.ResolvedFiles,
-				LinesOriginalData: cached.linesOriginalData,
-				IsMinified:        documents.IsMinified,
-				Platform:          platform,
-			}
-			if kind == model.KindHELM {
-				file.SetLineInfoLoader(newHelmLineInfoLoader(
-					s.Parser, rfile, ownedRenderedContent, docIdx,
-					openAPIResolveReferences, isMinified, maxResolverDepth))
-				file.SetLineInfoOptional()
-			}
+			file := s.resolvedFileMetadata(rfile, &documents, preparedDocument, docIdx, kind, scanID,
+				cached, platform, ownedRenderedContent, i+1, openAPIResolveReferences, isMinified, maxResolverDepth)
 			s.saveToFile(ctx, &file)
 			if n := len(storedPaths); n == 0 || storedPaths[n-1] != rfile.FileName {
 				storedPaths = append(storedPaths, rfile.FileName)
 			}
+		}
+		if !tracked {
+			continue
 		}
 		s.Tracker.TrackFileParse(rfile.FileName)
 		s.Tracker.TrackFileFoundCountLines(documents.CountLines)
@@ -155,6 +122,55 @@ func (s *Service) storeResolvedFiles(
 		}
 	}
 	return storedPaths
+}
+
+// resolvedFileMetadata assembles metadata for one document of a resolved file,
+// including Kustomize and Helm line-info loaders.
+func (s *Service) resolvedFileMetadata(rfile *model.ResolvedHelm, documents *parser.ParsedDocument,
+	preparedDocument model.Document, docIdx int, kind model.FileKind, scanID string,
+	cached *resolvedSourceData, platform string, ownedRenderedContent string, splitPosition int,
+	openAPIResolveReferences bool, isMinified bool, maxResolverDepth int) model.FileMetadata {
+	var lineInfoDocument model.Document
+	if !isRenderedKind(kind) {
+		lineInfoDocument = documents.Docs[docIdx]
+	}
+	key := s.documentKey(rfile.FileName, kind, 0)
+	key.ResolverRoot = s.documentPath(rfile.ResolverRoot)
+	key.RenderedPath = rfile.RenderedPath
+	if rfile.Kustomize != nil {
+		key.KustomizeRoot = model.LexicalDocumentPath(rfile.Kustomize.RenderRoot, s.ScanRoot)
+	}
+	key.SplitPosition = cmp.Or(rfile.SplitPosition, splitPosition)
+	key.DocumentIndex = docIdx
+	file := model.FileMetadata{
+		DocumentKey:       key,
+		ID:                key.ID(),
+		ScanID:            scanID,
+		Document:          preparedDocument,
+		OriginalData:      cached.originalData,
+		LineInfoDocument:  lineInfoDocument,
+		HasYAMLAliases:    documents.HasYAMLAliases(docIdx),
+		ParseDiagnostics:  documents.ParseDiagnostics,
+		Kind:              kind,
+		FilePath:          rfile.FileName,
+		Reported:          rfile.Reported,
+		Archive:           rfile.Archive,
+		HelmID:            rfile.SplitID,
+		HelmAttribution:   model.NewHelmAttribution(rfile.HelmInvocations, ownedRenderedContent),
+		Commands:          cached.commands,
+		IDInfo:            rfile.IDInfo,
+		LinesIgnore:       documents.IgnoreLines,
+		ResolvedFiles:     documents.ResolvedFiles,
+		LinesOriginalData: cached.linesOriginalData,
+		IsMinified:        documents.IsMinified,
+		Platform:          platform,
+	}
+	if kind == model.KindKUSTOMIZE {
+		file.SourceDocumentIndex = rfile.SourceDocumentIndex
+	}
+	s.setRenderedSource(&file, rfile, kind, ownedRenderedContent, docIdx,
+		openAPIResolveReferences, isMinified, maxResolverDepth)
+	return file
 }
 
 func ownedHelmRenderedContent(kind model.FileKind, isCRD bool, content []byte) string {
@@ -201,7 +217,7 @@ func (s *Service) setResolvedLineMetadata(
 		cached = newResolvedSourceData(ctx, s, rfile)
 		sourceCache[rfile.FileName] = cached
 	}
-	if kind != model.KindHELM {
+	if kind != model.KindHELM && kind != model.KindKUSTOMIZE {
 		documents.CountLines = cached.countLines + 1
 		return
 	}
@@ -231,10 +247,16 @@ func newResolvedSourceData(
 	rfile *model.ResolvedHelm,
 ) *resolvedSourceData {
 	originalData := string(rfile.OriginalData)
+	var commands model.CommentsCommands
+	if rfile.Kustomize != nil {
+		commands = s.Parser.CommentsCommandsFromContent(ctx, originalData)
+	} else {
+		commands = s.Parser.CommentsCommands(ctx, rfile.FileName, rfile.OriginalData)
+	}
 	return &resolvedSourceData{
 		originalData:      originalData,
 		linesOriginalData: utils.SplitLines(originalData),
-		commands:          s.Parser.CommentsCommands(ctx, rfile.FileName, rfile.OriginalData),
+		commands:          commands,
 		countLines:        bytes.Count(rfile.OriginalData, []byte{'\n'}),
 	}
 }
@@ -247,7 +269,8 @@ func (s *Service) parseResolvedFile(
 	openAPIResolveReferences, isMinified bool,
 	maxResolverDepth int,
 ) (parser.ParsedDocument, error) {
-	if isHelmJSONFile(kind, filename) && s.Parser.Parsers.GetKind() == model.KindYAML {
+	// Rendered Kustomize output is YAML whatever its source file is named.
+	if kind == model.KindKUSTOMIZE || isHelmJSONFile(kind, filename) && s.Parser.Parsers.GetKind() == model.KindYAML {
 		return s.Parser.ParseContent(
 			ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
 	}
@@ -523,4 +546,62 @@ func withoutHelmSourceHeader(content []byte) []byte {
 		return trimmed[end+1:]
 	}
 	return nil
+}
+
+// resolvedSourceCache returns the source cache of one storeResolvedFiles call.
+// The roots of a scan share their Kustomize bases: one copy of each source.
+func (s *Service) resolvedSourceCache(kind model.FileKind) map[string]*resolvedSourceData {
+	if kind != model.KindKUSTOMIZE {
+		return make(map[string]*resolvedSourceData)
+	}
+	if s.kustomizeSources == nil {
+		s.kustomizeSources = map[string]*resolvedSourceData{}
+	}
+	return s.kustomizeSources
+}
+
+// trackResolvedFileFound counts path as found and reports whether it was
+// counted: a Kustomize base rendered by several roots is one file.
+func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool {
+	if kind == model.KindKUSTOMIZE {
+		if s.kustomizeTracked == nil {
+			s.kustomizeTracked = map[string]struct{}{}
+		}
+		if _, ok := s.kustomizeTracked[path]; ok {
+			return false
+		}
+		s.kustomizeTracked[path] = struct{}{}
+	}
+	s.Tracker.TrackFileFound(path)
+	return true
+}
+
+// classifyResolvedPlatform classifies a rendered file; Kustomize output is
+// Kubernetes whatever its source file looks like.
+func (s *Service) classifyResolvedPlatform(ctx context.Context, kind model.FileKind, filename string, content []byte) string {
+	if kind == model.KindKUSTOMIZE {
+		return "kubernetes"
+	}
+	return s.classifyPlatform(ctx, kind, filename, content)
+}
+
+// isRenderedKind reports whether parser markers describe rendered output
+// rather than written source, so they must not be used as source locations.
+func isRenderedKind(kind model.FileKind) bool {
+	return kind == model.KindHELM || kind == model.KindKUSTOMIZE
+}
+
+// setRenderedSource attaches Kustomize attribution or the Helm line-info loader.
+func (s *Service) setRenderedSource(file *model.FileMetadata, rfile *model.ResolvedHelm, kind model.FileKind,
+	ownedRenderedContent string, docIdx int, openAPIResolveReferences, isMinified bool, maxResolverDepth int) {
+	if a := rfile.Kustomize; a != nil {
+		file.Kustomize = a
+		file.RenderRoot = a.RenderRoot
+	}
+	if kind == model.KindHELM {
+		file.SetLineInfoLoader(newHelmLineInfoLoader(
+			s.Parser, rfile, ownedRenderedContent, docIdx,
+			openAPIResolveReferences, isMinified, maxResolverDepth))
+		file.SetLineInfoOptional()
+	}
 }

@@ -108,6 +108,22 @@ func TestFileMetadatas(t *testing.T) {
 	})
 }
 
+func TestKnownPathsIncludesKustomizeSourceProvenance(t *testing.T) {
+	canonical := "/repo/target.yaml"
+	lexical := "/repo/app/link.yaml"
+	attr := &KustomizeAttribution{SourcePaths: []string{lexical, canonical}}
+
+	resolved := &ResolvedHelm{FileName: canonical, Kustomize: attr}
+	resolvedPaths := resolved.KnownPaths()
+	require.Contains(t, resolvedPaths, canonical)
+	require.Contains(t, resolvedPaths, lexical)
+
+	metadata := &FileMetadata{FilePath: canonical, Kustomize: attr}
+	metadataPaths := metadata.KnownPaths()
+	require.Contains(t, metadataPaths, canonical)
+	require.Contains(t, metadataPaths, lexical)
+}
+
 func TestHelmInvocationsContaining(t *testing.T) {
 	invocations := HelmInvocations{
 		{RenderedLine: 3, RenderedEnd: 6, Position: ResourceLine{Line: 1}},

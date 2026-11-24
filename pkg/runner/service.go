@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -118,6 +119,10 @@ type Service struct {
 	// failedHelmChartDirs tracks chart directories that could not be rendered,
 	// so their raw template files are not mistaken for parse bugs in sink.
 	failedHelmChartDirs map[string]struct{}
+	// kustomizeSources and kustomizeTracked are shared by the roots of a scan,
+	// which are stored one after the other (see renderKustomizeRoots).
+	kustomizeSources map[string]*resolvedSourceData
+	kustomizeTracked map[string]struct{}
 	// contentInterner dedups OriginalData strings across files with identical
 	// content (47%+ on community-operators); guarded by contentInternerMu.
 	contentInternerMu sync.Mutex
@@ -130,6 +135,12 @@ type Service struct {
 	// shareable documents (see treeHashCons); guarded by treeConsMu.
 	treeConsMu sync.Mutex
 	treeCons   *treeHashCons
+}
+
+func (s *Service) recordKustomizeSafetyNet(ctx context.Context, tripped bool) {
+	if tripped {
+		scanstate.MarkKustomizeSafetyNet(ctx)
+	}
 }
 
 // planLineInfoRetention returns the scan's retention of plan line-info trees,

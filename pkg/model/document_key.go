@@ -98,7 +98,8 @@ func (s DocumentSource) compare(other DocumentSource) int {
 
 // DocumentKey identifies a parsed document by its position in the scan input.
 // Path and ResolverRoot use the path coordinates described by DocumentPath.
-// RenderedPath is the path in the resolver output, and SplitPosition is the
+// RenderedPath is the path in the resolver output. KustomizeRoot distinguishes
+// the same source document rendered by separate roots. SplitPosition is the
 // split's manifest order.
 type DocumentKey struct {
 	Path          DocumentSource
@@ -106,6 +107,7 @@ type DocumentKey struct {
 	Platform      string
 	ResolverRoot  DocumentSource
 	RenderedPath  string
+	KustomizeRoot string
 	SplitPosition int
 	DocumentIndex int
 }
@@ -115,6 +117,11 @@ func (k *DocumentKey) ID() string {
 	var name []byte
 	for _, part := range [...]string{k.Path.origin, string(k.Kind), k.Platform, k.ResolverRoot.origin, k.RenderedPath} {
 		name = appendDocumentKeyString(name, part)
+	}
+	// Keep IDs of non-Kustomize documents stable; only rendered documents need
+	// this additional coordinate to distinguish multiple roots using one source.
+	if k.KustomizeRoot != "" {
+		name = appendDocumentKeyString(name, k.KustomizeRoot)
 	}
 	name = binary.AppendUvarint(name, uint64(k.SplitPosition))
 	name = binary.AppendUvarint(name, uint64(k.DocumentIndex))
@@ -158,6 +165,7 @@ func (m FileMetadatas) SortByDocumentKey() {
 			cmp.Compare(ak.Platform, bk.Platform),
 			ak.ResolverRoot.compare(bk.ResolverRoot),
 			cmp.Compare(ak.RenderedPath, bk.RenderedPath),
+			cmp.Compare(ak.KustomizeRoot, bk.KustomizeRoot),
 			cmp.Compare(ak.SplitPosition, bk.SplitPosition),
 			cmp.Compare(ak.DocumentIndex, bk.DocumentIndex),
 		)

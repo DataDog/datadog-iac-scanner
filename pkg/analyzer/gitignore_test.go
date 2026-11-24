@@ -191,3 +191,31 @@ func TestGitIgnoreMatcher_MissingFile(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, matcher)
 }
+
+func TestGitIgnoreSourceFilterMatchesPathsOutsideWalk(t *testing.T) {
+	repo := t.TempDir()
+	gitIgnore := []byte("ignored.yaml\nignored-dir/\nreopened/\n!reopened/\n!reopened/keep.yaml\n")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), gitIgnore, 0o600))
+	filter := NewGitIgnoreSourceFilter(repo, ".gitignore", false)
+	require.NotNil(t, filter)
+
+	require.True(t, filter(filepath.Join(repo, "ignored.yaml")))
+	require.True(t, filter(filepath.Join(repo, "ignored-dir", "nested.yaml")))
+	require.False(t, filter(filepath.Join(repo, "reopened", "keep.yaml")), "a negated path under a reopened directory stays included")
+	require.False(t, filter(filepath.Join(repo, "kept.yaml")))
+	require.False(t, filter(filepath.Join(t.TempDir(), "ignored.yaml")), "paths outside the repository are not in gitignore scope")
+	outside := t.TempDir()
+	externalTarget := filepath.Join(outside, "ignored.yaml")
+	require.NoError(t, os.WriteFile(externalTarget, nil, 0o600))
+	externalLink := filepath.Join(repo, "ignored.yaml")
+	if err := os.Symlink(externalTarget, externalLink); err == nil {
+		require.False(t, filter(externalLink), "a symlink to an external source must not enter repository scope")
+	}
+}
+
+func TestGitIgnoreSourceFilterDisabledOrMissing(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored.yaml\n"), 0o600))
+	require.Nil(t, NewGitIgnoreSourceFilter(repo, ".gitignore", true))
+	require.Nil(t, NewGitIgnoreSourceFilter(repo, ".missing-gitignore", false))
+}

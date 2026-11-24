@@ -235,6 +235,48 @@ func TestInventoryManifest(t *testing.T) {
 	require.Equal(t, 3, metadata.Inventory.FilesFailed)
 }
 
+func TestInventoryKustomizeReorderedDocumentsUseAttributedRanges(t *testing.T) {
+	const source = `apiVersion: v1
+kind: Pod
+metadata:
+  name: z
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: a
+`
+	root := writeRepo(t, map[string]string{
+		"k8s/kustomization.yaml": "resources: [pods.yaml]\nsortOptions:\n  order: legacy\n",
+		"k8s/pods.yaml":          source,
+	})
+	params := documentParams(root)
+	params.EnableKustomize = true
+	inv := scanInventory(t, params)
+
+	rows := rowsByPath(inv)
+	for _, want := range []struct {
+		name  string
+		start int
+		end   int
+	}{
+		{name: "a", start: 6, end: 9},
+		{name: "z", start: 1, end: 4},
+	} {
+		row, ok := rows["v1/Pod//"+want.name]
+		require.True(t, ok, "missing rendered Pod %q: %v", want.name, rows)
+		require.Equal(t, "k8s/pods.yaml", row.File)
+		require.Equal(t, want.start, row.LineStart, want.name)
+		require.Equal(t, want.end, row.LineEnd, want.name)
+	}
+
+	data, err := os.ReadFile(params.InventoryPath)
+	require.NoError(t, err)
+	result, err := gojsonschema.Validate(gojsonschema.NewBytesLoader(inventory.Schema), gojsonschema.NewBytesLoader(data))
+	require.NoError(t, err)
+	require.Truef(t, result.Valid(), "schema errors: %v", result.Errors())
+}
+
 func TestInventoryManifestLeavesOutExternalFiles(t *testing.T) {
 	root := t.TempDir()
 	run := &inventoryRun{collector: inventory.NewCollector(root)}

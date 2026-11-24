@@ -38,6 +38,9 @@ type PathFilter struct {
 	only []string
 	// onlyGlobs holds absolute glob patterns, matched as text.
 	onlyGlobs []string
+	// additionalIgnores are scan-specific path predicates, applied only to
+	// filters that explicitly opt into them.
+	additionalIgnores []func(string) bool
 }
 
 // ExpandPathFilter builds a PathFilter from ignore-paths and only-paths
@@ -106,6 +109,20 @@ func NewPathFilter(ignorePaths, onlyPaths []string) *PathFilter {
 		}
 	}
 	return f
+}
+
+// WithAdditionalIgnore returns an immutable copy that also excludes paths
+// matched by predicate. The predicate receives an absolute, cleaned path.
+func (f *PathFilter) WithAdditionalIgnore(predicate func(string) bool) *PathFilter {
+	if predicate == nil {
+		return f
+	}
+	var filtered PathFilter
+	if f != nil {
+		filtered = *f
+	}
+	filtered.additionalIgnores = append(append([]func(string) bool(nil), filtered.additionalIgnores...), predicate)
+	return &filtered
 }
 
 // ExcludesAny reports whether the filters leave out a file known by paths, such
@@ -192,6 +209,11 @@ func (f *PathFilter) ignoredPath(abs string) bool {
 	}
 	for _, g := range f.ignoredGlobs {
 		if pathutil.MatchesPath(g, abs) {
+			return true
+		}
+	}
+	for _, exclude := range f.additionalIgnores {
+		if exclude(abs) {
 			return true
 		}
 	}

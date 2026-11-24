@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -24,6 +25,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/kustomize"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -47,6 +49,221 @@ func buildDiskServices(t *testing.T, ctx context.Context, paths []string) ([]*Se
 	fsp, err := provider.NewFileSystemSourceProvider(ctx, paths, nil, nil)
 	require.NoError(t, err)
 	return buildServices(t, ctx, vfs.DiskFS{}, fsp)
+}
+
+type safetyNetOverrideRenderer struct {
+	kustomizeRenderer
+	tripped   bool
+	renderErr error
+}
+
+func (r safetyNetOverrideRenderer) SafetyNetTripped() bool { return r.tripped }
+
+func (r safetyNetOverrideRenderer) Render(ctx context.Context, root string) (*kustomize.Result, error) {
+	if r.renderErr != nil {
+		return nil, r.renderErr
+	}
+	return r.kustomizeRenderer.Render(ctx, root)
+}
+
+func TestRenderKustomizeRootsReportsSafetyNetOnce(t *testing.T) {
+	originalFactory := newKustomizeRenderer
+	t.Cleanup(func() { newKustomizeRenderer = originalFactory })
+	for _, tt := range []struct {
+		name               string
+		tripped            bool
+		wantWarnCount      int
+		wantSkippedTimeout bool
+		renderErr          error
+	}{
+		{name: "tripped", tripped: true, wantWarnCount: 1},
+		{name: "not tripped", tripped: false, wantWarnCount: 0},
+		{
+			name:               "tripped with timed-out root",
+			tripped:            true,
+			renderErr:          &kustomize.RenderError{Reason: kustomize.ReasonTimeout},
+			wantWarnCount:      1,
+			wantSkippedTimeout: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			kustomization := filepath.Join(root, "app", "kustomization.yaml")
+			manifest := filepath.Join(root, "app", "deployment.yaml")
+			writeFile(t, kustomization, "resources: [deployment.yaml]\n")
+			writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+
+			services, _ := buildDiskServices(t, t.Context(), []string{root})
+			var service *Service
+			for _, candidate := range services {
+				if candidate.Parser.Parsers.GetKind() != model.KindYAML {
+					continue
+				}
+				candidate.Parser.Platform = []string{"kubernetes"}
+				candidate.Platforms = []string{"kubernetes"}
+				candidate.ScanRoot = root
+				candidate.FilePlatform = map[string]string{
+					filepath.ToSlash(kustomization): "kubernetes",
+					filepath.ToSlash(manifest):      "kubernetes",
+				}
+				service = candidate
+				break
+			}
+			require.NotNil(t, service)
+
+			newKustomizeRenderer = func(fsys vfs.FS, confine string, maxFileBytes int64) kustomizeRenderer {
+				return safetyNetOverrideRenderer{
+					kustomizeRenderer: originalFactory(fsys, confine, maxFileBytes),
+					tripped:           tt.tripped,
+					renderErr:         tt.renderErr,
+				}
+			}
+			var logBuf bytes.Buffer
+			ctx, state := scanstate.WithState(zerolog.New(&logBuf).Level(zerolog.DebugLevel).WithContext(t.Context()))
+			files := []provider.InventoryFile{{Path: kustomization, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"}}
+			_ = renderKustomizeRoots(ctx, &provider.KustomizeSettings{
+				Roots: []string{filepath.Join(root, "app")}, RepoPath: root, MaxFileBytes: 5 << 20,
+			}, nil, []*Service{service}, files, "safety-net", false, 15)
+
+			require.Equal(t, tt.tripped, state.KustomizeSafetyNet())
+			if tt.wantSkippedTimeout {
+				require.Contains(t, logBuf.String(), `"skipped_timeout":1`)
+			}
+			require.Equal(t, tt.wantWarnCount, strings.Count(logBuf.String(), `"level":"warn"`), logBuf.String())
+			if tt.tripped {
+				require.Contains(t, logBuf.String(), "Kustomize rendering safety net tripped")
+			} else {
+				require.NotContains(t, logBuf.String(), "Kustomize rendering safety net tripped")
+			}
+		})
+		newKustomizeRenderer = originalFactory
+	}
+}
+
+func kustomizeTestServices(t *testing.T, root string, paths ...string) []*Service {
+	t.Helper()
+	services, _ := buildDiskServices(t, t.Context(), []string{root})
+	for _, candidate := range services {
+		if candidate.Parser.Parsers.GetKind() == model.KindYAML {
+			candidate.Parser.Platform = []string{"kubernetes"}
+			candidate.Platforms = []string{"kubernetes"}
+			candidate.ScanRoot = root
+			candidate.FilePlatform = map[string]string{}
+			for _, p := range paths {
+				candidate.FilePlatform[filepath.ToSlash(p)] = "kubernetes"
+			}
+			return []*Service{candidate}
+		}
+	}
+	t.Fatal("no Kubernetes YAML service")
+	return nil
+}
+
+func TestRenderKustomizePlanningCancellationKeepsInventoryRaw(t *testing.T) {
+	root := t.TempDir()
+	kustomization := filepath.Join(root, "app", "kustomization.yaml")
+	manifest := filepath.Join(root, "app", "deployment.yaml")
+	writeFile(t, kustomization, "resources: [deployment.yaml]\n")
+	writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+	services := kustomizeTestServices(t, root, kustomization, manifest)
+	files := []provider.InventoryFile{{Path: kustomization, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"}}
+
+	ctx, state := scanstate.WithState(t.Context())
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	got := renderKustomizeRoots(canceled, &provider.KustomizeSettings{
+		Roots: []string{filepath.Join(root, "app")}, RepoPath: root, MaxFileBytes: 5 << 20,
+	}, nil, services, files, "canceled-plan", false, 15)
+	require.Equal(t, files, got, "a canceled planner must not consume a partial inventory")
+	require.False(t, state.KustomizeSafetyNet(), "caller cancellation is not a safety-net timeout")
+}
+
+func TestRootFileListChecksSourceAndListedPathBeforeRewrite(t *testing.T) {
+	sourcePath := filepath.Join(string(filepath.Separator), "repo", "canonical", "manifest")
+	originPath := filepath.Join(string(filepath.Separator), "repo", "alias", "manifest")
+	reportPath := filepath.Join(string(filepath.Separator), "repo", "listed", "manifest")
+	result := &kustomize.Result{Documents: []model.ResolvedHelm{{
+		FileName: sourcePath, Kustomize: &model.KustomizeAttribution{SourcePaths: []string{originPath, sourcePath}},
+	}}}
+
+	tests := []struct {
+		name         string
+		ignoredPath  string
+		wantCount    int
+		wantFileName string
+	}{
+		{name: "canonical source ignored", ignoredPath: sourcePath},
+		{name: "lexical origin ignored", ignoredPath: originPath},
+		{name: "listed report path ignored", ignoredPath: reportPath},
+		{name: "both paths in scope", ignoredPath: filepath.Join(string(filepath.Separator), "repo", "other"), wantCount: 1, wantFileName: reportPath},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scope := provider.NewPathFilter([]string{tt.ignoredPath}, nil)
+			got := rootFileList(result, "app", map[string]string{sourcePath: reportPath}, scope)
+			require.Len(t, got.File, tt.wantCount)
+			if tt.wantCount > 0 {
+				require.Equal(t, tt.wantFileName, got.File[0].FileName)
+			}
+		})
+	}
+}
+
+func TestRenderKustomizeUnknownFieldParentKeepsBaseRaw(t *testing.T) {
+	root := t.TempDir()
+	parentKust := filepath.Join(root, "app", "kustomization.yaml")
+	baseKust := filepath.Join(root, "base", "kustomization.yaml")
+	manifest := filepath.Join(root, "base", "deployment.yaml")
+	writeFile(t, parentKust, "resources: [../base]\nunknownField: retained-by-render-rejection\n")
+	writeFile(t, baseKust, "resources: [deployment.yaml]\n")
+	writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+	services := kustomizeTestServices(t, root, parentKust, baseKust, manifest)
+	files := []provider.InventoryFile{
+		{Path: parentKust, Ext: ".yaml"}, {Path: baseKust, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"},
+	}
+	got := renderKustomizeRoots(t.Context(), &provider.KustomizeSettings{
+		Roots: []string{filepath.Join(root, "app"), filepath.Join(root, "base")}, RepoPath: root, MaxFileBytes: 5 << 20,
+	}, nil, services, files, "unknown-field", false, 15)
+	require.Equal(t, files, got, "the rejected parent and its referenced base must be left for the raw scan")
+}
+
+type deadlineObservingYAMLParser struct {
+	*yamlParser.Parser
+	deadlines chan bool
+}
+
+func (p *deadlineObservingYAMLParser) Parse(ctx context.Context, content []byte, filename string,
+	resolve bool, depth int) ([]byte, []model.Document, []int, map[string]model.ResolvedFile, error) {
+	_, hasDeadline := ctx.Deadline()
+	select {
+	case p.deadlines <- hasDeadline:
+	default:
+	}
+	return p.Parser.Parse(ctx, content, filename, resolve, depth)
+}
+
+func TestRenderKustomizeStoresAcceptedRootWithCallerContext(t *testing.T) {
+	root := t.TempDir()
+	kustomization := filepath.Join(root, "app", "kustomization.yaml")
+	manifest := filepath.Join(root, "app", "deployment.yaml")
+	writeFile(t, kustomization, "resources: [deployment.yaml]\n")
+	writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+	services := kustomizeTestServices(t, root, kustomization, manifest)
+	observer := &deadlineObservingYAMLParser{Parser: &yamlParser.Parser{}, deadlines: make(chan bool, 1)}
+	services[0].Parser.Parsers = observer
+	files := []provider.InventoryFile{{Path: kustomization, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"}}
+
+	got := renderKustomizeRoots(context.Background(), &provider.KustomizeSettings{
+		Roots: []string{filepath.Join(root, "app")}, RepoPath: root, MaxFileBytes: 5 << 20,
+	}, nil, services, files, "caller-context", false, 15)
+
+	require.Empty(t, got)
+	select {
+	case hasDeadline := <-observer.deadlines:
+		require.False(t, hasDeadline, "storage should use caller context, which has no phase deadline")
+	default:
+		t.Fatal("rendered YAML was not parsed during storage")
+	}
 }
 
 func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {

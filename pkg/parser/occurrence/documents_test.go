@@ -316,6 +316,56 @@ func TestKubernetesListDocuments(t *testing.T) {
 	}, got)
 }
 
+func TestKustomizeOccurrencesUseAttributedSourceDocument(t *testing.T) {
+	source := `apiVersion: v1
+kind: Pod
+metadata:
+  name: z
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: a
+`
+	object := func(name string) model.Document {
+		return model.Document{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]interface{}{"name": name}}
+	}
+	files := model.FileMetadatas{
+		// Kustomize's legacy sort emits a before z even though z is source doc 0.
+		{ID: "a", FilePath: "pods.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
+			SourceDocumentIndex: 1, Platform: platforms.Kubernetes, Document: object("a")},
+		{ID: "z", FilePath: "pods.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
+			SourceDocumentIndex: 0, Platform: platforms.Kubernetes, Document: object("z")},
+	}
+	rows := collectDocumentResources(files)
+	require.Len(t, rows, 2)
+	require.Equal(t, []string{"a", "z"}, []string{rows[0].ResourceName, rows[1].ResourceName})
+	// Occurrence order remains rendered order, while spans follow source indexes.
+	require.Equal(t, []int{0, 1}, []int{rows[0].DocumentIndex, rows[1].DocumentIndex})
+	require.Equal(t, []lineRange{{6, 9}, {1, 4}}, []lineRange{
+		{rows[0].Source.Start.Line, rows[0].Source.End.Line},
+		{rows[1].Source.Start.Line, rows[1].Source.End.Line},
+	})
+
+	for _, tc := range []struct {
+		name, original string
+		index          int
+	}{
+		{name: "unknown source index", original: source, index: -1},
+		{name: "rendered list item does not align to source list root", original: "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Pod\n  metadata: {name: a}\n", index: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := &model.FileMetadata{ID: "rendered", FilePath: "pods.yaml", OriginalData: tc.original,
+				Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index, Platform: platforms.Kubernetes,
+				Document: object("rendered")}
+			got := collectDocumentResources(model.FileMetadatas{file})
+			require.Len(t, got, 1)
+			require.Equal(t, model.ResourceLocation{}, got[0].Source,
+				"unknown or structurally unaligned source must not borrow another document's range")
+		})
+	}
+}
+
 func TestCommentStart(t *testing.T) {
 	for written, want := range map[string]string{
 		"{{ .Name }} # deployment-time name": "{{ .Name }} ",

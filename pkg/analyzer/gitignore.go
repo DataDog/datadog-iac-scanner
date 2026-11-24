@@ -20,6 +20,8 @@ type gitIgnorePattern struct {
 	directoryOnly bool
 }
 
+const parentPath = ".."
+
 // compileGitIgnoreFile parses the .gitignore at path. It returns nil when the
 // file holds no usable pattern, so callers can skip matching entirely.
 func compileGitIgnoreFile(path string) (*gitIgnoreMatcher, error) {
@@ -40,6 +42,80 @@ func compileGitIgnoreFile(path string) (*gitIgnoreMatcher, error) {
 		return nil, nil
 	}
 	return &gitIgnoreMatcher{patterns: patterns}, nil
+}
+
+// NewGitIgnoreSourceFilter returns a predicate for files ignored by the
+// repository's single .gitignore. It applies the same matcher used by the
+// analyzer walk to source paths that a resolver reads outside that walk.
+// Paths outside repoRoot are never considered ignored by this predicate.
+func NewGitIgnoreSourceFilter(repoRoot, gitIgnoreFileName string, disabled bool) func(string) bool {
+	if disabled || repoRoot == "" || gitIgnoreFileName == "" {
+		return nil
+	}
+	root, err := absoluteCleanPath(repoRoot)
+	if err != nil {
+		return nil
+	}
+	matcher, err := compileGitIgnoreFile(filepath.Join(root, filepath.FromSlash(gitIgnoreFileName)))
+	if err != nil || matcher == nil {
+		return nil
+	}
+	canonicalRoot := root
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		canonicalRoot = resolved
+	}
+	return func(path string) bool {
+		abs, err := absoluteCleanPath(filepath.FromSlash(path))
+		if err != nil {
+			return false
+		}
+		if rel, withinRoot := relativePathWithin(root, abs); withinRoot {
+			if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+				if _, withinCanonicalRoot := relativePathWithin(canonicalRoot, resolved); !withinCanonicalRoot {
+					return false
+				}
+			}
+			return gitIgnoreMatchesSource(matcher, rel)
+		}
+		// Renderer attribution uses canonical paths for sources outside the
+		// walked inventory. Check their resolved location against the same
+		// repository boundary before matching; an external symlink target must
+		// never be brought into scope by a gitignore pattern.
+		resolved, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return false
+		}
+		rel, withinCanonicalRoot := relativePathWithin(canonicalRoot, resolved)
+		if !withinCanonicalRoot {
+			return false
+		}
+		return gitIgnoreMatchesSource(matcher, rel)
+	}
+}
+
+func absoluteCleanPath(path string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(abs), nil
+}
+
+func relativePathWithin(root, path string) (string, bool) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !pathWithinGitIgnoreRoot(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func gitIgnoreMatchesSource(matcher *gitIgnoreMatcher, relPath string) bool {
+	relPath = filepath.ToSlash(relPath)
+	return matcher.MatchesPath(relPath) || matcher.MatchesParentDir(relPath)
+}
+
+func pathWithinGitIgnoreRoot(rel string) bool {
+	return rel != parentPath && !strings.HasPrefix(rel, parentPath+string(os.PathSeparator)) && !filepath.IsAbs(rel)
 }
 
 func compileGitIgnorePattern(pattern string) gitIgnorePattern {

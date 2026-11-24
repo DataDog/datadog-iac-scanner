@@ -250,7 +250,9 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	}
 	switch {
 	case origin != nil && origin.ConfiguredIn != "":
-		doc.FileName = r.canonical(filepath.Join(res.Root, filepath.FromSlash(origin.ConfiguredIn)))
+		configuredPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.ConfiguredIn)))
+		doc.FileName = r.canonical(configuredPath)
+		attr.SourcePaths = []string{configuredPath, doc.FileName}
 		// Built-in generators record only their kind in the origin: the
 		// namespace comes from the matched entry.
 		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
@@ -261,7 +263,9 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
 		attr.SourceName, attr.SourceNamespace = entry.Name, entry.Namespace
 	case origin != nil && origin.Path != "" && origin.Repo == "":
-		doc.FileName = r.canonical(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
+		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
+		doc.FileName = r.canonical(originPath)
+		attr.SourcePaths = []string{originPath, doc.FileName}
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
 		doc.SourceDocumentIndex = idx
 		if idx >= 0 {
@@ -270,6 +274,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	default:
 		res.MappingFailures++
 		doc.FileName = rootKust
+		attr.SourcePaths = []string{rootKust}
 	}
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++

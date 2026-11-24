@@ -188,3 +188,110 @@ func TestStructuredSourceMappingIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.Same(t, cached, d.source.mappings[root], "all property lookups reuse one index of borrowed source nodes")
 }
+
+func TestKustomizeDetectLine(t *testing.T) {
+	detector := NewDetectLine(3)
+	base := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+	file := &model.FileMetadata{
+		FilePath: "base/deployment.yaml", OriginalData: base, Kind: model.KindKUSTOMIZE,
+		Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "web", RenderedName: "dev-web",
+			RenderedNamespace: "dev"},
+	}
+	got := detector.DetectLine(context.Background(), file,
+		"metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.securityContext.privileged")
+	if got.Line != 1 || !got.SkipInlineSuppression || got.LineWithVulnerability != "" || len(got.FileSource) != 0 {
+		t.Errorf("legacy finding fallback: %+v", got)
+	}
+
+	kust := "configMapGenerator:\n  - name: settings\n    literals:\n      - SECRET=canary\n"
+	gen := &model.FileMetadata{
+		FilePath: "overlays/prod/kustomization.yaml", OriginalData: kust, Kind: model.KindKUSTOMIZE,
+		Kustomize: &model.KustomizeAttribution{Kind: "ConfigMap", RenderedName: "settings-abc",
+			Generator: &model.KustomizeGenerator{Kind: "ConfigMapGenerator", Name: "settings"}},
+	}
+	got = detector.DetectLine(context.Background(), gen, "metadata.name={{settings-abc}}.data.SECRET")
+	if got.Line != 2 || got.LineWithVulnerability != "  - name: settings" || len(*got.VulnLines) != 1 {
+		t.Errorf("generator line: %+v", got)
+	}
+
+	// A same-named property elsewhere in the kustomization is not generator
+	// provenance. Report only the matching generator entry line.
+	kust = "metadata:\n  name: settings\nresources:\n  - name: settings\nconfigMapGenerator:\n  - name: other\n    literals:\n      - TOKEN=other-secret\n  - name: settings\n    literals:\n      - TOKEN=generator-secret\n"
+	gen.OriginalData = kust
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.Line != 9 || got.LineWithVulnerability != "  - name: settings" || strings.Contains(got.LineWithVulnerability, "secret") {
+		t.Errorf("generator section attribution: %+v", got)
+	}
+
+	for _, source := range []string{
+		"configMapGenerator:\n  - {name: settings, literals: [TOKEN=inline-secret]}\n",
+	} {
+		gen.OriginalData = source
+		gen.LinesOriginalData = nil
+		got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+		if got.LineWithVulnerability != "" || got.ResourceSource != "" || len(got.FileSource) != 1 || got.FileSource[0] != "" {
+			t.Errorf("unsafe generator entry exposed source text for %q: %+v", source, got)
+		}
+	}
+	gen.OriginalData = "configMapGenerator:\n  - literals:\n      - TOKEN=multiline-secret\n    name: settings\n"
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.Line != 4 || got.LineWithVulnerability != "    name: settings" || strings.Contains(got.LineWithVulnerability, "secret") {
+		t.Errorf("multiline generator name attribution: %+v", got)
+	}
+
+	gen.OriginalData = "metadata:\n  name: settings\nresources:\n  - name: settings\n"
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.LineWithVulnerability != "" || len(*got.VulnLines) != 1 || (*got.VulnLines)[0].Line != "" {
+		t.Errorf("unproven generator attribution exposed source text: %+v", got)
+	}
+
+	// Legacy findings do not infer a source location from a rendered name.
+	renamed := &model.FileMetadata{
+		FilePath: file.FilePath, OriginalData: strings.Replace(base, "privileged: true", "privileged: false", 1) +
+			"        - name: dev-web\n          securityContext:\n            privileged: true\n",
+		Kind: model.KindKUSTOMIZE, Kustomize: file.Kustomize,
+	}
+	got = detector.DetectLine(context.Background(), renamed,
+		"metadata.name={{dev-web}}.spec.template.spec.containers.name={{dev-web}}.securityContext.privileged")
+	if got.Line != 1 || !got.SkipInlineSuppression || got.LineWithVulnerability != "" {
+		t.Errorf("legacy finding used an unproven anchor: %+v", got)
+	}
+
+	// An entry written on one line is not found: no source text is shown.
+	flow := &model.FileMetadata{
+		FilePath: gen.FilePath, Kind: model.KindKUSTOMIZE, Kustomize: gen.Kustomize,
+		OriginalData: `{"configMapGenerator":[{"name":"settings","literals":["SECRET=canary"]}]}`,
+	}
+	got = detector.DetectLine(context.Background(), flow, "metadata.name={{settings-abc}}.data.SECRET")
+	if strings.Contains(fmt.Sprintf("%+v", got), "canary") {
+		t.Errorf("generator literal leaked: %+v", got)
+	}
+}
+
+func TestKustomizeLegacyFindingUsesSourceFreeFallback(t *testing.T) {
+	detector := NewDetectLine(1)
+	cases := []struct {
+		name, source, key string
+		index             int
+	}{
+		{name: "ordinary", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "indexed", source: "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: a\n    - name: b\n", key: "spec.containers.1.securityContext.privileged", index: 0},
+		{name: "flow document", source: "--- {apiVersion: v1, kind: Pod, metadata: {name: pod}}\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "malformed source", source: "kind: Pod\nmetadata: [unterminated\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "unknown source index", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "pod.yaml", OriginalData: tc.source,
+				Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index,
+				Kustomize: &model.KustomizeAttribution{Kind: "Pod", SourceName: "pod", RenderedName: "prod-pod"}}
+			got := detector.DetectLine(context.Background(), file, tc.key)
+			if got.Line != 1 || !got.SkipInlineSuppression || got.LineWithVulnerability != "" || len(got.FileSource) != 0 {
+				t.Errorf("legacy finding fallback: %+v", got)
+			}
+		})
+	}
+}
