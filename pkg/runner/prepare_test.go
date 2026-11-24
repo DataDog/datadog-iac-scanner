@@ -59,11 +59,15 @@ type safetyNetOverrideRenderer struct {
 
 func (r safetyNetOverrideRenderer) SafetyNetTripped() bool { return r.tripped }
 
-func (r safetyNetOverrideRenderer) Render(ctx context.Context, root string) (*kustomize.Result, error) {
+func (r safetyNetOverrideRenderer) Render(
+	ctx context.Context,
+	root string,
+	closure map[string]kustomize.Affixes,
+) (*kustomize.Result, error) {
 	if r.renderErr != nil {
 		return nil, r.renderErr
 	}
-	return r.kustomizeRenderer.Render(ctx, root)
+	return r.kustomizeRenderer.Render(ctx, root, closure)
 }
 
 func TestRenderKustomizeRootsReportsSafetyNetOnce(t *testing.T) {

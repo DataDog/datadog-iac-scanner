@@ -1191,6 +1191,8 @@ type KustomizeAttribution struct {
 	ResourceID string
 	// Objects is the render's immutable object index, shared by its documents.
 	Objects *KustomizeObjects
+	// SourceDocumentIndex scopes line detection; -1 when unknown.
+	SourceDocumentIndex int
 }
 
 // KustomizeObjects indexes the objects emitted by one render.

@@ -18,7 +18,7 @@ import (
 type kustomizeRenderer interface {
 	BoundedRead() func(string) ([]byte, error)
 	Canonical(string) (string, bool)
-	Render(context.Context, string) (*kustomize.Result, error)
+	Render(context.Context, string, map[string]kustomize.Affixes) (*kustomize.Result, error)
 	SafetyNetTripped() bool
 	Release()
 }
@@ -127,7 +127,7 @@ func renderPlannedRoot(ctx context.Context, renderer kustomizeRenderer, root kus
 	if root.Skip != "" {
 		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip
 	}
-	r, err := renderer.Render(ctx, root.Dir)
+	r, err := renderer.Render(ctx, root.Dir, nil)
 	if err != nil {
 		var re *kustomize.RenderError
 		reason := kustomize.ReasonRenderError
