@@ -124,8 +124,9 @@ func checkKustomizeObjectIndex(t *testing.T, res *Result) {
 	objects := res.Documents[0].Kustomize.Objects
 	require.NotNil(t, objects)
 	require.Len(t, objects.Objects, len(res.Documents))
-	for _, document := range res.Documents {
+	for i, document := range res.Documents {
 		require.Same(t, objects, document.Kustomize.Objects)
+		require.Equal(t, document.Kustomize.Generator != nil, objects.Objects[i].Generated)
 	}
 }
 
@@ -1713,6 +1714,33 @@ func TestPatchesRenameUnreadable(t *testing.T) {
 	}
 }
 
+// TestRenderReplacementRenameRefusesSibling refuses to attribute a
+// replacement-renamed object to the sibling whose name the replacement
+// copied: only the kind identifies the document.
+func TestRenderReplacementRenameRefusesSibling(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - dep.yaml\n  - cm.yaml\n" +
+			"replacements:\n  - source: {kind: ConfigMap, name: cfg, fieldPath: data.TOKEN}\n    targets:\n" +
+			"      - select: {kind: Deployment, name: web}\n        fieldPaths:\n          - metadata.name\n",
+		"o/dep.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: a\n---\n" +
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: b\n",
+		"o/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\ndata:\n  TOKEN: api\n",
+	})
+	res, err := render(t, dir, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributed := 0
+	for _, d := range res.Documents {
+		if d.Kustomize.Kind == "Deployment" && d.SourceDocumentIndex >= 0 {
+			attributed++
+		}
+	}
+	if attributed != 0 || res.MappingFailures == 0 {
+		t.Fatalf("%d deployments attributed, %d failures", attributed, res.MappingFailures)
+	}
+}
+
 // TestRenderJSONPatchRenameFails counts as a mapping failure an object a JSON
 // patch renamed and moved to another namespace, even when the name it took is
 // a source document's own.
@@ -3225,4 +3253,40 @@ func TestRenderWritersChainTransformOrder(t *testing.T) {
 		return
 	}
 	t.Fatal("no deployment rendered")
+}
+
+func TestRenderMatchedCollisionRetainsWrittenSourceName(t *testing.T) {
+	files := map[string]string{
+		"app/kustomization.yaml": "resources: [base, prefix-a, prefix-b, d1.yaml, cm.yaml]\n" +
+			"replacements:\n  - source: {kind: ConfigMap, name: src, fieldPath: data.x}\n" +
+			"    targets:\n      - select: {kind: ConfigMap, name: tgt}\n        fieldPaths: [metadata.name]\n",
+		"app/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: src\ndata:\n  x: renamed\n---\n" +
+			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: tgt\n",
+		"app/base/kustomization.yaml":     "resources: [sa.yaml]\n",
+		"app/base/sa.yaml":                "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: shared\n",
+		"app/prefix-a/kustomization.yaml": "namePrefix: a-\nresources: [../base]\n",
+		"app/prefix-b/kustomization.yaml": "namePrefix: b-\nresources: [../base]\n",
+		"app/d1.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: d1\n" +
+			"  annotations:\n    probe/subject: a-shared\nspec:\n  template:\n    spec:\n      containers:\n        - name: c\n          image: nginx\n",
+	}
+	res, err := render(t, writeTree(t, files), "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collided int
+	for i, document := range res.Documents {
+		if document.Kustomize.Kind != "ServiceAccount" {
+			continue
+		}
+		collided++
+		if document.SourceDocumentIndex >= 0 {
+			t.Errorf("rendered ServiceAccount %q was not marked as a collision", document.Kustomize.RenderedName)
+		}
+		if got := document.Kustomize.Objects.Objects[i].SourceName; got != "shared" {
+			t.Errorf("rendered ServiceAccount %q has written source name %q, want shared", document.Kustomize.RenderedName, got)
+		}
+	}
+	if collided != 3 || res.MappingFailures < 3 {
+		t.Fatalf("fixture did not exercise all three collided renders: ServiceAccounts=%d mapping failures=%d", collided, res.MappingFailures)
+	}
 }

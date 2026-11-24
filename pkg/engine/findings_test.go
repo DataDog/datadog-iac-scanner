@@ -804,7 +804,7 @@ func TestKustomizeIdentityRuleSubject(t *testing.T) {
 				Kind: tt.documentKind, ResourceID: tt.documentID,
 				Objects: &model.KustomizeObjects{Objects: tt.objects},
 			}}
-			got := kustomizeIdentity(doc, "Kubernetes", tt.resourceType, tt.resourceName)
+			got, _ := kustomizeIdentity(doc, "Kubernetes", tt.resourceType, tt.resourceName)
 			require.Equal(t, "overlays/prod", got.RenderRoot)
 			require.Equal(t, tt.want, got.ResourceID)
 			require.NotContains(t, got.ResourceID, "subject:")

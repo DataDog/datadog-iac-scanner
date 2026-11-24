@@ -1197,6 +1197,8 @@ type KustomizeAttribution struct {
 	// Writers are the patches and transformers that may have set a field of
 	// the resource, the last one Kustomize applies first.
 	Writers []KustomizeWriter
+	// IgnoreLines are the suppressed lines of each writer file.
+	IgnoreLines map[string][]int
 	// Commands are the scanner directives of each writer file.
 	Commands map[string]CommentsCommands
 	// APIVersion, Labels and Annotations snapshot the rendered resource for
@@ -1220,6 +1222,11 @@ type KustomizeObjects struct {
 // KustomizeObject is an object in a rendered Kustomize result.
 type KustomizeObject struct {
 	Kind, Namespace, Name, ResourceID string
+	// SourceName is the object's metadata.name as written in its source document.
+	SourceName string
+	// Generated reports whether this object came from a Kustomize generator.
+	// An unknown generated name must stay redacted rather than falling back to Name.
+	Generated bool
 }
 
 // Kinds of KustomizeWriter.

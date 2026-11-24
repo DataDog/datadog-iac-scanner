@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -330,11 +331,24 @@ type kustomizeFinding struct {
 // "symlink:" is written as a symlink to the rest of it) and returns the
 // privileged-container findings and the raw SARIF.
 func scanKustomize(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity, rules ...string) ([]kustomizeFinding, string) {
-	findings, raw, _ := scanKustomizeWithMetadata(t, files, enable, expected, rules...)
+	return scanKustomizeWith(t, files, enable, expected, nil, rules...)
+}
+
+func scanKustomizePlatform(t *testing.T, files map[string]string, enable bool, platform string,
+	expected []model.KustomizeIdentity, rules ...string) ([]kustomizeFinding, string) {
+	return scanKustomizeWith(t, files, enable, expected, func(params *scan.Parameters) {
+		params.Platform = []string{platform}
+	}, rules...)
+}
+
+func scanKustomizeWith(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity,
+	configure func(*scan.Parameters), rules ...string) ([]kustomizeFinding, string) {
+	findings, raw, _ := scanKustomizeWithMetadata(t, files, enable, expected, configure, rules...)
 	return findings, raw
 }
 
-func scanKustomizeWithMetadata(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity, rules ...string) ([]kustomizeFinding, string, scan.ScanMetadata) {
+func scanKustomizeWithMetadata(t *testing.T, files map[string]string, enable bool, expected []model.KustomizeIdentity,
+	configure func(*scan.Parameters), rules ...string) ([]kustomizeFinding, string, scan.ScanMetadata) {
 	t.Helper()
 	dir := t.TempDir()
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
@@ -367,6 +381,9 @@ func scanKustomizeWithMetadata(t *testing.T, files map[string]string, enable boo
 	}
 	params.ChangedDefaultQueryPath = true
 	params.EnableKustomize = enable
+	if configure != nil {
+		configure(params)
+	}
 	params.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url"}}
 	sci := params.SCIInfo
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
@@ -564,7 +581,7 @@ func Test_E2EKustomize(t *testing.T) {
 	})
 
 	t.Run("normal scan omits Kustomize safety-net metadata", func(t *testing.T) {
-		_, _, metadata := scanKustomizeWithMetadata(t, tree(nil), true, []model.KustomizeIdentity{devIdentity, prodIdentity})
+		_, _, metadata := scanKustomizeWithMetadata(t, tree(nil), true, []model.KustomizeIdentity{devIdentity, prodIdentity}, nil)
 		require.False(t, metadata.KustomizeSafetyNet)
 		require.False(t, metadata.Incomplete)
 		encoded, err := json.Marshal(metadata)
@@ -572,6 +589,51 @@ func Test_E2EKustomize(t *testing.T) {
 		var fields map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(encoded, &fields))
 		require.NotContains(t, fields, "KustomizeSafetyNet")
+	})
+
+	serviceAccountDeployment := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    spec:\n" +
+			"      serviceAccountName: shared\n      containers:\n        - name: c\n          image: nginx\n"
+	}
+	t.Run("a rendered shared ServiceAccount groups workload findings under its identity", func(t *testing.T) {
+		got, raw := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "namePrefix: prod-\nresources: [a.yaml, b.yaml, sa.yaml]\n",
+			"app/a.yaml":             serviceAccountDeployment("a"),
+			"app/b.yaml":             serviceAccountDeployment("b"),
+			"app/sa.yaml":            "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: shared\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "/ServiceAccount||prod-shared"}}, "k8s_sa_probe")
+		require.Equal(t, []kustomizeFinding{{"app/a.yaml", "app", 8}}, got)
+		require.Contains(t, raw, "IAC_RESOURCE_TYPE:ServiceAccount")
+		require.Contains(t, raw, "IAC_RESOURCE_NAME:shared")
+		require.NotContains(t, raw, "IAC_RESOURCE_NAME:prod-shared")
+	})
+
+	t.Run("a shared source ServiceAccount keeps its name across colliding nested renders", func(t *testing.T) {
+		got, raw := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml":          "resources: [base, prefix-a, prefix-b, d1.yaml, d2.yaml]\n",
+			"app/base/kustomization.yaml":     "resources: [sa.yaml]\n",
+			"app/base/sa.yaml":                "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: shared\n",
+			"app/prefix-a/kustomization.yaml": "namePrefix: a-\nresources: [../base]\n",
+			"app/prefix-b/kustomization.yaml": "namePrefix: b-\nresources: [../base]\n",
+			"app/d1.yaml":                     serviceAccountDeployment("d1"),
+			"app/d2.yaml":                     serviceAccountDeployment("d2"),
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "/ServiceAccount||shared"}}, "k8s_sa_probe")
+		require.Equal(t, []kustomizeFinding{{"app/d1.yaml", "app", 8}}, got)
+		require.Contains(t, raw, "IAC_RESOURCE_NAME:shared")
+		require.NotContains(t, raw, "IAC_RESOURCE_NAME:a-shared")
+		require.NotContains(t, raw, "IAC_RESOURCE_NAME:b-shared")
+	})
+
+	t.Run("an absent shared ServiceAccount keeps one finding per workload", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "namePrefix: prod-\nresources: [a.yaml, b.yaml]\n",
+			"app/a.yaml":             serviceAccountDeployment("a"),
+			"app/b.yaml":             serviceAccountDeployment("b"),
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "app", ResourceID: "apps/Deployment||prod-a"},
+			{RenderRoot: "app", ResourceID: "apps/Deployment||prod-b"},
+		}, "k8s_sa_probe")
+		require.Equal(t, []kustomizeFinding{{"app/a.yaml", "app", 8}, {"app/b.yaml", "app", 8}}, got)
 	})
 
 	t.Run("a patch fixing prod leaves dev", func(t *testing.T) {
@@ -718,6 +780,93 @@ spec:
 	})
 
 	safeBase := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+	patch := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:\n        - name: web\n          securityContext:\n%s            privileged: true\n"
+	indent := func(s, prefix string) string {
+		return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix) + "\n"
+	}
+	patchIdentity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+	t.Run("a field set by an overlay patch lands on the patch", func(t *testing.T) {
+		for name, files := range map[string]map[string]string{
+			"strategic merge file": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: p.yaml\n",
+				"overlays/dev/p.yaml": fmt.Sprintf(patch, "")},
+			"inline": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - patch: |-\n" +
+				indent(fmt.Sprintf(patch, ""), "      ")},
+			"added field": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: p.yaml\n",
+				"overlays/dev/p.yaml": fmt.Sprintf(patch, ""), "base/deployment.yaml": strings.Replace(safeBase,
+					"          securityContext:\n            privileged: false\n", "", 1)},
+			"json 6902": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: p.yaml\n" +
+				"    target: {kind: Deployment, name: web}\n",
+				"overlays/dev/p.yaml": "- op: replace\n  path: /spec/template/spec/containers/0/securityContext/privileged\n  value: true\n"},
+		} {
+			files["base/kustomization.yaml"] = "resources:\n  - deployment.yaml\n"
+			if _, ok := files["base/deployment.yaml"]; !ok {
+				files["base/deployment.yaml"] = safeBase
+			}
+			got, _ := scanKustomize(t, files, true, patchIdentity)
+			want := kustomizeFinding{"overlays/dev/p.yaml", "overlays/dev", 11}
+			switch name {
+			case "json 6902":
+				// A list index never proves which container it selects: the
+				// field keeps its base line.
+				want = kustomizeFinding{"base/deployment.yaml", "overlays/dev", 12}
+			case "inline":
+				want = kustomizeFinding{"overlays/dev/kustomization.yaml", "overlays/dev", 15}
+			}
+			require.Equal(t, []kustomizeFinding{want}, got, name)
+			rawFindings, _ := scanKustomize(t, files, false, nil)
+			for _, rawFinding := range rawFindings {
+				require.True(t, slices.ContainsFunc(got, func(f kustomizeFinding) bool { return f.file == rawFinding.file }),
+					"%s: raw finding on %s lost", name, rawFinding.file)
+			}
+		}
+	})
+
+	t.Run("a suppression comment in a patch is honored", func(t *testing.T) {
+		ignored := fmt.Sprintf(patch, "            # dd-iac-scan ignore-line\n")
+		for name, overlay := range map[string]map[string]string{
+			"file": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: p.yaml\n",
+				"overlays/dev/p.yaml": ignored},
+			"inline": {"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - patch: |-\n" +
+				indent(ignored, "      ")},
+		} {
+			overlay["base/kustomization.yaml"] = "resources:\n  - deployment.yaml\n"
+			overlay["base/deployment.yaml"] = safeBase
+			got, raw := scanKustomize(t, overlay, true, patchIdentity)
+			require.Len(t, got, 1, name)
+			var report struct {
+				Runs []struct {
+					Results []struct {
+						Suppressions []json.RawMessage `json:"suppressions"`
+					} `json:"results"`
+				} `json:"runs"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(raw), &report))
+			require.NotEmpty(t, report.Runs[0].Results[0].Suppressions, name)
+		}
+	})
+
+	t.Run("a generator-only repository is not scanned for other platforms", func(t *testing.T) {
+		got, raw := scanKustomizePlatform(t, map[string]string{
+			"app/kustomization.yaml": "secretGenerator:\n  - name: only\n    literals:\n      - PASSWORD=generator-only-canary\n",
+		}, true, "Terraform", nil, "k8s_secret")
+		require.Empty(t, got, "no Kubernetes finding may be reported under -t Terraform")
+		require.NotContains(t, raw, "generator-only-canary")
+	})
+
+	t.Run("a replacement into an ordinary resource name reports the source name", func(t *testing.T) {
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n  - cm.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"base/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\ndata:\n  TOKEN: canary-ordinary-replacement\n",
+			"overlays/dev/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../../base\n" +
+				"replacements:\n  - source: {kind: ConfigMap, name: cfg, fieldPath: data.TOKEN}\n    targets:\n      - select: {kind: Deployment}\n        fieldPaths:\n          - metadata.name\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||canary-ordinary-replacement"}})
+		require.NotContains(t, raw, "canary-ordinary-replacement")
+		require.Contains(t, raw, "IAC_RESOURCE_NAME:web", "reported names must come from the source document")
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+	})
+
 	t.Run("an extensionless source under gitignore stays unscanned", func(t *testing.T) {
 		got, raw := scanKustomize(t, map[string]string{
 			".gitignore":          "secret.*\n",

@@ -1,0 +1,13 @@
+{
+  "id": "test-k8s-shared-service-account",
+  "queryName": "Workloads share a ServiceAccount",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "descriptionText": "Test-only rule that reports workloads which share a ServiceAccount.",
+  "descriptionUrl": "https://kubernetes.io/docs/concepts/security/service-accounts/",
+  "platform": "Kubernetes",
+  "descriptionID": "test-k8s-shared-service-account",
+  "cwe": "269",
+  "providerUrl": "https://kubernetes.io/docs/concepts/security/service-accounts/",
+  "cloudProvider": ""
+}
