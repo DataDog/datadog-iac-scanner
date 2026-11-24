@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +23,10 @@ import (
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -106,8 +109,35 @@ func render(t *testing.T, dir, root string) (*Result, error) {
 	res, err := r.Render(context.Background(), filepath.Join(dir, root))
 	if err == nil {
 		checkDocumentCounts(t, r, res)
+		checkUniqueResourceIDs(t, res)
+		checkKustomizeObjectIndex(t, res)
 	}
 	return res, err
+}
+
+func checkKustomizeObjectIndex(t *testing.T, res *Result) {
+	t.Helper()
+	if len(res.Documents) == 0 {
+		return
+	}
+	objects := res.Documents[0].Kustomize.Objects
+	require.NotNil(t, objects)
+	require.Len(t, objects.Objects, len(res.Documents))
+	for _, document := range res.Documents {
+		require.Same(t, objects, document.Kustomize.Objects)
+	}
+}
+
+func checkUniqueResourceIDs(t *testing.T, res *Result) {
+	t.Helper()
+	seen := make(map[string]string, len(res.Documents))
+	for _, document := range res.Documents {
+		id := document.Kustomize.ResourceID
+		if previous, ok := seen[id]; ok {
+			t.Errorf("rendered documents %q and %q share resource ID %q", previous, document.FileName, id)
+		}
+		seen[id] = document.FileName
+	}
 }
 
 // checkDocumentCounts checks that the mapping indexes the documents of every
@@ -1404,7 +1434,6 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	for name, ks := range map[string][]types.Kustomization{
 		"merge":         {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "merge", false)}}},
 		"repeated name": {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}, {SecretGenerator: []types.SecretArgs{{GeneratorArgs: gen("g", "", false).GeneratorArgs}}}},
-		"mixed hashing": {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}, {ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}},
 	} {
 		var g generatorEntries
 		ok := true
@@ -1414,6 +1443,11 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		if ok {
 			t.Errorf("%s: generator entries proved unambiguous", name)
 		}
+	}
+	var mixed generatorEntries
+	if !mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
+		!mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
+		t.Error("entries hashing differently are matched by their own hashing")
 	}
 	var g generatorEntries
 	if !g.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
@@ -1613,8 +1647,59 @@ func TestRenderSymlinkedRootKustomizationFails(t *testing.T) {
 	}
 }
 
-// TestRenderChainIntermediate records every kustomization between the root
-// and the source file, not only the two ends.
+// TestRenderIdentityNameHashDisabled keeps a generated name that only looks
+// hashed when its generator disabled the content-hash suffix, by its own
+// options or the kustomization's generatorOptions.
+func TestRenderIdentityNameHashDisabled(t *testing.T) {
+	const kust = "configMapGenerator:\n  - name: settings-bcdfgh2m4k\n    literals:\n      - TOKEN=1\n"
+	for name, option := range map[string]string{
+		"global generatorOptions": "generatorOptions:\n  disableNameSuffixHash: true\n" + kust,
+		"generator options":       kust + "    options:\n      disableNameSuffixHash: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := render(t, writeTree(t, map[string]string{"o/kustomization.yaml": option}), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range res.Documents {
+				a := d.Kustomize
+				if a.Kind != "ConfigMap" {
+					continue
+				}
+				if a.RenderedName != "settings-bcdfgh2m4k" {
+					t.Errorf("precondition: rendered name %q, want the generator name whole", a.RenderedName)
+				}
+				if a.ResourceID != "/ConfigMap||"+a.RenderedName {
+					t.Errorf("identity name %q lost a suffix that was never a hash", a.ResourceID)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderIdentityOverlappingGenerators keeps the stripped identity of a
+// hash-enabled generator whose name contains a disableNameSuffixHash sibling's
+// name, and keeps it when the generated data changes the content hash.
+func TestRenderIdentityOverlappingGenerators(t *testing.T) {
+	for _, pair := range []struct{ hashed, plain string }{
+		{"app-config", "app"}, {"settings", "settings-bcdfgh2m4k"},
+	} {
+		t.Run(pair.hashed+"/"+pair.plain, func(t *testing.T) {
+			get := func(value string) []string {
+				tree := map[string]string{"o/kustomization.yaml": fmt.Sprintf("configMapGenerator:\n- name: %s\n  literals: [A=%s]\n- name: %s\n  options:\n    disableNameSuffixHash: true\n  literals: [A=literal]\n", pair.hashed, value, pair.plain)}
+				return identities(t, tree, "o")
+			}
+			want := []string{"/ConfigMap||" + pair.hashed, "/ConfigMap||" + pair.plain}
+			sort.Strings(want)
+			for _, value := range []string{"one", "two"} {
+				if got := get(value); !reflect.DeepEqual(got, want) {
+					t.Errorf("mixed generator identities %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRenderChainIntermediate(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"top/kustomization.yaml":  "resources:\n  - ../mid\n",
@@ -1855,5 +1940,949 @@ func BenchmarkPlan(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		Plan(abs, nil, content, canonical)
+	}
+}
+
+// identities renders root in tree and returns the resource IDs of the
+// rendered objects.
+func identities(t *testing.T, tree map[string]string, root string) []string {
+	t.Helper()
+	res, err := render(t, writeTree(t, tree), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, d := range res.Documents {
+		ids = append(ids, d.Kustomize.ResourceID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// TestRenderIdentity identifies a rendered object by its rendered group, kind,
+// namespace and name: where its manifest lives and what a generator holds do
+// not matter, the affixes and namespace an overlay sets do.
+func TestRenderIdentity(t *testing.T) {
+	tree := func(file, prefix, ns, value string) map[string]string {
+		return map[string]string{
+			"base/kustomization.yaml": "resources:\n  - " + file + "\n",
+			"base/" + file:            deployment,
+			"o/kustomization.yaml": "namePrefix: " + prefix + "\nnamespace: " + ns + "\nresources:\n  - ../base\n" +
+				"configMapGenerator:\n  - name: settings\n    literals:\n      - A=" + value + "\n",
+		}
+	}
+	got := identities(t, tree("deployment.yaml", "dev-", "dev", "1"), "o")
+	want := []string{"/ConfigMap|dev|dev-settings", "/Service|dev|dev-web", "apps/Deployment|dev|dev-web"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for name, other := range map[string]map[string]string{
+		"moved manifest":      tree("moved.yaml", "dev-", "dev", "1"),
+		"generated data edit": tree("deployment.yaml", "dev-", "dev", "2"),
+	} {
+		if ids := identities(t, other, "o"); !reflect.DeepEqual(ids, got) {
+			t.Errorf("%s: got %v, want %v", name, ids, got)
+		}
+	}
+	for name, other := range map[string]map[string]string{
+		"namePrefix": tree("deployment.yaml", "qa-", "dev", "1"),
+		"namespace":  tree("deployment.yaml", "dev-", "qa", "1"),
+	} {
+		for i, id := range identities(t, other, "o") {
+			if id == got[i] {
+				t.Errorf("%s: %s kept its identity", name, id)
+			}
+		}
+	}
+}
+
+// TestRenderIdentityReplacementCanary never identifies an object by a name a
+// replacement copied from generated data, whether the target names the field
+// or leaves it out: an omitted target fieldPaths defaults to metadata.name.
+func TestAssignResourceIDsStableCollisionFallbacks(t *testing.T) {
+	root := "/repo"
+	newResource := func(name string) *resource.Resource {
+		t.Helper()
+		rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]interface{}{"name": name, "namespace": "prod"},
+		})
+		require.NoError(t, err)
+		return rs
+	}
+	render := func(names []string, sourceDocumentIndex int) []string {
+		t.Helper()
+		result := &Result{Root: root}
+		resources := make([]*resource.Resource, 0, len(names))
+		for _, name := range names {
+			resources = append(resources, newResource(name))
+			file := filepath.Join(root, "base/deployment.yaml")
+			if name == "unrelated" {
+				file = filepath.Join(root, "base/unrelated.yaml")
+			}
+			result.Documents = append(result.Documents, model.ResolvedHelm{
+				FileName: file, SourceDocumentIndex: sourceDocumentIndex,
+				Kustomize: &model.KustomizeAttribution{RenderRoot: root, Kind: "Deployment"},
+			})
+		}
+		r := NewRenderer(vfs.Default(), root, 5<<20)
+		err := r.assignResourceIDs(result, resources, nil, func() bool { return false })
+		require.NoError(t, err)
+		ids := make([]string, len(result.Documents))
+		for i := range result.Documents {
+			ids[i] = result.Documents[i].Kustomize.ResourceID
+		}
+		return ids
+	}
+
+	t.Run("known source document and rank stable after unrelated insertion", func(t *testing.T) {
+		before := render([]string{"duplicate", "duplicate"}, 2)
+		after := render([]string{"unrelated", "duplicate", "duplicate"}, 2)
+		require.Equal(t, []string{"source:base%2Fdeployment.yaml#2~0", "source:base%2Fdeployment.yaml#2~1"}, before)
+		require.Equal(t, before, after[1:])
+		require.Equal(t, "apps/Deployment|prod|unrelated", after[0])
+	})
+
+	t.Run("unknown document collision keeps hash separator and group-local rank", func(t *testing.T) {
+		got := render([]string{"duplicate", "duplicate"}, -1)
+		require.Equal(t, []string{"source:base%2Fdeployment.yaml#~0", "source:base%2Fdeployment.yaml#~1"}, got)
+	})
+}
+
+func TestRenderIdentityTypeWriters(t *testing.T) {
+	writers := map[string]string{
+		"kind replacement":           "replacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TYPE\n  targets:\n  - select:\n      kind: Deployment\n      name: web\n    fieldPaths: [kind]\n",
+		"apiVersion replacement":     "replacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.API_VERSION\n  targets:\n  - select:\n      kind: Deployment\n      name: web\n    fieldPaths: [apiVersion]\n",
+		"JSON patch copy kind":       "patches:\n- target:\n    kind: Deployment\n    name: web\n  patch: |-\n    - op: copy\n      from: /kind\n      path: /kind\n",
+		"JSON patch move apiVersion": "patches:\n- target:\n    kind: Deployment\n    name: web\n  patch: |-\n    - op: move\n      from: /apiVersion\n      path: /apiVersion\n",
+	}
+	for label, writer := range writers {
+		t.Run(label, func(t *testing.T) {
+			files := map[string]string{
+				"o/deployment.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+				"o/service.yaml":    "apiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n",
+				"o/config.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: config\n",
+				"o/kustomization.yaml": "resources: [deployment.yaml, service.yaml, config.yaml]\n" +
+					"configMapGenerator:\n- name: settings\n  literals: [TYPE=Deployment, API_VERSION=apps/v1]\n" + writer,
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err)
+			ids := map[string]string{}
+			for _, document := range res.Documents {
+				if strings.HasSuffix(document.FileName, "deployment.yaml") {
+					ids["deployment"] = document.Kustomize.ResourceID
+				}
+				if strings.HasSuffix(document.FileName, "service.yaml") {
+					ids["service"] = document.Kustomize.ResourceID
+				}
+				if strings.HasSuffix(document.FileName, "config.yaml") {
+					ids["config"] = document.Kustomize.ResourceID
+				}
+			}
+			require.Equal(t, "apps/Deployment||web", ids["deployment"])
+			require.Equal(t, "/Service||svc", ids["service"])
+			require.Equal(t, "/ConfigMap||config", ids["config"])
+		})
+	}
+
+	t.Run("a retyped object falls back without redacting other objects", func(t *testing.T) {
+		files := map[string]string{
+			"o/deployment.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+			"o/service.yaml":    "apiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n",
+			"o/config.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: config\n",
+			"o/kustomization.yaml": "resources: [deployment.yaml, service.yaml, config.yaml]\n" +
+				"configMapGenerator:\n- name: settings\n  literals: [TYPE=Service]\n" +
+				"replacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TYPE\n  targets:\n  - select:\n      kind: Deployment\n      name: web\n    fieldPaths: [kind]\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		ids := map[string]string{}
+		for _, document := range res.Documents {
+			if strings.HasSuffix(document.FileName, "deployment.yaml") {
+				ids["deployment"] = document.Kustomize.ResourceID
+			}
+			if strings.HasSuffix(document.FileName, "service.yaml") {
+				ids["service"] = document.Kustomize.ResourceID
+			}
+			if strings.HasSuffix(document.FileName, "config.yaml") {
+				ids["config"] = document.Kustomize.ResourceID
+			}
+		}
+		require.Equal(t, "source:deployment.yaml#0", ids["deployment"])
+		require.Equal(t, "/Service||svc", ids["service"])
+		require.Equal(t, "/ConfigMap||config", ids["config"])
+	})
+
+	t.Run("type-changing JSON patch cannot leak copied generator data", func(t *testing.T) {
+		identity := func(value string) (string, bool) {
+			files := map[string]string{
+				"o/kustomization.yaml": "configMapGenerator:\n- name: settings\n  literals: [TOKEN=" + value + "]\n" +
+					"patches:\n- target:\n    kind: ConfigMap\n    name: settings\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Secret\n",
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err)
+			for _, doc := range res.Documents {
+				if doc.Kustomize.Kind == "Secret" {
+					return doc.Kustomize.ResourceID, true
+				}
+			}
+			return "", false
+		}
+		first, ok := identity("canary-one")
+		second, ok2 := identity("canary-two")
+		require.True(t, ok && ok2)
+		require.Equal(t, first, second)
+		require.NotContains(t, first, "canary")
+	})
+}
+
+func TestRenderIdentityReplacementCanary(t *testing.T) {
+	for name, targets := range map[string]string{
+		"named field":   "        fieldPaths:\n          - metadata.name\n",
+		"leading dot":   "        fieldPaths:\n          - .metadata.name\n",
+		"omitted field": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"o/deployment.yaml": deployment,
+				"o/kustomization.yaml": "resources:\n  - deployment.yaml\n" +
+					"configMapGenerator:\n  - name: settings\n    literals:\n      - TOKEN=canaryvalue\n" +
+					"replacements:\n  - source:\n      kind: ConfigMap\n      name: settings\n      fieldPath: data.TOKEN\n" +
+					"    targets:\n      - select:\n          kind: Deployment\n" + targets,
+			})
+			res, err := render(t, dir, "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var copied bool
+			for _, d := range res.Documents {
+				a := d.Kustomize
+				copied = copied || a.RenderedName == "canaryvalue"
+				if id := a.ResourceID; strings.Contains(id, "canary") {
+					t.Errorf("identity %q carries generated data", id)
+				}
+			}
+			if !copied {
+				t.Fatal("precondition: the replacement did not copy the value into a name")
+			}
+		})
+	}
+}
+
+// TestRenderIdentityUnknownDocument keeps the findings of distinct objects
+// whose source attribution fails apart: their identities fall back to the
+// source file and document, and to the object's position in the render when
+// even the document is unknown, without carrying generated data.
+func TestRenderIdentityUnknownDocument(t *testing.T) {
+	const two = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web1\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web2\n"
+	dir := writeTree(t, map[string]string{
+		"o/deployment.yaml": two,
+		"o/kustomization.yaml": "resources:\n  - deployment.yaml\n" +
+			"configMapGenerator:\n  - name: settings\n    literals:\n      - TOKEN=canaryvalue\n" +
+			"replacements:\n  - source:\n      kind: ConfigMap\n      name: settings\n      fieldPath: data.TOKEN\n" +
+			"    targets:\n      - select:\n          kind: Deployment\n          name: web1\n",
+	})
+	res, err := render(t, dir, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, d := range res.Documents {
+		a := d.Kustomize
+		if a.Kind != "Deployment" {
+			continue
+		}
+		if id := a.ResourceID; strings.Contains(id, "canary") {
+			t.Errorf("identity %q carries generated data", id)
+		} else {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("got %d Deployment identities %v, want 2", len(ids), ids)
+	}
+	if ids[0] == ids[1] {
+		t.Errorf("two Deployments share one identity %q: one finding hides the other", ids[0])
+	}
+}
+
+// TestRenderIdentityLegacyVars keeps the identity of an object whose name a
+// legacy var writes through a custom varReference stable: editing only the
+// generated data the var carries moves neither identity nor fingerprint, and
+// the value never enters the identity.
+func TestRenderIdentityLegacyVars(t *testing.T) {
+	const varDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: $(TOKEN)\n"
+	identity := func(t *testing.T, value string) (rendered, id string) {
+		t.Helper()
+		dir := writeTree(t, map[string]string{
+			"o/deployment.yaml": varDeployment,
+			"o/ref.yaml":        "varReference:\n  - path: metadata/name\n    kind: Deployment\n",
+			"o/kustomization.yaml": "resources:\n  - deployment.yaml\n" +
+				"configurations:\n  - ref.yaml\n" +
+				"configMapGenerator:\n  - name: settings\n    literals:\n      - TOKEN=" + value + "\n" +
+				"vars:\n  - name: TOKEN\n    objref:\n      apiVersion: v1\n      kind: ConfigMap\n      name: settings\n    fieldref:\n      fieldpath: data.TOKEN\n",
+		})
+		res, err := render(t, dir, "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range res.Documents {
+			if a := d.Kustomize; a.Kind == "Deployment" {
+				return a.RenderedName, a.ResourceID
+			}
+		}
+		t.Fatal("no Deployment rendered")
+		return "", ""
+	}
+	rendered, id := identity(t, "canaryvalue")
+	if !strings.Contains(rendered, "canaryvalue") {
+		t.Fatalf("precondition: the var did not reach the rendered name %q", rendered)
+	}
+	if strings.Contains(id, "canary") {
+		t.Errorf("identity %q carries generated data", id)
+	}
+	if editedRendered, editedID := identity(t, "othervalue"); editedID != id {
+		t.Errorf("data edit moved the identity from %q to %q", id, editedID)
+	} else if !strings.Contains(editedRendered, "othervalue") {
+		t.Error("precondition: the data edit did not reach the rendered name")
+	}
+}
+
+// Review probes exercise identity contracts through real Kustomize builds.
+func TestRenderIdentityContracts(t *testing.T) {
+	t.Run("distinct unknown generators", func(t *testing.T) {
+		files := map[string]string{
+			"o/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+			"o/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: first\n  literals: [A=one]\n- name: second\n  literals: [A=two]\npatches:\n- target:\n    kind: Deployment\n    name: web\n  patch: |-\n    - op: add\n      path: /metadata/name\n      value: renamed\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]string{}
+		for _, d := range res.Documents {
+			a := d.Kustomize
+			if a.Kind != "ConfigMap" {
+				continue
+			}
+			id := a.ResourceID
+			t.Logf("rendered=%q id=%q", a.RenderedName, id)
+			if old, ok := seen[id]; ok {
+				t.Errorf("distinct objects %q and %q share identity %q", old, a.RenderedName, id)
+			}
+			seen[id] = a.RenderedName
+		}
+	})
+	t.Run("replacement spellings exclude generated data", func(t *testing.T) {
+		for _, field := range []string{"metadata.name", ".metadata.name", "metadata.namespace", ".metadata.namespace"} {
+			t.Run(field, func(t *testing.T) {
+				get := func(value string) string {
+					files := map[string]string{
+						"o/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: initial\n",
+						"o/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: settings\n  literals: [TOKEN=" + value + "]\nreplacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TOKEN\n  targets:\n  - select:\n      kind: Deployment\n    fieldPaths: [" + field + "]\n",
+					}
+					res, err := render(t, writeTree(t, files), "o")
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, d := range res.Documents {
+						if d.Kustomize.Kind == "Deployment" {
+							return d.Kustomize.ResourceID
+						}
+					}
+					t.Fatal("missing Deployment")
+					return ""
+				}
+				a, b := get("canaryone"), get("canarytwo")
+				t.Logf("before=%q after=%q", a, b)
+				if strings.Contains(a, "canary") || strings.Contains(b, "canary") {
+					t.Error("identity contains generated data")
+				}
+				if a != b {
+					t.Error("generated-data-only edit changed identity")
+				}
+			})
+		}
+	})
+	t.Run("cluster-scoped objects ignore reconstructed overlay namespace", func(t *testing.T) {
+		get := func(namespace string) map[string]*model.ResolvedHelm {
+			files := map[string]string{
+				"o/objects.yaml":       "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: admin\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n  namespace: initial\n",
+				"o/kustomization.yaml": "resources: [objects.yaml]\nnamespace: " + namespace + "\nconfigMapGenerator:\n- name: settings\n  literals: [TARGET_NS=" + namespace + "]\nreplacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TARGET_NS\n  targets:\n  - select:\n      name: svc\n    fieldPaths: [metadata.namespace]\n",
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]*model.ResolvedHelm{}
+			for i := range res.Documents {
+				d := &res.Documents[i]
+				found[d.Kustomize.Kind] = d
+			}
+			return found
+		}
+		prod, qa := get("prod"), get("qa")
+		require.NotNil(t, prod["ClusterRole"])
+		require.NotNil(t, prod["Service"])
+		require.Empty(t, prod["ClusterRole"].Kustomize.RenderedNamespace)
+		require.Equal(t, prod["ClusterRole"].Kustomize.ResourceID, qa["ClusterRole"].Kustomize.ResourceID,
+			"an overlay namespace must not rename a known cluster-scoped identity")
+		require.NotEqual(t, prod["Service"].Kustomize.ResourceID, qa["Service"].Kustomize.ResourceID,
+			"namespace reconstruction still applies to namespaced resources")
+	})
+
+	t.Run("component affix uncertainty uses a source fallback", func(t *testing.T) {
+		get := func(prefix string) *model.ResolvedHelm {
+			files := map[string]string{
+				"o/kustomization.yaml":        "resources: [web.yaml, writer.yaml]\ncomponents: [prefix]\nconfigMapGenerator:\n- name: settings\n  literals: [TARGET_NAME=renamed]\nreplacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TARGET_NAME\n  targets:\n  - select:\n      kind: Deployment\n      name: writer\n    fieldPaths: [metadata.name]\n",
+				"o/web.yaml":                  "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+				"o/writer.yaml":               "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: writer\n",
+				"o/prefix/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nnamePrefix: " + prefix + "\n",
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range res.Documents {
+				if res.Documents[i].Kustomize.Kind == "Deployment" && res.Documents[i].Kustomize.RenderedName == prefix+"web" {
+					return &res.Documents[i]
+				}
+			}
+			t.Fatal("missing untouched Deployment")
+			return nil
+		}
+		c, d := get("c-"), get("d-")
+		require.Equal(t, "c-web", c.Kustomize.RenderedName)
+		require.Equal(t, "d-web", d.Kustomize.RenderedName)
+		require.True(t, strings.HasPrefix(c.Kustomize.ResourceID, "source:"),
+			"component effects aren't represented in the resource chain")
+		require.Equal(t, c.Kustomize.ResourceID, d.Kustomize.ResourceID,
+			"unproven component naming must not be mistaken for a resolved source name")
+	})
+
+	t.Run("unrelated identity writer preserves other objects", func(t *testing.T) {
+		get := func(file, prefix, namespace, replacement string) string {
+			files := map[string]string{
+				"o/" + file:            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: initial\n",
+				"o/kustomization.yaml": "resources: [" + file + "]\nnamePrefix: " + prefix + "\nnamespace: " + namespace + "\nconfigMapGenerator:\n- name: settings\n  literals: [TOKEN=other]\n" + replacement,
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range res.Documents {
+				if d.Kustomize.Kind == "Deployment" {
+					return d.Kustomize.ResourceID
+				}
+			}
+			t.Fatal("missing Deployment")
+			return ""
+		}
+		replacement := "replacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TOKEN\n  targets:\n  - select:\n      kind: Service\n    fieldPaths: [metadata.namespace]\n"
+		before := get("deploy.yaml", "dev-", "dev", "")
+		after := get("deploy.yaml", "dev-", "dev", replacement)
+		moved := get("moved.yaml", "dev-", "dev", replacement)
+		renamed := get("deploy.yaml", "qa-", "dev", replacement)
+		namespace := get("deploy.yaml", "dev-", "qa", replacement)
+		t.Logf("plain=%q writer=%q moved=%q renamed=%q namespace=%q", before, after, moved, renamed, namespace)
+		if before != after {
+			t.Error("unrelated identity writer changed Deployment identity")
+		}
+		if after != moved {
+			t.Error("moving manifest changed Deployment identity")
+		}
+		if after == renamed {
+			t.Error("namePrefix change did not change Deployment identity")
+		}
+		if after == namespace {
+			t.Error("namespace change did not change Deployment identity")
+		}
+	})
+}
+
+func TestRenderIdentitySourceFanout(t *testing.T) {
+	files := map[string]string{
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+		"a/kustomization.yaml":    "resources: [../base]\nnamePrefix: a-\n",
+		"b/kustomization.yaml":    "resources: [../base]\nnamePrefix: b-\n",
+		"o/service.yaml":          "apiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n  namespace: initial\n",
+		"o/kustomization.yaml":    "resources: [../a, ../b, service.yaml]\nconfigMapGenerator:\n- name: settings\n  literals: [TOKEN=other]\nreplacements:\n- source:\n    kind: ConfigMap\n    name: settings\n    fieldPath: data.TOKEN\n  targets:\n  - select:\n      kind: Service\n    fieldPaths: [metadata.namespace]\n",
+	}
+	res, err := render(t, writeTree(t, files), "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	count := 0
+	for _, d := range res.Documents {
+		a := d.Kustomize
+		if a.Kind != "Deployment" {
+			continue
+		}
+		count++
+		id := a.ResourceID
+		t.Logf("rendered=%q source=%q document=%d identity=%q", a.RenderedName, a.SourceName, d.SourceDocumentIndex, id)
+		if old, ok := ids[id]; ok {
+			t.Errorf("distinct rendered objects %q and %q share identity %q", old, a.RenderedName, id)
+		}
+		ids[id] = a.RenderedName
+	}
+	if count != 2 {
+		t.Fatalf("wanted two Deployment objects, got %d", count)
+	}
+}
+
+// Every data-to-identity mechanism keeps generated values out of resource IDs.
+func TestRenderIdentityDataEdits(t *testing.T) {
+	mechanisms := map[string]string{
+		"replacement file": "replacements:\n- path: replace.yaml\n",
+		"replacement list": "replacements:\n- path: replacements.yaml\n",
+		"JSON patch copy":  "patches:\n- target:\n    kind: ConfigMap\n    name: settings\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n",
+	}
+	for label, mechanism := range mechanisms {
+		t.Run(label, func(t *testing.T) {
+			get := func(value string) string {
+				replacement := "source:\n  kind: ConfigMap\n  name: settings\n  fieldPath: data.TOKEN\ntargets:\n- select:\n    kind: ConfigMap\n  fieldPaths: [.metadata.name]\n"
+				files := map[string]string{
+					"o/kustomization.yaml": "configMapGenerator:\n- name: settings\n  literals: [TOKEN=" + value + "]\n" + mechanism,
+					"o/replace.yaml":       replacement,
+					"o/replacements.yaml":  "- " + strings.ReplaceAll(strings.TrimSuffix(replacement, "\n"), "\n", "\n  ") + "\n",
+				}
+				res, err := render(t, writeTree(t, files), "o")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Documents) != 1 {
+					t.Fatal("expected one generated object")
+				}
+				a := res.Documents[0].Kustomize
+				if !strings.Contains(a.RenderedName, value) {
+					t.Fatalf("precondition: data did not reach name %q", a.RenderedName)
+				}
+				if strings.Contains(a.ResourceID, value) {
+					t.Fatalf("identity contains generated data: %q", a.ResourceID)
+				}
+				return a.ResourceID
+			}
+			if a, b := get("canaryone"), get("canarytwo"); a != b {
+				t.Errorf("data edit changed identity: %q -> %q", a, b)
+			}
+		})
+	}
+}
+
+func TestRenderIdentityGeneratorInheritance(t *testing.T) {
+	for _, behavior := range []string{"merge", "replace"} {
+		for _, disabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/hash-disabled-%t", behavior, disabled), func(t *testing.T) {
+				get := func(value string) string {
+					files := map[string]string{
+						"base/kustomization.yaml": "configMapGenerator:\n- name: settings-bcdfgh2m4k\n  literals: [A=base]\n",
+						"o/kustomization.yaml":    fmt.Sprintf("resources: [../base]\nconfigMapGenerator:\n- name: settings-bcdfgh2m4k\n  behavior: %s\n  options:\n    disableNameSuffixHash: %t\n  literals: [A=%s]\n", behavior, disabled, value),
+					}
+					res, err := render(t, writeTree(t, files), "o")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(res.Documents) != 1 {
+						t.Fatal("expected one generated object")
+					}
+					id := res.Documents[0].Kustomize.ResourceID
+					if !strings.HasPrefix(id, "source:") {
+						t.Errorf("unproven inherited hash settings must use explicit fallback, got %q", id)
+					}
+					return id
+				}
+				if a, b := get("one"), get("two"); a != b {
+					t.Errorf("data edit changed fallback %q -> %q", a, b)
+				}
+			})
+		}
+	}
+}
+
+func TestRenderIdentityDistinctComponents(t *testing.T) {
+	files := map[string]string{
+		"o/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"o/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: c\n  namespace: a|b\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: b|c\n  namespace: a\n",
+	}
+	ids := identities(t, files, "o")
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("distinct components must stay distinct: %v", ids)
+	}
+}
+
+func TestRenderIdentityJSONPatchTypeTransitions(t *testing.T) {
+	t.Run("multi-document kind transition after data copy", func(t *testing.T) {
+		files := map[string]string{
+			"o/config.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  TOKEN: canarysecret\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\ndata:\n  TOKEN: safe\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+			"o/kustomization.yaml": "resources: [config.yaml]\npatchesJson6902:\n- target:\n    version: v1\n    kind: ConfigMap\n    name: settings\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Secret\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seenSecret, seenOther, seenDeployment := false, false, false
+		for _, doc := range res.Documents {
+			switch doc.Kustomize.Kind {
+			case "Secret":
+				seenSecret = true
+				if strings.Contains(doc.Kustomize.ResourceID, "canarysecret") {
+					t.Errorf("identity %q contains copied data", doc.Kustomize.ResourceID)
+				}
+				if !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+					t.Errorf("ambiguous type transition should use source fallback, got %q", doc.Kustomize.ResourceID)
+				}
+			case "ConfigMap":
+				seenOther = true
+				if doc.Kustomize.RenderedName != "other" || !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+					t.Errorf("ambiguous same-kind sibling attribution changed: name=%q id=%q", doc.Kustomize.RenderedName, doc.Kustomize.ResourceID)
+				}
+			case "Deployment":
+				seenDeployment = true
+				if doc.Kustomize.ResourceID != "apps/Deployment||web" {
+					t.Errorf("unrelated Deployment identity changed: %q", doc.Kustomize.ResourceID)
+				}
+			}
+		}
+		if !seenSecret || !seenOther || !seenDeployment {
+			t.Fatalf("missing transition or unrelated object: %+v", res.Documents)
+		}
+	})
+
+	t.Run("version selector sees original apiVersion", func(t *testing.T) {
+		files := map[string]string{
+			"o/widget.yaml":        "apiVersion: example.io/v1\nkind: Widget\nmetadata:\n  name: settings\ndata:\n  TOKEN: canarysecret\n",
+			"o/kustomization.yaml": "resources: [widget.yaml]\npatchesJson6902:\n- target:\n    group: example.io\n    version: v1\n    kind: Widget\n    name: settings\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Gadget\n    - op: replace\n      path: /apiVersion\n      value: example.io/v2\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Documents) != 1 {
+			t.Fatalf("got %d documents", len(res.Documents))
+		}
+		id := res.Documents[0].Kustomize.ResourceID
+		if strings.Contains(id, "canarysecret") || !strings.HasPrefix(id, "source:") {
+			t.Errorf("version transition identity should use source fallback without copied data, got %q", id)
+		}
+	})
+}
+
+func TestRenderIdentityJSONPatchCopiedNameMatchesSibling(t *testing.T) {
+	get := func(token string) (string, string) {
+		files := map[string]string{
+			"o/config.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: b\ndata:\n  TOKEN: " + token + "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: other\n  namespace: a\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+			"o/kustomization.yaml": "resources: [config.yaml]\npatchesJson6902:\n- target:\n    version: v1\n    kind: ConfigMap\n    name: settings\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {team: safe}\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/namespace\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Secret\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var targetID, siblingID string
+		for _, doc := range res.Documents {
+			if doc.Kustomize.Kind != "Secret" {
+				continue
+			}
+			if doc.Kustomize.RenderedNamespace == "b" {
+				targetID = doc.Kustomize.ResourceID
+			} else if doc.Kustomize.RenderedNamespace == "a" {
+				siblingID = doc.Kustomize.ResourceID
+			}
+		}
+		if strings.Contains(targetID, token) {
+			t.Errorf("target identity %q contains copied data %q", targetID, token)
+		}
+		if !strings.HasPrefix(siblingID, "source:") || strings.Contains(siblingID, token) {
+			t.Errorf("ambiguous same-GVK sibling should use a data-free source fallback: %q", siblingID)
+		}
+		return targetID, siblingID
+	}
+	first, firstSibling := get("other")
+	second, secondSibling := get("different")
+	if first != second {
+		t.Errorf("copied-data edit changed target identity: %q -> %q", first, second)
+	}
+	if firstSibling != secondSibling {
+		t.Errorf("copied-data edit changed ambiguous sibling fallback: %q -> %q", firstSibling, secondSibling)
+	}
+}
+
+func TestRenderIdentityJSONPatchIntermediateTypeWriter(t *testing.T) {
+	getID := func(value string) string {
+		files := map[string]string{
+			"o/config.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  TOKEN: " + value + "\n",
+			"o/kustomization.yaml": "resources: [config.yaml]\npatches:\n- target:\n    kind: ConfigMap\n    name: settings\n  patch: |-\n    - op: replace\n      path: /kind\n      value: Secret\n- target:\n    kind: Secret\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n- target:\n    kind: Secret\n  patch: |-\n    - op: replace\n      path: /kind\n      value: ConfigMap\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Documents) != 1 {
+			t.Fatalf("got %d documents", len(res.Documents))
+		}
+		doc := res.Documents[0]
+		if doc.Kustomize.Kind != "ConfigMap" || doc.Kustomize.RenderedName != value {
+			t.Fatalf("patch sequence did not complete: kind=%q name=%q", doc.Kustomize.Kind, doc.Kustomize.RenderedName)
+		}
+		if strings.Contains(doc.Kustomize.ResourceID, value) || !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+			t.Fatalf("intermediate identity writer should use a data-free source fallback, got %q", doc.Kustomize.ResourceID)
+		}
+		return doc.Kustomize.ResourceID
+	}
+	if first, second := getID("canary-one"), getID("canary-two"); first != second {
+		t.Errorf("data-only edit changed identity: %q -> %q", first, second)
+	}
+}
+
+func TestRenderIdentityListAndStrategicMergeTypeChanges(t *testing.T) {
+	cases := []struct {
+		name, manifest, patch string
+		wantDocs              int
+	}{
+		{
+			name:     "List item JSON patch type transition with merged wrapper and item",
+			wantDocs: 3,
+			manifest: "---\n# empty document is skipped\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n---\ndefaults: &listDefaults\n  items:\n  - apiVersion: v1\n    kind: List\n    items:\n    - apiVersion: &version v1\n      kind: &configMap ConfigMap\n      metadata: {name: seed}\n    - <<: {apiVersion: *version, kind: *configMap, metadata: {name: settings}, data: {TOKEN: canary-list}}\napiVersion: v1\nkind: WidgetsList\n<<: *listDefaults\n",
+			patch:    "patchesJson6902:\n- target: {version: v1, kind: ConfigMap, name: settings}\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Secret\n",
+		},
+		{
+			name:     "List source whose GVK and items come from a merge key",
+			wantDocs: 2,
+			manifest: "---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n---\n<<: {apiVersion: v1, kind: List, items: [{<<: {apiVersion: v1, kind: ConfigMap, metadata: {name: settings}, data: {TOKEN: canary-wrapper}}}]}\n",
+			patch:    "patchesJson6902:\n- target: {version: v1, kind: ConfigMap, name: settings}\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n    - op: replace\n      path: /kind\n      value: Secret\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				"o/source.yaml":        tc.manifest,
+				"o/kustomization.yaml": "resources: [source.yaml]\n" + tc.patch,
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Documents) != tc.wantDocs {
+				t.Fatalf("got %d documents, want %d", len(res.Documents), tc.wantDocs)
+			}
+			foundSecret, foundDeployment := false, false
+			for _, doc := range res.Documents {
+				if doc.Kustomize.Kind == "Secret" {
+					foundSecret = true
+					if strings.Contains(doc.Kustomize.ResourceID, "canary-") {
+						t.Errorf("identity contains generated data: %q", doc.Kustomize.ResourceID)
+					}
+					if !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+						t.Errorf("type transition should use source fallback, got %q", doc.Kustomize.ResourceID)
+					}
+				}
+				if doc.Kustomize.Kind == "Deployment" {
+					foundDeployment = true
+					if doc.Kustomize.ResourceID != "apps/Deployment||web" {
+						t.Errorf("preceding Deployment identity changed: %q", doc.Kustomize.ResourceID)
+					}
+				}
+			}
+			if !foundSecret || !foundDeployment {
+				t.Fatalf("missing expected resources: %+v", res.Documents)
+			}
+		})
+	}
+}
+
+func TestRenderIdentityStrategicMergeKindChangeAfterGeneratedDataCopy(t *testing.T) {
+	files := map[string]string{
+		"o/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  labels:\n    app: target\n",
+		"o/retype.yaml":        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: stable\n",
+		"o/kustomization.yaml": "resources: [cm.yaml]\nconfigMapGenerator:\n- name: gen\n  literals: [CANARY=canary-smp]\nreplacements:\n- source: {kind: ConfigMap, name: gen, fieldPath: data.CANARY}\n  targets:\n  - select: {kind: ConfigMap, name: stable}\n    fieldPaths: [metadata.name]\npatches:\n- path: retype.yaml\n  target: {kind: ConfigMap, labelSelector: app=target}\n  options: {allowKindChange: true}\n",
+	}
+	res, err := render(t, writeTree(t, files), "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, doc := range res.Documents {
+		if doc.Kustomize.Kind != "Secret" || strings.Contains(doc.Kustomize.ResourceID, "canary-smp") {
+			continue
+		}
+		found = true
+		if !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+			t.Errorf("allowKindChange transition should use source fallback, got %q", doc.Kustomize.ResourceID)
+		}
+		if !strings.Contains(string(doc.Content), "apiVersion: v1") {
+			t.Errorf("strategic merge unexpectedly changed apiVersion: %s", doc.Content)
+		}
+	}
+	if !found {
+		t.Fatalf("rendered Secret with stable identity not found: %+v", res.Documents)
+	}
+
+	control := map[string]string{
+		"o/resources.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+		"o/kustomization.yaml": "resources: [resources.yaml]\npatches:\n- target: {kind: ConfigMap}\n  patch: |-\n    apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: settings}\n    data: {SAFE: value}\n",
+	}
+	res, err = render(t, writeTree(t, control), "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range res.Documents {
+		if doc.Kustomize.Kind == "Deployment" && doc.Kustomize.ResourceID != "apps/Deployment||web" {
+			t.Errorf("ordinary strategic merge patch changed unrelated Deployment identity: %q", doc.Kustomize.ResourceID)
+		}
+	}
+}
+
+func TestRenderIdentityTargetlessStrategicMergeHistoricalKindRoundTrip(t *testing.T) {
+	cases := []struct {
+		name, patches, restoreKind, finalKind, namePrefix string
+	}{
+		{
+			name:        "return to source kind after JSON retype",
+			patches:     "- target: {version: v1, kind: Secret, name: settings}\n  patch: |-\n    - op: replace\n      path: /kind\n      value: ConfigMap\n- target: {version: v1, kind: ConfigMap}\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n",
+			restoreKind: "Secret", finalKind: "Secret",
+		},
+		{
+			name:        "return to intermediate kind after targeted strategic transitions",
+			patches:     "- target: {version: v1, kind: Secret, name: settings}\n  options: {allowKindChange: true}\n  patch: |-\n    apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: settings}\n- target: {version: v1, kind: ConfigMap}\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n- target: {version: v1, kind: ConfigMap}\n  options: {allowKindChange: true}\n  patch: |-\n    apiVersion: v1\n    kind: Service\n    metadata: {name: settings}\n",
+			restoreKind: "ConfigMap", finalKind: "ConfigMap",
+		},
+		{
+			name:        "dynamic kind writer and historical return",
+			patches:     "- target: {version: v1, kind: Secret, name: stable}\n  patch: |-\n    - op: copy\n      from: /data/NEXT_KIND\n      path: /kind\n- target: {version: v1, kind: ConfigMap, name: stable}\n  patch: |-\n    - op: copy\n      from: /data/TOKEN\n      path: /metadata/name\n",
+			restoreKind: "Secret", finalKind: "Secret", namePrefix: "pref-",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "settings"
+			if tc.namePrefix != "" {
+				name = "stable"
+			}
+			getIDs := func(token string) (string, string) {
+				files := map[string]string{
+					"o/secret.yaml":        "apiVersion: v1\nkind: Secret\nmetadata: {name: " + name + "}\ndata: {NEXT_KIND: ConfigMap, TOKEN: " + token + "}\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+					"o/restore.yaml":       "apiVersion: v1\nkind: " + tc.restoreKind + "\nmetadata: {name: " + name + "}\n",
+					"o/kustomization.yaml": "resources: [secret.yaml]\n" + prefixLine(tc.namePrefix) + "patches:\n" + tc.patches + "- path: restore.yaml\n  options: {allowKindChange: true}\n",
+				}
+				res, err := render(t, writeTree(t, files), "o")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(res.Documents) != 2 {
+					t.Fatalf("got %d documents", len(res.Documents))
+				}
+				var resourceID, deploymentID string
+				for _, doc := range res.Documents {
+					if doc.Kustomize.Kind == tc.finalKind {
+						if !strings.Contains(doc.Kustomize.RenderedName, token) {
+							t.Errorf("rendered name=%q does not show copied data %q", doc.Kustomize.RenderedName, token)
+						}
+						if strings.Contains(doc.Kustomize.ResourceID, token) {
+							t.Errorf("identity contains copied data: %q", doc.Kustomize.ResourceID)
+						}
+						if !strings.HasPrefix(doc.Kustomize.ResourceID, "source:") {
+							t.Errorf("historical kind round-trip should use source fallback, got %q", doc.Kustomize.ResourceID)
+						}
+						resourceID = doc.Kustomize.ResourceID
+					}
+					if doc.Kustomize.Kind == "Deployment" {
+						if strings.Contains(doc.Kustomize.ResourceID, token) {
+							t.Errorf("unrelated Deployment identity contains copied data: %q", doc.Kustomize.ResourceID)
+						}
+						deploymentID = doc.Kustomize.ResourceID
+					}
+				}
+				if resourceID == "" || deploymentID == "" {
+					t.Fatalf("missing expected resources: %+v", res.Documents)
+				}
+				return resourceID, deploymentID
+			}
+			firstID, firstDeployment := getIDs("canary-one")
+			secondID, secondDeployment := getIDs("canary-two")
+			if firstID != secondID {
+				t.Errorf("data-only edit changed resource identity: %q -> %q", firstID, secondID)
+			}
+			if firstDeployment != secondDeployment {
+				t.Errorf("generated-data edit changed unrelated Deployment identity: %q -> %q", firstDeployment, secondDeployment)
+			}
+		})
+	}
+}
+
+func prefixLine(prefix string) string {
+	if prefix == "" {
+		return ""
+	}
+	return "namePrefix: " + prefix + "\n"
+}
+
+func TestIdentitySourceDocumentsCacheAndRelease(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"ordinary.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ordinary}\n",
+		"nested.yaml":    "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: List\n  items:\n  - <<: {apiVersion: v1, kind: ConfigMap, metadata: {name: nested}}\n",
+		"empty.yaml":     "",
+		"malformed.yaml": "apiVersion: v1\nkind: List\nitems: {not: a-sequence}\n",
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	cases := []struct {
+		name  string
+		known bool
+		count int
+		kind  string
+	}{
+		{name: "ordinary.yaml", known: true, count: 1, kind: "ConfigMap"},
+		{name: "nested.yaml", known: true, count: 1, kind: "ConfigMap"},
+		{name: "empty.yaml", known: true, count: 0},
+		{name: "malformed.yaml", known: false, count: 0},
+	}
+	read := r.BoundedRead()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name)
+			if _, err := read(path); err != nil {
+				t.Fatal(err)
+			}
+			first, firstKnown := r.identitySourceDocuments(path)
+			if firstKnown != tc.known || len(first) != tc.count {
+				t.Fatalf("first parse = (%d docs, known=%v), want (%d, %v)", len(first), firstKnown, tc.count, tc.known)
+			}
+			if tc.count > 0 && first[0].kind != tc.kind {
+				t.Fatalf("first kind=%q, want %q", first[0].kind, tc.kind)
+			}
+			second, secondKnown := r.identitySourceDocuments(path)
+			if secondKnown != firstKnown || len(second) != len(first) {
+				t.Fatalf("cached parse = (%d docs, known=%v), want (%d, %v)", len(second), secondKnown, len(first), firstKnown)
+			}
+			if len(first) > 0 && &first[0] != &second[0] {
+				t.Fatal("repeated source lookup reparsed or copied cached documents")
+			}
+			r.identityMu.Lock()
+			cached, ok := r.identityDocs[path]
+			r.identityMu.Unlock()
+			if !ok || cached.known != tc.known {
+				t.Fatalf("cache entry = (%v, known=%v), want present with known=%v", ok, cached.known, tc.known)
+			}
+		})
+	}
+
+	malformed := filepath.Join(dir, "malformed.yaml")
+	r.Release()
+	r.identityMu.Lock()
+	remaining := len(r.identityDocs)
+	r.identityMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("Release left %d identity document cache entries", remaining)
+	}
+	if err := os.WriteFile(malformed, []byte("apiVersion: v1\nkind: List\nitems: [{apiVersion: v1, kind: Secret, metadata: {name: repaired}}]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(malformed); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, known := r.identitySourceDocuments(malformed)
+	if !known || len(reloaded) != 1 || reloaded[0].kind != "Secret" || reloaded[0].name != "repaired" {
+		t.Fatalf("post-Release parse = (%+v, known=%v), want fresh Secret source", reloaded, known)
 	}
 }

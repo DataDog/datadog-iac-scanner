@@ -124,6 +124,8 @@ type Renderer struct {
 	dead             bool
 	safetyNetTripped bool
 	deadline         time.Time
+	identityMu       sync.Mutex
+	identityDocs     map[string]cachedIdentityDocuments
 	docs             map[string][]sourceDoc
 	timeout          time.Duration
 }
@@ -151,9 +153,10 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 			maxFile:  maxFileBytes,
 			resolved: map[string]string{},
 		},
-		deadline: time.Now().Add(PhaseTimeout),
-		docs:     map[string][]sourceDoc{},
-		timeout:  rootTimeout,
+		deadline:     time.Now().Add(PhaseTimeout),
+		docs:         map[string][]sourceDoc{},
+		identityDocs: map[string]cachedIdentityDocuments{},
+		timeout:      rootTimeout,
 	}
 }
 
@@ -210,6 +213,9 @@ func (r *Renderer) Release() {
 	r.mu.Lock()
 	r.docs = map[string][]sourceDoc{}
 	r.mu.Unlock()
+	r.identityMu.Lock()
+	r.identityDocs = map[string]cachedIdentityDocuments{}
+	r.identityMu.Unlock()
 }
 
 // SafetyNetTripped reports whether any render exceeded its root or phase
