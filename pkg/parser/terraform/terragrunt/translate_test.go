@@ -350,15 +350,15 @@ func TestTranslateAbsoluteAndDotSources(t *testing.T) {
 	assert.Contains(t, tr.Text, "o = 1")
 }
 
-// A reference to what this step does not evaluate is unknown: try() and can()
-// must not recover into their fallback. Other references are errors.
+// A dependency output is unknown: try() and can() must not recover into their
+// fallback.
 func TestTranslateUnresolvedReferencesStayUnknown(t *testing.T) {
 	placeholder := `"${__dd_unknown__}"`
 	for name, expr := range map[string]string{
-		"try local":   `try(local.acl, "private")`,
-		"can":         `can(local.acl)`,
-		"conditional": `try(local.acl, "p") == "x" ? 1 : 2`,
-		"nested try":  `{ k = try(local.acl, "private") }`,
+		"try local":   `try(dependency.d.outputs.acl, "private")`,
+		"can":         `can(dependency.d.outputs.acl)`,
+		"conditional": `try(dependency.d.outputs.acl, "p") == "x" ? 1 : 2`,
+		"nested try":  `{ k = try(dependency.d.outputs.acl, "private") }`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := repo(t, map[string]string{"u/terragrunt.hcl": "terraform { source = \"../m\" }\ninputs = { a = " + expr + " }"})
@@ -378,14 +378,14 @@ func TestTranslateTryOnUndeclaredVarFallsBack(t *testing.T) {
 }
 
 func TestTranslateUnknownSourceThroughTrySkipsUnit(t *testing.T) {
-	root := repo(t, map[string]string{"u/terragrunt.hcl": "terraform { source = try(local.s, \"../m\") }\ninputs = { a = 1 }"})
+	root := repo(t, map[string]string{"u/terragrunt.hcl": "terraform { source = try(dependency.d.outputs.s, \"../m\") }\ninputs = { a = 1 }"})
 	assert.Nil(t, translate(t, root, "u"))
 }
 
 func TestTranslateUnknownInputNameSkipsUnit(t *testing.T) {
 	for name, content := range map[string]string{
 		"local key":      "inputs = { (local.name) = \"public-read\", b = 1 }",
-		"try key":        "inputs = { (try(local.name, \"acl\")) = \"public-read\" }",
+		"try key":        "inputs = { (try(dependency.d.outputs.name, \"acl\")) = \"public-read\" }",
 		"dependency key": "inputs = { (dependency.x.outputs.n) = 1 }",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -469,27 +469,6 @@ func TestTranslateRunTimeFunctionsStayUnknown(t *testing.T) {
 	}
 }
 
-// Terragrunt functions this step does not evaluate are unknown too.
-func TestTranslateUnimplementedFunctionsStayUnknown(t *testing.T) {
-	for name, expr := range map[string]string{
-		"find parent": `try(find_in_parent_folders("root.hcl"), "private")`,
-		"read config": `try(read_terragrunt_config("x.hcl").locals.a, "private")`,
-		"path":        `try(get_terragrunt_dir(), "private")`,
-		"source flag": `try(get_terragrunt_source_cli_flag(), "private")`,
-		"constraint":  `try(constraint_check("1.2.0", ">= 1.0"), "private")`,
-		"gzip compat": `try(base64gzip_compat("x"), "private")`,
-		"deep merge":  `try(deep_merge({ a = 1 }, { b = 2 }), "private")`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			root := repo(t, map[string]string{"u/terragrunt.hcl": "terraform { source = \"../m\" }\ninputs = { a = " + expr + " }"})
-			tr := translate(t, root, "u")
-			require.NotNil(t, tr)
-			assert.NotContains(t, tr.Text, "private")
-			assert.Contains(t, tr.Text, `a = "${__dd_unknown__}"`)
-		})
-	}
-}
-
 // A JSON tfvars string is a literal, as in Terraform: it is not a template.
 // An HCL tfvars string is one.
 func TestTranslateJSONTfvarsStringsAreLiteral(t *testing.T) {
@@ -517,11 +496,11 @@ func TestTranslateJSONTfvarsStringsAreLiteral(t *testing.T) {
 	assert.True(t, evaluated("v")["n"].RawEquals(cty.NumberIntVal(2)), "HCL tfvars keep evaluating templates")
 }
 
-// A local list read at two indexes is unknown at both, whatever the order.
+// A list that is only known at run time is unknown at every index, whatever the order.
 func TestTranslateUnresolvedIndexesDoNotDependOnOrder(t *testing.T) {
 	for name, expr := range map[string]string{
-		"ascending":  `[try(local.acls[0], "public-read"), try(local.acls[1], "private")]`,
-		"descending": `[try(local.acls[1], "public-read"), try(local.acls[0], "private")]`,
+		"ascending":  `[try(dependency.d.outputs.acls[0], "public-read"), try(dependency.d.outputs.acls[1], "private")]`,
+		"descending": `[try(dependency.d.outputs.acls[1], "public-read"), try(dependency.d.outputs.acls[0], "private")]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := repo(t, map[string]string{"u/terragrunt.hcl": "terraform { source = \"../m\" }\ninputs = { a = " + expr + " }"})

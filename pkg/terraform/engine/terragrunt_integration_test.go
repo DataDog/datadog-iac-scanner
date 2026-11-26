@@ -7,6 +7,7 @@ package tfengine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -305,6 +306,31 @@ func TestTerragruntUnknownInputRaisesNoFinding(t *testing.T) {
 
 	require.Empty(t, r.inspect(r.files("live/prod/terragrunt.hcl")),
 		"an unknown input must not fall back to the insecure module default")
+}
+
+// try() falls back on a local that does not exist, as in a plain module.
+func TestTerragruntTryOnMissingLocalFallsBack(t *testing.T) {
+	r := newTerragruntRepo(t, fmt.Sprintf(bucketModule, "private"))
+	r.write("live/prod/terragrunt.hcl",
+		"terraform {\n  source = \"../../modules/bucket\"\n}\n\ninputs = {\n  acl = try(local.missing, \"public-read\")\n}\n")
+
+	vulns := r.inspect(r.files("live/prod/terragrunt.hcl"))
+	require.Len(t, vulns, 1)
+	require.Equal(t, 6, vulns[0].ModuleAttribution.CallSite.LineStart)
+}
+
+// A typed collection with an unknown element reaches the module as a tuple
+// with the placeholder; the scan goes on and the known input is still checked.
+func TestTerragruntCollectionWithUnknownElementDoesNotAbort(t *testing.T) {
+	r := newTerragruntRepo(t, publicModule+"\nvariable \"ports\" {\n  type = list(number)\n}\n")
+	r.write("live/prod/terragrunt.hcl", "locals { port = run_cmd(\"x\") }\n"+
+		"terraform {\n  source = \"../../modules/bucket\"\n}\n"+
+		"inputs = {\n  ports = tolist([80, tonumber(local.port)])\n  acl = \"public-read\"\n}\n")
+
+	var vulns []model.Vulnerability
+	require.NotPanics(t, func() { vulns = r.inspect(r.files("live/prod/terragrunt.hcl")) })
+	require.Len(t, vulns, 1)
+	require.Equal(t, 7, vulns[0].ModuleAttribution.CallSite.LineStart)
 }
 
 func TestTerragruntIdenticalUnitsReportDistinctly(t *testing.T) {

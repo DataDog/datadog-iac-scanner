@@ -8,6 +8,7 @@ package terraform
 import (
 	"context"
 	"path/filepath"
+	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -75,13 +76,13 @@ func (p *Parser) ParseUnit(ctx context.Context, fileContent []byte, path string)
 	if err != nil {
 		return model.ParseOutput{}, true, errors.Wrap(err, "failed terragrunt parse")
 	}
-	terragrunt.RemapLines(doc, translation.Lines)
+	terragrunt.RemapLines(doc, translation.Lines, path)
 	out.Documents = []model.Document{doc}
 	return out, true, nil
 }
 
 // readIncluded records the content, ignore lines and commands of each file
-// other than the unit that the line table points at (such as terraform.tfvars).
+// other than the unit that the line table points at.
 func (p *Parser) readIncluded(ctx context.Context, t *model.TerragruntTranslation, unit string) {
 	if t == nil {
 		return
@@ -91,7 +92,11 @@ func (p *Parser) readIncluded(ctx context.Context, t *model.TerragruntTranslatio
 		if _, done := t.Included[name]; done || name == "" || name == unit {
 			continue
 		}
-		content, err := tfmodules.ReadConfigFile(ctx, p.fsys, name, "")
+		read := tfmodules.ReadConfigFile
+		if strings.HasSuffix(name, ".hcl") {
+			read = tfmodules.ReadTerragruntFile // a checkout link may name another .hcl file
+		}
+		content, err := read(ctx, p.fsys, name, "")
 		if err != nil {
 			continue
 		}
