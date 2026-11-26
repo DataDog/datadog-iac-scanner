@@ -359,8 +359,8 @@ func (c *Client) createService(
 	if reportFilter == nil {
 		reportFilter = renderedFileFilter
 	}
-	if inspector != nil {
-		inspector.SetPathFilter(reportFilter)
+	if c.terraformHook != nil {
+		c.terraformHook.SetPathFilter(reportFilter)
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{

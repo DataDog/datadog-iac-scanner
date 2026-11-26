@@ -61,6 +61,7 @@ func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSe
 	} else {
 		tfHook.SetMergeAllow(append(append([]string{}, c.walkInventory...), setup.scanPaths...))
 	}
+	c.terraformHook = tfHook
 	return tfHook
 }
 

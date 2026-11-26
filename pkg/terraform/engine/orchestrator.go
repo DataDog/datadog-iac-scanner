@@ -13,6 +13,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
@@ -28,6 +29,7 @@ type Orchestrator struct {
 	externalPathRoots map[string]bool
 	mergeAllow        map[string]struct{}
 	rootVars          map[string]cty.Value
+	pathFilter        provider.FileFilter
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -113,6 +115,12 @@ func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolve
 	}
 }
 
+// SetPathFilter supplies the scan's global path filters, which also apply to
+// the files a Terragrunt unit reads.
+func (o *Orchestrator) SetPathFilter(f provider.FileFilter) {
+	o.pathFilter = f
+}
+
 // PrepareEval implements engine.PlatformHook.
 func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	var moduleDocs []model.Document
@@ -136,7 +144,7 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 		memwatch.Sample(ctx, memwatch.PhaseModuleEval)
 	}
 
-	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
+	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath, o.pathFilter)
 	routing.occurrences = req.Occurrences
 
 	return &engine.PlatformEvalPlan{
@@ -150,7 +158,7 @@ func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas
 	for _, platform := range platforms {
 		if strings.EqualFold(platform, "Terraform") {
 			for _, file := range files {
-				if file != nil && tfpath.IsConfig(file.FilePath) {
+				if isTerraformSource(file) {
 					return true
 				}
 			}
