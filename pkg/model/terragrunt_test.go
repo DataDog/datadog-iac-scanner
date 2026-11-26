@@ -7,6 +7,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,4 +26,13 @@ func TestLineTableLookupOrAnchor(t *testing.T) {
 	assert.Equal(t, 10, m.Real.LineStart, "an unmapped line falls back to the anchor")
 	_, ok = LineTable{}.LookupOrAnchor(1)
 	assert.False(t, ok)
+}
+
+// Findings are located on the view of a file without its line information;
+// the view must keep the unit's translation.
+func TestWithoutLineInfoViewKeepsTranslation(t *testing.T) {
+	tr := &TerragruntTranslation{FileName: "terragrunt.generated.tf"}
+	f := &FileMetadata{TerragruntTranslation: tr}
+	f.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) { return nil, nil })
+	assert.Same(t, tr, f.WithoutLineInfoView().TerragruntTranslation)
 }

@@ -545,6 +545,10 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	unwantedPaths = append(unwantedPaths, projectConfigFiles...)
 	returnAnalyzedPaths.Types = availableTypes
 	returnAnalyzedPaths.Exc = unwantedPaths
+	returnAnalyzedPaths.Ignored = ignoreFiles
+	if hasGitIgnoreFile {
+		returnAnalyzedPaths.GitIgnored = gitIgnoredFunc(a.RepoPath, gitIgnore)
+	}
 	returnAnalyzedPaths.ExpectedLOC = loc
 
 	fp := make(map[string]string, len(files))
@@ -1243,6 +1247,26 @@ func isConfigFile(path string, suffixes []string) bool {
 		}
 	}
 	return false
+}
+
+// gitIgnoredFunc reports whether the repository .gitignore ignores an absolute
+// path, as discovery does: the path itself or a directory above it.
+func gitIgnoredFunc(repoPath string, m *gitIgnoreMatcher) func(string) bool {
+	repo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return nil
+	}
+	return func(path string) bool {
+		abs, err := filepath.Abs(filepath.FromSlash(path))
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(repo, abs)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		return m.MatchesPath(rel) || m.MatchesParentDir(rel)
+	}
 }
 
 // shouldConsiderGitIgnoreFile verifies if the scan should exclude the files according to the .gitignore file

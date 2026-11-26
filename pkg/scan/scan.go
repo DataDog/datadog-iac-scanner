@@ -332,7 +332,7 @@ func (c *Client) createService(
 	filePlatform map[string]string,
 	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
 	var filesSource provider.SourceProvider
-	var renderedFileFilter provider.FileFilter
+	var renderedFileFilter, reportFilter provider.FileFilter
 	if c.inMemory {
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
@@ -352,6 +352,15 @@ func (c *Client) createService(
 		}
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
 		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
+		if c.reportFilter != nil {
+			reportFilter = c.reportFilter
+		}
+	}
+	if reportFilter == nil {
+		reportFilter = renderedFileFilter
+	}
+	if inspector != nil {
+		inspector.SetPathFilter(reportFilter)
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{

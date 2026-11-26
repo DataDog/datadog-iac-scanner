@@ -192,3 +192,27 @@ func TestComment_GetIgnoreLines(t *testing.T) {
 		})
 	}
 }
+
+func TestGetTerragruntIgnoreLines(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src  string
+		want []int
+	}{
+		"above inputs": {"terraform {\n  source = \"../m\"\n}\n# dd-iac-scan ignore-block\ninputs = {\n  a = 1\n  tags = {\n    x = 1\n  }\n  b = 2\n}\n",
+			[]int{5, 6, 7, 8, 9, 10, 11}},
+		// tags (lines 4-6) and "quoted" (9-11) only, not their neighbors.
+		"above one input": {"inputs = {\n  a = 1\n  # dd-iac-scan ignore-block\n  tags = {\n    x = 1\n  }\n  b = 2\n  # dd-iac-scan ignore-block\n  \"quoted\" = {\n    z = 3\n  }\n  c = 3\n}\n",
+			[]int{4, 5, 6, 9, 10, 11}},
+		"no comment": {"inputs = {\n  a = 1\n}\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ignore, err := ParseComments([]byte(tc.src), "t.hcl")
+			require.NoError(t, err)
+			file, diags := hclsyntax.ParseConfig([]byte(tc.src), "t.hcl", hcl.InitialPos)
+			require.False(t, diags.HasErrors())
+			body := file.Body.(*hclsyntax.Body)
+			require.ElementsMatch(t, tc.want, GetTerragruntIgnoreLines(ignore, body))
+			require.Empty(t, GetIgnoreLines(ignore, body), "plain Terraform files are unchanged")
+		})
+	}
+}

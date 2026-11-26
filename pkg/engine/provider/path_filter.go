@@ -38,6 +38,8 @@ type PathFilter struct {
 	only []string
 	// onlyGlobs holds absolute glob patterns, matched as text.
 	onlyGlobs []string
+	// ignoredFunc reports an absolute path (or one below it) as ignored.
+	ignoredFunc func(abs string) bool
 }
 
 // ExpandPathFilter builds a PathFilter from ignore-paths and only-paths
@@ -70,6 +72,36 @@ func NewLexicalPathFilter(ignorePatterns, onlyPatterns []string) *PathFilter {
 		f.onlyGlobs = absPaths(onlyPatterns)
 	}
 	return f
+}
+
+// WithIgnored returns a copy of the filter that also ignores the given paths and
+// everything below them.
+func (f *PathFilter) WithIgnored(paths []string) *PathFilter {
+	if f == nil {
+		f = NewPathFilter(nil, nil)
+	}
+	c := *f
+	c.ignored = make(map[string]struct{}, len(f.ignored)+len(paths))
+	for p := range f.ignored {
+		c.ignored[p] = struct{}{}
+	}
+	for _, p := range paths {
+		if abs, ok := absPath(p); ok {
+			c.ignored[abs] = struct{}{}
+		}
+	}
+	return &c
+}
+
+// WithIgnoredFunc returns a copy of the filter that also ignores the paths fn
+// reports as ignored; fn must cover the paths below an ignored directory.
+func (f *PathFilter) WithIgnoredFunc(fn func(abs string) bool) *PathFilter {
+	if f == nil {
+		f = NewPathFilter(nil, nil)
+	}
+	c := *f
+	c.ignoredFunc = fn
+	return &c
 }
 
 // expandPatterns returns the paths the patterns name on disk, and the patterns
@@ -180,6 +212,9 @@ func (f *PathFilter) ChartInScope(root string) bool {
 // ignoredPath reports whether abs, or a directory above it, is ignored by a
 // path or by a glob.
 func (f *PathFilter) ignoredPath(abs string) bool {
+	if f.ignoredFunc != nil && f.ignoredFunc(abs) {
+		return true
+	}
 	for p := abs; ; {
 		if _, ok := f.ignored[p]; ok {
 			return true

@@ -253,6 +253,8 @@ func (s *Service) sinkDocument(
 		ResolvedFiles: documents.ResolvedFiles,
 		IsMinified:    documents.IsMinified,
 		Platform:      s.classifyPlatform(ctx, documents.Kind, filename, content),
+
+		TerragruntTranslation: documents.TerragruntTranslation,
 	}
 	if docIdx < len(documents.YAMLTextLines) {
 		file.YAMLTextLine = documents.YAMLTextLines[docIdx]

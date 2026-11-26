@@ -118,14 +118,14 @@ func TestPlaceholderTarget(t *testing.T) {
 		" ../shared.tf", "../shared.tf ", "../shared.tf\nextra", "../shared.tf\n\n", "../shared file.tf", "notes.txt",
 	} {
 		t.Run(data, func(t *testing.T) {
-			_, ok := placeholderTarget([]byte(data), false)
+			_, ok := placeholderTarget([]byte(data), false, false)
 			require.False(t, ok)
 		})
 	}
 	for _, data := range []string{
 		"main.tf", "./main.tf", "../shared/main.tf\n", "../shared/main.tofu\r\n", "main.tf.json", "../RUNNER~1/shared.tf",
 	} {
-		_, ok := placeholderTarget([]byte(data), false)
+		_, ok := placeholderTarget([]byte(data), false, false)
 		require.True(t, ok, data)
 	}
 }
@@ -377,4 +377,76 @@ func TestConfigPlaceholderTargetSizeExemption(t *testing.T) {
 	require.Equal(t, "inside = true", string(data))
 	_, err = ReadConfigFile(ctx, vfs.DiskFS{}, outOfPlans, repo)
 	require.ErrorIs(t, err, ErrSkippedLinkPlaceholder, "targets outside the plan directory keep the limit")
+}
+
+func TestPlaceholderTargetHCL(t *testing.T) {
+	for _, data := range []string{"shared.hcl", "shared.hcl\n", "./shared.hcl", "../root.hcl\r\n"} {
+		_, ok := placeholderTarget([]byte(data), false, true)
+		require.True(t, ok, data)
+	}
+	// A bare .hcl name is a link only in a Terragrunt file.
+	_, ok := placeholderTarget([]byte("shared.hcl"), false, false)
+	require.False(t, ok)
+	for _, data := range []string{"hcl", "locals.hcl extra", "# shared.hcl", `"shared.hcl"`, "x = \"shared.hcl\""} {
+		_, ok := placeholderTarget([]byte(data), false, true)
+		require.False(t, ok, data)
+	}
+}
+
+func TestTerragruntPlaceholders(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git"), 0o755))
+	ctx := WithLinkPlaceholderRoot(t.Context(), repo)
+	dir := filepath.Join(repo, "live")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	write := func(path, content string) string {
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+		return path
+	}
+	write(filepath.Join(dir, "shared.hcl"), "inside = true")
+	write(filepath.Join(dir, "hop.hcl"), "shared.hcl")
+	write(filepath.Join(repo, "root.hcl"), "root = true")
+	outside := write(filepath.Join(t.TempDir(), "outside.hcl"), "outside = true")
+	relOutside, err := filepath.Rel(dir, outside)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name, content, want string
+	}{
+		{"same directory", "shared.hcl", "inside = true"},
+		{"two hops", "hop.hcl", "inside = true"},
+		{"parent directory", "../root.hcl\n", "root = true"},
+		{"missing", "missing.hcl", ""},
+		{"escapes the repository", filepath.ToSlash(relOutside), ""},
+		{"cycle", "./terragrunt.hcl", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := write(filepath.Join(dir, "terragrunt.hcl"), tt.content)
+			data, err := ReadTerragruntFile(ctx, vfs.DiskFS{}, path, "")
+			if tt.want == "" {
+				require.ErrorIs(t, err, ErrSkippedLinkPlaceholder)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(data))
+			if strings.Contains(tt.content, "/") {
+				return // a target with a separator is a link in Terraform files too
+			}
+			// Terraform reads keep treating a bare .hcl name as content.
+			data, err = ReadConfigFile(ctx, vfs.DiskFS{}, path, "")
+			require.NoError(t, err)
+			require.Equal(t, tt.content, string(data))
+		})
+	}
+
+	t.Run("a Terraform file naming an hcl file is content", func(t *testing.T) {
+		path := write(filepath.Join(dir, "main.tf"), "shared.hcl")
+		data, err := ReadConfigFile(ctx, vfs.DiskFS{}, path, "")
+		require.NoError(t, err)
+		require.Equal(t, "shared.hcl", string(data))
+		data, err = ResolveConfigContent(ctx, vfs.DiskFS{}, path, "", []byte("shared.hcl"))
+		require.NoError(t, err)
+		require.Equal(t, "shared.hcl", string(data))
+	})
 }

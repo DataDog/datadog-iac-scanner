@@ -131,7 +131,8 @@ func (d *DetectKindLine) cachedParseBody(src, filePath string) (*hclsyntax.Body,
 
 const undetectedVulnerabilityLine = -1
 
-// ReportsScannedFile is true: every path of DetectLine reports the scanned file.
+// ReportsScannedFile is true: DetectLine reports the scanned file, except for
+// a Terragrunt unit, whose finding may land on a file it reads.
 func (d *DetectKindLine) ReportsScannedFile() bool {
 	return true
 }
@@ -139,6 +140,11 @@ func (d *DetectKindLine) ReportsScannedFile() bool {
 // DetectLine searches vulnerability line in terraform files
 func (d *DetectKindLine) DetectLine(ctx context.Context, file *model.FileMetadata,
 	searchKey string, outputLines int) model.VulnerabilityLines {
+	if file.TerragruntTranslation != nil {
+		if got, ok := d.detectUnitLine(ctx, file, searchKey, outputLines); ok {
+			return got
+		}
+	}
 	contextLogger := logger.FromContext(ctx)
 	searchKey = sanitizeSearchKey(searchKey)
 

@@ -139,7 +139,10 @@ type Client struct {
 	// chartFilter holds the user's own path filters. The analyzer's exclusions
 	// also list raw templates it does not classify and gitignored files, whose
 	// rendered documents are still scanned.
-	chartFilter  *provider.PathFilter
+	chartFilter *provider.PathFilter
+	// reportFilter is chartFilter plus the files discovery skipped by .gitignore;
+	// it drops findings reported on such files.
+	reportFilter *provider.PathFilter
 	contentCache map[string][]byte
 	// inventory is set while a scan that asked for an inventory runs.
 	inventory *inventoryRun

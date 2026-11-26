@@ -65,6 +65,42 @@ func GetIgnoreLines(ignore Ignore, body *hclsyntax.Body) (lines []int) {
 	return
 }
 
+// GetTerragruntIgnoreLines is GetIgnoreLines for a Terragrunt file, where the
+// arguments of the module call are written in the inputs attribute: an
+// ignore-block above `inputs = {` covers the whole object, and above an input
+// it covers that input only.
+func GetTerragruntIgnoreLines(ignore Ignore, body *hclsyntax.Body) []int {
+	lines := GetIgnoreLines(ignore, body)
+	for _, position := range ignore[model.IgnoreBlock] {
+		lines = append(lines, inputsLines(body, position)...)
+	}
+	return lines
+}
+
+// inputsLines returns the lines of the inputs attribute, or of the input, that
+// an ignore-block comment above position covers.
+func inputsLines(body *hclsyntax.Body, position hcl.Pos) []int {
+	attr, ok := body.Attributes["inputs"]
+	if !ok {
+		return nil
+	}
+	if attr.NameRange.End == position {
+		return model.Range(attr.SrcRange.Start.Line, attr.SrcRange.End.Line)
+	}
+	obj, ok := attr.Expr.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return nil
+	}
+	for _, item := range obj.Items {
+		key := item.KeyExpr.Range()
+		// position ends the first token of the key, which may be a quote.
+		if position.Line == key.Start.Line && position.Column > key.Start.Column && position.Column <= key.End.Column {
+			return model.Range(key.Start.Line, item.ValueExpr.Range().End.Line)
+		}
+	}
+	return nil
+}
+
 // getLinesFromPos will return a list of lines from a list of positions
 func getLinesFromPos(positions []hcl.Pos) (lines []int) {
 	lines = make([]int, 0)

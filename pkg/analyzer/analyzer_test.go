@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
@@ -806,6 +808,25 @@ func TestAnalyze_PrunesGitIgnoredDirectory(t *testing.T) {
 	require.Equal(t, []string{filepath.ToSlash(filepath.Join(dir, "main.tf"))}, got.Inventory)
 }
 
+// Ignored lists the gitignored files, apart from the files Exc adds for other reasons.
+func TestAnalyze_ReportsGitIgnoredFiles(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("terraform.tfvars\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte("resource \"aws_s3_bucket\" \"b\" {}\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "terraform.tfvars"), []byte("acl = \"private\"\n"), 0o600))
+
+	got, err := Analyze(context.Background(), &Analyzer{
+		RepoPath:          dir,
+		Paths:             []string{dir},
+		Types:             []string{""},
+		GitIgnoreFileName: ".gitignore",
+		MaxFileSize:       -1,
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.ToSlash(filepath.Join(dir, "terraform.tfvars"))}, got.Ignored)
+}
+
 func TestAnalyze_DoesNotApplyGitIgnoreOutsideRepo(t *testing.T) {
 	repo := t.TempDir()
 	scanRoot := t.TempDir()
@@ -1239,4 +1260,37 @@ func TestClassifyFile_ActionNameDoesNotOverrideContent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// GitIgnored answers for any path of the repository, walked or not, and is
+// absent when .gitignore is not applied.
+func TestAnalyze_GitIgnoredCoversUnwalkedPaths(t *testing.T) {
+	repo := t.TempDir()
+	scanDir := filepath.Join(repo, "live", "prod")
+	require.NoError(t, os.MkdirAll(scanDir, 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "modules", "bucket"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("terraform.tfvars\nsecrets/\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(scanDir, "main.tf"), []byte("resource \"aws_s3_bucket\" \"b\" {}\n"), 0o600))
+	analyze := func(exclude bool) model.AnalyzedPaths {
+		got, err := Analyze(context.Background(), &Analyzer{
+			RepoPath:          repo,
+			Paths:             []string{scanDir},
+			Types:             []string{""},
+			GitIgnoreFileName: ".gitignore",
+			ExcludeGitIgnore:  exclude,
+			MaxFileSize:       -1,
+		})
+		require.NoError(t, err)
+		return got
+	}
+
+	got := analyze(false)
+	require.NotNil(t, got.GitIgnored)
+	require.Empty(t, got.Ignored)
+	require.True(t, got.GitIgnored(filepath.Join(repo, "modules", "bucket", "terraform.tfvars")))
+	require.True(t, got.GitIgnored(filepath.Join(repo, "secrets", "deep", "a.tf")))
+	require.False(t, got.GitIgnored(filepath.Join(repo, "modules", "bucket", "main.tf")))
+	require.False(t, got.GitIgnored(filepath.Join(filepath.Dir(repo), "terraform.tfvars")))
+
+	require.Nil(t, analyze(true).GitIgnored)
 }

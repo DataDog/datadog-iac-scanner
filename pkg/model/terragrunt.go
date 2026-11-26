@@ -73,4 +73,17 @@ type TerragruntTranslation struct {
 	Text string
 	// Lines maps each virtual line of Text to its real position.
 	Lines LineTable
+	// Included holds the content and suppression data of the files other than
+	// the unit that Lines points at (such as terraform.tfvars), by the
+	// absolute path used in Lines.
+	Included map[string]IncludedFile
+}
+
+// IncludedFile is what a file read for a unit (such as its terraform.tfvars)
+// contributes: its content, to report findings on it, and its suppression data,
+// like a caller file.
+type IncludedFile struct {
+	Content     string
+	LinesIgnore []int
+	Commands    CommentsCommands
 }
