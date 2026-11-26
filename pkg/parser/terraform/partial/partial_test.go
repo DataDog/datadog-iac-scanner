@@ -293,3 +293,59 @@ func TestRendererBindings(t *testing.T) {
 	}
 	require.Nil(t, (&Renderer{}).WithBindings(map[string]cty.Value{"local": unknown}).Reference)
 }
+
+func TestUnknownRefsContextOnlyAcceptedLookupsAreUnknown(t *testing.T) {
+	ctx := &hcl.EvalContext{
+		Variables: map[string]cty.Value{"local": cty.ObjectVal(map[string]cty.Value{"x": cty.StringVal("x")})},
+		Functions: functions.TerraformFuncs,
+	}
+	onlyLocal := func(t hcl.Traversal) bool { return t.RootName() == "local" }
+	for expr, known := range map[string]bool{
+		`try(local.missing, "fallback")`: false,
+		`try(var.y, "fallback")`:         true,
+		`try(local.x, "fallback")`:       true,
+	} {
+		e, diags := hclsyntax.ParseExpression([]byte(expr), "t.hcl", hcl.InitialPos)
+		require.False(t, diags.HasErrors())
+		v, diags := e.Value(UnknownRefsContext(e, ctx, onlyLocal))
+		require.False(t, diags.HasErrors(), expr)
+		require.Equal(t, known, v.IsKnown(), expr)
+	}
+}
+
+// An unresolved reference is wholly unknown, so it does not depend on which
+// index of a collection another reference reads first.
+func TestUnknownRefsContextUnresolvedCollectionIndexes(t *testing.T) {
+	ctx := &hcl.EvalContext{
+		Variables: map[string]cty.Value{"real": cty.ObjectVal(map[string]cty.Value{
+			"list": cty.TupleVal([]cty.Value{cty.StringVal("a")}),
+		})},
+		Functions: functions.TerraformFuncs,
+	}
+	accept := func(t hcl.Traversal) bool { return t.RootName() == "local" || t.RootName() == "real" }
+	for name, tc := range map[string]struct {
+		expr  string
+		known []bool // per tuple item
+	}{
+		"ascending":                             {`[try(local.acls[0], "x"), try(local.acls[1], "y")]`, []bool{false, false}},
+		"descending":                            {`[try(local.acls[1], "x"), try(local.acls[0], "y")]`, []bool{false, false}},
+		"attribute":                             {`[try(local.acls[0].name, "x"), try(local.acls[2].other, "y")]`, []bool{false, false}},
+		"real list in range, then out of range": {`[try(real.list[0], "x"), try(real.list[1], "y")]`, []bool{true, true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, diags := hclsyntax.ParseExpression([]byte(tc.expr), "t.hcl", hcl.InitialPos)
+			require.False(t, diags.HasErrors())
+			v, diags := e.Value(UnknownRefsContext(e, ctx, accept))
+			require.False(t, diags.HasErrors())
+			items := v.AsValueSlice()
+			require.Len(t, items, len(tc.known))
+			for i, known := range tc.known {
+				require.Equal(t, known, items[i].IsKnown(), "item %d", i)
+			}
+			if name == "real list in range, then out of range" {
+				require.Equal(t, "a", items[0].AsString())
+				require.Equal(t, "y", items[1].AsString(), "the real list's out-of-range index still falls back")
+			}
+		})
+	}
+}
