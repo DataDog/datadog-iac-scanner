@@ -77,6 +77,10 @@ type TerragruntTranslation struct {
 	// the unit that Lines points at (such as terraform.tfvars or an included
 	// root.hcl), by the absolute path used in Lines.
 	Included map[string]IncludedFile
+	// Source and Version are the module block's source and version, as
+	// written in Text (Version is empty when the block has none).
+	Source  string
+	Version string
 }
 
 // IncludedFile is what a file read for a unit contributes: its content, to
