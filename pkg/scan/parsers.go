@@ -30,12 +30,17 @@ type ParserOptions struct {
 	SCIInfo     model.SCIInfo
 	IncludeJSON bool
 	Types       []string
+	// Terragrunt makes the Terraform parser accept terragrunt.hcl units.
+	Terragrunt bool
 }
 
 // BuildDefaultParsers registers all scanner parsers in canonical order and
 // builds the filtered parser slice for the requested platforms.
 func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Parser, error) {
 	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.SCIInfo)
+	if opts.Terragrunt {
+		tfParser.EnableTerragrunt()
+	}
 
 	b := parser.NewBuilder(ctx).
 		WithFS(opts.FS).

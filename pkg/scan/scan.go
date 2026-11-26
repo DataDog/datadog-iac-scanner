@@ -367,6 +367,7 @@ func (c *Client) createService(
 		FS:          c.fsys,
 		SCIInfo:     c.ScanParams.SCIInfo,
 		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
+		Terragrunt:  c.ScanParams.ShouldScanTerragrunt,
 		Types:       types,
 	})
 	if err != nil {
