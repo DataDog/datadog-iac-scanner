@@ -529,7 +529,8 @@ func deduplicatedCallerCount(res *moduleResolutionResult) int {
 	return count
 }
 
-func lookupRemoteModule(
+// LookupRemoteModule finds the fetched module of a call in modules.
+func LookupRemoteModule(
 	modules map[string]RemoteModuleProvenance,
 	root, source, version, name string,
 ) (RemoteModuleProvenance, bool) {

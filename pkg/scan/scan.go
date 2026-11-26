@@ -99,6 +99,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.terragruntModules = tfModules.remoteModules
 	initSucceeded := false
 	defer func() {
 		if initSucceeded {
@@ -364,11 +365,12 @@ func (c *Client) createService(
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
-		FS:          c.fsys,
-		SCIInfo:     c.ScanParams.SCIInfo,
-		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
-		Terragrunt:  c.ScanParams.ShouldScanTerragrunt,
-		Types:       types,
+		FS:             c.fsys,
+		SCIInfo:        c.ScanParams.SCIInfo,
+		IncludeJSON:    c.ScanParams.ShouldScanTfPlans,
+		Terragrunt:     c.ScanParams.ShouldScanTerragrunt,
+		FetchedModules: c.fetchedTerragruntModules,
+		Types:          types,
 	})
 	if err != nil {
 		return nil, err

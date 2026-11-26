@@ -299,7 +299,7 @@ inputs = { found = find_in_parent_folders("outside.hcl", "none") }`,
 	path := filepath.Join(root, "u", "terragrunt.hcl")
 	src, err := os.ReadFile(path)
 	require.NoError(t, err)
-	tr, err := Translate(context.Background(), vfs.DiskFS{}, root, path, src)
+	tr, err := Translate(context.Background(), vfs.DiskFS{}, root, path, src, nil)
 	require.NoError(t, err)
 	require.NotNil(t, tr)
 	has(t, tr.Text, `found = "none"`)
@@ -846,7 +846,7 @@ func translateWithin(t *testing.T, root, unit string) *model.TerragruntTranslati
 	src, err := os.ReadFile(path)
 	require.NoError(t, err)
 	ctx := tfmodules.WithLinkPlaceholderRoot(context.Background(), root)
-	tr, err := Translate(ctx, vfs.DiskFS{}, root, path, src)
+	tr, err := Translate(ctx, vfs.DiskFS{}, root, path, src, nil)
 	require.NoError(t, err)
 	return tr
 }

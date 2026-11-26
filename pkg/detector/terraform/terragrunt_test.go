@@ -34,7 +34,7 @@ func unitFile(t *testing.T, lazy bool) *model.FileMetadata {
 	require.NoError(t, err)
 	path := filepath.Join(dir, "terragrunt.hcl")
 	require.NoError(t, os.WriteFile(path, []byte(unitSource), 0o600))
-	tr, err := terragrunt.Translate(context.Background(), vfs.DiskFS{}, dir, path, []byte(unitSource))
+	tr, err := terragrunt.Translate(context.Background(), vfs.DiskFS{}, dir, path, []byte(unitSource), nil)
 	require.NoError(t, err)
 	require.NotNil(t, tr)
 	file := &model.FileMetadata{
@@ -123,7 +123,7 @@ func TestDetectLineOnInputFromReadFile(t *testing.T) {
 	varsPath := filepath.Join(dir, "terraform.tfvars")
 	require.NoError(t, os.WriteFile(unitPath, []byte(unitSrc), 0o600))
 	require.NoError(t, os.WriteFile(varsPath, []byte(varsSrc), 0o600))
-	tr, err := terragrunt.Translate(context.Background(), vfs.DiskFS{}, dir, unitPath, []byte(unitSrc))
+	tr, err := terragrunt.Translate(context.Background(), vfs.DiskFS{}, dir, unitPath, []byte(unitSrc), nil)
 	require.NoError(t, err)
 	require.NotNil(t, tr)
 	tr.Included = map[string]model.IncludedFile{varsPath: {Content: varsSrc}}
