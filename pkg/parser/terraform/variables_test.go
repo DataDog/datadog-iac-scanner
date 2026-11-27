@@ -580,7 +580,9 @@ func TestParser_JSONResourceAttributesReadLocalsResolvedFromVariables(t *testing
 	require.Len(t, docs, 1)
 	group := docs[0]["resource"].(model.Document)["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
 	requireNumber(t, group["retention_in_days"], 90)
-	// local.unknown is missing, as before, so try takes its fallback.
+	// local.unknown is missing, as before, so try takes its fallback. This
+	// pins the current behaviour: a follow-up telling an unresolved local
+	// from a missing one would leave the expression unresolved instead.
 	requireNumber(t, group["try_unknown"], 90)
 }
 
@@ -624,11 +626,17 @@ resource "aws_cloudwatch_log_group" "g" {
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	group := docs[0]["resource"].(model.Document)["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
+	// These pin the current fallback of try and can for a missing local: a
+	// follow-up telling an unresolved local from a missing one would leave
+	// both unresolved instead.
 	requireNumber(t, group["try_unknown"], 90)
 	requireNumber(t, group["can_unknown"], 90)
 	require.Equal(t, "${local.workspace ? 0 : 30}", group["workspace"])
 	requireNumber(t, group["try_known"], 0)
-	// A local reading path gets the value the converter gives path itself.
+	// A local reading path gets the value the converter gives path itself:
+	// the scanned directory. This pins the current behaviour: Terraform gives
+	// "." for the root module, and a follow-up binding that value for
+	// resource attributes and locals alike would change both assertions.
 	require.Equal(t, filepath.ToSlash(dir)+"/policies", stringifyValue(group["direct_path"]))
 	require.Equal(t, stringifyValue(group["direct_path"]), stringifyValue(group["local_path"]))
 }
