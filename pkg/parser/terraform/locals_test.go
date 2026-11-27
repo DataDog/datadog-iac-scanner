@@ -383,7 +383,7 @@ func Test_resolveRootLocalsEvaluatesEachLocalOnce(t *testing.T) {
 // local reading no variable keeps the value the scanner gave it before root
 // locals read variables, where that value does not depend on the call (see
 // floorRootLocals): first_try and branch.
-func TestGetInputVariables_LocalsCallingUnimplementedFunctionsStayUnresolvedEvenWhenUnused(t *testing.T) {
+func TestGetInputVariables_LocalsCallingUnimplementedFunctionsStayUnresolvedUnlessLiteral(t *testing.T) {
 	locals := rootLocals(t, map[string]string{"main.tf": `
 variable "value" {
   default = 0

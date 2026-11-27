@@ -139,11 +139,14 @@ func resolveRootLocals(
 // root locals read variables: the locals-only pre-pass of its file, which
 // reads no namespace but the locals of that file and calls the functions the
 // scanner has always offered. A pre-pass value is kept only when it is wholly
-// known and does not depend on a function the scanner does not implement:
-// evaluated again with each such function returning an unknown value, it
-// must give the same value. try(0, sensitive(90)) keeps 0, while
-// try(sensitive(0), 90) stays unresolved, as Terraform would give 0. The
-// values added are not read by resolveRootLocals, which has already run.
+// known and does not change when each function the assignments call by name
+// that the scanner does not implement returns an unknown value instead:
+// try(0, sensitive(90)) keeps 0, while try(sensitive(0), 90) stays
+// unresolved, as Terraform would give 0. The functions a template rendered by
+// templatestring calls are not replaced, so a value such as
+// try(tonumber(templatestring("$${sensitive(0)}", {})), 90) is kept as the
+// pre-pass gave it, 90, where Terraform gives 0. The values added are not read
+// by resolveRootLocals, which has already run.
 func floorRootLocals(effective []localAssignment, resolved converter.VariableMap) {
 	var (
 		files  []string
