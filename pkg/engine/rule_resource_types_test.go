@@ -112,6 +112,21 @@ func TestDeclaresTargetedResource(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "a block the document drops for a zero count is read off the source",
+			files: model.FileMetadatas{
+				withTypes("a.tf", "vault_policy"),
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a source naming no targeted block type",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"vault_policy\" \"this\" {\n  name = \"aws_s3_bucket\"\n}\n"},
+			},
+			want: false,
+		},
+		{
 			name:  "non-terraform files are ignored",
 			files: model.FileMetadatas{withTypes("main.yaml", "aws_s3_bucket")},
 			want:  false,

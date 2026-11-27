@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -153,6 +154,29 @@ func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) b
 				if targets.matches(typ) {
 					return true
 				}
+			}
+		}
+	}
+	return writesTargetedBlock(files, targets)
+}
+
+// sourceBlockHeader matches the header of a resource or data block in native
+// syntax, capturing its type.
+var sourceBlockHeader = regexp.MustCompile(`(?m)^[ \t]*(?:resource|data)[ \t]+"?([A-Za-z][A-Za-z0-9_-]*)"?[ \t]`)
+
+// writesTargetedBlock reports whether the source of a scanned Terraform file
+// writes a resource or data block of a type some rule can match by name. The
+// document lacks a block whose count is zero with the directory's own
+// variable defaults, while a module call may still turn it on, so the source
+// is read once the documents declare nothing a rule can match.
+func writesTargetedBlock(files model.FileMetadatas, targets *ruleTargets) bool {
+	for _, f := range files {
+		if f == nil || !tfpath.IsConfig(f.FilePath) {
+			continue
+		}
+		for _, m := range sourceBlockHeader.FindAllStringSubmatch(f.OriginalData, -1) {
+			if targets.matches(m[1]) {
+				return true
 			}
 		}
 	}

@@ -1011,3 +1011,70 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 	require.Empty(t, ins.GetFailedQueries())
 	require.NotEmpty(t, vulns, "rule should fire on resolved module resource")
 }
+
+// A resource whose count is off by the module's own default is dropped from
+// the module file's document, so the scan may hold no other resource a rule
+// can match. The module call that turns it on must still be evaluated, with
+// count read from the call's inputs, whether count reads the variable
+// directly or through a local.
+func TestInspect_ModuleCallEnablesResourceOffByDefault(t *testing.T) {
+	for name, count := range map[string]string{
+		"through a local": "local.on ? 1 : 0",
+		"directly":        "var.enable ? 1 : 0",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			rootDir := filepath.Join(root, "stack")
+			modDir := filepath.Join(root, "modules", "bucket")
+			require.NoError(t, os.MkdirAll(rootDir, 0o755))
+			require.NoError(t, os.MkdirAll(modDir, 0o755))
+			rootPath := filepath.Join(rootDir, "main.tf")
+			modPath := filepath.Join(modDir, "main.tf")
+			require.NoError(t, os.WriteFile(rootPath, []byte(`
+module "bucket" {
+  source = "../modules/bucket"
+  enable = true
+}
+`), 0o644))
+			require.NoError(t, os.WriteFile(modPath, []byte(`
+variable "enable" {
+  type    = bool
+  default = false
+}
+
+locals {
+  on = var.enable
+}
+
+resource "aws_s3_bucket" "this" {
+  count = `+count+`
+  acl   = "public-read"
+}
+`), 0o644))
+
+			var files model.FileMetadatas
+			files = append(files, parseTerraform(t, rootPath)...)
+			files = append(files, parseTerraform(t, modPath)...)
+			queries := []model.QueryMetadata{{
+				Query:       "acl_rule",
+				Content:     aclRule,
+				InputData:   "{}",
+				Platform:    "terraform",
+				Metadata:    map[string]interface{}{"id": "acl-rule"},
+				Aggregation: 1,
+			}}
+			ins := newTestInspector(t, inspectorOpts{
+				queries:       queries,
+				repoPath:      root,
+				vb:            DefaultVulnerabilityBuilder,
+				flagEvaluator: featureflags.NewLocalEvaluator(),
+			})
+
+			vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+			require.NoError(t, err)
+			require.Empty(t, ins.GetFailedQueries())
+			require.Len(t, vulns, 1, "the call turns the resource on")
+			require.Equal(t, "stack/main.tf|module.bucket", vulns[0].ModuleCallChain)
+		})
+	}
+}
