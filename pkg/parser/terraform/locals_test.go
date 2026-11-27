@@ -379,7 +379,10 @@ func Test_resolveRootLocalsEvaluatesEachLocalOnce(t *testing.T) {
 
 // A local calling a function the scanner does not implement stays unresolved,
 // even where the call does not decide the result: the scanner cannot tell
-// whether Terraform would fail on it, which a surrounding try would read.
+// whether Terraform would fail on it, which a surrounding try would read. A
+// local reading no variable keeps the value the scanner gave it before root
+// locals read variables, where that value does not depend on the call (see
+// floorRootLocals): first_try and branch.
 func TestGetInputVariables_LocalsCallingUnimplementedFunctionsStayUnresolvedEvenWhenUnused(t *testing.T) {
 	locals := rootLocals(t, map[string]string{"main.tf": `
 variable "value" {
@@ -393,14 +396,16 @@ locals {
   error       = try(length([rsadecrypt("invalid", "invalid")]) == 1 ? 90 : 0, 0)
 }
 `})
-	for _, name := range []string{"first_try", "branch", "provider", "unsupported", "error"} {
+	for _, name := range []string{"provider", "unsupported", "error"} {
 		requireUnresolvedLocal(t, locals, name)
 	}
+	requireLocal(t, locals, "first_try", cty.NumberIntVal(90))
+	requireLocal(t, locals, "branch", cty.NumberIntVal(90))
 }
 
-// A local calling templatestring or templatefile stays unresolved, whatever the
-// template calls, so try does not fall back and no failure Terraform would
-// raise is hidden.
+// A local reading variables or paths and calling templatestring or
+// templatefile stays unresolved, whatever the template calls, so try does not
+// fall back and no failure Terraform would raise is hidden.
 func TestParser_LocalsRenderingTemplatesStayUnresolved(t *testing.T) {
 	dir := writeTerraformDir(t, map[string]string{
 		"days.tftpl": "${ephemeralasnull(0)}",
@@ -427,7 +432,9 @@ resource "aws_cloudwatch_log_group" "g" {
 	group := parseLogGroup(t, dir, "main.tf")
 	require.Equal(t, "${local.from_string}", group["retention_in_days"])
 	require.Equal(t, "${local.from_file}", group["from_file"])
-	require.Equal(t, "${local.implemented}", group["implemented"])
+	// A template reading no variable keeps the value the scanner rendered
+	// before root locals read variables (see floorRootLocals).
+	require.Equal(t, "ABC", stringifyValue(group["implemented"]))
 }
 
 func TestGetInputVariables_ImplementedFunctionsResolve(t *testing.T) {
@@ -591,4 +598,79 @@ func TestGetInputVariables_JSONLocalsReadingUnknownValuesStayUnresolved(t *testi
 	for _, name := range []string{"blocked", "selected", "days"} {
 		requireUnresolvedLocal(t, locals, name)
 	}
+}
+
+// A local the evaluation leaves unresolved keeps the value the scanner gave
+// it before root locals read variables, so try and can in resource attributes
+// do not fall back past it.
+func TestParser_UnresolvedLocalsKeepTheirLiteralValue(t *testing.T) {
+	const resource = `
+resource "aws_cloudwatch_log_group" "g" {
+  name      = "sample"
+  try_days  = try(local.days, 90)
+  can_days  = can(local.days) ? local.days : 90
+  plain     = local.days
+  templated = try(local.templated, 90)
+}
+`
+	tests := map[string]map[string]string{
+		"native": {"main.tf": `
+locals {
+  days      = try(0, sensitive(90))
+  template  = "0"
+  templated = tonumber(templatestring(local.template, {}))
+}
+` + resource},
+		"JSON": {
+			"locals.tf.json": `{"locals": {
+  "days": "${try(0, sensitive(90))}",
+  "template": "0",
+  "templated": "${tonumber(templatestring(local.template, {}))}"
+}}`,
+			"main.tf": resource,
+		},
+	}
+	for name, files := range tests {
+		t.Run(name, func(t *testing.T) {
+			group := parseLogGroup(t, writeTerraformDir(t, files), "main.tf")
+			for _, attr := range []string{"try_days", "can_days", "plain", "templated"} {
+				requireNumber(t, group[attr], 0)
+			}
+		})
+	}
+}
+
+// The value a local had before is kept only for its effective declaration:
+// an override that replaces the local, or a local it reads, leaves it
+// unresolved. Such values are not read by the evaluation of the other locals.
+func TestGetInputVariables_LiteralValuesKeepOnlyEffectiveDeclarations(t *testing.T) {
+	locals := rootLocals(t, map[string]string{
+		"main.tf": `
+variable "nodef" {}
+variable "extra" {
+  default = 1
+}
+locals {
+  days     = try(0, sensitive(90))
+  base     = 0
+  derived  = try(local.base, sensitive(1))
+  kept     = try(0, sensitive(90))
+  combined = var.extra + local.kept
+  unknown  = try(sensitive(0), 90)
+}
+`,
+		"z_override.tf": `
+locals {
+  days = var.nodef
+  base = var.nodef
+}
+`,
+	})
+	requireUnresolvedLocal(t, locals, "days")
+	requireUnresolvedLocal(t, locals, "base")
+	requireUnresolvedLocal(t, locals, "derived")
+	requireLocal(t, locals, "kept", cty.Zero)
+	requireUnresolvedLocal(t, locals, "combined")
+	// Terraform gives 0: the scanner's value depends on the unimplemented call.
+	requireUnresolvedLocal(t, locals, "unknown")
 }

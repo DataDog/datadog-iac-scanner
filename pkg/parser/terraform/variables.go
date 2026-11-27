@@ -533,10 +533,13 @@ func getInputVariables(
 	// before (see resolveRootLocals). The evaluation context is built only when
 	// the directory declares a local: resolving none touches neither its
 	// functions nor its path.
+	// A local this leaves unresolved keeps the value it had before, if any
+	// (see floorRootLocals).
 	var localsMap converter.VariableMap
 	if assignments := lastLocalAssignments(locals.all()); len(assignments) > 0 {
 		evalCtx := newLocalEvalContext(fsys, currentPath)
 		localsMap = resolveRootLocals(assignments, evalCtx.scope(cty.ObjectVal(cleanVars)), evalCtx.funcs)
+		floorRootLocals(assignments, localsMap)
 	}
 	cleanLocals := sanitizeCtyMap(localsMap)
 

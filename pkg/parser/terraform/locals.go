@@ -134,6 +134,142 @@ func resolveRootLocals(
 	return resolvedLocals(values)
 }
 
+// floorRootLocals adds to resolved, for each effective assignment
+// resolveRootLocals left unresolved, the value the scanner gave it before
+// root locals read variables: the locals-only pre-pass of its file, which
+// reads no namespace but the locals of that file and calls the functions the
+// scanner has always offered. A pre-pass value is kept only when it is wholly
+// known and does not depend on a function the scanner does not implement:
+// evaluated again with each such function returning an unknown value, it
+// must give the same value. try(0, sensitive(90)) keeps 0, while
+// try(sensitive(0), 90) stays unresolved, as Terraform would give 0. The
+// values added are not read by resolveRootLocals, which has already run.
+func floorRootLocals(effective []localAssignment, resolved converter.VariableMap) {
+	var (
+		files  []string
+		byFile = make(map[string][]localAssignment)
+		floors = false
+	)
+	for _, item := range effective {
+		file := item.expr.Range().Filename
+		if _, seen := byFile[file]; !seen {
+			files = append(files, file)
+		}
+		byFile[file] = append(byFile[file], item)
+		if _, ok := resolved[item.name]; !ok {
+			floors = true
+		}
+	}
+	if !floors {
+		return
+	}
+	for _, file := range files {
+		assignments := byFile[file]
+		if !slices.ContainsFunc(assignments, func(item localAssignment) bool {
+			_, ok := resolved[item.name]
+			return !ok
+		}) {
+			continue
+		}
+		prePass := make(converter.VariableMap, len(assignments))
+		evalLocalPrePass(prePass, assignments, functions.TerraformFuncs)
+		check := prePass
+		if stubbed, ok := unknownForUnimplemented(assignments, functions.TerraformFuncs); ok {
+			check = make(converter.VariableMap, len(assignments))
+			evalLocalPrePass(check, assignments, stubbed)
+		}
+		for _, item := range assignments {
+			if _, ok := resolved[item.name]; ok {
+				continue
+			}
+			v, ok := prePass[item.name]
+			if !ok || !v.IsWhollyKnown() {
+				continue
+			}
+			if c, ok := check[item.name]; ok && c.RawEquals(v) {
+				resolved[item.name] = v
+			}
+		}
+	}
+}
+
+// evalLocalPrePass is the locals-only pre-pass: an assignment is evaluated
+// with funcs once it reads only locals dst already holds, so try and can do
+// not keep a fallback for a value that exists, and its value is stored once
+// known. Unlike the pre-pass the scanner used to run, a read of local as a
+// whole is never evaluated: it would see the locals of one file only.
+func evalLocalPrePass(dst converter.VariableMap, assignments []localAssignment, funcs map[string]function.Function) {
+	for pass := 0; pass < len(assignments)+1; pass++ {
+		changed := false
+		for _, item := range assignments {
+			if _, ok := dst[item.name]; ok || !readsOnlyHeldLocals(item.expr, dst) {
+				continue
+			}
+			val, diags := item.expr.Value(&hcl.EvalContext{
+				Variables: map[string]cty.Value{blockTypeLocalReference: cty.ObjectVal(dst)},
+				Functions: funcs,
+			})
+			if !diags.HasErrors() && val.IsKnown() {
+				dst[item.name] = val
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+// readsOnlyHeldLocals reports whether expr reads nothing but locals, by name,
+// that already hold a value in held.
+func readsOnlyHeldLocals(expr hcl.Expression, held converter.VariableMap) bool {
+	for _, traversal := range expr.Variables() {
+		name, ok := LocalTraversalName(traversal)
+		if !ok {
+			return false
+		}
+		if _, done := held[name]; !done {
+			return false
+		}
+	}
+	return true
+}
+
+// unknownForUnimplemented returns funcs with each function the assignments
+// call that funcs lacks returning an unknown value, or false when they call
+// none.
+func unknownForUnimplemented(
+	assignments []localAssignment, funcs map[string]function.Function,
+) (map[string]function.Function, bool) {
+	var stubbed map[string]function.Function
+	for _, item := range assignments {
+		names, _ := calledFunctions(item.expr)
+		for _, name := range names {
+			if _, ok := funcs[name]; ok {
+				continue
+			}
+			if stubbed == nil {
+				stubbed = make(map[string]function.Function, len(funcs)+1)
+				for k, f := range funcs {
+					stubbed[k] = f
+				}
+			}
+			stubbed[name] = unknownFunction
+		}
+	}
+	return stubbed, stubbed != nil
+}
+
+// unknownFunction accepts any arguments and returns an unknown value.
+var unknownFunction = function.New(&function.Spec{
+	VarParam: &function.Parameter{
+		Name: "args", Type: cty.DynamicPseudoType,
+		AllowNull: true, AllowUnknown: true, AllowDynamicType: true, AllowMarked: true,
+	},
+	Type: function.StaticReturnType(cty.DynamicPseudoType),
+	Impl: func([]cty.Value, cty.Type) (cty.Value, error) { return cty.DynamicVal, nil },
+})
+
 // resolvedLocals keeps the wholly known values of locals.
 func resolvedLocals(locals converter.VariableMap) converter.VariableMap {
 	resolved := make(converter.VariableMap, len(locals))
