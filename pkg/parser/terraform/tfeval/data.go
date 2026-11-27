@@ -201,7 +201,7 @@ func (d *moduleData) readsOwnResources() bool {
 // refresh re-evaluates the data blocks and installs data.*, refreshing the
 // locals that read it when it changed, until data.* settles. The pass bound
 // matches a source_policy_documents chain as long as the blocks and the locals
-// aliasing them, as getDataSourcePolicy does at the root.
+// aliasing them, as renderDataSources does at the root.
 func (d *moduleData) refresh(ctx context.Context, evalCtx *hcl.EvalContext) {
 	if d == nil {
 		return

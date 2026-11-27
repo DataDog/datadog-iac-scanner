@@ -25,8 +25,9 @@ func parseNative(t *testing.T, src string) hcl.Expression {
 func TestConformAppliesOptionalAttributeDefaults(t *testing.T) {
 	constraint, ok := Parse(parseNative(t, `object({ enabled = optional(bool, false), name = optional(string) })`))
 	require.True(t, ok)
-	got, err := constraint.Conform(cty.EmptyObjectVal)
+	got, kept, err := constraint.Conform(cty.EmptyObjectVal)
 	require.NoError(t, err)
+	require.True(t, kept.RawEquals(got), "%#v", kept)
 	require.True(t, got.RawEquals(cty.ObjectVal(map[string]cty.Value{
 		"enabled": cty.False,
 		"name":    cty.NullVal(cty.String),
@@ -36,11 +37,12 @@ func TestConformAppliesOptionalAttributeDefaults(t *testing.T) {
 func TestConformConvertsToTheType(t *testing.T) {
 	constraint, ok := Parse(parseNative(t, `number`))
 	require.True(t, ok)
-	got, err := constraint.Conform(cty.StringVal("5"))
+	got, kept, err := constraint.Conform(cty.StringVal("5"))
 	require.NoError(t, err)
 	require.True(t, got.RawEquals(cty.NumberIntVal(5)))
+	require.True(t, kept.RawEquals(cty.NumberIntVal(5)))
 
-	_, err = constraint.Conform(cty.StringVal("five"))
+	_, _, err = constraint.Conform(cty.StringVal("five"))
 	require.Error(t, err)
 }
 
@@ -99,11 +101,24 @@ func TestConformKeepsPrimitivesItWouldOnlyStringify(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			constraint, ok := Parse(parseNative(t, tt.constraint))
 			require.True(t, ok)
-			got, err := constraint.Conform(tt.given)
+			_, got, err := constraint.Conform(tt.given)
 			require.NoError(t, err)
 			require.True(t, tt.want.RawEquals(got), "got %#v, want %#v", got, tt.want)
 		})
 	}
+}
+
+// The converted value is Terraform's, whatever kept keeps.
+func TestConformConvertsBoolsAndNumbersToStringsAsTerraform(t *testing.T) {
+	constraint, ok := Parse(parseNative(t, `map(any)`))
+	require.True(t, ok)
+	given := cty.ObjectVal(map[string]cty.Value{"on": cty.True, "days": cty.Zero, "name": cty.StringVal("x")})
+	converted, kept, err := constraint.Conform(given)
+	require.NoError(t, err)
+	require.True(t, converted.RawEquals(cty.MapVal(map[string]cty.Value{
+		"on": cty.StringVal("true"), "days": cty.StringVal("0"), "name": cty.StringVal("x"),
+	})), "%#v", converted)
+	require.True(t, kept.RawEquals(given), "%#v", kept)
 }
 
 func TestParseReadsJSONStringConstraints(t *testing.T) {

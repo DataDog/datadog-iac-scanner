@@ -123,8 +123,8 @@ func (p *Parser) Resolve(ctx context.Context,
 // content.
 func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileContent []byte) converter.VariableMap {
 	if p.terraformVarsPath == "" && strings.Contains(string(fileContent), terraformVarsPathDirective) {
-		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
-		return getDataSourcePolicy(ctx, p.fsys, dir, inputVars, p.mergeAllow, filename)
+		inputVars, localVars := dirInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
+		return renderDataSources(ctx, p.fsys, dir, inputVars, localVars, p.mergeAllow, filename)
 	}
 
 	cacheKey := filepath.Clean(dir)
@@ -135,8 +135,8 @@ func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileC
 		return cloneVariableMap(v.(converter.VariableMap))
 	}
 	v, _, _ := p.dirVarsSF.Do(cacheKey, func() (interface{}, error) {
-		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
-		vars := getDataSourcePolicy(ctx, p.fsys, dir, inputVars, p.mergeAllow, filename)
+		inputVars, localVars := dirInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
+		vars := renderDataSources(ctx, p.fsys, dir, inputVars, localVars, p.mergeAllow, filename)
 		p.dirVarsCache.Store(cacheKey, vars)
 		return vars, nil
 	})

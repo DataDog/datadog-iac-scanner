@@ -57,11 +57,13 @@ type localDataBlock struct {
 	readsData bool
 }
 
-// getDataSourcePolicy renders the data sources of a directory that Terraform
+// renderDataSources renders the data sources of a directory that Terraform
 // computes from configuration alone into the data variable, so the resources
-// referencing their attributes read the rendered value.
-func getDataSourcePolicy(
-	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables converter.VariableMap, allow map[string]struct{}, keep string,
+// referencing their attributes read the rendered value. The locals reading
+// data are evaluated again, with localVars as var (see dirInputVariables).
+func renderDataSources(
+	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables converter.VariableMap, localVars cty.Value,
+	allow map[string]struct{}, keep string,
 ) converter.VariableMap {
 	contextLogger := logger.FromContext(ctx)
 	blocks, decls := collectLocalDataFiles(ctx, fsys, currentPath, allow, keep)
@@ -108,7 +110,7 @@ func getDataSourcePolicy(
 		inputVariables["data"] = data
 		localsChanged := false
 		if len(refreshable) > 0 {
-			localsChanged = refreshLocals(inputVariables, locals, refreshable, evalCtx)
+			localsChanged = refreshLocals(inputVariables, localVars, locals, refreshable, evalCtx)
 		}
 		if rendered != nil && reflect.DeepEqual(rendered, next) && !localsChanged {
 			break

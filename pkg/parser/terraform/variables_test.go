@@ -23,6 +23,15 @@ import (
 
 // filepath: filepath.FromSlash("../../test/fixtures/test_helm"),
 
+// getInputVariables is dirInputVariables without the var object of locals.
+func getInputVariables(
+	ctx context.Context, fsys vfs.FS, currentPath, fileContent, terraformVarsPath string,
+	allow map[string]struct{}, keep string,
+) converter.VariableMap {
+	vars, _ := dirInputVariables(ctx, fsys, currentPath, fileContent, terraformVarsPath, allow, keep)
+	return vars
+}
+
 type mergeMapsTest struct {
 	name string
 	args struct {
@@ -1016,4 +1025,85 @@ func requireBool(t *testing.T, got interface{}, want bool) {
 	v, ok := got.(ctyjson.SimpleJSONValue)
 	require.True(t, ok, "got %#v, want %t", got, want)
 	require.True(t, v.RawEquals(cty.BoolVal(want)), "got %#v, want %t", v.Value, want)
+}
+
+// Root locals read variables converted to their type as Terraform converts
+// them, so a bool given to a string variable reads as "true" in a local, and
+// a count reading that local keeps the resource. Only a direct var.x in a
+// resource attribute keeps the given bool or number (see
+// TestParser_TypedVariablesKeepPrimitivesTheTypeWouldStringify).
+func TestParser_LocalsReadTerraformConvertedVariables(t *testing.T) {
+	const variables = `
+variable "create" {
+  type = string
+}
+variable "flag" {
+  type    = string
+  default = true
+}
+variable "settings" {
+  type    = map(any)
+  default = { encrypted = false, name = "data" }
+}
+locals {
+  create    = var.create == "true"
+  flag      = var.flag == "true" ? 0 : 90
+  encrypted = var.settings.encrypted
+}
+`
+	const resource = `
+resource "aws_cloudwatch_log_group" "g" {
+  count       = local.create ? 1 : 0
+  name        = "sample"
+  flag        = local.flag
+  via_local   = local.encrypted
+  direct      = var.settings.encrypted
+  direct_flag = var.flag
+}
+`
+	for _, tfvars := range []string{"create = true\n", "create = \"true\"\n"} {
+		t.Run(tfvars, func(t *testing.T) {
+			dir := writeTerraformDir(t, map[string]string{
+				"variables.tf":     variables,
+				"terraform.tfvars": tfvars,
+				"main.tf":          resource,
+			})
+			path := filepath.Join(dir, "main.tf")
+			_, docs, _, _, err := NewDefault().Parse(context.Background(), []byte(resource), path, true, 15)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			require.Contains(t, docs[0], "resource", "count = local.create ? 1 : 0 is 1 in Terraform")
+			group := docs[0]["resource"].(model.Document)["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
+			requireNumber(t, group["flag"], 0)
+			// The local reads the string Terraform converts false to.
+			require.Equal(t, "false", stringifyValue(group["via_local"]))
+			requireBool(t, group["direct"], false)
+			requireBool(t, group["direct_flag"], true)
+		})
+	}
+}
+
+// The data refresh evaluates the locals reading data against the same
+// Terraform-converted variables.
+func TestParser_DataLocalsReadTerraformConvertedVariables(t *testing.T) {
+	src := `
+variable "create" {
+  type = string
+}
+data "aws_iam_policy_document" "p" {
+  statement {
+    actions = ["s3:GetObject"]
+  }
+}
+locals {
+  policy = var.create == "true" ? data.aws_iam_policy_document.p.json : "none"
+}
+resource "aws_cloudwatch_log_group" "g" {
+  name   = "sample"
+  policy = local.policy
+}
+`
+	dir := writeTerraformDir(t, map[string]string{"main.tf": src, "terraform.tfvars": "create = true\n"})
+	group := parseLogGroup(t, dir, "main.tf")
+	require.Contains(t, stringifyValue(group["policy"]), "s3:GetObject")
 }

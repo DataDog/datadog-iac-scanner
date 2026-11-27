@@ -18,6 +18,14 @@ import (
 	"github.com/zclconf/go-cty/cty/gocty"
 )
 
+// getDataSourcePolicy is renderDataSources with the locals reading data
+// evaluated against the var object of inputVariables.
+func getDataSourcePolicy(
+	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables converter.VariableMap, allow map[string]struct{}, keep string,
+) converter.VariableMap {
+	return renderDataSources(ctx, fsys, currentPath, inputVariables, inputVariables[varReference], allow, keep)
+}
+
 func Test_getDataSourcePolicy(t *testing.T) {
 	type args struct {
 		currentPath  string

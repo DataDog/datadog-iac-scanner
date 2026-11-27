@@ -63,25 +63,25 @@ func stringConstraint(expr hcl.Expression) (string, bool) {
 }
 
 // Conform applies the optional attribute defaults to v and converts it to the
-// type. When v does not convert, it returns v with its defaults applied and
-// the conversion error: the root-module parser then reads the variable as
-// unknown, as Terraform rejects the value, while tfeval's own copy of this
-// conversion keeps the value as given.
-//
-// A bool or number that the conversion would only turn into a string stays
-// as given, and a collection holding one becomes a tuple or an object: the
-// provider converts such a string back to its schema type, and rules compare
-// against that type, as in encrypted == false or from_port == 22.
-func (c Constraint) Conform(v cty.Value) (cty.Value, error) {
+// type, as Terraform does. It also returns kept, the converted value with
+// each bool or number the conversion would only turn into a string kept as
+// given, a collection holding one becoming a tuple or an object: the provider
+// converts such a string back to its schema type, and rules compare a
+// resource attribute against that type, as in encrypted == false or
+// from_port == 22. When v does not convert, both are v with its defaults
+// applied, with the conversion error: the root-module parser then reads the
+// variable as unknown, as Terraform rejects the value, while tfeval's own
+// copy of this conversion keeps the value as given.
+func (c Constraint) Conform(v cty.Value) (converted, kept cty.Value, err error) {
 	if c.Defaults != nil {
 		v = c.Defaults.Apply(v)
 	}
-	converted, err := convert.Convert(v, c.Type)
+	converted, err = convert.Convert(v, c.Type)
 	if err != nil {
-		return v, err
+		return v, v, err
 	}
-	kept, _ := keepGivenPrimitives(v, converted)
-	return kept, nil
+	kept, _ = keepGivenPrimitives(v, converted)
+	return converted, kept, nil
 }
 
 // keepGivenPrimitives returns converted with each string the conversion made

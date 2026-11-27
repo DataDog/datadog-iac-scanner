@@ -102,9 +102,9 @@ func scanDataSourceDir(t *testing.T, files map[string]string) (before, after map
 	t.Helper()
 	dir := writeTerraformDir(t, files)
 	ctx := context.Background()
-	inputVars := getInputVariables(ctx, vfs.DiskFS{}, dir, "", "", nil, "")
+	inputVars, localVars := dirInputVariables(ctx, vfs.DiskFS{}, dir, "", "", nil, "")
 	before = inputVars["local"].AsValueMap()
-	result := getDataSourcePolicy(ctx, vfs.DiskFS{}, dir, inputVars, nil, "")
+	result := renderDataSources(ctx, vfs.DiskFS{}, dir, inputVars, localVars, nil, "")
 	return before, result["local"].AsValueMap()
 }
 

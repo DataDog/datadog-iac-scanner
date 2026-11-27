@@ -253,9 +253,9 @@ func jsonLocalAssignments(body hcl.Body) []localAssignment {
 	return assignments
 }
 
-// localAssignment is a locals attribute. getInputVariables evaluates the
+// localAssignment is a locals attribute. dirInputVariables evaluates the
 // effective assignments of a directory once every variable value is known,
-// and getDataSourcePolicy those reading data again once data is rendered.
+// and renderDataSources those reading data again once data is rendered.
 type localAssignment struct {
 	name string
 	expr hcl.Expression
@@ -293,7 +293,7 @@ func lastLocalAssignments(all []localAssignment) []localAssignment {
 // dataDependentLocals returns the locals that read data, directly or through
 // other locals. A local declared in several files takes its last declaration,
 // as the locals of the input variables do. Only these locals can change once
-// data is rendered, so only these are worth re-evaluating: getInputVariables
+// data is rendered, so only these are worth re-evaluating: dirInputVariables
 // already resolved the others with variables and functions, whether or not
 // the directory declares a policy document.
 func dataDependentLocals(all []localAssignment) []localAssignment {
@@ -385,18 +385,19 @@ func LocalTraversalName(traversal hcl.Traversal) (string, bool) {
 // are evaluated with the functions and path of evalCtx: a local reading a
 // value that is not wholly known (an unrendered data document included)
 // keeps its value, so try and can do not fall back past what the scanner
-// cannot read. The locals of declared that vars does not hold are unknown
-// while they are evaluated, and only resolved values are written back to
-// vars.
+// cannot read. They read var as localVars, the values Terraform gives the
+// variables (see dirInputVariables). The locals of declared that vars does not
+// hold are unknown while they are evaluated, and only resolved values are
+// written back to vars.
 func refreshLocals(
-	vars converter.VariableMap, declared, assignments []localAssignment, evalCtx localEvalContext,
+	vars converter.VariableMap, localVars cty.Value, declared, assignments []localAssignment, evalCtx localEvalContext,
 ) bool {
 	if len(assignments) == 0 {
 		return false
 	}
 	resolved := objectValues(vars[blockTypeLocalReference])
 	current := declaredLocals(resolved, declared)
-	scope := map[string]cty.Value{varReference: vars[varReference], terraformDataIdentifier: vars[terraformDataIdentifier]}
+	scope := map[string]cty.Value{varReference: localVars, terraformDataIdentifier: vars[terraformDataIdentifier]}
 	if evalCtx.path != cty.NilVal {
 		scope[pathReference] = evalCtx.path
 	}
@@ -464,10 +465,15 @@ func sanitizeCtyMap(in map[string]cty.Value) map[string]cty.Value {
 	return out
 }
 
-func getInputVariables(
+// dirInputVariables returns the var and local objects the converter evaluates the
+// resource attributes of a directory with, and localVars, the var object its
+// locals are evaluated with: the values Terraform gives the variables, where
+// the var object keeps the bools and numbers their type would only stringify
+// (see variableDeclaration.conform).
+func dirInputVariables(
 	ctx context.Context, fsys vfs.FS, currentPath, fileContent, terraformVarsPath string,
 	allow map[string]struct{}, keep string,
-) converter.VariableMap {
+) (vars converter.VariableMap, localVars cty.Value) {
 	contextLogger := logger.FromContext(ctx)
 	fileValues := make(converter.VariableMap)
 
@@ -484,7 +490,7 @@ func getInputVariables(
 		decls, values, assignments, err := getInputVariablesAndLocalsFromFile(ctx, fsys, tfFile)
 		if err != nil {
 			// Non-fatal: a sibling may be unreadable (broken symlink, partial
-			// MemFS push) or invalid HCL (testdata). Match getDataSourcePolicy.
+			// MemFS push) or invalid HCL (testdata). Match renderDataSources.
 			contextLogger.Debug().Err(err).Msgf("Skipping default values and locals from %s", tfFile)
 			continue
 		}
@@ -521,15 +527,17 @@ func getInputVariables(
 
 	mergeMaps(variablesMap, ReadExplicitVariables(ctx, fsys, terraformVarsPath))
 
+	terraformVars := cloneVariableMap(variablesMap)
 	for name, decl := range declared {
-		variablesMap[name] = decl.conform(variablesMap[name])
+		terraformVars[name], variablesMap[name] = decl.conform(variablesMap[name])
 	}
 
 	// Final sanitized maps
 	cleanVars := sanitizeCtyMap(variablesMap)
+	localVars = cty.ObjectVal(sanitizeCtyMap(terraformVars))
 	// Every variable value is now known, so each local is evaluated once, from
-	// its declaration in the order Terraform applies files, as a direct var.x
-	// in a resource already is. A local that does not resolve is missing, as
+	// its declaration in the order Terraform applies files, against the values
+	// Terraform gives the variables. A local that does not resolve is missing, as
 	// before (see resolveRootLocals). The evaluation context is built only when
 	// the directory declares a local: resolving none touches neither its
 	// functions nor its path.
@@ -538,7 +546,7 @@ func getInputVariables(
 	var localsMap converter.VariableMap
 	if assignments := lastLocalAssignments(locals.all()); len(assignments) > 0 {
 		evalCtx := newLocalEvalContext(fsys, currentPath)
-		localsMap = resolveRootLocals(assignments, evalCtx.scope(cty.ObjectVal(cleanVars)), evalCtx.funcs)
+		localsMap = resolveRootLocals(assignments, evalCtx.scope(localVars), evalCtx.funcs)
 		floorRootLocals(assignments, localsMap)
 	}
 	cleanLocals := sanitizeCtyMap(localsMap)
@@ -546,7 +554,7 @@ func getInputVariables(
 	result := make(converter.VariableMap)
 	result[varReference] = cty.ObjectVal(cleanVars)
 	result[blockTypeLocalReference] = cty.ObjectVal(cleanLocals)
-	return result
+	return result, localVars
 }
 
 // variableDeclaration is what one variable block sets. An argument the block
@@ -600,25 +608,26 @@ func (d variableDeclaration) defaultValue() cty.Value {
 // conform returns the value the configuration reads for the variable given v,
 // as Terraform resolves it: a null given to a non-nullable variable takes the
 // default, and the value is converted to the type, with the defaults of its
-// optional attributes, except for the bools and numbers the conversion would
-// only turn into strings (see vartype.Constraint.Conform). A value Terraform
-// rejects is unknown; module
-// evaluation (tfeval) keeps such a value as given instead.
-func (d variableDeclaration) conform(v cty.Value) cty.Value {
+// optional attributes. kept is that value with the bools and numbers the
+// conversion would only turn into strings kept as given (see
+// vartype.Constraint.Conform), which a direct var.x in a resource attribute
+// reads. A value Terraform rejects is unknown; module evaluation (tfeval)
+// keeps such a value as given instead.
+func (d variableDeclaration) conform(v cty.Value) (converted, kept cty.Value) {
 	if v.IsNull() && d.nullable != nil && !*d.nullable {
 		v = d.defaultValue()
 		if v.IsNull() {
-			return cty.UnknownVal(cty.DynamicPseudoType)
+			return cty.DynamicVal, cty.DynamicVal
 		}
 	}
 	if d.constraint == nil || !v.IsWhollyKnown() {
-		return v
+		return v, v
 	}
-	conformed, err := d.constraint.Conform(v)
+	converted, kept, err := d.constraint.Conform(v)
 	if err != nil {
-		return cty.UnknownVal(cty.DynamicPseudoType)
+		return cty.DynamicVal, cty.DynamicVal
 	}
-	return conformed
+	return converted, kept
 }
 
 // variableDeclarations collects the variable blocks of a directory in the
