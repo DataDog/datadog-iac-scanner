@@ -136,7 +136,8 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 }
 
 // declaresTargetedResource reports whether any scanned Terraform file declares
-// a resource or data type some rule can match by name.
+// a resource or data type some rule can match by name, in its document or,
+// failing that, in its source (see writesTargetedBlock).
 func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) bool {
 	if targets == nil {
 		return true
@@ -734,7 +735,9 @@ func resolveModuleDocuments(
 	}
 	// Evaluating a module tree is the expensive part, and it is pure waste when
 	// the repository declares nothing any rule can match by name. The block
-	// labels are already in the parsed documents, so this costs nothing.
+	// labels are read from the parsed documents first, then, only when those
+	// declare nothing targeted, from the block headers of the sources, as a
+	// block whose count is zero by default is missing from its document.
 	// External module files still need their calls, whatever they declare.
 	moduleCalls := newModuleCallIndex(filesByDir, externalModuleFile)
 	declaresResource := declaresTargetedResource(files, targets)

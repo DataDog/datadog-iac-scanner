@@ -600,7 +600,9 @@ func (d variableDeclaration) defaultValue() cty.Value {
 // conform returns the value the configuration reads for the variable given v,
 // as Terraform resolves it: a null given to a non-nullable variable takes the
 // default, and the value is converted to the type, with the defaults of its
-// optional attributes. A value Terraform rejects is unknown; module
+// optional attributes, except for the bools and numbers the conversion would
+// only turn into strings (see vartype.Constraint.Conform). A value Terraform
+// rejects is unknown; module
 // evaluation (tfeval) keeps such a value as given instead.
 func (d variableDeclaration) conform(v cty.Value) cty.Value {
 	if v.IsNull() && d.nullable != nil && !*d.nullable {
