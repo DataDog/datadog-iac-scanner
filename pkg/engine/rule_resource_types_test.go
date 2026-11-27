@@ -120,6 +120,41 @@ func TestDeclaresTargetedResource(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "a commented block header is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource /* c */ \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON block is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"resource": {"aws_s3_bucket": {"this": {"count": 0}}}}`},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON data block in arrays is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"data": [{"aws_s3_bucket": [{"this": {"count": 0}}]}]}`},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON source naming no targeted block type",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"resource": {"vault_policy": {"aws_s3_bucket": {}}}, "locals": {"resource": "aws_s3_bucket"}}`},
+			},
+			want: false,
+		},
+		{
+			name: "a block type named only in a comment or a string",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "# resource \"aws_s3_bucket\" \"x\" {}\nlocals {\n  s = <<EOT\nresource \"aws_s3_bucket\" \"y\" {}\nEOT\n}\n"},
+			},
+			want: false,
+		},
+		{
 			name: "a source naming no targeted block type",
 			files: model.FileMetadatas{
 				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"vault_policy\" \"this\" {\n  name = \"aws_s3_bucket\"\n}\n"},

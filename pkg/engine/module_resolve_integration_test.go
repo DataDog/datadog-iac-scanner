@@ -1016,27 +1016,10 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 // the module file's document, so the scan may hold no other resource a rule
 // can match. The module call that turns it on must still be evaluated, with
 // count read from the call's inputs, whether count reads the variable
-// directly or through a local.
+// directly or through a local, and whatever syntax the module is written in.
 func TestInspect_ModuleCallEnablesResourceOffByDefault(t *testing.T) {
-	for name, count := range map[string]string{
-		"through a local": "local.on ? 1 : 0",
-		"directly":        "var.enable ? 1 : 0",
-	} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			rootDir := filepath.Join(root, "stack")
-			modDir := filepath.Join(root, "modules", "bucket")
-			require.NoError(t, os.MkdirAll(rootDir, 0o755))
-			require.NoError(t, os.MkdirAll(modDir, 0o755))
-			rootPath := filepath.Join(rootDir, "main.tf")
-			modPath := filepath.Join(modDir, "main.tf")
-			require.NoError(t, os.WriteFile(rootPath, []byte(`
-module "bucket" {
-  source = "../modules/bucket"
-  enable = true
-}
-`), 0o644))
-			require.NoError(t, os.WriteFile(modPath, []byte(`
+	native := func(header, count string) string {
+		return `
 variable "enable" {
   type    = bool
   default = false
@@ -1046,15 +1029,54 @@ locals {
   on = var.enable
 }
 
-resource "aws_s3_bucket" "this" {
-  count = `+count+`
+` + header + ` {
+  count = ` + count + `
   acl   = "public-read"
 }
+`
+	}
+	const jsonVariables = `"variable": {"enable": {"type": "bool", "default": false}},
+  "locals": {"on": "${var.enable}"},`
+	cases := []struct{ name, file, module string }{
+		{"through a local", "main.tf", native(`resource "aws_s3_bucket" "this"`, "local.on ? 1 : 0")},
+		{"directly", "main.tf", native(`resource "aws_s3_bucket" "this"`, "var.enable ? 1 : 0")},
+		{
+			"comments between the header tokens", "main.tf",
+			native(`resource /* bucket */ "aws_s3_bucket" /* name */ "this"`, "local.on ? 1 : 0"),
+		},
+		{"JSON", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": {"aws_s3_bucket": {"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}}
+}`},
+		{"JSON blocks in arrays", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": [{"aws_s3_bucket": [{"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}]}]
+}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rootDir := filepath.Join(root, "stack")
+			modDir := filepath.Join(root, "modules", "bucket")
+			require.NoError(t, os.MkdirAll(rootDir, 0o755))
+			require.NoError(t, os.MkdirAll(modDir, 0o755))
+			rootPath := filepath.Join(rootDir, "main.tf")
+			modPath := filepath.Join(modDir, tc.file)
+			require.NoError(t, os.WriteFile(rootPath, []byte(`
+module "bucket" {
+  source = "../modules/bucket"
+  enable = true
+}
 `), 0o644))
+			require.NoError(t, os.WriteFile(modPath, []byte(tc.module), 0o644))
 
 			var files model.FileMetadatas
 			files = append(files, parseTerraform(t, rootPath)...)
-			files = append(files, parseTerraform(t, modPath)...)
+			modFiles := parseTerraform(t, modPath)
+			for _, f := range modFiles {
+				require.NotContains(t, f.Document, "resource", "the module's default drops the resource")
+			}
+			files = append(files, modFiles...)
 			queries := []model.QueryMetadata{{
 				Query:       "acl_rule",
 				Content:     aclRule,

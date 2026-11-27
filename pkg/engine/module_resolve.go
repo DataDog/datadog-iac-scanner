@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -28,6 +27,9 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/rs/zerolog"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -161,27 +163,60 @@ func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) b
 	return writesTargetedBlock(files, targets)
 }
 
-// sourceBlockHeader matches the header of a resource or data block in native
-// syntax, capturing its type.
-var sourceBlockHeader = regexp.MustCompile(`(?m)^[ \t]*(?:resource|data)[ \t]+"?([A-Za-z][A-Za-z0-9_-]*)"?[ \t]`)
+// sourceBlockHeaders are the blocks writesTargetedBlock reads off a source:
+// their headers only.
+var sourceBlockHeaders = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+	{Type: "resource", LabelNames: []string{"type", "name"}},
+	{Type: "data", LabelNames: []string{"type", "name"}},
+}}
 
 // writesTargetedBlock reports whether the source of a scanned Terraform file
 // writes a resource or data block of a type some rule can match by name. The
 // document lacks a block whose count is zero with the directory's own
 // variable defaults, while a module call may still turn it on, so the source
-// is read once the documents declare nothing a rule can match.
+// is read once the documents declare nothing a rule can match. Native and
+// JSON sources are parsed as Terraform parses them, so comments, spacing and
+// the JSON forms of a block do not hide one.
 func writesTargetedBlock(files model.FileMetadatas, targets *ruleTargets) bool {
 	for _, f := range files {
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
 		}
-		for _, m := range sourceBlockHeader.FindAllStringSubmatch(f.OriginalData, -1) {
-			if targets.matches(m[1]) {
+		if !strings.Contains(f.OriginalData, "resource") && !strings.Contains(f.OriginalData, "data") {
+			continue
+		}
+		for _, typ := range sourceBlockTypes(f.FilePath, []byte(f.OriginalData)) {
+			if targets.matches(typ) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// sourceBlockTypes returns the types of the resource and data blocks src
+// writes at its top level, as far as it parses.
+func sourceBlockTypes(filename string, src []byte) []string {
+	var file *hcl.File
+	if tfpath.IsJSONConfig(filename) {
+		file, _ = hcljson.Parse(src, filename)
+	} else {
+		file, _ = hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
+	}
+	if file == nil || file.Body == nil {
+		return nil
+	}
+	content, _, _ := file.Body.PartialContent(sourceBlockHeaders)
+	if content == nil {
+		return nil
+	}
+	types := make([]string, 0, len(content.Blocks))
+	for _, block := range content.Blocks {
+		if len(block.Labels) > 0 {
+			types = append(types, block.Labels[0])
+		}
+	}
+	return types
 }
 
 // dataTypePrefix marks a data block's type wherever data and resource blocks
