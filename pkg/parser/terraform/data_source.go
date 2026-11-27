@@ -64,25 +64,7 @@ func getDataSourcePolicy(
 	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables converter.VariableMap, allow map[string]struct{}, keep string,
 ) converter.VariableMap {
 	contextLogger := logger.FromContext(ctx)
-	var (
-		blocks []localDataBlock
-		decls  localDeclarations
-	)
-	for _, tfFile := range hclConfigFiles(ctx, fsys, currentPath, allow, keep) {
-		content, readErr := tfmodules.ReadConfigFile(ctx, fsys, tfFile, "")
-		if readErr != nil {
-			contextLogger.Debug().Msgf("Error trying to read file %s for data source.", tfFile)
-			continue
-		}
-		wantsData := fileMayDeclareLocalData(content)
-		wantsLocals := bytes.Contains(content, localsMarker)
-		if !wantsData && !wantsLocals {
-			continue
-		}
-		fileBlocks, fileLocals := parseLocalDataFile(ctx, content, tfFile, wantsData, wantsLocals)
-		blocks = append(blocks, fileBlocks...)
-		decls.add(tfFile, fileLocals)
-	}
+	blocks, decls := collectLocalDataFiles(ctx, fsys, currentPath, allow, keep)
 	if len(blocks) == 0 {
 		return inputVariables
 	}
@@ -137,6 +119,31 @@ func getDataSourcePolicy(
 		}
 	}
 	return inputVariables
+}
+
+// collectLocalDataFiles reads the configuration files of dir for the data
+// blocks localdata renders and the locals assignments, in file order. An
+// unreadable file is skipped.
+func collectLocalDataFiles(
+	ctx context.Context, fsys vfs.FS, dir string, allow map[string]struct{}, keep string,
+) (blocks []localDataBlock, decls localDeclarations) {
+	contextLogger := logger.FromContext(ctx)
+	for _, tfFile := range hclConfigFiles(ctx, fsys, dir, allow, keep) {
+		content, readErr := tfmodules.ReadConfigFile(ctx, fsys, tfFile, "")
+		if readErr != nil {
+			contextLogger.Debug().Msgf("Error trying to read file %s for data source.", tfFile)
+			continue
+		}
+		wantsData := fileMayDeclareLocalData(content)
+		wantsLocals := bytes.Contains(content, localsMarker)
+		if !wantsData && !wantsLocals {
+			continue
+		}
+		fileBlocks, fileLocals := parseLocalDataFile(ctx, content, tfFile, wantsData, wantsLocals)
+		blocks = append(blocks, fileBlocks...)
+		decls.add(tfFile, fileLocals)
+	}
+	return blocks, decls
 }
 
 // dropCyclicData returns blocks without those in a data reference cycle,
