@@ -1107,3 +1107,78 @@ resource "aws_cloudwatch_log_group" "g" {
 	group := parseLogGroup(t, dir, "main.tf")
 	require.Contains(t, stringifyValue(group["policy"]), "s3:GetObject")
 }
+
+// A set-typed variable keeps the bools and numbers its type would only
+// stringify too, read directly, through a dynamic block, or as a whole block
+// list, while root locals still read Terraform's strings.
+func TestParser_SetVariablesKeepPrimitivesTheTypeWouldStringify(t *testing.T) {
+	src := `
+variable "ports" {
+  type    = set(string)
+  default = [22]
+}
+variable "flags" {
+  type    = set(string)
+  default = [false]
+}
+variable "rules" {
+  type = set(object({
+    from_port   = string
+    to_port     = string
+    protocol    = string
+    cidr_blocks = list(string)
+  }))
+  default = [{ from_port = 22, to_port = 22, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }]
+}
+locals {
+  port = one(var.ports)
+}
+resource "aws_security_group" "dynamic" {
+  dynamic "ingress" {
+    for_each = var.ports
+    content {
+      from_port   = ingress.value
+      to_port     = ingress.value
+      protocol    = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  }
+}
+resource "aws_security_group" "whole" {
+  ingress = var.rules
+}
+resource "aws_cloudwatch_log_group" "g" {
+  flag  = one(var.flags)
+  local = local.port
+}
+`
+	dir := writeTerraformDir(t, map[string]string{"main.tf": src})
+	path := filepath.Join(dir, "main.tf")
+	_, docs, _, _, err := NewDefault().Parse(context.Background(), []byte(src), path, true, 15)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	resources := docs[0]["resource"].(model.Document)
+	groups := resources["aws_security_group"].(model.Document)
+
+	dynamic := groups["dynamic"].(model.Document)["ingress"]
+	ingress, ok := dynamic.(model.Document)
+	if !ok {
+		list, isList := dynamic.([]interface{})
+		require.True(t, isList, "ingress = %#v", dynamic)
+		require.Len(t, list, 1)
+		ingress = list[0].(model.Document)
+	}
+	requireNumber(t, ingress["from_port"], 22)
+
+	whole := groups["whole"].(model.Document)["ingress"]
+	rules, ok := whole.(ctyjson.SimpleJSONValue)
+	require.True(t, ok, "ingress = %#v", whole)
+	require.Equal(t, 1, rules.LengthInt())
+	rule := rules.AsValueSlice()[0]
+	require.True(t, rule.GetAttr("from_port").RawEquals(cty.NumberIntVal(22)), "%#v", rule)
+
+	group := resources["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
+	requireBool(t, group["flag"], false)
+	// The local reads the string Terraform converts 22 to.
+	require.Equal(t, "22", stringifyValue(group["local"]))
+}

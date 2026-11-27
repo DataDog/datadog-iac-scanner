@@ -87,28 +87,70 @@ func (c Constraint) Conform(v cty.Value) (converted, kept cty.Value, err error) 
 // keepGivenPrimitives returns converted with each string the conversion made
 // from a bool or number of given replaced by that bool or number, and whether
 // it replaced any. A list holding a replaced value becomes a tuple, and a map
-// an object. A set is kept as converted, as its elements cannot be paired
-// with those of given.
+// an object. A set is rebuilt from the elements of given (see
+// keepGivenSetElements).
 func keepGivenPrimitives(given, converted cty.Value) (cty.Value, bool) {
 	if !materialized(given) || !materialized(converted) {
 		return converted, false
 	}
 	gt, ct := given.Type(), converted.Type()
 	switch {
-	case ct == cty.String:
-		if gt == cty.Bool || gt == cty.Number {
-			return given, true
-		}
-	case ct.IsListType() || ct.IsTupleType():
-		if gt.IsListType() || gt.IsTupleType() || gt.IsSetType() {
-			return keepGivenElements(given, converted)
-		}
-	case ct.IsMapType() || ct.IsObjectType():
-		if gt.IsMapType() || gt.IsObjectType() {
-			return keepGivenAttributes(given, converted)
-		}
+	case ct == cty.String && (gt == cty.Bool || gt == cty.Number):
+		return given, true
+	case isSequence(gt) && (ct.IsListType() || ct.IsTupleType()):
+		return keepGivenElements(given, converted)
+	case isSequence(gt) && ct.IsSetType():
+		return keepGivenSetElements(given, converted)
+	case isMapping(gt) && isMapping(ct):
+		return keepGivenAttributes(given, converted)
 	}
 	return converted, false
+}
+
+// isSequence reports whether values of ty hold elements a conversion keeps in
+// sequence: a list, a tuple or a set.
+func isSequence(ty cty.Type) bool {
+	return ty.IsListType() || ty.IsTupleType() || ty.IsSetType()
+}
+
+// isMapping reports whether values of ty hold elements by name: a map or an
+// object.
+func isMapping(ty cty.Type) bool {
+	return ty.IsMapType() || ty.IsObjectType()
+}
+
+// keepGivenSetElements is keepGivenPrimitives for a set. A set orders its
+// elements by value, so they cannot be paired with those of given by
+// position: each element of given is converted to the element type on its
+// own and paired with that conversion. The result is a set when its elements
+// share one type, and a tuple, in the order of given, otherwise. When two
+// elements of given convert to the same element, such as 22 and "22", or an
+// element does not convert on its own, the set is kept as converted.
+func keepGivenSetElements(given, converted cty.Value) (cty.Value, bool) {
+	if given.LengthInt() != converted.LengthInt() {
+		return converted, false
+	}
+	elemType := converted.Type().ElementType()
+	givenElems := given.AsValueSlice()
+	elems := make([]cty.Value, len(givenElems))
+	changed, uniform := false, true
+	for i, g := range givenElems {
+		c, err := convert.Convert(g, elemType)
+		if err != nil {
+			return converted, false
+		}
+		var replaced bool
+		elems[i], replaced = keepGivenPrimitives(g, c)
+		changed = changed || replaced
+		uniform = uniform && elems[i].Type().Equals(elems[0].Type())
+	}
+	if !changed {
+		return converted, false
+	}
+	if uniform {
+		return cty.SetVal(elems), true
+	}
+	return cty.TupleVal(elems), true
 }
 
 // materialized reports whether v is known, not null and not marked.

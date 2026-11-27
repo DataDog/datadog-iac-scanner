@@ -91,10 +91,40 @@ func TestConformKeepsPrimitivesItWouldOnlyStringify(t *testing.T) {
 			want:       cty.ListVal([]cty.Value{cty.StringVal("a")}),
 		},
 		{
-			name:       "a set keeps its conversion",
+			name:       "set(string) of numbers",
 			constraint: `set(string)`,
-			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22)}),
+			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(443), cty.NumberIntVal(22)}),
+			want:       cty.SetVal([]cty.Value{cty.NumberIntVal(22), cty.NumberIntVal(443)}),
+		},
+		{
+			name:       "a set of mixed elements becomes a tuple in the given order",
+			constraint: `set(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.StringVal("ssh"), cty.NumberIntVal(22)}),
+			want:       cty.TupleVal([]cty.Value{cty.StringVal("ssh"), cty.NumberIntVal(22)}),
+		},
+		{
+			name:       "a set whose elements convert to the same element keeps its conversion",
+			constraint: `set(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22), cty.StringVal("22")}),
 			want:       cty.SetVal([]cty.Value{cty.StringVal("22")}),
+		},
+		{
+			name:       "set of objects with numeric ports, in a set, with an optional default",
+			constraint: `set(set(object({ from_port = string, cidr = optional(string, "0.0.0.0/0") })))`,
+			given: cty.TupleVal([]cty.Value{cty.TupleVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22)}),
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(3389)}),
+			})}),
+			want: cty.SetVal([]cty.Value{cty.SetVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "cidr": cty.StringVal("0.0.0.0/0")}),
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(3389), "cidr": cty.StringVal("0.0.0.0/0")}),
+			})}),
+		},
+		{
+			name:       "a set of strings keeps its conversion",
+			constraint: `set(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.StringVal("b"), cty.StringVal("a")}),
+			want:       cty.SetVal([]cty.Value{cty.StringVal("a"), cty.StringVal("b")}),
 		},
 	}
 	for _, tt := range tests {
@@ -119,6 +149,13 @@ func TestConformConvertsBoolsAndNumbersToStringsAsTerraform(t *testing.T) {
 		"on": cty.StringVal("true"), "days": cty.StringVal("0"), "name": cty.StringVal("x"),
 	})), "%#v", converted)
 	require.True(t, kept.RawEquals(given), "%#v", kept)
+
+	constraint, ok = Parse(parseNative(t, `set(string)`))
+	require.True(t, ok)
+	converted, kept, err = constraint.Conform(cty.TupleVal([]cty.Value{cty.NumberIntVal(22)}))
+	require.NoError(t, err)
+	require.True(t, converted.RawEquals(cty.SetVal([]cty.Value{cty.StringVal("22")})), "%#v", converted)
+	require.True(t, kept.RawEquals(cty.SetVal([]cty.Value{cty.NumberIntVal(22)})), "%#v", kept)
 }
 
 func TestParseReadsJSONStringConstraints(t *testing.T) {
