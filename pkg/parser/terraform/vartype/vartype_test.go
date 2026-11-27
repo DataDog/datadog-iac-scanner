@@ -44,6 +44,68 @@ func TestConformConvertsToTheType(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A bool or number the conversion would only turn into a string keeps its
+// type; every other conversion applies.
+func TestConformKeepsPrimitivesItWouldOnlyStringify(t *testing.T) {
+	obj := func(attrs map[string]cty.Value) cty.Value { return cty.ObjectVal(attrs) }
+	tests := []struct {
+		name, constraint string
+		given, want      cty.Value
+	}{
+		{
+			name:       "string",
+			constraint: `string`,
+			given:      cty.NumberIntVal(22),
+			want:       cty.NumberIntVal(22),
+		},
+		{
+			name:       "mixed map(any)",
+			constraint: `map(any)`,
+			given:      obj(map[string]cty.Value{"encrypted": cty.False, "name": cty.StringVal("x"), "days": cty.Zero}),
+			want:       obj(map[string]cty.Value{"encrypted": cty.False, "name": cty.StringVal("x"), "days": cty.Zero}),
+		},
+		{
+			name:       "list(string) of numbers",
+			constraint: `list(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22), cty.StringVal("443")}),
+			want:       cty.TupleVal([]cty.Value{cty.NumberIntVal(22), cty.StringVal("443")}),
+		},
+		{
+			name:       "string attribute of an object in a list, with an optional default",
+			constraint: `list(object({ encrypted = string, size = optional(number, 8) }))`,
+			given:      cty.TupleVal([]cty.Value{obj(map[string]cty.Value{"encrypted": cty.False})}),
+			want:       cty.TupleVal([]cty.Value{obj(map[string]cty.Value{"encrypted": cty.False, "size": cty.NumberIntVal(8)})}),
+		},
+		{
+			name:       "strings still convert to numbers and bools",
+			constraint: `object({ days = number, on = bool, name = string })`,
+			given:      obj(map[string]cty.Value{"days": cty.StringVal("30"), "on": cty.StringVal("true"), "name": cty.StringVal("x")}),
+			want:       obj(map[string]cty.Value{"days": cty.NumberIntVal(30), "on": cty.True, "name": cty.StringVal("x")}),
+		},
+		{
+			name:       "nothing to keep leaves the converted type",
+			constraint: `list(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.StringVal("a")}),
+			want:       cty.ListVal([]cty.Value{cty.StringVal("a")}),
+		},
+		{
+			name:       "a set keeps its conversion",
+			constraint: `set(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22)}),
+			want:       cty.SetVal([]cty.Value{cty.StringVal("22")}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			constraint, ok := Parse(parseNative(t, tt.constraint))
+			require.True(t, ok)
+			got, err := constraint.Conform(tt.given)
+			require.NoError(t, err)
+			require.True(t, tt.want.RawEquals(got), "got %#v, want %#v", got, tt.want)
+		})
+	}
+}
+
 func TestParseReadsJSONStringConstraints(t *testing.T) {
 	file, diags := hcljson.Parse([]byte(`{"type": "list(string)"}`), "main.tf.json")
 	require.False(t, diags.HasErrors(), diags.Error())

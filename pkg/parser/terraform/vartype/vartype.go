@@ -67,6 +67,11 @@ func stringConstraint(expr hcl.Expression) (string, bool) {
 // the conversion error: the root-module parser then reads the variable as
 // unknown, as Terraform rejects the value, while tfeval's own copy of this
 // conversion keeps the value as given.
+//
+// A bool or number that the conversion would only turn into a string stays
+// as given, and a collection holding one becomes a tuple or an object: the
+// provider converts such a string back to its schema type, and rules compare
+// against that type, as in encrypted == false or from_port == 22.
 func (c Constraint) Conform(v cty.Value) (cty.Value, error) {
 	if c.Defaults != nil {
 		v = c.Defaults.Apply(v)
@@ -75,5 +80,78 @@ func (c Constraint) Conform(v cty.Value) (cty.Value, error) {
 	if err != nil {
 		return v, err
 	}
-	return converted, nil
+	kept, _ := keepGivenPrimitives(v, converted)
+	return kept, nil
+}
+
+// keepGivenPrimitives returns converted with each string the conversion made
+// from a bool or number of given replaced by that bool or number, and whether
+// it replaced any. A list holding a replaced value becomes a tuple, and a map
+// an object. A set is kept as converted, as its elements cannot be paired
+// with those of given.
+func keepGivenPrimitives(given, converted cty.Value) (cty.Value, bool) {
+	if !materialized(given) || !materialized(converted) {
+		return converted, false
+	}
+	gt, ct := given.Type(), converted.Type()
+	switch {
+	case ct == cty.String:
+		if gt == cty.Bool || gt == cty.Number {
+			return given, true
+		}
+	case ct.IsListType() || ct.IsTupleType():
+		if gt.IsListType() || gt.IsTupleType() || gt.IsSetType() {
+			return keepGivenElements(given, converted)
+		}
+	case ct.IsMapType() || ct.IsObjectType():
+		if gt.IsMapType() || gt.IsObjectType() {
+			return keepGivenAttributes(given, converted)
+		}
+	}
+	return converted, false
+}
+
+// materialized reports whether v is known, not null and not marked.
+func materialized(v cty.Value) bool {
+	return v.IsKnown() && !v.IsNull() && !v.IsMarked()
+}
+
+// keepGivenElements is keepGivenPrimitives for a sequence, pairing elements
+// by position.
+func keepGivenElements(given, converted cty.Value) (cty.Value, bool) {
+	if given.LengthInt() != converted.LengthInt() {
+		return converted, false
+	}
+	givenElems, elems := given.AsValueSlice(), converted.AsValueSlice()
+	changed := false
+	for i := range elems {
+		var replaced bool
+		elems[i], replaced = keepGivenPrimitives(givenElems[i], elems[i])
+		changed = changed || replaced
+	}
+	if !changed {
+		return converted, false
+	}
+	return cty.TupleVal(elems), true
+}
+
+// keepGivenAttributes is keepGivenPrimitives for a map or an object, pairing
+// attributes by name. An attribute given lacks, such as an optional one, is
+// kept as converted.
+func keepGivenAttributes(given, converted cty.Value) (cty.Value, bool) {
+	givenAttrs, attrs := given.AsValueMap(), converted.AsValueMap()
+	changed := false
+	for name, value := range attrs {
+		g, ok := givenAttrs[name]
+		if !ok {
+			continue
+		}
+		var replaced bool
+		attrs[name], replaced = keepGivenPrimitives(g, value)
+		changed = changed || replaced
+	}
+	if !changed {
+		return converted, false
+	}
+	return cty.ObjectVal(attrs), true
 }

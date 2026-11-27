@@ -18,6 +18,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 // filepath: filepath.FromSlash("../../test/fixtures/test_helm"),
@@ -729,7 +730,8 @@ func TestGetInputVariables_OverrideFilesMergeVariableArguments(t *testing.T) {
 				"a_override.tf":    `variable "days" { type = string }`,
 				"terraform.tfvars": `days = 7`,
 			},
-			want: cty.StringVal("7"),
+			// The number the string type would only stringify stays a number.
+			want: cty.NumberIntVal(7),
 		},
 	}
 	for _, tt := range tests {
@@ -795,7 +797,9 @@ locals {
 	requireLocal(t, locals, "days", cty.NumberIntVal(90))
 }
 
-// Root variables convert to their type as Terraform converts them.
+// Root variables convert to their type as Terraform converts them, except
+// that a bool or number the conversion would only turn into a string keeps
+// its type (see vartype.Constraint.Conform).
 func TestGetInputVariables_VariableTypeConversions(t *testing.T) {
 	vars, _ := rootVariables(t, map[string]string{"main.tf": `
 variable "number" {
@@ -838,11 +842,11 @@ variable "invalid" {
 	enabled := cty.ObjectVal(map[string]cty.Value{"enabled": cty.False})
 	for name, want := range map[string]cty.Value{
 		"number":   cty.NumberIntVal(90),
-		"string":   cty.StringVal("90"),
+		"string":   cty.NumberIntVal(90),
 		"bool":     cty.False,
 		"any":      cty.TupleVal([]cty.Value{cty.NumberIntVal(1), cty.StringVal("two")}),
-		"tuple":    cty.TupleVal([]cty.Value{cty.NumberIntVal(1), cty.StringVal("2")}),
-		"list":     cty.ListVal([]cty.Value{cty.StringVal("1"), cty.StringVal("2")}),
+		"tuple":    cty.TupleVal([]cty.Value{cty.NumberIntVal(1), cty.NumberIntVal(2)}),
+		"list":     cty.TupleVal([]cty.Value{cty.NumberIntVal(1), cty.NumberIntVal(2)}),
 		"optional": cty.ListVal([]cty.Value{enabled, enabled}),
 		"null":     cty.NullVal(cty.Object(map[string]cty.Type{"enabled": cty.Bool})),
 	} {
@@ -886,4 +890,53 @@ func TestParser_JSONLiteralDefaultDecidesDirectReference(t *testing.T) {
 	require.Len(t, docs, 1)
 	group := docs[0]["resource"].(model.Document)["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
 	requireNumber(t, group["retention_in_days"], 0)
+}
+
+// A bool or number given to a string leaf of a variable's type keeps its type
+// in resource attributes, where rules compare it against the provider's schema
+// type, as before variables were converted.
+func TestParser_TypedVariablesKeepPrimitivesTheTypeWouldStringify(t *testing.T) {
+	dir := writeTerraformDir(t, map[string]string{
+		"variables.tf": `
+variable "settings" {
+  type    = map(any)
+  default = { encrypted = false, days = 0, name = "data" }
+}
+variable "volumes" {
+  type = list(object({ size = number, encrypted = string }))
+}
+variable "ports" {
+  type    = list(string)
+  default = [22]
+}
+`,
+		"terraform.tfvars": `volumes = [{ size = "10", encrypted = false }]`,
+	})
+	main := filepath.Join(dir, "main.tf")
+	src := []byte(`
+resource "aws_cloudwatch_log_group" "g" {
+  map_bool    = var.settings.encrypted
+  map_number  = var.settings.days
+  map_string  = var.settings.name
+  object_bool = var.volumes[0].encrypted
+  size        = var.volumes[0].size
+  port        = var.ports[0]
+}
+`)
+	require.NoError(t, os.WriteFile(main, src, 0o600))
+	group := parseLogGroup(t, dir, "main.tf")
+	requireBool(t, group["map_bool"], false)
+	requireNumber(t, group["map_number"], 0)
+	require.Equal(t, "data", stringifyValue(group["map_string"]))
+	requireBool(t, group["object_bool"], false)
+	// A string still converts to the number the type asks for.
+	requireNumber(t, group["size"], 10)
+	requireNumber(t, group["port"], 22)
+}
+
+func requireBool(t *testing.T, got interface{}, want bool) {
+	t.Helper()
+	v, ok := got.(ctyjson.SimpleJSONValue)
+	require.True(t, ok, "got %#v, want %t", got, want)
+	require.True(t, v.RawEquals(cty.BoolVal(want)), "got %#v, want %t", v.Value, want)
 }
