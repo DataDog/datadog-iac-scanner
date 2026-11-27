@@ -797,6 +797,75 @@ locals {
 	requireLocal(t, locals, "days", cty.NumberIntVal(90))
 }
 
+// nullable is decoded as Terraform decodes it, converting a quoted bool, in
+// native and JSON configuration, and in an override file, which replaces the
+// inherited setting.
+func TestGetInputVariables_QuotedNullableIsABool(t *testing.T) {
+	const locals = "locals {\n  days = coalesce(var.days, 90)\n}\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  int64
+	}{
+		{
+			name: "native false",
+			files: map[string]string{
+				"main.tf": "variable \"days\" {\n  type = number\n  default = 0\n  nullable = \"false\"\n}\n" + locals,
+			},
+			want: 0,
+		},
+		{
+			name: "native true",
+			files: map[string]string{
+				"main.tf": "variable \"days\" {\n  type = number\n  default = 0\n  nullable = \"true\"\n}\n" + locals,
+			},
+			want: 90,
+		},
+		{
+			name: "JSON false",
+			files: map[string]string{
+				"main.tf.json": `{"variable": {"days": {"type": "number", "default": 0, "nullable": "false"}}}`,
+				"locals.tf":    locals,
+			},
+			want: 0,
+		},
+		{
+			name: "JSON true",
+			files: map[string]string{
+				"main.tf.json": `{"variable": {"days": {"type": "number", "default": 0, "nullable": "true"}}}`,
+				"locals.tf":    locals,
+			},
+			want: 90,
+		},
+		{
+			name: "override sets false",
+			files: map[string]string{
+				"main.tf":       "variable \"days\" {\n  type = number\n  default = 0\n}\n" + locals,
+				"a_override.tf": `variable "days" { nullable = "false" }`,
+			},
+			want: 0,
+		},
+		{
+			name: "override sets true",
+			files: map[string]string{
+				"main.tf":       "variable \"days\" {\n  type = number\n  default = 0\n  nullable = false\n}\n" + locals,
+				"a_override.tf": `variable "days" { nullable = "true" }`,
+			},
+			want: 90,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{"terraform.tfvars": "days = null\n"}
+			for name, content := range tt.files {
+				files[name] = content
+			}
+			_, got := rootVariables(t, files)
+			requireLocal(t, got, "days", cty.NumberIntVal(tt.want))
+		})
+	}
+}
+
 // Root variables convert to their type as Terraform converts them, except
 // that a bool or number the conversion would only turn into a string keeps
 // its type (see vartype.Constraint.Conform).

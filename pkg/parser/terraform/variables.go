@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
@@ -23,6 +22,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
@@ -575,8 +575,9 @@ func newVariableDeclaration(name string, attr func(string) (hcl.Expression, bool
 		decl.constraint = &constraint
 	}
 	if expr, ok := attr("nullable"); ok {
-		if v, diags := expr.Value(nil); !diags.HasErrors() && v.Type() == cty.Bool && ctyutil.Materialized(v) {
-			nullable := v.True()
+		// Decoded as Terraform decodes it, so "false" is false too.
+		var nullable bool
+		if diags := gohcl.DecodeExpression(expr, nil, &nullable); !diags.HasErrors() {
 			decl.nullable = &nullable
 		}
 	}
