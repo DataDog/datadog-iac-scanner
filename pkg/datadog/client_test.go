@@ -368,3 +368,100 @@ func getDatadogClient(t *testing.T, defaultRules, customRules []*Rule, repoUrl s
 func ptr[T any](t T) *T {
 	return &t
 }
+
+func TestGroupTestFiles(t *testing.T) {
+	tests := []struct {
+		name       string
+		files      map[string][]byte
+		expected   []string
+		wantGroups []TestFileGroup
+		wantErr    bool
+	}{
+		{
+			name: "legacy fixtures remain polarity batches",
+			files: map[string][]byte{
+				"positive_main.tf":   []byte("positive"),
+				"positive_helper.tf": []byte("helper"),
+				"negative_main.tf":   []byte("negative"),
+				"library.tf":         []byte("support"),
+			},
+			expected: []string{"positive_main.tf"},
+			wantGroups: []TestFileGroup{
+				{Files: []string{"positive_helper.tf", "positive_main.tf"}, Positive: true},
+				{Files: []string{"negative_main.tf"}},
+			},
+		},
+		{
+			name: "declared cases keep helpers together and legacy files are retained",
+			files: map[string][]byte{
+				"test_cases.json":    []byte(`[["positive/main.tf","helper.tf"],["negative/main.tf"]]`),
+				"positive/main.tf":   []byte("positive"),
+				"helper.tf":          []byte("helper"),
+				"negative/main.tf":   []byte("negative"),
+				"positive_legacy.tf": []byte("legacy"),
+				"negative_legacy.tf": []byte("legacy negative"),
+			},
+			expected: []string{"positive/main.tf"},
+			wantGroups: []TestFileGroup{
+				{Files: []string{"positive/main.tf", "helper.tf"}, Positive: true},
+				{Files: []string{"negative/main.tf"}},
+				{Files: []string{"positive_legacy.tf"}, Positive: true},
+				{Files: []string{"negative_legacy.tf"}},
+			},
+		},
+		{
+			name: "empty expected path is invalid with declared cases",
+			files: map[string][]byte{
+				"test_cases.json":  []byte(`[["positive/main.tf","helper.tf"]]`),
+				"positive/main.tf": []byte("positive"),
+				"helper.tf":        []byte("helper"),
+			},
+			expected: []string{""},
+			wantErr:  true,
+		},
+
+		{
+			name: "basename is not an exact expected path",
+			files: map[string][]byte{
+				"test_cases.json":  []byte(`[["positive/main.tf","helper.tf"]]`),
+				"positive/main.tf": []byte("positive"),
+				"helper.tf":        []byte("helper"),
+			},
+			expected: []string{"main.tf"},
+			wantErr:  true,
+		},
+
+		{name: "malformed manifest", files: map[string][]byte{"test_cases.json": []byte("{")}, wantErr: true},
+		{name: "empty manifest", files: map[string][]byte{"test_cases.json": []byte("[]")}, wantErr: true},
+		{name: "empty group", files: map[string][]byte{"test_cases.json": []byte("[[]]")}, wantErr: true},
+		{name: "missing fixture", files: map[string][]byte{"test_cases.json": []byte(`[["missing.tf"]]`)}, wantErr: true},
+		{
+			name: "overlapping groups",
+			files: map[string][]byte{
+				"test_cases.json": []byte(`[["main.tf"],["main.tf"]]`),
+				"main.tf":         []byte("fixture"),
+			},
+			wantErr: true,
+		},
+		{name: "manifest cannot include itself", files: map[string][]byte{"test_cases.json": []byte(`[["test_cases.json"]]`)}, wantErr: true},
+		{
+			name: "unsafe path",
+			files: map[string][]byte{
+				"test_cases.json": []byte(`[["../main.tf"]]`),
+				"main.tf":         []byte("fixture"),
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := GroupTestFiles(tt.files, tt.expected)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantGroups, got)
+		})
+	}
+}

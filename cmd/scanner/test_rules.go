@@ -205,7 +205,25 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	}
 	defer os.RemoveAll(tmpDir) // nolint:errcheck
 
-	var positiveFiles, negativeFiles []string
+	fixtureFiles := make(map[string][]byte, len(rule.Tests.Files))
+	for _, tf := range rule.Tests.Files {
+		if _, exists := fixtureFiles[tf.FileName]; exists {
+			return nil, fmt.Errorf("duplicate test fixture %q", tf.FileName)
+		}
+		fixtureFiles[tf.FileName] = tf.Content
+	}
+	expectedFileNames := make([]string, len(rule.Tests.Expected))
+	for i, finding := range rule.Tests.Expected {
+		expectedFileNames[i] = finding.FileName
+	}
+	groups, err := datadog.GroupTestFiles(fixtureFiles, expectedFileNames)
+	if err != nil {
+		return nil, fmt.Errorf("grouping test fixtures: %w", err)
+	}
+	if len(groups) == 0 {
+		return nil, nil
+	}
+
 	for _, tf := range rule.Tests.Files {
 		dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
 		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
@@ -214,17 +232,6 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		if err := os.WriteFile(dest, tf.Content, fixtureFilePerm); err != nil {
 			return nil, err
 		}
-		base := filepath.Base(tf.FileName)
-		switch {
-		case strings.HasPrefix(base, "positive"):
-			positiveFiles = append(positiveFiles, dest)
-		case strings.HasPrefix(base, "negative"):
-			negativeFiles = append(negativeFiles, dest)
-		}
-	}
-
-	if len(positiveFiles) == 0 && len(negativeFiles) == 0 {
-		return nil, nil
 	}
 
 	expected := make([]ruleFinding, len(rule.Tests.Expected))
@@ -238,20 +245,27 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	}
 
 	query := source.ConvertRule(rule)
+	_, preserveRelativeFindingPaths := fixtureFiles["test_cases.json"]
 
 	var mismatches []string
-
-	positiveGot, positiveShape, err := runFiles(ctx, tmpDir, rule.ID, &query, positiveFiles, libSource)
-	if err != nil {
-		return nil, err
+	var positiveGot, negativeGot []ruleFinding
+	for _, group := range groups {
+		groupFiles := make([]string, 0, len(group.Files))
+		for _, name := range group.Files {
+			groupFiles = append(groupFiles, filepath.Join(tmpDir, filepath.FromSlash(name)))
+		}
+		got, shape, err := runFiles(ctx, tmpDir, rule.ID, &query, groupFiles, libSource, preserveRelativeFindingPaths)
+		if err != nil {
+			return nil, err
+		}
+		mismatches = append(mismatches, shape...)
+		if group.Positive {
+			positiveGot = append(positiveGot, got...)
+		} else {
+			negativeGot = append(negativeGot, got...)
+		}
 	}
-	negativeGot, negativeShape, err := runFiles(ctx, tmpDir, rule.ID, &query, negativeFiles, libSource)
-	if err != nil {
-		return nil, err
-	}
 
-	mismatches = append(mismatches, positiveShape...)
-	mismatches = append(mismatches, negativeShape...)
 	mismatches = append(mismatches, compareFindings(expected, positiveGot)...)
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
@@ -266,6 +280,7 @@ func runFiles(
 	query *model.QueryMetadata,
 	files []string,
 	libSource source.QueriesSource,
+	preserveRelativeFindingPaths bool,
 ) ([]ruleFinding, []string, error) {
 	var allFiles model.FileMetadatas
 	platformStr, _ := query.Metadata["platform"].(string)
@@ -317,15 +332,29 @@ func runFiles(
 			QueryName: v.QueryName,
 			Severity:  string(v.Severity),
 			Line:      v.Line,
-			FileName:  filepath.Base(v.FileName),
+			FileName:  testFindingFileName(rootPath, v.FileName, preserveRelativeFindingPaths),
 		}
 		// Instantiated module findings are reported at the call site, as in SARIF.
 		if attr := v.ModuleAttribution; attr != nil && attr.CallSite.Filename != "" {
 			out[i].Line = attr.CallSite.LineStart
-			out[i].FileName = filepath.Base(attr.CallSite.Filename)
+			out[i].FileName = testFindingFileName(rootPath, attr.CallSite.Filename, preserveRelativeFindingPaths)
 		}
 	}
 	return out, shapeErrs, nil
+}
+
+func testFindingFileName(rootPath, filePath string, preserveRelativePath bool) string {
+	if !preserveRelativePath {
+		return filepath.Base(filePath)
+	}
+	if !filepath.IsAbs(filePath) && filepath.IsLocal(filePath) {
+		return filepath.ToSlash(filepath.Clean(filePath))
+	}
+	relativePath, err := filepath.Rel(rootPath, filePath)
+	if err == nil && filepath.IsLocal(relativePath) {
+		return filepath.ToSlash(relativePath)
+	}
+	return filepath.Base(filePath)
 }
 
 func wrapShapeValidator(

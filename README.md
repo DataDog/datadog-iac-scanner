@@ -153,6 +153,17 @@ You can also use inline comments to exclude files, blocks, and individual lines 
 | `# dd-iac-scan disable=<rule_id>` | Ignores findings for the specified rule. Must appear at the beginning of the file; applies to the whole file. |
 | `# dd-iac-scan enable=<rule_id>` | Ignores findings for all rules _except_ the specified rule. Must appear at the beginning of the file; applies to the whole file. |
 
+## Testing rule fixtures
+
+`datadog-iac-scanner test-rules -t Terraform` runs the tests included in the
+downloaded rulesets. A ruleset can include a `test_cases.json` support file
+containing arrays of fixture-relative filenames, such as
+`[["positive.tf", "provider.tf"], ["negative.tf"]]`.
+Related files in a group are evaluated together; groups run independently.
+Expected findings use exact fixture-relative filenames. Empty or ambiguous
+paths and overlapping groups are rejected. Unlisted fixtures retain the
+existing positive/negative batching.
+
 ## License
 
 Datadog IaC Scanner is licensed under the [Apache License, Version 2.0](LICENSE).
