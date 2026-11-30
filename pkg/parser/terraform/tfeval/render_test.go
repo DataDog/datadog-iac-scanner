@@ -230,6 +230,9 @@ resource "aws_s3_bucket" "counted" {
   count  = 2
   bucket = "bucket-${count.index}"
 }
+output "a_bucket" {
+  value = aws_s3_bucket.a.bucket
+}
 `,
 	})
 	resources, _, _, err := New().EvaluateModule(context.Background(), dir, nil)
