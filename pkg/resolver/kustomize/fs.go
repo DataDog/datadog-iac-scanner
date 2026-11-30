@@ -73,23 +73,21 @@ func (a *adapter) resolve(p string) (string, bool) {
 		return "", false
 	}
 	abs = filepath.Clean(abs)
-	if vfs.IsDisk(a.fsys) {
-		orig := abs
-		a.cache.mu.Lock()
-		resolved, ok := a.cache.resolved[orig]
-		a.cache.mu.Unlock()
-		if !ok {
-			if resolved, err := filepath.EvalSymlinks(orig); err == nil {
-				abs = resolved
-			} else if resolved, err := filepath.EvalSymlinks(filepath.Dir(orig)); err == nil {
-				abs = filepath.Join(resolved, filepath.Base(orig))
-			}
-			a.cache.mu.Lock()
-			a.cache.resolved[orig] = abs
-			a.cache.mu.Unlock()
-		} else {
+	orig := abs
+	a.cache.mu.Lock()
+	resolved, ok := a.cache.resolved[orig]
+	a.cache.mu.Unlock()
+	if !ok {
+		if resolved, err := vfs.RealPath(a.fsys, orig); err == nil {
 			abs = resolved
+		} else if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(orig)); err == nil {
+			abs = filepath.Join(resolved, filepath.Base(orig))
 		}
+		a.cache.mu.Lock()
+		a.cache.resolved[orig] = abs
+		a.cache.mu.Unlock()
+	} else {
+		abs = resolved
 	}
 	return abs, abs == a.root || strings.HasPrefix(abs, a.root+string(filepath.Separator))
 }

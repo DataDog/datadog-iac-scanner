@@ -279,21 +279,58 @@ func TestMemoizeDecodeSharesOneInFlightDecode(t *testing.T) {
 	}
 }
 
-func TestIsMemFSSeesThroughOverlay(t *testing.T) {
+func TestScanFSAnswersCapabilitiesInAnyWrappingOrder(t *testing.T) {
 	mem := vfs.NewMemFS(nil)
-	disk := vfs.NewOverlay(vfs.DiskFS{}, nil)
+	disk := overlayOf(t, vfs.DiskFS{}, nil)
 	for name, tc := range map[string]struct {
 		fsys vfs.FS
 		want bool
 	}{
-		"memfs":            {mem, true},
-		"overlay memfs":    {vfs.NewOverlay(mem, nil), true},
-		"scanfs overlay":   {NewScanFS(vfs.NewOverlay(mem, nil)), true},
-		"overlay disk":     {disk, false},
-		"scanfs over disk": {NewScanFS(disk), false},
+		"memfs":                 {mem, true},
+		"overlay memfs":         {overlayOf(t, mem, nil), true},
+		"scanfs memfs":          {NewScanFS(mem), true},
+		"scanfs overlay":        {NewScanFS(overlayOf(t, mem, nil)), true},
+		"overlay scanfs":        {overlayOf(t, NewScanFS(mem), nil), true},
+		"overlay scanfs scanfs": {overlayOf(t, NewScanFS(NewScanFS(mem)), nil), true},
+		"overlay disk":          {disk, false},
+		"scanfs over disk":      {NewScanFS(disk), false},
+		"overlay scanfs disk":   {overlayOf(t, NewScanFS(vfs.DiskFS{}), nil), false},
 	} {
-		if got := isMemFS(tc.fsys); got != tc.want {
-			t.Errorf("%s: isMemFS = %v, want %v", name, got, tc.want)
+		if got := vfs.IsInMemory(tc.fsys); got != tc.want {
+			t.Errorf("%s: IsInMemory = %v, want %v", name, got, tc.want)
 		}
 	}
+}
+
+func TestScanFSRealPathRemembersAndSeesThroughOverlay(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	virtual := map[string][]byte{filepath.Join(root, "link", "gen.tf"): []byte("g")}
+	want := filepath.Join(root, "real", "gen.tf")
+	for name, fsys := range map[string]vfs.FS{
+		"scanfs overlay": NewScanFS(overlayOf(t, vfs.DiskFS{}, virtual)),
+		"overlay scanfs": overlayOf(t, NewScanFS(vfs.DiskFS{}), virtual),
+	} {
+		got, err := vfs.RealPath(fsys, filepath.Join(root, "link", "gen.tf"))
+		if err != nil || got != want {
+			t.Errorf("%s: RealPath = %q, %v; want %q", name, got, err, want)
+		}
+	}
+}
+
+func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay {
+	t.Helper()
+	o, err := vfs.NewOverlay(base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
 }

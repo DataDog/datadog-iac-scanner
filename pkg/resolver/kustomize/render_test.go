@@ -1863,7 +1863,11 @@ func TestAdapterStatDirectoryThroughOverlay(t *testing.T) {
 		t.Skip("MemFS keys are forward-slash paths")
 	}
 	mem := vfs.NewMemFS(map[string][]byte{"/ws/app/kustomization.yaml": []byte("x")})
-	a := &adapter{fsys: vfs.NewOverlay(mem, map[string][]byte{"/ws/gen/a.yaml": []byte("y")}), root: "/ws"}
+	a := &adapter{
+		fsys:  overlayOf(t, mem, map[string][]byte{"/ws/gen/a.yaml": []byte("y")}),
+		root:  "/ws",
+		cache: &sourceCache{resolved: map[string]string{}},
+	}
 	for _, dir := range []string{"/ws/app", "/ws/gen"} {
 		if _, info, ok := a.stat(dir); !ok || !info.IsDir() {
 			t.Errorf("stat(%s) = ok %v, want a directory", dir, ok)
@@ -1872,4 +1876,13 @@ func TestAdapterStatDirectoryThroughOverlay(t *testing.T) {
 	if _, _, ok := a.stat("/ws/nope"); ok {
 		t.Error("stat of a missing directory succeeded")
 	}
+}
+
+func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay {
+	t.Helper()
+	o, err := vfs.NewOverlay(base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
 }

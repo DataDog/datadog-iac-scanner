@@ -735,15 +735,15 @@ func (e *Evaluator) installModuleOutputs(
 
 // moduleDirectoryIdentity is used only for ancestry, not for evaluation keys or
 // source paths: aliases can have distinct path.module and reporting provenance.
-// Only DiskFS resolves physical links; injected filesystems keep their own paths.
+// Only the real disk resolves physical links; in-memory and overlay-only
+// directories keep their cleaned path.
 func (e *Evaluator) moduleDirectoryIdentity(ctx context.Context, dir string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if !vfs.IsDisk(e.fsys) {
-		return filepath.Clean(dir), nil
-	}
-	return pathutil.EvalSymlinksCached(ctx, dir)
+	return vfs.RealPathWith(e.fsys, dir, func(p string) (string, error) {
+		return pathutil.EvalSymlinksCached(ctx, p)
+	})
 }
 
 func (e *Evaluator) reuseCachedEvaluation(

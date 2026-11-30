@@ -42,13 +42,21 @@ func overlayCases(t *testing.T) []overlayCase {
 	}
 }
 
-func (c overlayCase) overlay() *Overlay {
-	return NewOverlay(c.base, map[string][]byte{
+func (c overlayCase) overlay(t *testing.T) *Overlay {
+	t.Helper()
+	return mustOverlay(t, c.base, map[string][]byte{
 		filepath.Join(c.root, "a/main.tf"):         []byte("shadow"),
 		filepath.Join(c.root, "a/gen.tf"):          []byte("gen"),
 		filepath.Join(c.root, "v/only.tf"):         []byte("only"),
 		filepath.Join(c.root, "a/sub/../sub/y.tf"): []byte("y"),
 	})
+}
+
+func mustOverlay(t *testing.T, base FS, files map[string][]byte) *Overlay {
+	t.Helper()
+	o, err := NewOverlay(base, files)
+	require.NoError(t, err)
+	return o
 }
 
 func names(entries []fs.DirEntry) []string {
@@ -62,7 +70,7 @@ func names(entries []fs.DirEntry) []string {
 func TestOverlay_ReadFile(t *testing.T) {
 	for _, c := range overlayCases(t) {
 		t.Run(c.name, func(t *testing.T) {
-			o := c.overlay()
+			o := c.overlay(t)
 			got, err := o.ReadFile(filepath.Join(c.root, "a/main.tf"))
 			require.NoError(t, err)
 			require.Equal(t, "shadow", string(got))
@@ -91,7 +99,7 @@ func TestOverlay_ReadFile(t *testing.T) {
 func TestOverlay_Stat(t *testing.T) {
 	for _, c := range overlayCases(t) {
 		t.Run(c.name, func(t *testing.T) {
-			o := c.overlay()
+			o := c.overlay(t)
 			info, err := o.Stat(filepath.Join(c.root, "a/main.tf"))
 			require.NoError(t, err)
 			require.True(t, info.Mode().IsRegular())
@@ -124,7 +132,7 @@ func TestOverlay_Stat(t *testing.T) {
 func TestOverlay_ReadDir(t *testing.T) {
 	for _, c := range overlayCases(t) {
 		t.Run(c.name, func(t *testing.T) {
-			o := c.overlay()
+			o := c.overlay(t)
 			entries, err := o.ReadDir(filepath.Join(c.root, "a"))
 			require.NoError(t, err)
 			require.Equal(t, []string{"gen.tf", "main.tf", "other.tf", "sub"}, names(entries))
@@ -157,7 +165,7 @@ func TestOverlay_ReadDir(t *testing.T) {
 func TestOverlay_ReadDirOverlayDirKeepsBaseDir(t *testing.T) {
 	for _, c := range overlayCases(t) {
 		t.Run(c.name, func(t *testing.T) {
-			o := NewOverlay(c.base, map[string][]byte{filepath.Join(c.root, "a/sub/y.tf"): []byte("y")})
+			o := mustOverlay(t, c.base, map[string][]byte{filepath.Join(c.root, "a/sub/y.tf"): []byte("y")})
 			entries, err := o.ReadDir(filepath.Join(c.root, "a"))
 			require.NoError(t, err)
 			require.Equal(t, []string{"main.tf", "other.tf", "sub"}, names(entries))
@@ -176,7 +184,7 @@ func slashed(paths ...string) []string {
 func TestOverlay_Glob(t *testing.T) {
 	for _, c := range overlayCases(t) {
 		t.Run(c.name, func(t *testing.T) {
-			o := c.overlay()
+			o := c.overlay(t)
 			// MemFS answers with forward slashes, the disk with native separators;
 			// compare in slash form.
 			got, err := o.Glob(filepath.Join(c.root, "a", "*.tf"))
@@ -203,7 +211,7 @@ func TestOverlay_Glob(t *testing.T) {
 
 func TestOverlay_Abs(t *testing.T) {
 	m := NewMemFS(nil)
-	o := NewOverlay(m, nil)
+	o := mustOverlay(t, m, nil)
 	want, _ := m.Abs("x/../y")
 	got, err := o.Abs("x/../y")
 	require.NoError(t, err)
@@ -211,13 +219,15 @@ func TestOverlay_Abs(t *testing.T) {
 }
 
 func TestOverlay_NilBaseIsDisk(t *testing.T) {
-	o := NewOverlay(nil, nil)
-	require.True(t, IsDisk(o))
+	o := mustOverlay(t, nil, nil)
+	require.False(t, IsDisk(o))
+	require.False(t, IsInMemory(o))
+	require.Equal(t, DiskFS{}, Unwrap(o))
 }
 
 func TestOverlay_MemFSMissesNotRecordedByOverlayReads(t *testing.T) {
 	m := NewMemFS(map[string][]byte{"/ws/a.tf": []byte("a")})
-	o := NewOverlay(m, map[string][]byte{"/ws/gen.tf": []byte("g")})
+	o := mustOverlay(t, m, map[string][]byte{"/ws/gen.tf": []byte("g")})
 	_, err := o.ReadFile("/ws/gen.tf")
 	require.NoError(t, err)
 	_, err = o.Stat("/ws/gen.tf")
@@ -228,6 +238,26 @@ func TestOverlay_MemFSMissesNotRecordedByOverlayReads(t *testing.T) {
 	require.Equal(t, []string{"/ws/other.tf"}, m.MissingFiles(), "base misses still escalate")
 }
 
+func TestOverlay_MemFSReadDirMissesRecordedOnlyForUnknownDirs(t *testing.T) {
+	m := NewMemFS(map[string][]byte{"/ws/a.tf": []byte("a")})
+	o := mustOverlay(t, m, map[string][]byte{"/gen/x.tf": []byte("x")})
+	entries, err := o.ReadDir("/gen")
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Empty(t, m.MissingFiles(), "overlay-only directory is not a miss")
+
+	nested := mustOverlay(t, mustOverlay(t, m, map[string][]byte{"/gen/x.tf": []byte("x")}), map[string][]byte{"/top/y.tf": []byte("y")})
+	_, err = nested.ReadDir("/gen")
+	require.NoError(t, err)
+	_, err = nested.ReadDir("/top")
+	require.NoError(t, err)
+	require.Empty(t, m.MissingFiles())
+
+	_, err = nested.ReadDir("/unknown")
+	require.Error(t, err)
+	require.Equal(t, []string{"/unknown"}, m.MissingFiles(), "unknown directories still escalate")
+}
+
 type wrapperFS struct{ FS }
 
 func (n wrapperFS) Unwrap() FS { return n.FS }
@@ -235,20 +265,20 @@ func (n wrapperFS) Unwrap() FS { return n.FS }
 func TestUnwrapAndIsDisk(t *testing.T) {
 	mem := NewMemFS(nil)
 	require.Same(t, mem, Unwrap(mem))
-	require.Same(t, mem, Unwrap(NewOverlay(NewOverlay(mem, nil), nil)))
+	require.Same(t, mem, Unwrap(mustOverlay(t, mustOverlay(t, mem, nil), nil)))
 	require.Equal(t, DiskFS{}, Unwrap(wrapperFS{DiskFS{}}))
 
 	require.True(t, IsDisk(DiskFS{}))
-	require.True(t, IsDisk(NewOverlay(DiskFS{}, nil)))
-	require.True(t, IsDisk(NewOverlay(NewOverlay(&DiskFS{}, nil), nil)))
+	require.True(t, IsDisk(&DiskFS{}))
+	require.False(t, IsDisk(mustOverlay(t, DiskFS{}, nil)))
+	require.False(t, IsDisk(wrapperFS{DiskFS{}}))
 	require.False(t, IsDisk(mem))
-	require.False(t, IsDisk(NewOverlay(mem, nil)))
 }
 
 func TestOverlay_MissingRecorderThroughUnwrap(t *testing.T) {
 	mem := NewMemFS(nil)
-	_, ok := Unwrap(NewOverlay(mem, nil)).(MissingRecorder)
+	_, ok := Unwrap(mustOverlay(t, mem, nil)).(MissingRecorder)
 	require.True(t, ok)
-	_, ok = Unwrap(NewOverlay(DiskFS{}, nil)).(MissingRecorder)
+	_, ok = Unwrap(mustOverlay(t, DiskFS{}, nil)).(MissingRecorder)
 	require.False(t, ok)
 }

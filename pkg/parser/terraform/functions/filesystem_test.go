@@ -334,3 +334,26 @@ func setHas(v cty.Value, s string) bool {
 	}
 	return false
 }
+
+// Not parallel: it changes the working directory.
+func TestFileReadsOverlayOnlyFileUnderRelativeRoot(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	overlay, err := vfs.NewOverlay(vfs.DiskFS{}, map[string][]byte{"generated.txt": []byte("g")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := EvalFuncs(".", overlay)["file"].Call([]cty.Value{cty.StringVal("generated.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.RawEquals(cty.StringVal("g")) {
+		t.Fatalf("file = %#v", got)
+	}
+}

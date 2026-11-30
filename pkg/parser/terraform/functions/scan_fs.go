@@ -6,7 +6,6 @@
 package functions
 
 import (
-	"path/filepath"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -17,7 +16,7 @@ import (
 // every call that confines a path to its module, and the large documents they
 // read are decoded once (see decodeMemo).
 type ScanFS struct {
-	vfs.FS
+	vfs.Wrapper
 
 	mu       sync.Mutex
 	resolved map[string]resolvedPath
@@ -30,35 +29,26 @@ type resolvedPath struct {
 }
 
 func NewScanFS(fsys vfs.FS) *ScanFS {
-	return &ScanFS{FS: fsys, resolved: make(map[string]resolvedPath)}
+	return &ScanFS{Wrapper: vfs.Wrapper{FS: fsys}, resolved: make(map[string]resolvedPath)}
 }
 
-// EvalSymlinks is filepath.EvalSymlinks, remembered for the life of the scan.
-func (s *ScanFS) EvalSymlinks(path string) (string, error) {
+// RealPathWith is the wrapped FS's real path, remembered for the life of the scan.
+func (s *ScanFS) RealPathWith(path string, evalSymlinks func(string) (string, error)) (string, error) {
 	s.mu.Lock()
 	cached, ok := s.resolved[path]
 	s.mu.Unlock()
 	if ok {
 		return cached.path, cached.err
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := vfs.RealPathWith(s.FS, path, evalSymlinks)
 	s.mu.Lock()
 	s.resolved[path] = resolvedPath{path: resolved, err: err}
 	s.mu.Unlock()
 	return resolved, err
 }
 
-func evalSymlinks(fsys vfs.FS, path string) (string, error) {
-	if s, ok := fsys.(*ScanFS); ok {
-		return s.EvalSymlinks(path)
-	}
-	return filepath.EvalSymlinks(path)
-}
-
-func isMemFS(fsys vfs.FS) bool {
-	if s, ok := fsys.(*ScanFS); ok {
-		fsys = s.FS
-	}
-	_, ok := vfs.Unwrap(fsys).(*vfs.MemFS)
-	return ok
-}
+var (
+	_ vfs.RealPather          = (*ScanFS)(nil)
+	_ vfs.InMemoryFS          = (*ScanFS)(nil)
+	_ vfs.UnrecordedReadDirer = (*ScanFS)(nil)
+)

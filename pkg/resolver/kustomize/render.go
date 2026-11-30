@@ -137,10 +137,8 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 	if abs, err := fsys.Abs(confine); err == nil {
 		confine = abs
 	}
-	if vfs.IsDisk(fsys) {
-		if resolved, err := filepath.EvalSymlinks(confine); err == nil {
-			confine = resolved
-		}
+	if resolved, err := vfs.RealPath(fsys, confine); err == nil {
+		confine = resolved
 	}
 	return &Renderer{
 		fsys:    fsys,

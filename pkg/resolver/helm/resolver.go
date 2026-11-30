@@ -82,7 +82,7 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 	}
 	// Pushed charts are addressed with "/" on every OS, so their resolved files
 	// must be too; disk charts keep the OS separator.
-	slashPaths := !vfs.IsDisk(fsys)
+	slashPaths := vfs.IsInMemory(fsys)
 	// reportedPath is where a template's findings are reported: where Helm
 	// really found it, or the place it has in the scan.
 	reportedPath := func(key, realPath string) string {

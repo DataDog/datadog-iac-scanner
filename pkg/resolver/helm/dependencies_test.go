@@ -381,7 +381,16 @@ func dependencyTreeHeight(ch *chart.Chart, limit int) int {
 func TestInMemorySeesThroughOverlay(t *testing.T) {
 	mem := vfs.NewMemFS(nil)
 	require.True(t, inMemory(mem))
-	require.True(t, inMemory(vfs.NewOverlay(mem, nil)))
+	require.True(t, inMemory(overlayOf(t, mem, nil)))
 	require.False(t, inMemory(vfs.DiskFS{}))
-	require.False(t, inMemory(vfs.NewOverlay(vfs.DiskFS{}, nil)))
+	require.False(t, inMemory(overlayOf(t, vfs.DiskFS{}, nil)))
+}
+
+func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay {
+	t.Helper()
+	o, err := vfs.NewOverlay(base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
 }

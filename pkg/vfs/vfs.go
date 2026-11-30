@@ -60,9 +60,9 @@ func (DiskFS) Abs(name string) (string, error) { return filepath.Abs(name) }
 // Default returns the filesystem used when none is injected (the real disk).
 func Default() FS { return DiskFS{} }
 
-// Unwrap returns the innermost FS of a wrapper chain (such as an Overlay): each
-// wrapper exposes its base through an Unwrap() FS method. Type checks on an FS
-// should look at Unwrap(fsys), so a wrapper keeps the behavior of its base.
+// Unwrap returns the innermost FS of a wrapper chain: each wrapper exposes its
+// base through an Unwrap() FS method. Use it only for capabilities a wrapper
+// never changes (MissingRecorder, DirInfo); the others have their own helpers.
 func Unwrap(fsys FS) FS {
 	for {
 		w, ok := fsys.(interface{ Unwrap() FS })
@@ -73,17 +73,104 @@ func Unwrap(fsys FS) FS {
 	}
 }
 
-// IsDisk reports whether fsys is the real filesystem, by value or pointer,
-// possibly behind wrappers such as an Overlay.
+// IsDisk reports whether fsys is itself the real filesystem, by value or
+// pointer. A wrapper such as an Overlay is not: its files may not be on disk.
+// Use it where code loads straight from disk, never to ask what a path means.
 func IsDisk(fsys FS) bool {
-	switch Unwrap(fsys).(type) {
+	switch fsys.(type) {
 	case DiskFS, *DiskFS:
 		return true
 	}
 	return false
 }
 
-var _ FS = DiskFS{}
+// Optional capabilities. A wrapper must implement each one (or embed Wrapper)
+// so the answer does not depend on the order of wrapping; an FS that does not
+// implement one gets the default of its helper.
+
+// RealPather names a path as the filesystem itself does.
+type RealPather interface {
+	// RealPathWith returns the identity of name. evalSymlinks resolves paths
+	// that live on the host disk.
+	RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error)
+}
+
+// InMemoryFS reports whether every file lives in memory, so the host disk is
+// never read.
+type InMemoryFS interface {
+	InMemory() bool
+}
+
+// UnrecordedReadDirer reads a directory without recording a miss.
+type UnrecordedReadDirer interface {
+	ReadDirUnrecorded(name string) ([]fs.DirEntry, error)
+}
+
+// RealPath returns the identity of name: on the real disk the path with its
+// symlinks resolved; for in-memory files, and paths that exist only in an
+// overlay, the cleaned path.
+func RealPath(fsys FS, name string) (string, error) {
+	return RealPathWith(fsys, name, filepath.EvalSymlinks)
+}
+
+// RealPathWith is RealPath with the caller's resolver for host paths (cached).
+func RealPathWith(fsys FS, name string, evalSymlinks func(string) (string, error)) (string, error) {
+	if r, ok := fsys.(RealPather); ok {
+		return r.RealPathWith(name, evalSymlinks)
+	}
+	return filepath.Clean(name), nil
+}
+
+// IsInMemory reports whether fsys serves only in-memory files.
+func IsInMemory(fsys FS) bool {
+	m, ok := fsys.(InMemoryFS)
+	return ok && m.InMemory()
+}
+
+// ReadDirUnrecorded is fsys.ReadDir without recording a miss, when it can.
+func ReadDirUnrecorded(fsys FS, name string) ([]fs.DirEntry, error) {
+	if r, ok := fsys.(UnrecordedReadDirer); ok {
+		return r.ReadDirUnrecorded(name)
+	}
+	return fsys.ReadDir(name)
+}
+
+// RealPathWith resolves symlinks of the real disk.
+func (DiskFS) RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error) {
+	return evalSymlinks(name)
+}
+
+// InMemory is false: DiskFS reads the host disk.
+func (DiskFS) InMemory() bool { return false }
+
+// Wrapper is the base of a wrapper that changes no capability: embed it to
+// answer them as the wrapped FS does, and override only what differs.
+type Wrapper struct{ FS }
+
+// Unwrap returns the wrapped FS.
+func (w Wrapper) Unwrap() FS { return w.FS }
+
+// RealPathWith answers as the wrapped FS does.
+func (w Wrapper) RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error) {
+	return RealPathWith(w.FS, name, evalSymlinks)
+}
+
+// InMemory answers as the wrapped FS does.
+func (w Wrapper) InMemory() bool { return IsInMemory(w.FS) }
+
+// ReadDirUnrecorded answers as the wrapped FS does.
+func (w Wrapper) ReadDirUnrecorded(name string) ([]fs.DirEntry, error) {
+	return ReadDirUnrecorded(w.FS, name)
+}
+
+var (
+	_ FS                  = DiskFS{}
+	_ RealPather          = DiskFS{}
+	_ InMemoryFS          = DiskFS{}
+	_ RealPather          = Wrapper{}
+	_ InMemoryFS          = Wrapper{}
+	_ UnrecordedReadDirer = Wrapper{}
+)
 
 // RepositoryRoot returns the nearest directory at or above dir holding a .git
 // entry (a directory, or the file of a worktree or submodule).

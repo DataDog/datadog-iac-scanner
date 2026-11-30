@@ -114,6 +114,15 @@ func (m *MemFS) DirInfo(name string) (fs.FileInfo, bool) {
 // absent directory is the primary escalation signal (a Terraform module whose
 // source directory was not pushed).
 func (m *MemFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return m.readDir(name, true)
+}
+
+// ReadDirUnrecorded is ReadDir without recording a miss.
+func (m *MemFS) ReadDirUnrecorded(name string) ([]fs.DirEntry, error) {
+	return m.readDir(name, false)
+}
+
+func (m *MemFS) readDir(name string, record bool) ([]fs.DirEntry, error) {
 	dir := normalize(name)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -138,7 +147,9 @@ func (m *MemFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 
 	if len(children) == 0 {
-		m.missing[dir] = struct{}{}
+		if record {
+			m.missing[dir] = struct{}{}
+		}
 		return nil, notExist("readdir", name)
 	}
 	names := make([]string, 0, len(children))
@@ -305,4 +316,17 @@ func (de memDirEntry) Info() (fs.FileInfo, error) {
 	return memFileInfo(de), nil
 }
 
-var _ FS = (*MemFS)(nil)
+// RealPathWith is the cleaned path: in-memory files have no symlinks.
+func (*MemFS) RealPathWith(name string, _ func(string) (string, error)) (string, error) {
+	return filepath.Clean(name), nil
+}
+
+// InMemory is true: a MemFS never reads the host disk.
+func (*MemFS) InMemory() bool { return true }
+
+var (
+	_ FS                  = (*MemFS)(nil)
+	_ RealPather          = (*MemFS)(nil)
+	_ InMemoryFS          = (*MemFS)(nil)
+	_ UnrecordedReadDirer = (*MemFS)(nil)
+)
