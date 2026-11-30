@@ -388,7 +388,7 @@ func patternForm(pattern, display string) string {
 	sep := string(filepath.Separator)
 	elems := strings.Split(cleaned, sep)
 	up := 0
-	for up < len(elems) && elems[up] == ".." {
+	for up < len(elems) && elems[up] == parentElem {
 		up++
 	}
 	shown := strings.Split(filepath.Clean(display), sep)
