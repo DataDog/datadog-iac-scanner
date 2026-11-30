@@ -6,7 +6,9 @@
 package vartype
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -129,6 +131,24 @@ func TestConformKeepsPrimitivesItWouldOnlyStringify(t *testing.T) {
 			}),
 		},
 		{
+			name:       "set of objects omitting an optional(any) attribute",
+			constraint: `set(object({ from_port = string, extra = optional(any) }))`,
+			given:      cty.TupleVal([]cty.Value{obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22)})}),
+			want: cty.SetVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "extra": cty.NullVal(cty.DynamicPseudoType)}),
+			}),
+		},
+		{
+			name:       "set of objects omitting an optional attribute, with an any sibling",
+			constraint: `set(object({ from_port = string, description = optional(string), extra = any }))`,
+			given: cty.TupleVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "extra": cty.StringVal("x")}),
+			}),
+			want: cty.SetVal([]cty.Value{obj(map[string]cty.Value{
+				"from_port": cty.NumberIntVal(22), "description": cty.NullVal(cty.String), "extra": cty.StringVal("x"),
+			})}),
+		},
+		{
 			name:       "identical numbers in a set",
 			constraint: `set(string)`,
 			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22), cty.NumberIntVal(22)}),
@@ -181,6 +201,34 @@ func TestConformConvertsBoolsAndNumbersToStringsAsTerraform(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, converted.RawEquals(cty.SetVal([]cty.Value{cty.StringVal("22")})), "%#v", converted)
 	require.True(t, kept.RawEquals(cty.SetVal([]cty.Value{cty.NumberIntVal(22)})), "%#v", kept)
+}
+
+// Conforming a large set costs time linear in its size: pairing its
+// elements must not compare each with every other.
+func TestConformLargeSetsInLinearTime(t *testing.T) {
+	constraint, ok := Parse(parseNative(t, `set(string)`))
+	require.True(t, ok)
+	const n = 10000
+	for name, elem := range map[string]func(int) cty.Value{
+		"distinct strings":       func(i int) cty.Value { return cty.StringVal(fmt.Sprintf("10.0.%d.%d/32", i/256, i%256)) },
+		"distinct numbers":       func(i int) cty.Value { return cty.NumberIntVal(int64(i)) },
+		"numbers with duplicate": func(i int) cty.Value { return cty.NumberIntVal(int64(min(i, n-2))) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			elems := make([]cty.Value, n)
+			for i := range elems {
+				elems[i] = elem(i)
+			}
+			start := time.Now()
+			_, kept, err := constraint.Conform(cty.TupleVal(elems))
+			elapsed := time.Since(start)
+			require.NoError(t, err)
+			require.Positive(t, kept.LengthInt())
+			// A quadratic pairing takes about 20 s here; a linear one well
+			// under a second, even under the race detector.
+			require.Less(t, elapsed, 5*time.Second, "Conform of %d elements took %s", n, elapsed)
+		})
+	}
 }
 
 func TestParseReadsJSONStringConstraints(t *testing.T) {

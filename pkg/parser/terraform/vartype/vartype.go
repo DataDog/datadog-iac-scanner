@@ -124,30 +124,40 @@ func isMapping(ty cty.Type) bool {
 
 // keepGivenSetElements is keepGivenPrimitives for a set. A set orders its
 // elements by value, so they cannot be paired with those of given by
-// position: each distinct element of given is converted to the element type
-// of ty on its own, with its optional attributes, and paired with that
-// conversion. The result is a set when its elements share one type, and a
-// tuple, in the order of given, otherwise. When two different elements of
-// given convert to the same element, such as 22 and "22", or an element does
-// not convert on its own, the set is kept as converted.
+// position: each distinct element of given is converted on its own to the
+// element type of ty, which applies its optional attributes, then to the
+// element type of converted where an any in ty makes them differ, and paired
+// with that conversion. Identical elements of given, which the set holds once,
+// are only looked for when given holds more elements than the set. The result
+// is a set when its elements share one type, and a tuple, in the order of
+// given, otherwise. When two different elements of given convert to the same
+// element, such as 22 and "22", or an element does not convert on its own, the
+// set is kept as converted.
 func keepGivenSetElements(given, converted cty.Value, ty cty.Type) (cty.Value, bool) {
-	givenElems := distinctElements(given)
+	givenElems := given.AsValueSlice()
 	if len(givenElems) != converted.LengthInt() {
-		return converted, false
+		givenElems = distinctElements(given)
+		if len(givenElems) != converted.LengthInt() {
+			return converted, false
+		}
 	}
 	elemType := converted.Type().ElementType()
-	if ty.IsSetType() && !ty.ElementType().HasDynamicTypes() {
-		elemType = ty.ElementType()
+	constraintType := elemType
+	if ty.IsSetType() {
+		constraintType = ty.ElementType()
 	}
 	elems := make([]cty.Value, len(givenElems))
 	changed, uniform := false, true
 	for i, g := range givenElems {
-		c, err := convert.Convert(g, elemType)
+		c, err := convert.Convert(g, constraintType)
+		if err == nil && !c.Type().Equals(elemType) {
+			c, err = convert.Convert(c, elemType)
+		}
 		if err != nil {
 			return converted, false
 		}
 		var replaced bool
-		elems[i], replaced = keepGivenPrimitives(g, c, elemType)
+		elems[i], replaced = keepGivenPrimitives(g, c, constraintType)
 		changed = changed || replaced
 		uniform = uniform && elems[i].Type().Equals(elems[0].Type())
 	}
@@ -161,11 +171,15 @@ func keepGivenSetElements(given, converted cty.Value, ty cty.Type) (cty.Value, b
 }
 
 // distinctElements returns the elements of v, without those identical to an
-// earlier one, as a set holds them once.
+// earlier one, as a set holds them once. The elements are grouped by their
+// syntax first, so only elements of one group are compared.
 func distinctElements(v cty.Value) []cty.Value {
 	var out []cty.Value
+	seen := make(map[string][]cty.Value)
 	for _, elem := range v.AsValueSlice() {
-		if !slices.ContainsFunc(out, elem.RawEquals) {
+		key := elem.GoString()
+		if !slices.ContainsFunc(seen[key], elem.RawEquals) {
+			seen[key] = append(seen[key], elem)
 			out = append(out, elem)
 		}
 	}
