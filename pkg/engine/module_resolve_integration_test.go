@@ -1048,6 +1048,10 @@ locals {
   ` + jsonVariables + `
   "resource": {"aws_s3_bucket": {"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}}
 }`},
+		{"JSON with an escaped block key", "main.tf.json", `{
+  ` + jsonVariables + `
+  "\u0072esource": {"aws_s3_bucket": {"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}}
+}`},
 		{"JSON blocks in arrays", "main.tf.json", `{
   ` + jsonVariables + `
   "resource": [{"aws_s3_bucket": [{"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}]}]

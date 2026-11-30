@@ -139,14 +139,20 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 
 // declaresTargetedResource reports whether any scanned Terraform file declares
 // a resource or data type some rule can match by name, in its document or,
-// failing that, in its source (see writesTargetedBlock).
+// failing that, in its source (see writesTargetedBlock). The sources are read
+// only when some document calls a module: without a call, no block a
+// document lacks can be turned on.
 func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) bool {
 	if targets == nil {
 		return true
 	}
+	callsModule := false
 	for _, f := range files {
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
+		}
+		if calls, ok := asStringMap(f.Document["module"]); ok && !onlyMetadataKeys(calls) {
+			callsModule = true
 		}
 		for _, key := range [...]string{"resource", "data"} {
 			blocks, ok := asStringMap(f.Document[key])
@@ -160,7 +166,7 @@ func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) b
 			}
 		}
 	}
-	return writesTargetedBlock(files, targets)
+	return callsModule && writesTargetedBlock(files, targets)
 }
 
 // sourceBlockHeaders are the blocks writesTargetedBlock reads off a source:
@@ -176,13 +182,16 @@ var sourceBlockHeaders = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 // variable defaults, while a module call may still turn it on, so the source
 // is read once the documents declare nothing a rule can match. Native and
 // JSON sources are parsed as Terraform parses them, so comments, spacing and
-// the JSON forms of a block do not hide one.
+// the JSON forms of a block do not hide one. A native source naming neither
+// block type is skipped unparsed; a JSON one is always parsed, as its keys
+// may be escaped ("\u0072esource").
 func writesTargetedBlock(files model.FileMetadatas, targets *ruleTargets) bool {
 	for _, f := range files {
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
 		}
-		if !strings.Contains(f.OriginalData, "resource") && !strings.Contains(f.OriginalData, "data") {
+		if !tfpath.IsJSONConfig(f.FilePath) &&
+			!strings.Contains(f.OriginalData, "resource") && !strings.Contains(f.OriginalData, "data") {
 			continue
 		}
 		for _, typ := range sourceBlockTypes(f.FilePath, []byte(f.OriginalData)) {
