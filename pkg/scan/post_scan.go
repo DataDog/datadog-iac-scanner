@@ -124,6 +124,38 @@ func (c *Client) postScan(ctx context.Context, scanResults *Results) (ScanMetada
 		PathExtractionMap: scanResults.ExtractedPaths.ExtractionMap,
 	})
 
+	// Documents from one source share an immutable diagnostic slice. Visit it
+	// once rather than once per document in a multi-document YAML file.
+	type diagnosticSet struct {
+		first  *model.ParseDiagnostic
+		length int
+	}
+	seenSets := make(map[diagnosticSet]bool)
+	seenDiagnostics := make(map[model.ParseDiagnostic]bool)
+	for _, file := range scanResults.Files {
+		if len(file.ParseDiagnostics) == 0 {
+			continue
+		}
+		set := diagnosticSet{first: &file.ParseDiagnostics[0], length: len(file.ParseDiagnostics)}
+		if seenSets[set] {
+			continue
+		}
+		seenSets[set] = true
+		for _, diagnostic := range file.ParseDiagnostics {
+			if !seenDiagnostics[diagnostic] {
+				seenDiagnostics[diagnostic] = true
+				diagnostic.FilePath = model.RedactURLCredentials(diagnostic.FilePath)
+				summary.ParseDiagnostics = append(summary.ParseDiagnostics, diagnostic)
+			}
+		}
+	}
+	sort.Slice(summary.ParseDiagnostics, func(i, j int) bool {
+		left, right := summary.ParseDiagnostics[i], summary.ParseDiagnostics[j]
+		if left.FilePath != right.FilePath {
+			return left.FilePath < right.FilePath
+		}
+		return left.Line < right.Line
+	})
 	if err := c.resolveOutputs(
 		ctx,
 		&summary,

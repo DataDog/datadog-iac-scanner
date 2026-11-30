@@ -326,7 +326,7 @@ DatadogPolicy contains result if {
 // normalization and lazy marker loading cannot erase alias provenance.
 func Test_E2EYAMLAliasFindingLocationsAndSuppressions(t *testing.T) {
 	const cfn = "Resources:\n  Public: &bucket\n    Type: AWS::S3::Bucket\n    Properties:\n      AccessControl: PublicReadWrite\n  PublicCopy: *bucket\n  Internal:\n    Type: AWS::S3::Bucket\n    Properties:\n      # dd-iac-scan ignore-line\n      AccessControl: Private\n"
-	const compose = "x-common: &common\n  privileged: true\n  network_mode: host\nservices:\n  # dd-iac-scan ignore-block\n  legacy:\n    <<: *common\n  active:\n    <<: *common\n"
+	const compose = "x-common: &common\n  privileged: true\n  network_mode: host\nservices:\n  control: {privileged: false}\n  # dd-iac-scan ignore-block\n  legacy:\n    <<: *common\n  active:\n    <<: *common\n"
 	const mixed = "x-common: &common {network_mode: host}\nservices:\n  web:\n    <<:\n      - *common\n      - # dd-iac-scan ignore-line\n        privileged: true\n  active: {privileged: true}\n"
 	const selector = "app: &app app\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  # dd-iac-scan ignore-line\n  name: *app\nspec:\n  replicas: 2\n"
 	for _, tc := range []struct {
@@ -341,6 +341,15 @@ DatadogPolicy contains result if {
  bucket.Properties.AccessControl == "PublicReadWrite"
  result := {"documentId": doc.id, "resourceType": "AWS::S3::Bucket", "resourceName": name,
  "searchKey": sprintf("Resources.%s.Properties.AccessControl",[name])}
+}`, "PublicReadWrite", "Private", map[int]bool{5: false, 6: false}},
+		{"CloudFormation", "selector-stack.yaml", cfn, `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ some name, bucket in doc.Resources
+ bucket.Properties.AccessControl == "PublicReadWrite"
+ result := {"documentId": doc.id, "resourceType": "AWS::S3::Bucket", "resourceName": name,
+ "searchKey": sprintf("Resources.%s.Properties.AccessControl={{PublicReadWrite}}",[name])}
 }`, "PublicReadWrite", "Private", map[int]bool{5: false, 6: false}},
 		{"Kubernetes", "deployment.yaml", selector, `package datadog
 import rego.v1
@@ -367,7 +376,7 @@ DatadogPolicy contains result if {
  service.privileged == true
  result := {"documentId": doc.id, "resourceType": "service", "resourceName": name,
  "searchKey": sprintf("services.%s.privileged",[name])}
-}`, "true", "false", map[int]bool{7: true, 9: false}},
+}`, "true", "false", map[int]bool{8: true, 10: false}},
 	} {
 		for _, safe := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/safe=%v", tc.platform, safe), func(t *testing.T) {
@@ -404,6 +413,74 @@ DatadogPolicy contains result if {
 					require.False(t, seen[line], "duplicate finding at %d", line)
 					seen[line] = true
 					require.Equal(t, expected, len(result.Get("suppressions").Array()) > 0, "line %d", line)
+				}
+			})
+		}
+	}
+}
+
+func Test_E2EYAMLAliasPartialAnalysis(t *testing.T) {
+	var aliases strings.Builder
+	aliases.WriteString("v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&aliases, "v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
+	const pod = "apiVersion: v1\nkind: Pod\nmetadata: {name: test}\nspec: {hostNetwork: true}\n"
+	const duplicate = "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {labels: &labels {app: test}, annotations: *labels}\ndata: {key: first, key: last}\n"
+	const query = `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ doc.spec.hostNetwork == true
+ result := {"documentId": doc.id, "resourceType": "Pod", "resourceName": "test", "searchKey": "spec.hostNetwork"}
+}`
+	for _, tc := range []struct {
+		name, source string
+		incomplete   bool
+		line         int
+	}{
+		{"same document", aliases.String() + pod, true, 13},
+		{"later document", pod + "---\n" + aliases.String(), true, 4},
+		{"duplicate keys", pod + duplicate, false, 4},
+		{"literal star", pod + "wildcard: '*'\n# *comment\n", false, 4},
+	} {
+		for _, mode := range []string{"unsafe", "safe", "suppressed"} {
+			t.Run(fmt.Sprintf("%s/%s", tc.name, mode), func(t *testing.T) {
+				directory, err := os.MkdirTemp(".", "alias-partial-")
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(directory)) })
+				content := tc.source
+				if mode == "safe" {
+					content = strings.ReplaceAll(content, "hostNetwork: true", "hostNetwork: false")
+				}
+				line := tc.line
+				if mode == "suppressed" {
+					content = strings.ReplaceAll(content, "spec: {hostNetwork:", "# dd-iac-scan ignore-line\nspec: {hostNetwork:")
+					line++
+				}
+				path := filepath.Join(directory, "pod.yaml")
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				_, output := scanWithOfflineBundleOutput(t, path, "Kubernetes", "k8s", &datadog.Rule{
+					ID: "yaml-alias-partial-analysis", Name: "Alias partial analysis", ShortDescription: "Offline scanner test", Platform: "Kubernetes", Type: "rego", Severity: "HIGH", RegoQuery: []byte(query), IsPublished: true,
+				})
+				raw, err := os.ReadFile(filepath.Join(output, "kics-result.sarif"))
+				require.NoError(t, err)
+				report := gjson.ParseBytes(raw)
+				results := report.Get("runs.0.results").Array()
+				if mode == "safe" {
+					require.Empty(t, results)
+				} else {
+					require.Len(t, results, 1)
+					require.Equal(t, int64(line), results[0].Get("locations.0.physicalLocation.region.startLine").Int())
+					require.Equal(t, mode == "suppressed", len(results[0].Get("suppressions").Array()) > 0)
+				}
+				notifications := report.Get("runs.0.invocations.0.toolExecutionNotifications").Array()
+				if tc.incomplete {
+					require.NotEmpty(t, notifications)
+					require.False(t, report.Get("runs.0.invocations.0.executionSuccessful").Bool())
+					require.Contains(t, notifications[0].Get("message.text").String(), "analysis is incomplete")
+				} else {
+					require.Empty(t, notifications)
 				}
 			})
 		}

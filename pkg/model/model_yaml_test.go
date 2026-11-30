@@ -1637,6 +1637,8 @@ func TestDocument_YAMLExcessiveSequenceAliases(t *testing.T) {
 			if lazy {
 				ctx = WithLazyLineInfo(ctx)
 			}
+			metadata := &YAMLParseMetadata{}
+			ctx = WithYAMLParseMetadata(ctx, metadata)
 			doc := Document{}
 			var err error
 			if shared {
@@ -1644,8 +1646,10 @@ func TestDocument_YAMLExcessiveSequenceAliases(t *testing.T) {
 			} else {
 				err = doc.UnmarshalYAML(ctx, root.Content[0], nil)
 			}
-			require.ErrorContains(t, err, "excessive aliasing")
-			require.Empty(t, doc, "do not expose a partially converted document")
+			require.NoError(t, err)
+			require.NotEmpty(t, metadata.Diagnostics)
+			require.NotEmpty(t, doc)
+			require.Equal(t, "one", doc["v0"].([]interface{})[0])
 		}
 	}
 }
@@ -1713,8 +1717,15 @@ func sharedYAMLReferenceGraph(t testing.TB, depth int, aliases string) *yaml.Nod
 	graph := leaf
 	for i := 0; i < depth; i++ {
 		parent := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		child := graph
+		if aliases == "field-sequence" || aliases == "sequence-target" || aliases == "intrinsic-sequence" {
+			child = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{{Kind: yaml.AliasNode, Alias: graph}}}
+			if aliases == "intrinsic-sequence" {
+				child.Tag = "!Join"
+			}
+		}
 		for j := 0; j < 10; j++ {
-			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(j)}, graph)
+			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(j)}, child)
 		}
 		if aliases == "mixed" {
 			parent = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, parent}}
@@ -1722,6 +1733,9 @@ func sharedYAMLReferenceGraph(t testing.TB, depth int, aliases string) *yaml.Nod
 		graph = parent
 	}
 	root := decode("kind: example\n")
+	if aliases == "intrinsic-sequence" {
+		root = decode("Resources: {}\n")
+	}
 	if aliases == "unrelated" {
 		root = decode("value: &v text\nalias: *v\n")
 	}
@@ -1729,14 +1743,14 @@ func sharedYAMLReferenceGraph(t testing.TB, depth int, aliases string) *yaml.Nod
 	if aliases == "merge-target" {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<", Line: 2}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph, Line: 2})
 	}
-	if aliases == "target" {
+	if aliases == "target" || aliases == "sequence-target" {
 		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "alias"}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph})
 	}
 	return root
 }
 
 func TestDocument_YAMLSharedReferenceAliases(t *testing.T) {
-	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target"} {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target", "field-sequence", "sequence-target", "intrinsic-sequence"} {
 		for _, lazy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/lazy=%v", aliases, lazy), func(t *testing.T) {
 				root := sharedYAMLReferenceGraph(t, 4, aliases)
@@ -1751,12 +1765,19 @@ func TestDocument_YAMLSharedReferenceAliases(t *testing.T) {
 					require.Equal(t, reflect.ValueOf(doc["0"]).Pointer(), reflect.ValueOf(doc["1"]).Pointer(), "references within one merge alias stay shared")
 					require.NotEqual(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(doc["0"]).Pointer(), "an alias does not share mutable values with its definition")
 				}
-				if aliases == "target" {
+				if aliases == "target" || aliases == "sequence-target" {
 					require.NotEqual(t, reflect.ValueOf(value).Pointer(), reflect.ValueOf(doc["alias"]).Pointer())
 				}
 				for i := 0; i < 4; i++ {
 					require.Equal(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(value["1"]).Pointer(), "ordinary reference edges stay shared")
-					value = value["0"].(map[string]interface{})
+					child := value["0"]
+					if aliases == "intrinsic-sequence" {
+						child = child.(map[string]interface{})["Fn::Join"]
+					}
+					if aliases == "field-sequence" || aliases == "sequence-target" || aliases == "intrinsic-sequence" {
+						child = child.([]interface{})[0]
+					}
+					value = child.(map[string]interface{})
 				}
 				require.Equal(t, false, value["enabled"])
 				if aliases == "leaf" {
@@ -1768,7 +1789,7 @@ func TestDocument_YAMLSharedReferenceAliases(t *testing.T) {
 }
 
 func TestDocument_YAMLSharedReferenceAllocationGrowth(t *testing.T) {
-	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target"} {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target", "field-sequence", "sequence-target", "intrinsic-sequence"} {
 		t.Run(aliases, func(t *testing.T) {
 			counts := make([]float64, 0, 2)
 			for _, depth := range []int{2, 4} {
@@ -1784,16 +1805,18 @@ func TestDocument_YAMLSharedReferenceAllocationGrowth(t *testing.T) {
 }
 
 func BenchmarkDocumentYAMLSharedReferences(b *testing.B) {
-	for _, depth := range []int{3, 5, 8, 20} {
-		b.Run(fmt.Sprint(depth), func(b *testing.B) {
-			root := sharedYAMLReferenceGraph(b, depth, "unrelated")
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				var doc Document
-				require.NoError(b, doc.UnmarshalSharedYAML(context.Background(), root))
-			}
-		})
+	for _, mode := range []string{"unrelated", "field-sequence", "sequence-target", "intrinsic-sequence"} {
+		for _, depth := range []int{3, 5, 8, 20} {
+			b.Run(fmt.Sprintf("%s/%d", mode, depth), func(b *testing.B) {
+				root := sharedYAMLReferenceGraph(b, depth, mode)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					var doc Document
+					require.NoError(b, doc.UnmarshalSharedYAML(context.Background(), root))
+				}
+			})
+		}
 	}
 }
 
@@ -1811,9 +1834,12 @@ func TestDocument_YAMLAliasesBelowSharedTargets(t *testing.T) {
 		if lazy {
 			ctx = WithLazyLineInfo(ctx)
 		}
+		metadata := &YAMLParseMetadata{}
+		ctx = WithYAMLParseMetadata(ctx, metadata)
 		var doc Document
-		require.ErrorIs(t, doc.UnmarshalSharedYAML(ctx, graph), ErrYAMLAliases)
-		require.Empty(t, doc)
+		require.NoError(t, doc.UnmarshalSharedYAML(ctx, graph))
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.NotEmpty(t, doc)
 	}
 }
 
@@ -1834,16 +1860,97 @@ func TestDocument_YAMLAliasMergeAmplification(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(source.String()), &root))
 	// Check preparation first: a broken validator must fail this assertion
 	// rather than reaching the dangerous value expansion below.
-	_, err := prepareYAMLAliases(root.Content[0], newSharedNodes())
-	require.ErrorIs(t, err, ErrYAMLAliases)
+	sharedNodes := newSharedNodes()
+	prepareYAMLAliases(root.Content[0], sharedNodes)
+	require.NotEmpty(t, sharedNodes.omittedAliases)
 	for _, shared := range []bool{false, true} {
+		metadata := &YAMLParseMetadata{}
+		ctx := WithYAMLParseMetadata(context.Background(), metadata)
 		var doc Document
+		var err error
 		if shared {
-			err = doc.UnmarshalSharedYAML(context.Background(), root.Content[0])
+			err = doc.UnmarshalSharedYAML(ctx, root.Content[0])
 		} else {
-			err = doc.UnmarshalYAML(context.Background(), root.Content[0], nil)
+			err = doc.UnmarshalYAML(ctx, root.Content[0], nil)
 		}
-		require.ErrorIs(t, err, ErrYAMLAliases)
-		require.Empty(t, doc)
+		require.NoError(t, err)
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.NotEmpty(t, doc)
+	}
+}
+
+func TestGetIgnoreLines_LegacyBlockScopes(t *testing.T) {
+	for _, source := range []string{
+		"Resources:\n  Bucket:\n    # dd-iac-scan ignore-block\n    Type: AWS::S3::Bucket\n    Properties:\n      AccessControl: PublicReadWrite\n",
+		"jobs:\n  build:\n    # dd-iac-scan ignore-block\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo unsafe\n",
+	} {
+		lines := GetIgnoreLines(&FileMetadata{FilePath: "fixture.yaml", OriginalData: source})
+		require.Contains(t, lines, 6, "a block on the first mapping key retains main's whole-mapping scope")
+	}
+}
+
+func BenchmarkDocumentYAMLWideAlias(b *testing.B) {
+	for _, width := range []int{5000, 50000} {
+		b.Run(fmt.Sprint(width), func(b *testing.B) {
+			var source strings.Builder
+			source.WriteString("anchor: &a value\ncopy: *a\n")
+			for i := 0; i < width; i++ {
+				fmt.Fprintf(&source, "key%d: value\n", i)
+			}
+			var root yaml.Node
+			require.NoError(b, yaml.Unmarshal([]byte(source.String()), &root))
+			b.ReportAllocs()
+			for b.Loop() {
+				var doc Document
+				require.NoError(b, doc.UnmarshalYAML(WithLazyLineInfo(context.Background()), root.Content[0], nil))
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLSharedSequenceRepresentations(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		for _, shared := range []bool{false, true} {
+			for _, lazy := range []bool{false, true} {
+				var root, sequence yaml.Node
+				require.NoError(t, yaml.Unmarshal([]byte("Resources: {}\nvalue: &v text\nalias: *v\n"), &root))
+				require.NoError(t, yaml.Unmarshal([]byte("- [leaf]\n"), &sequence))
+				common := sequence.Content[0]
+				fields := []struct {
+					name string
+					node *yaml.Node
+				}{
+					{"field", common},
+					{"generic", &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{common}}},
+					{"intrinsic", &yaml.Node{Kind: yaml.SequenceNode, Tag: "!Join", Content: []*yaml.Node{common}}},
+				}
+				if reverse {
+					fields[0], fields[2] = fields[2], fields[0]
+				}
+				for _, field := range fields {
+					root.Content[0].Content = append(root.Content[0].Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field.name}, field.node)
+				}
+				ctx := context.Background()
+				if lazy {
+					ctx = WithLazyLineInfo(ctx)
+				}
+				var doc Document
+				if shared {
+					require.NoError(t, doc.UnmarshalSharedYAML(ctx, root.Content[0]))
+				} else {
+					require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+				}
+				for key, expected := range map[string]string{
+					"field":     `[{"playbooks":["leaf"]}]`,
+					"generic":   `[{"playbooks":[{"playbooks":["leaf"]}]}]`,
+					"intrinsic": `{"Fn::Join":[[["leaf"]]]}`,
+				} {
+					raw, err := json.Marshal(stripDDLines(doc[key]))
+					require.NoError(t, err)
+					require.JSONEq(t, expected, string(raw), "projection %s, shared=%v, reverse=%v, lazy=%v", key, shared, reverse, lazy)
+				}
+			}
+		}
 	}
 }

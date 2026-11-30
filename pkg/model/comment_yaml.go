@@ -37,8 +37,7 @@ func (ignore *Ignore) ignoreCommentsYAML(node *yaml.Node) {
 	if node.HeadComment != "" {
 		// Squence Node - Head Comment comes in root node
 		if node.Kind == yaml.MappingNode && (*comment)(&node.HeadComment).value() == IgnoreBlock {
-			// A comment on the mapping itself owns the whole mapping. A comment
-			// on its first key owns only that key's value, just like later keys.
+			// A comment on the mapping itself owns the whole mapping.
 			block := *node
 			if block.Line == 0 && len(block.Content) > 0 {
 				block.Line = block.Content[0].Line
@@ -178,6 +177,10 @@ func processBlock(kind yaml.Kind, content []*yaml.Node, position int) (linesIgno
 			contentToIgnore = content[position].Content
 		}
 	case yaml.MappingNode:
+		if position == 0 {
+			contentToIgnore = content
+			break
+		}
 		if position+1 >= len(content) {
 			return linesIgnore
 		}
@@ -187,25 +190,29 @@ func processBlock(kind yaml.Kind, content []*yaml.Node, position int) (linesIgno
 	}
 
 	if len(contentToIgnore) == 0 {
-		if len(content) > position {
-			linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
-		}
-		if kind == yaml.MappingNode && position+1 < len(content) {
-			value := content[position+1]
-			if value.Kind == yaml.AliasNode {
-				linesIgnore = append(linesIgnore, value.Line)
-			}
-			if value.Kind == yaml.ScalarNode && strings.Contains(value.Value, "\n") {
-				linesIgnore = append(linesIgnore, Range(value.Line, getNodeLastLine(value))...)
-			}
-		}
-		return linesIgnore
+		linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
+		return append(linesIgnore, yamlBlockValueLines(kind, content, position)...)
 	}
 
 	linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
 	linesIgnore = append(linesIgnore, Range(contentToIgnore[0].Line,
 		getNodeLastLine(contentToIgnore[len(contentToIgnore)-1]))...)
 	return linesIgnore
+}
+
+// yamlBlockValueLines includes the value of a block directive attached to a key.
+func yamlBlockValueLines(kind yaml.Kind, content []*yaml.Node, position int) []int {
+	if kind != yaml.MappingNode || position+1 >= len(content) {
+		return nil
+	}
+	value := content[position+1]
+	if value.Kind == yaml.AliasNode {
+		return []int{value.Line}
+	}
+	if value.Kind == yaml.ScalarNode && strings.Contains(value.Value, "\n") {
+		return Range(value.Line, getNodeLastLine(value))
+	}
+	return nil
 }
 
 // getNodeLastLine returns the last line of a node

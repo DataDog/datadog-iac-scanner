@@ -313,6 +313,10 @@ func (st *linesLazyState) cacheLineMatches(lines, n int) bool {
 
 // FileMetadata is a representation of basic information and content of a file
 type FileMetadata struct {
+	// HasYAMLAliases is recorded from parsed nodes, never inferred from source text.
+	HasYAMLAliases   bool              `json:"-"`
+	ParseDiagnostics []ParseDiagnostic `json:"-"`
+
 	DocumentKey DocumentKey `json:"-"`
 
 	// SourceDocumentIndex selects the written document within a source snapshot.
@@ -471,6 +475,8 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		IDInfo:              f.IDInfo,
 		HelmAttribution:     f.HelmAttribution,
 		SourceDocumentIndex: f.SourceDocumentIndex,
+		HasYAMLAliases:      f.HasYAMLAliases,
+		ParseDiagnostics:    f.ParseDiagnostics,
 		Reported:            f.Reported,
 		Archive:             f.Archive,
 		ModuleCallChain:     f.ModuleCallChain,

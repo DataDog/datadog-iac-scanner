@@ -13,8 +13,11 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"math/big"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,9 +26,39 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ErrYAMLAliases identifies alias validation failures. Parsers must fail the
-// file rather than return a completed prefix that omitted an unsafe document.
-var ErrYAMLAliases = errors.New("invalid YAML aliases")
+// YAMLParseMetadata carries scanner-only facts; it never enters rule input.
+type YAMLParseMetadata struct {
+	documents   map[uintptr]yamlDocumentMetadata
+	HasAliases  bool
+	Diagnostics []ParseDiagnostic
+}
+type yamlDocumentMetadata struct {
+	document Document // retain the map while its identity is used as a key
+	aliases  bool
+}
+
+// DocumentHasAliases returns the node-derived fact for this document. Platform
+// rewrites that replace its root retain the conservative parse-wide fact.
+func (m *YAMLParseMetadata) DocumentHasAliases(document Document) bool {
+	if metadata, ok := m.documents[reflect.ValueOf(document).Pointer()]; ok {
+		return metadata.aliases
+	}
+	return m.HasAliases
+}
+
+type yamlParseMetadataKey struct{}
+
+// WithYAMLParseMetadata collects facts while the existing parser contract runs.
+func WithYAMLParseMetadata(ctx context.Context, metadata *YAMLParseMetadata) context.Context {
+	return context.WithValue(ctx, yamlParseMetadataKey{}, metadata)
+}
+
+// ParseDiagnostic records a source that could not be analyzed completely.
+type ParseDiagnostic struct {
+	FilePath string `json:"file"`
+	Line     int    `json:"line"`
+	Message  string `json:"message"`
+}
 
 // cfnShortFormTags maps CloudFormation short-form intrinsic tags to long-form keys.
 var cfnShortFormTags = map[string]string{
@@ -154,7 +187,7 @@ func walkIgnoreCommentsYAML(node *yaml.Node, ignore *Ignore, visited map[*yaml.N
 	visited[node] = true
 
 	// A leading block directive on the first root key retains its documented
-	// whole-document meaning. Nested first keys own only their own values.
+	// whole-document meaning. Nested first keys retain the legacy mapping scope.
 	if root && node.Kind == yaml.MappingNode && len(node.Content) > 0 {
 		first := node.Content[0]
 		if (*comment)(&first.HeadComment).value() == IgnoreBlock {
@@ -198,11 +231,7 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 	if ignore != nil {
 		walkIgnoreCommentsYAML(value, ignore, make(map[*yaml.Node]bool), true)
 	}
-	var err error
-	value, err = prepareYAMLAliases(value, shared)
-	if err != nil {
-		return err
-	}
+	value = prepareYAMLAliases(value, shared)
 	ignore = nil // comments belong to the source graph, not expanded uses
 	ctx = withCloudFormation(ctx, isCloudFormationDocument(value))
 	skipLines := IsLazyLineInfo(ctx)
@@ -220,20 +249,32 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 		// deep-copying via a JSON round-trip (the dominant YAML parse cost);
 		// scalarNodeResolver already normalizes types the way json.Marshal did.
 		*m = mapDcp
+		if metadata, ok := ctx.Value(yamlParseMetadataKey{}).(*YAMLParseMetadata); ok {
+			aliases := shared.sourceNormalized
+			metadata.HasAliases = metadata.HasAliases || aliases
+			if metadata.documents == nil {
+				metadata.documents = make(map[uintptr]yamlDocumentMetadata)
+			}
+			metadata.documents[reflect.ValueOf(mapDcp).Pointer()] = yamlDocumentMetadata{document: Document(mapDcp), aliases: aliases}
+			sourcePath, _ := ctx.Value(yamlFilePathContextKey{}).(string)
+			for _, line := range shared.omittedAliases {
+				metadata.Diagnostics = append(metadata.Diagnostics, ParseDiagnostic{
+					FilePath: sourcePath, Line: line,
+					Message: "YAML alias expansion exceeds yaml.v3's alias ratio; this alias was left unexpanded and analysis is incomplete",
+				})
+			}
+		}
 		return nil
 	}
 	return errors.New("failed to parse yaml content")
 }
 
-// prepareYAMLAliases retains yaml.v3's native excessive-alias validation,
-// which decoding into yaml.Node bypasses. No scanner-specific limit is added.
-// Keep a DAG rather than an expanded tree. Cut cycles once in a source-graph
-// copy, then resolve effective merge fields once for both values and locations.
-// Repeated list aliases still describe a large output: yaml.v3 rejects excessive
-// amplification before the scanner materializes it. The source is never mutated.
-func prepareYAMLAliases(root *yaml.Node, shared *sharedNodes) (*yaml.Node, error) {
+// prepareYAMLAliases cuts cycles and resolves merge fields once without
+// expanding the source graph. Validation counts the projected expansion instead
+// of decoding values (which is quadratic in mapping width in yaml.v3).
+func prepareYAMLAliases(root *yaml.Node, shared *sharedNodes) *yaml.Node {
 	if !yamlSourceHasAliases(root, shared.values != nil) {
-		return root, nil
+		return root
 	}
 	prepared := copyYAMLGraph(root)
 	shared.sourceNormalized = true
@@ -258,11 +299,34 @@ func prepareYAMLAliases(root *yaml.Node, shared *sharedNodes) (*yaml.Node, error
 		normalize(n.Alias)
 	}
 	normalize(prepared)
-	var decoded interface{}
-	if err := yamlAliasValidationGraph(prepared, shared).Decode(&decoded); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrYAMLAliases, err)
+	validator := yamlAliasValidator{
+		shared: shared, targets: make(map[yamlProjectionKey]*yaml.Node),
+		merges: make(map[yamlValidationScope]*yaml.Node), origins: make(map[*yaml.Node]*yaml.Node),
 	}
-	return prepared, nil
+	validator.cfn = isCloudFormationDocument(prepared)
+	projected := validator.target(prepared, yamlGenericProjection)
+	omitted := validator.excessiveAliases(projected)
+	for alias := range omitted {
+		shared.omittedAliases = append(shared.omittedAliases, alias.Line)
+		// Retain the use node so missing-descendant findings keep its provenance.
+		alias.Alias = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Line: alias.Line}
+	}
+	// Merge fields were selected before validation. Drop only fields contributed
+	// by an omitted use; explicit and inline fields keep their values and locations.
+	for owner, fields := range shared.fields {
+		for _, field := range fields {
+			if omitted[field.alias] {
+				if shared.omittedMergeLines == nil {
+					shared.omittedMergeLines = make(map[*yaml.Node]int)
+				}
+				shared.omittedMergeLines[owner] = field.line
+			}
+		}
+		shared.fields[owner] = slices.DeleteFunc(fields, func(field yamlField) bool { return omitted[field.alias] })
+	}
+	sort.Ints(shared.omittedAliases)
+	shared.omittedAliases = slices.Compact(shared.omittedAliases)
+	return prepared
 }
 
 // Validation preserves real alias scopes while pruning repeated ordinary
@@ -270,52 +334,72 @@ func prepareYAMLAliases(root *yaml.Node, shared *sharedNodes) (*yaml.Node, error
 // normalization are reconstructed from selected-field provenance. This keeps
 // resolved DAGs compact without hiding amplification through nested merges.
 type yamlValidationScope struct{ owner, alias *yaml.Node }
+type yamlProjection uint8
+
+const (
+	yamlGenericProjection yamlProjection = iota
+	yamlFieldProjection
+	yamlIntrinsicProjection
+)
+
+type yamlProjectionKey struct {
+	node *yaml.Node
+	mode yamlProjection
+}
 
 type yamlAliasValidator struct {
 	shared  *sharedNodes
-	targets map[*yaml.Node]*yaml.Node
+	targets map[yamlProjectionKey]*yaml.Node
+	cfn     bool
 	merges  map[yamlValidationScope]*yaml.Node
+	origins map[*yaml.Node]*yaml.Node
 }
 
-func yamlAliasValidationGraph(root *yaml.Node, shared *sharedNodes) *yaml.Node {
-	validator := yamlAliasValidator{shared: shared, targets: make(map[*yaml.Node]*yaml.Node), merges: make(map[yamlValidationScope]*yaml.Node)}
-	return validator.target(root)
-}
-
-func (v *yamlAliasValidator) target(n *yaml.Node) *yaml.Node {
-	if projected, ok := v.targets[n]; ok {
+func (v *yamlAliasValidator) target(n *yaml.Node, mode yamlProjection) *yaml.Node {
+	key := yamlProjectionKey{node: n, mode: mode}
+	if projected, ok := v.targets[key]; ok {
 		return projected
 	}
-	projected := v.project(n, make(map[*yaml.Node]bool))
-	v.targets[n] = projected
+	projected := v.project(n, mode, make(map[yamlProjectionKey]bool))
+	v.targets[key] = projected
 	return projected
 }
 
-func (v *yamlAliasValidator) project(n *yaml.Node, seen map[*yaml.Node]bool) *yaml.Node {
+func (v *yamlAliasValidator) project(n *yaml.Node, mode yamlProjection, seen map[yamlProjectionKey]bool) *yaml.Node {
 	if n == nil || n.Kind == yaml.ScalarNode {
 		return n
 	}
 	out := *n
 	if n.Kind == yaml.AliasNode {
-		out.Alias = v.target(n.Alias)
+		out.Alias = v.target(n.Alias, mode)
+		v.origins[&out] = n
 		return &out
 	}
-	if seen[n] {
+	// Maps use the same generic conversion underneath fields and intrinsics.
+	if n.Kind == yaml.MappingNode {
+		mode = yamlGenericProjection
+	}
+	key := yamlProjectionKey{node: n, mode: mode}
+	if seen[key] {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
 	}
-	seen[n] = true
+	seen[key] = true
 	if n.Kind == yaml.MappingNode {
 		out.Content = v.mapping(n, seen)
 	} else {
 		out.Content = make([]*yaml.Node, len(n.Content))
+		childMode := yamlGenericProjection
+		if mode == yamlIntrinsicProjection || (mode == yamlFieldProjection && v.cfn && cfnShortFormTags[n.Tag] != "") {
+			childMode = yamlIntrinsicProjection
+		}
 		for i, child := range n.Content {
-			out.Content[i] = v.project(child, seen)
+			out.Content[i] = v.project(child, childMode, seen)
 		}
 	}
 	return &out
 }
 
-func (v *yamlAliasValidator) mapping(n *yaml.Node, seen map[*yaml.Node]bool) []*yaml.Node {
+func (v *yamlAliasValidator) mapping(n *yaml.Node, seen map[yamlProjectionKey]bool) []*yaml.Node {
 	fields := slices.Collect(v.shared.mappingFields(n))
 	groups := make(map[*yaml.Node][]yamlField)
 	for _, field := range fields {
@@ -327,7 +411,7 @@ func (v *yamlAliasValidator) mapping(n *yaml.Node, seen map[*yaml.Node]bool) []*
 	for _, field := range fields {
 		value := field.value
 		if field.alias == nil {
-			value = v.project(value, seen)
+			value = v.project(value, yamlFieldProjection, seen)
 		} else {
 			group := groups[field.alias]
 			if len(group) == 0 {
@@ -335,6 +419,7 @@ func (v *yamlAliasValidator) mapping(n *yaml.Node, seen map[*yaml.Node]bool) []*
 			}
 			delete(groups, field.alias)
 			value = &yaml.Node{Kind: yaml.AliasNode, Alias: v.merge(n, field.alias, group)}
+			v.origins[value] = field.alias
 		}
 		// The first selected field names the validation-only alias group. Selected
 		// keys are disjoint, so this cannot collide with another field or group.
@@ -349,13 +434,90 @@ func (v *yamlAliasValidator) merge(owner, alias *yaml.Node, fields []yamlField) 
 		return projected
 	}
 	projected := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	seen := make(map[*yaml.Node]bool)
+	seen := make(map[yamlProjectionKey]bool)
 	for _, field := range fields {
 		name := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field.name}
-		projected.Content = append(projected.Content, name, v.project(field.value, seen))
+		projected.Content = append(projected.Content, name, v.project(field.value, yamlFieldProjection, seen))
 	}
 	v.merges[key] = projected
 	return projected
+}
+
+// excessiveAliases applies yaml.v3's existing ratio to memoized decode counts.
+// Counting an alias target is constant time after its first visit, even when its
+// expanded size is exponential. big.Int avoids overflow without a scanner cap.
+// The immutable size is a conservative upper bound after a use is omitted.
+func (v *yamlAliasValidator) excessiveAliases(root *yaml.Node) map[*yaml.Node]bool {
+	sizes := make(map[*yaml.Node]*big.Int)
+	var size func(*yaml.Node) *big.Int
+	size = func(n *yaml.Node) *big.Int {
+		if n == nil {
+			return new(big.Int)
+		}
+		if cached := sizes[n]; cached != nil {
+			return cached
+		}
+		result := big.NewInt(1)
+		if n.Kind == yaml.AliasNode {
+			result.Add(result, size(n.Alias))
+		} else {
+			for _, child := range n.Content {
+				result.Add(result, size(child))
+			}
+		}
+		sizes[n] = result
+		return result
+	}
+	total, aliases := new(big.Int), new(big.Int)
+	omitted := make(map[*yaml.Node]bool)
+	var visit func(*yaml.Node)
+	visit = func(n *yaml.Node) {
+		if n == nil {
+			return
+		}
+		total.Add(total, big.NewInt(1))
+		if n.Kind == yaml.AliasNode {
+			origin := v.origins[n]
+			if omitted[origin] {
+				return
+			}
+			expansion := size(n.Alias)
+			nextTotal := new(big.Int).Add(total, expansion)
+			nextAliases := new(big.Int).Add(aliases, expansion)
+			if yamlAliasRatioExceeded(nextTotal, nextAliases) {
+				omitted[origin] = true
+				return
+			}
+			total.Set(nextTotal)
+			aliases.Set(nextAliases)
+			return
+		}
+		for _, child := range n.Content {
+			visit(child)
+		}
+	}
+	visit(root)
+	return omitted
+}
+
+// yamlAliasRatioExceeded mirrors yaml.v3 v3.0.1 decode.go's policy. It guards
+// materialization, not the source-graph walks, which remain memoized and uncapped.
+func yamlAliasRatioExceeded(total, aliases *big.Int) bool {
+	const (
+		ratioLow   = 400000
+		ratioHigh  = 4000000
+		minAliases = 100
+		minDecodes = 1000
+	)
+	count, _ := new(big.Float).SetInt(total).Float64()
+	ratio, _ := new(big.Rat).SetFrac(aliases, total).Float64()
+	allowed := 0.99
+	if count >= ratioHigh {
+		allowed = 0.10
+	} else if count > ratioLow {
+		allowed -= 0.89 * (count - ratioLow) / (ratioHigh - ratioLow)
+	}
+	return aliases.Cmp(big.NewInt(minAliases)) > 0 && count > minDecodes && ratio > allowed
 }
 
 func yamlSourceHasAliases(root *yaml.Node, resolved bool) bool {
@@ -820,10 +982,40 @@ func replaceForEachVars(template string, bindings map[string]string) string {
 // depth of the references. Ordinary documents memoize only effective fields;
 // their converted values and location maps remain independently owned.
 type sharedNodes struct {
-	values           map[*yaml.Node]interface{}
-	lines            map[linesKey]map[string]*LineObject
-	fields           map[*yaml.Node][]yamlField
-	sourceNormalized bool
+	values            map[*yaml.Node]interface{}
+	fieldValues       map[*yaml.Node]interface{}
+	intrinsicValues   map[*yaml.Node]interface{}
+	sequenceLines     map[sequenceLinesKey][]map[string]*LineObject
+	lines             map[linesKey]map[string]*LineObject
+	fields            map[*yaml.Node][]yamlField
+	omittedAliases    []int
+	omittedMergeLines map[*yaml.Node]int
+	sourceNormalized  bool
+}
+
+type sequenceLinesKey struct {
+	node          *yaml.Node
+	origin        int
+	fieldSequence bool
+}
+
+// yamlAliasScopes keeps ordinary references shared within one real merge use.
+// Separate uses own separate mutable value and location projections.
+type yamlAliasScopes map[*yaml.Node]*sharedNodes
+
+func (scopes *yamlAliasScopes) forField(shared *sharedNodes, alias *yaml.Node) *sharedNodes {
+	if alias == nil {
+		return shared
+	}
+	if *scopes == nil {
+		*scopes = make(yamlAliasScopes)
+	}
+	if scope, ok := (*scopes)[alias]; ok {
+		return scope
+	}
+	scope := shared.forAlias()
+	(*scopes)[alias] = scope
+	return scope
 }
 
 type linesKey struct {
@@ -846,7 +1038,7 @@ func (s *sharedNodes) forAlias() *sharedNodes {
 	if s == nil {
 		return nil
 	}
-	out := &sharedNodes{fields: s.fields, sourceNormalized: s.sourceNormalized}
+	out := &sharedNodes{fields: s.fields, sourceNormalized: s.sourceNormalized, omittedMergeLines: s.omittedMergeLines}
 	if s.values != nil {
 		out.values = make(map[*yaml.Node]interface{})
 	}
@@ -951,19 +1143,11 @@ func unmarshalWithDepth(ctx context.Context, val *yaml.Node, visited map[*yaml.N
 	tmp := make(map[string]interface{}, len(val.Content)/2+1)
 	// One alias use owns one conversion scope. Ordinary references inside it
 	// remain shared; a different alias use gets independent mutable values.
-	var aliasScopes map[*yaml.Node]*sharedNodes
+	var aliasScopes yamlAliasScopes
 	for field := range shared.mappingFields(val) {
-		fieldCtx, fieldShared := ctx, shared
+		fieldCtx, fieldShared := ctx, aliasScopes.forField(shared, field.alias)
 		if field.alias != nil {
 			fieldCtx = yamlAliasContext(ctx, field.line)
-			if aliasScopes == nil {
-				aliasScopes = make(map[*yaml.Node]*sharedNodes)
-			}
-			fieldShared = aliasScopes[field.alias]
-			if fieldShared == nil {
-				fieldShared = shared.forAlias()
-				aliasScopes[field.alias] = fieldShared
-			}
 		}
 		tmp[internYAMLScalar(field.name)] = unmarshalYAMLField(fieldCtx, field.value, field.line, visited, fieldShared, ignore, skipLines)
 	}
@@ -985,6 +1169,19 @@ func unmarshalYAMLField(ctx context.Context, node *yaml.Node, def int, visited m
 		defer delete(visited, node)
 		return unmarshalYAMLField(yamlAliasContext(ctx, node.Line), node.Alias, def, visited, shared.forAlias(), ignore, skipLines)
 	}
+	if shared != nil && shared.values != nil && (node.Kind == yaml.SequenceNode || cfnShortFormTags[node.Tag] != "") {
+		if shared.fieldValues == nil {
+			shared.fieldValues = make(map[*yaml.Node]interface{})
+		}
+		return memoYAMLProjection(shared.fieldValues, node, func() interface{} {
+			return decodeYAMLField(ctx, node, def, visited, shared, ignore, skipLines)
+		})
+	}
+	return decodeYAMLField(ctx, node, def, visited, shared, ignore, skipLines)
+}
+
+func decodeYAMLField(ctx context.Context, node *yaml.Node, def int, visited map[*yaml.Node]bool,
+	shared *sharedNodes, ignore *Ignore, skipLines bool) interface{} {
 	if rewritten, ok := rewriteCFNShortFormIntrinsic(ctx, node, visited, shared, ignore, skipLines); ok {
 		if mapping, ok := rewritten.(map[string]interface{}); ok && !skipLines {
 			mapping["_dd_lines"] = yamlFieldLines(ctx, node, def, shared, visited)
@@ -998,18 +1195,34 @@ func unmarshalYAMLField(ctx context.Context, node *yaml.Node, def int, visited m
 		return internedScalarNodeResolver(ctx, node)
 	}
 	if node.Kind == yaml.SequenceNode {
-		visited[node] = true
-		defer delete(visited, node)
-		items := make([]interface{}, 0, len(node.Content))
-		for _, child := range node.Content {
-			items = append(items, unmarshalWithDepth(ctx, child, visited, shared, ignore, skipLines))
-		}
-		return items
+		return unmarshalYAMLFieldSequence(ctx, node, visited, shared, ignore, skipLines)
 	}
+
 	value := unmarshalWithDepth(ctx, node, visited, shared, ignore, skipLines)
 	if mapping, ok := value.(map[string]interface{}); ok && !skipLines {
 		mapping["_dd_lines"] = yamlFieldLines(ctx, node, def, shared, visited)
 	}
+	return value
+}
+
+func unmarshalYAMLFieldSequence(ctx context.Context, node *yaml.Node, visited map[*yaml.Node]bool,
+	shared *sharedNodes, ignore *Ignore, skipLines bool) interface{} {
+	visited[node] = true
+	defer delete(visited, node)
+	items := make([]interface{}, 0, len(node.Content))
+	for _, child := range node.Content {
+		items = append(items, unmarshalWithDepth(ctx, child, visited, shared, ignore, skipLines))
+	}
+	return items
+}
+
+// Memoize only ordinary edges in one alias scope; real aliases get fresh memos.
+func memoYAMLProjection(cache map[*yaml.Node]interface{}, node *yaml.Node, decode func() interface{}) interface{} {
+	if value, ok := cache[node]; ok {
+		return value
+	}
+	value := decode()
+	cache[node] = value
 	return value
 }
 
@@ -1058,6 +1271,15 @@ func isYAMLMergeKey(node *yaml.Node) bool {
 
 func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*yaml.Node]bool,
 	lineMap map[string]*LineObject, origin int) {
+	if shared != nil && origin == 0 {
+		if line := shared.omittedMergeLines[val]; line > 0 {
+			lineMap["_dd__default"].Line = line
+			lineMap["_dd__default"].Alias = true
+		}
+	}
+
+	var aliasScopes yamlAliasScopes
+
 	for field := range shared.mappingFields(val) {
 		fieldOrigin := origin
 		if fieldOrigin == 0 && field.alias != nil {
@@ -1072,7 +1294,11 @@ func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*y
 			}
 			// Mark the sequence before its elements, just as value conversion does.
 			visited[target] = true
-			array = yamlSequenceLines(target, shared, visited, sequenceOrigin, true)
+			sequenceShared := aliasScopes.forField(shared, field.alias)
+			if sequence.Kind == yaml.AliasNode {
+				sequenceShared = sequenceShared.forAlias()
+			}
+			array = yamlSequenceLines(target, sequenceShared, visited, sequenceOrigin, true)
 			delete(visited, target)
 		}
 		line, alias := yamlAliasFieldLine(field, origin)
@@ -1113,6 +1339,13 @@ func yamlAliasTarget(node *yaml.Node) *yaml.Node {
 
 func yamlSequenceLines(node *yaml.Node, shared *sharedNodes, visited map[*yaml.Node]bool,
 	origin int, fieldSequence bool) []map[string]*LineObject {
+	key := sequenceLinesKey{node: node, origin: origin, fieldSequence: fieldSequence}
+	if shared != nil && shared.lines != nil {
+		if lines, ok := shared.sequenceLines[key]; ok {
+			return lines
+		}
+	}
+
 	array := make([]map[string]*LineObject, 0, len(node.Content))
 	for _, child := range node.Content {
 		def := child.Line
@@ -1122,6 +1355,13 @@ func yamlSequenceLines(node *yaml.Node, shared *sharedNodes, visited map[*yaml.N
 		}
 		array = append(array, getYAMLLines(child, def, shared, visited, origin))
 	}
+	if shared != nil && shared.lines != nil {
+		if shared.sequenceLines == nil {
+			shared.sequenceLines = make(map[sequenceLinesKey][]map[string]*LineObject)
+		}
+		shared.sequenceLines[key] = array
+	}
+
 	return array
 }
 
@@ -1286,6 +1526,19 @@ func decodeIntrinsicChild(ctx context.Context, val *yaml.Node, visited map[*yaml
 		defer delete(visited, val)
 		return decodeIntrinsicChild(yamlAliasContext(ctx, val.Line), val.Alias, visited, shared.forAlias(), ignore, skipLines)
 	}
+	if shared != nil && shared.values != nil && val.Kind == yaml.SequenceNode {
+		if shared.intrinsicValues == nil {
+			shared.intrinsicValues = make(map[*yaml.Node]interface{})
+		}
+		return memoYAMLProjection(shared.intrinsicValues, val, func() interface{} {
+			return decodeIntrinsicValue(ctx, val, visited, shared, ignore, skipLines)
+		})
+	}
+	return decodeIntrinsicValue(ctx, val, visited, shared, ignore, skipLines)
+}
+
+func decodeIntrinsicValue(ctx context.Context, val *yaml.Node, visited map[*yaml.Node]bool,
+	shared *sharedNodes, ignore *Ignore, skipLines bool) interface{} {
 	if rewritten, ok := rewriteCFNShortFormIntrinsic(ctx, val, visited, shared, ignore, skipLines); ok {
 		return rewritten
 	}

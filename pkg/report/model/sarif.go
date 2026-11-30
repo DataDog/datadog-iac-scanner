@@ -192,8 +192,19 @@ type sarifTaxonomy struct {
 	TaxonomyDefinitions                       []taxonomyDefinitions `json:"taxa"`
 }
 
+type sarifNotification struct {
+	Level   string       `json:"level"`
+	Message sarifMessage `json:"message"`
+}
+type sarifInvocation struct {
+	ExecutionSuccessful bool                `json:"executionSuccessful"`
+	Notifications       []sarifNotification `json:"toolExecutionNotifications"`
+}
+
 // SarifRun - sarifRun is a component of the SARIF report
 type SarifRun struct {
+	Invocations []sarifInvocation `json:"invocations,omitempty"`
+
 	Tool       sarifTool       `json:"tool"`
 	Results    []sarifResult   `json:"results"`
 	Taxonomies []sarifTaxonomy `json:"taxonomies,omitempty"`
@@ -698,6 +709,15 @@ func (sr *sarifReport) AddTags(ctx context.Context, summary *model.Summary, diff
 	contextLogger := logger.FromContext(ctx)
 	if len(sr.Runs) != 1 {
 		return errors.New("sarifReport must have exactly one run")
+	}
+	if len(summary.ParseDiagnostics) > 0 {
+		invocation := sarifInvocation{ExecutionSuccessful: false}
+		for _, diagnostic := range summary.ParseDiagnostics {
+			invocation.Notifications = append(invocation.Notifications, sarifNotification{
+				Level: "warning", Message: sarifMessage{Text: fmt.Sprintf("%s:%d: %s", diagnostic.FilePath, diagnostic.Line, diagnostic.Message)},
+			})
+		}
+		sr.Runs[0].Invocations = []sarifInvocation{invocation}
 	}
 	tagsToAppend := []string{}
 	executionTimeTag := GetScanDurationTag(*summary)
