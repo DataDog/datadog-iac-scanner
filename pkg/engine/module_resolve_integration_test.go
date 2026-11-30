@@ -1037,6 +1037,22 @@ locals {
 	}
 	const jsonVariables = `"variable": {"enable": {"type": "bool", "default": false}},
   "locals": {"on": "${var.enable}"},`
+	const callerBody = `
+  source = "../modules/bucket"
+  enable = true
+`
+	type caller struct{ file, src, label string }
+	nativeCaller := func(label string) caller {
+		return caller{"main.tf", "\nmodule \"" + label + "\" {" + callerBody + "}\n", label}
+	}
+	jsonCaller := func(label string) caller {
+		return caller{"main.tf.json", `{"module": {"` + label + `": {"source": "../modules/bucket", "enable": true}}}`, label}
+	}
+	// A module label starting with an underscore is still a call.
+	callers := map[string]caller{
+		"native caller named _bucket": nativeCaller("_bucket"),
+		"JSON caller named _bucket":   jsonCaller("_bucket"),
+	}
 	cases := []struct{ name, file, module string }{
 		{"through a local", "main.tf", native(`resource "aws_s3_bucket" "this"`, "local.on ? 1 : 0")},
 		{"directly", "main.tf", native(`resource "aws_s3_bucket" "this"`, "var.enable ? 1 : 0")},
@@ -1056,6 +1072,13 @@ locals {
   ` + jsonVariables + `
   "resource": [{"aws_s3_bucket": [{"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}]}]
 }`},
+		{"native caller named _bucket", "main.tf", native(`resource "aws_s3_bucket" "this"`, "local.on ? 1 : 0")},
+		{
+			"JSON caller named _bucket", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": {"aws_s3_bucket": {"this": {"count": "${local.on ? 1 : 0}", "acl": "public-read"}}}
+}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1064,14 +1087,13 @@ locals {
 			modDir := filepath.Join(root, "modules", "bucket")
 			require.NoError(t, os.MkdirAll(rootDir, 0o755))
 			require.NoError(t, os.MkdirAll(modDir, 0o755))
-			rootPath := filepath.Join(rootDir, "main.tf")
+			caller, ok := callers[tc.name]
+			if !ok {
+				caller = nativeCaller("bucket")
+			}
+			rootPath := filepath.Join(rootDir, caller.file)
 			modPath := filepath.Join(modDir, tc.file)
-			require.NoError(t, os.WriteFile(rootPath, []byte(`
-module "bucket" {
-  source = "../modules/bucket"
-  enable = true
-}
-`), 0o644))
+			require.NoError(t, os.WriteFile(rootPath, []byte(caller.src), 0o644))
 			require.NoError(t, os.WriteFile(modPath, []byte(tc.module), 0o644))
 
 			var files model.FileMetadatas
@@ -1100,7 +1122,7 @@ module "bucket" {
 			require.NoError(t, err)
 			require.Empty(t, ins.GetFailedQueries())
 			require.Len(t, vulns, 1, "the call turns the resource on")
-			require.Equal(t, "stack/main.tf|module.bucket", vulns[0].ModuleCallChain)
+			require.Equal(t, "stack/"+caller.file+"|module."+caller.label, vulns[0].ModuleCallChain)
 		})
 	}
 }

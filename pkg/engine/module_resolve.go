@@ -151,7 +151,7 @@ func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) b
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
 		}
-		if calls, ok := asStringMap(f.Document["module"]); ok && !onlyMetadataKeys(calls) {
+		if calls, ok := asStringMap(f.Document["module"]); ok && len(calls) > 0 {
 			callsModule = true
 		}
 		for _, key := range [...]string{"resource", "data"} {
