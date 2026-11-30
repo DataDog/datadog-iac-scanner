@@ -88,6 +88,9 @@ func (e *documentEnumerator) documentOccurrences(f *model.FileMetadata, index in
 		return e.keyedOccurrences(f, index, "services", lineInfoKey, composeServiceOccurrence)
 	case f.Platform == platforms.CICD && provider.Entrypoint(f.FilePath) == provider.GitLab:
 		return e.gitLabJobOccurrences(f, index)
+	case f.Platform == platforms.CICD && provider.Entrypoint(f.FilePath) == provider.Azure:
+		// Azure source inventory is not implemented; never label it as GitHub jobs.
+		return nil
 	case f.Platform == platforms.CICD:
 		return e.keyedOccurrences(f, index, "jobs", workflowParserKey, workflowJobOccurrence)
 	case f.Platform == platforms.Ansible:

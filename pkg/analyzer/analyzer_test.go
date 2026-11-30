@@ -1165,7 +1165,7 @@ func TestAnalyze_DockerfileVariants(t *testing.T) {
 }
 
 func TestClassifyFile_CIEntrypoints(t *testing.T) {
-	for _, path := range []string{".gitlab-ci.yml", "ci/.gitlab-ci.yaml", ".github/workflows/ci.yml"} {
+	for _, path := range []string{".gitlab-ci.yml", "ci/.gitlab-ci.yaml", ".github/workflows/ci.yml", "azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
 		for _, content := range []string{
 			"build: {script: echo ok}\n",
 			".template: {image: alpine}\n",
@@ -1181,7 +1181,7 @@ func TestClassifyFile_CIEntrypoints(t *testing.T) {
 			})
 		}
 	}
-	for _, path := range []string{"pipeline.yml", "custom.gitlab-ci.yml", ".gitlab/ci/build.yml", ".gitlab-ci.YML"} {
+	for _, path := range []string{"pipeline.yml", "custom.gitlab-ci.yml", ".gitlab/ci/build.yml", ".gitlab-ci.YML", "custom.azure-pipelines.yml", "azure-pipelines.YML"} {
 		require.Empty(t, ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: []byte("build: {script: echo ok}\n")}), path, []byte("build: {script: echo ok}\n"), nil))
 	}
 	path := filepath.Join(".github", "workflows", ".gitlab-ci.yml")

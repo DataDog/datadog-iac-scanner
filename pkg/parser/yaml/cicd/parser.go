@@ -153,10 +153,13 @@ type ASTNode struct {
 	Children []ASTNode `json:"children,omitempty"` // Child nodes
 }
 
-// ParseContract separates declaration-only GitLab parses from legacy enrichment.
+// ParseContract separates provider-native parses from legacy enrichment.
 func (p *Parser) ParseContract(path string) string {
-	if provider.Entrypoint(path) == provider.GitLab {
+	switch provider.Entrypoint(path) {
+	case provider.GitLab:
 		return provider.GitLabDeclarations
+	case provider.Azure:
+		return provider.AzureDeclarations
 	}
 	return provider.LegacyEnriched
 }
@@ -176,7 +179,8 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 		return nil, nil, nil, nil, err
 	}
 	resolved = fileContent
-	if provider.Entrypoint(filePath) == provider.GitLab {
+	switch provider.Entrypoint(filePath) {
+	case provider.GitLab, provider.Azure:
 		return resolved, documents, ignoreLines, nil, nil
 	}
 

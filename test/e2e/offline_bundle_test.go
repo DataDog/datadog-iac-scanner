@@ -91,11 +91,16 @@ func Test_E2ETemplateReferences(t *testing.T) {
 	const fanout, depth = 10, 6
 	for name, tt := range map[string]struct {
 		header         string
+		filename       string
 		wantFiles      int
 		wantViolations int
 	}{
 		// condition: once matched the on: of a workflow.
 		"azure pipelines templates are not workflows": {},
+		"canonical Azure entrypoint stays native": {
+			filename:  "azure-pipelines.yml",
+			wantFiles: 1,
+		},
 		"workflow templates": {
 			header: "on: push\n",
 			// Every template, and the root that includes the outermost one.
@@ -107,7 +112,11 @@ func Test_E2ETemplateReferences(t *testing.T) {
 			dir := t.TempDir()
 			outermost, err := testhelpers.WriteTemplateChain(dir, fanout, depth, tt.header)
 			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "pipeline.yml"),
+			filename := tt.filename
+			if filename == "" {
+				filename = "pipeline.yml"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, filename),
 				[]byte(fmt.Sprintf("%sjobs:\n  - template: %s\n", tt.header, filepath.Base(outermost))), 0o600))
 
 			metadata := scanWithOfflineBundle(t, dir, "CICD", "cicd", &datadog.Rule{

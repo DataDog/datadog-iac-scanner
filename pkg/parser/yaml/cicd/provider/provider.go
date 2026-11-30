@@ -16,10 +16,12 @@ const (
 	Unknown = ""
 	GitHub  = "github"
 	GitLab  = "gitlab"
+	Azure   = "azure"
 	// LegacyEnriched retains the existing CI YAML/GitHub enrichment behavior,
 	// including unrecognized CI paths. Provider identity is separate from contract.
 	LegacyEnriched     = "cicd/legacy-enriched-v1"
 	GitLabDeclarations = "cicd/gitlab-declarations-v1"
+	AzureDeclarations  = "cicd/azure-declarations-v1"
 )
 
 // Entrypoint identifies canonical CI files independently of their contents.
@@ -34,6 +36,9 @@ func Entrypoint(filename string) string {
 	}
 	if base == ".gitlab-ci.yml" || base == ".gitlab-ci.yaml" {
 		return GitLab
+	}
+	if base == "azure-pipelines.yml" || base == "azure-pipelines.yaml" {
+		return Azure
 	}
 	return Unknown
 }
