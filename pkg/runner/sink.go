@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -100,9 +101,9 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	if err != nil {
 		return errors.Wrapf(err, "failed to get file content: %s", filename)
 	}
-	// Fast path: duplicate content already parsed and sanitized — reuse the shared
-	// trees with a per-file top-level map and skip parsing.
-	if shared := s.lookupSharedParse(*c.Content); shared != nil {
+	// Use the same path-derived contract for cache lookup and insertion.
+	contract := s.Parser.Contract(filename)
+	if shared := s.lookupSharedParse(contract, *content); shared != nil {
 		fileCommands := s.Parser.CommentsCommands(ctx, filename, *content)
 		return s.sinkSharedParse(ctx, filename, scanID, shared.content, shared,
 			fileCommands, c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content)
@@ -122,6 +123,10 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 			s.Tracker.TrackFileFailed(filename, reason)
 		}
 		return nil
+	}
+	for _, diagnostic := range documents.ParseDiagnostics {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Warn().Int("line", diagnostic.Line).Str("file", filename).Msg(diagnostic.Message)
 	}
 	var fileCommands model.CommentsCommands
 	if documents.Kind == model.KindTerraform {
@@ -146,7 +151,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 		sort.Ints(documents.IgnoreLines)
 	}
 
-	shareable := len(*content) > 0 && shareableParse(&documents)
+	shareable := shareableParse(&documents)
 	var sharedDocs []model.Document
 
 	for docIdx := range documents.Docs {
@@ -158,7 +163,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	if shareable && len(sharedDocs) == len(documents.Docs) {
 		// Every document sanitized cleanly: cache the sanitized trees for later
 		// files with identical content (top-level copies, children shared).
-		s.storeSharedParse(s.internContentBytes(*content), &documents, sharedDocs)
+		s.storeSharedParse(contract, s.internContentBytes(*content), &documents, sharedDocs)
 	}
 	s.Tracker.TrackFileParse(filename)
 	if documents.TerraformPlan {
@@ -218,6 +223,8 @@ func (s *Service) sinkDocument(
 	key := s.documentKey(filename, documents.Kind, docIdx)
 	file := model.FileMetadata{
 		SourceDocumentIndex: docIdx,
+		HasYAMLAliases:      documents.HasYAMLAliases(docIdx),
+		ParseDiagnostics:    documents.ParseDiagnostics,
 
 		DocumentKey:   key,
 		ID:            key.ID(),
@@ -262,10 +269,13 @@ func (s *Service) sinkSharedParse(
 	maxResolverDepth int,
 	content []byte,
 ) error {
+	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
 	for docIdx, sharedDoc := range shared.docs {
 		docKey := s.documentKey(filename, shared.kind, docIdx)
 		file := model.FileMetadata{
 			SourceDocumentIndex: docIdx,
+			HasYAMLAliases:      docIdx < len(shared.yamlAliasDocuments) && shared.yamlAliasDocuments[docIdx],
+			ParseDiagnostics:    diagnostics,
 
 			DocumentKey:  docKey,
 			ID:           docKey.ID(),
@@ -339,4 +349,16 @@ func resolveJSONFilter(jsonFilter string) string {
 	}
 
 	return string(parsedByte)
+}
+
+// A cached parse belongs to this source path, including its diagnostics.
+func sharedParseDiagnostics(diagnostics []model.ParseDiagnostic, filename string) []model.ParseDiagnostic {
+	if len(diagnostics) == 0 {
+		return nil
+	}
+	result := slices.Clone(diagnostics)
+	for i := range result {
+		result[i].FilePath = filename
+	}
+	return result
 }

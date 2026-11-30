@@ -113,7 +113,8 @@ type Times struct {
 
 // Summary is a report of a single scan
 type Summary struct {
-	Version string `json:"kics_version,omitempty"`
+	ParseDiagnostics []ParseDiagnostic `json:"parse_diagnostics,omitempty"`
+	Version          string            `json:"kics_version,omitempty"`
 	Counters
 	SeveritySummary
 	Times

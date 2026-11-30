@@ -61,6 +61,13 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 		return *result
 	}
 
+	// YAML aliases have no descendant text at their use. Prefer the exact
+	// structural location; a forward text search can reach an unrelated resource
+	// and incorrectly inherit its suppression comment.
+	if result := detectYAMLStructuralLine(file, searchKey, lines, outputLines); result != nil {
+		return *result
+	}
+
 	splitSanitized, extractedString := splitLegacySearchKey(searchKey, splitLiteralDots)
 
 	// Numeric segments (e.g. "0" in "rules.0.apiGroups") have no literal text in the
@@ -338,4 +345,78 @@ func (d defaultDetectLine) prepareResolvedFiles(resFiles map[string]model.Resolv
 		}
 	}
 	return resolvedFiles
+}
+
+func detectYAMLStructuralLine(file *model.FileMetadata, searchKey string, lines []string, outputLines int) *model.VulnerabilityLines {
+	if (file.Kind == model.KindYAML || file.Kind == model.KindYML) && file.LineInfoDocument != nil {
+		path, anchored := LegacyPathComponents(searchKey)
+		selectorAlias := anchored && yamlAliasLineByPath(path, file) > 0
+		if anchored {
+			path = yamlAliasSearchPath(searchKey, file.LineInfoDocument)
+			if len(path) == 0 {
+				return nil
+			}
+		}
+		line := yamlAliasLineByPath(path, file)
+		if line <= 0 && selectorAlias {
+			// The selector prefix was aliased, but its target can be a written sibling.
+			// Do not let forward text matching stop at the selector's alias instead.
+			line = GetLineBySearchLine(path, file)
+		}
+		if line > 0 && line <= len(lines) {
+			return &model.VulnerabilityLines{Line: line, VulnLines: GetAdjacentVulnLines(line-1, outputLines, lines),
+				ResolvedFile: file.FilePath, VulnerablilityLocation: model.ResourceLocation{
+					Start: model.ResourceLine{Line: line}, End: model.ResourceLine{Line: line}}}
+		}
+	}
+	return nil
+}
+
+// Follow values and array markers together. Only scanner-owned, non-serialized
+// alias provenance opts a path into use-site attribution; inline locations keep
+// the existing detector behavior, including its legacy value selectors.
+func yamlAliasLineByPath(path []string, file *model.FileMetadata) int {
+	var current interface{} = file.LineInfoDocument
+	var markers map[string]*model.LineObject
+	var arrayMarkers []map[string]*model.LineObject
+	for _, segment := range path {
+		if _, ok := current.([]interface{}); ok {
+			markers = yamlAliasElementMarkers(arrayMarkers, segment)
+		} else if info, ok := childAt(current, lineInfoKey); ok {
+			markers, _ = info.(map[string]*model.LineObject)
+		}
+		marker := markers["_dd_"+segment]
+		if marker != nil && marker.Alias {
+			return marker.Line
+		}
+		next, ok := childAt(current, segment)
+		if !ok {
+			return yamlAliasDefaultLine(markers)
+		}
+		if marker != nil {
+			arrayMarkers = marker.Arr
+		} else {
+			arrayMarkers = nil
+		}
+		if _, ok := current.([]interface{}); !ok {
+			markers = nil
+		}
+		current = next
+	}
+	return yamlAliasDefaultLine(markers)
+}
+
+func yamlAliasDefaultLine(markers map[string]*model.LineObject) int {
+	if marker := markers["_dd__default"]; marker != nil && marker.Alias {
+		return marker.Line
+	}
+	return -1
+}
+
+func yamlAliasElementMarkers(markers []map[string]*model.LineObject, segment string) map[string]*model.LineObject {
+	index, err := strconv.Atoi(segment)
+	if err != nil || index < 0 || index >= len(markers) {
+		return nil
+	}
+	return markers[index]
 }

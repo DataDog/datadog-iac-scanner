@@ -122,10 +122,10 @@ type Service struct {
 	// content (47%+ on community-operators); guarded by contentInternerMu.
 	contentInternerMu sync.Mutex
 	contentInterner   map[string]string
-	// parsedShareMu guards parsedShares, the content-keyed cache of parse results
+	// parsedShareMu guards parsedShares, the contract/content cache of parse results
 	// shared between files with identical content (see sharedParse).
 	parsedShareMu sync.Mutex
-	parsedShares  map[string]*sharedParse
+	parsedShares  map[parseCacheKey]*sharedParse
 	// treeCons canonicalizes structurally identical subtrees of sanitized
 	// shareable documents (see treeHashCons); guarded by treeConsMu.
 	treeConsMu sync.Mutex
@@ -161,10 +161,18 @@ func (s *Service) consTreeChildren(doc map[string]interface{}) map[string]interf
 	return s.treeCons.consChildren(doc)
 }
 
+type parseCacheKey struct {
+	contract string
+	content  string
+}
+
 // sharedParse is the parse result of one unique content: sanitized docs
 // (children shared), kind, ignore lines and counts. Callers shallow-copy the
 // top-level maps, which Combine augments with per-file id/file entries.
 type sharedParse struct {
+	yamlAliasDocuments []bool
+	parseDiagnostics   []model.ParseDiagnostic
+
 	// content is the interned content, the files' OriginalData.
 	content     string
 	docs        []model.Document
@@ -221,38 +229,40 @@ func (s *Service) ClearContentInterner() {
 }
 
 // lookupSharedParse returns the cached shared parse of content, if any. A hit
-// is exact (parses are pure functions of content); the result is read-only —
+// is exact within a parse contract; the result is read-only —
 // copy top-level maps before per-file use. The lookup does not copy content:
 // interning every file before parsing kept a copy of each file that is never
 // shared, such as a Terraform plan, through the whole prepare phase.
-func (s *Service) lookupSharedParse(content []byte) *sharedParse {
+func (s *Service) lookupSharedParse(contract string, content []byte) *sharedParse {
 	if len(content) == 0 {
 		return nil
 	}
 	s.parsedShareMu.Lock()
 	defer s.parsedShareMu.Unlock()
-	return s.parsedShares[string(content)]
+	return s.parsedShares[parseCacheKey{contract: contract, content: string(content)}]
 }
 
 // storeSharedParse caches a sanitized parse result for later files with the
-// same content. docs are the sanitized top-level maps; each is shallow-copied
+// same content and contract. docs are the sanitized top-level maps; each is shallow-copied
 // so Combine's per-file id/file insertion cannot touch the cached entries.
-func (s *Service) storeSharedParse(key string, documents *parser.ParsedDocument, docs []model.Document) {
+func (s *Service) storeSharedParse(contract, key string, documents *parser.ParsedDocument, docs []model.Document) {
 	cached := make([]model.Document, len(docs))
 	for i, d := range docs {
 		cached[i] = cloneDocumentTopLevel(d)
 	}
 	s.parsedShareMu.Lock()
 	if s.parsedShares == nil {
-		s.parsedShares = make(map[string]*sharedParse)
+		s.parsedShares = make(map[parseCacheKey]*sharedParse)
 	}
-	s.parsedShares[key] = &sharedParse{
-		content:     key,
-		docs:        cached,
-		kind:        documents.Kind,
-		ignoreLines: documents.IgnoreLines,
-		countLines:  documents.CountLines,
-		isMinified:  documents.IsMinified,
+	s.parsedShares[parseCacheKey{contract: contract, content: key}] = &sharedParse{
+		content:            key,
+		yamlAliasDocuments: documents.YAMLAliasDocuments,
+		parseDiagnostics:   documents.ParseDiagnostics,
+		docs:               cached,
+		kind:               documents.Kind,
+		ignoreLines:        documents.IgnoreLines,
+		countLines:         documents.CountLines,
+		isMinified:         documents.IsMinified,
 	}
 	s.parsedShareMu.Unlock()
 }
@@ -765,6 +775,11 @@ func isCanonicalDocumentValue(v interface{}) bool {
 func normalizeDocumentValue(v interface{}) (interface{}, bool) {
 	if isCanonicalDocumentValue(v) {
 		return v, false
+	}
+	if value, ok := v.(model.CanonicalDocumentValue); ok {
+		if normalized, err := value.CanonicalDocumentValue(); err == nil {
+			return normalized, true
+		}
 	}
 	if normalized, handled := normalizeScalarDocumentValue(v); handled {
 		return normalized, true

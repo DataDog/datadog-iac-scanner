@@ -76,9 +76,9 @@ var (
 	serverlessServiceRegex                          = regexp.MustCompile(`service\s*:`)
 	serverlessProviderRegex                         = regexp.MustCompile(`(^|\n)provider\s*:`)
 	cicdOnRegex                                     = regexp.MustCompile(`on["']?\s*:`)
-	cicdJobsRegex                                   = regexp.MustCompile(`jobs:`)
-	githubActionManifestRunsRegex                   = regexp.MustCompile(`(^|\n)runs:\s*`)
-	githubActionManifestUsingRegex                  = regexp.MustCompile(`\s*using:\s*['"]?(composite|docker|node\d+)`)
+	cicdJobsRegex                                   = regexp.MustCompile(`jobs["']?\s*:`)
+	githubActionManifestRunsRegex                   = regexp.MustCompile(`(^|\n)["']?runs["']?\s*:`)
+	githubActionManifestUsingRegex                  = regexp.MustCompile(`\s*["']?using["']?\s*:\s*['"]?(composite|docker|node\d+)`)
 	dependabotVersionRegex                          = regexp.MustCompile(`\s*version:\s*`)
 	dependabotUpdatesRegex                          = regexp.MustCompile(`\s*updates:\s*`)
 	dependabotPackageEcosystemRegex                 = regexp.MustCompile(`\s*package-ecosystem:\s*`)
@@ -311,8 +311,8 @@ var contentHints = map[string][][]byte{
 	"blueprint":                {[]byte("targetScope")},
 	"buildah":                  {[]byte("buildah")},
 	"dependabot":               {[]byte("package-ecosystem")},
-	"githubAction":             {[]byte("using:")},
-	"cicd":                     {[]byte("jobs:")},
+	"githubAction":             {[]byte("using")},
+	"cicd":                     {[]byte("jobs")},
 }
 
 // nolint:gocyclo
@@ -329,7 +329,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 		ExpectedLOC: 0,
 	}
 
-	gitDir := filepath.Join(a.RepoPath, ".git")
+	gitPath := filepath.Join(a.RepoPath, ".git")
 
 	var err error
 	var files []string
@@ -371,11 +371,14 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 			if err != nil {
 				return err
 			}
-			if path == gitDir {
+			if path == gitPath {
 				norm := filepath.ToSlash(path)
 				a.Exc = append(a.Exc, norm)
 				excMatcher.AddLiteral(norm)
-				return filepath.SkipDir
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 
 			trimmedPath, relErr := filepath.Rel(a.RepoPath, path)
@@ -771,6 +774,9 @@ func needsOverride(check bool, returnType, key, ext string) bool {
 // typesFlag restricts the candidate platforms; pass nil or [""] to consider all.
 func classifyByContent(ctx context.Context, fsys vfs.FS, path string, content []byte, ext string,
 	typesFlag []string, hc *sync.Map, scanFiles map[string]struct{}) string {
+	if platform, matched := ciEntrypointPlatform(path, typesFlag); matched {
+		return platform
+	}
 	returnType := ""
 
 	// Sort map so that CloudFormation (type that as less requireds) goes last

@@ -67,15 +67,71 @@ func LegacyPathComponents(searchKey string) (parts []string, anchored bool) {
 	for i, segment := range segments {
 		// The selector is outside brackets. After the first segment its
 		// value must be wrapped, so literal equals signs stay in the key.
-		if j := strings.IndexAny(segment, "=["); j >= 0 && segment[j] == '=' {
-			value := segment[j+1:]
-			if i == 0 || (strings.HasPrefix(value, "{{") && strings.HasSuffix(value, "}}")) {
-				segment, anchored = segment[:j], true
-			}
+		if key, selector := legacySelectorKey(segment, i); selector {
+			segment, anchored = key, true
 		}
 		parts = appendBracketSegment(parts, segment, extracted, unquoteWrappedBracketKey)
 	}
 	return parts, anchored
+}
+
+// legacySelectorKey distinguishes value selectors from literal equals signs.
+func legacySelectorKey(segment string, index int) (string, bool) {
+	if equal := strings.IndexAny(segment, "=["); equal >= 0 && segment[equal] == '=' {
+		value := segment[equal+1:]
+		if index == 0 || (strings.HasPrefix(value, "{{") && strings.HasSuffix(value, "}}")) {
+			return segment[:equal], true
+		}
+	}
+	return segment, false
+}
+
+// yamlAliasSearchPath follows the selected property's owner, not its scalar
+// value. A suffix can name a sibling in an ancestor (metadata.name=... .spec),
+// while terminal selectors retain the complete path through aliased resources.
+func yamlAliasSearchPath(searchKey string, doc map[string]interface{}) []string {
+	segments, extracted := splitSearchKeySegments(searchKey)
+	var path []string
+	for index, segment := range segments {
+		key, selector := legacySelectorKey(segment, index)
+		if !selector {
+			path = appendBracketSegment(path, key, extracted, unquoteWrappedBracketKey)
+			continue
+		}
+		selected := appendBracketSegment(append([]string(nil), path...), key, extracted, unquoteWrappedBracketKey)
+		value, ok := resolvePath(doc, selected)
+		if !ok || fmt.Sprint(value) != resolvePlaceholders(segment[len(key)+1:], extracted) {
+			return nil
+		}
+		if index == len(segments)-1 {
+			return selected
+		}
+		next, _ := legacySelectorKey(segments[index+1], index+1)
+		components := appendBracketSegment(nil, next, extracted, unquoteWrappedBracketKey)
+		if len(components) == 0 {
+			return nil
+		}
+		path, ok = yamlSelectorOwnerPath(doc, path, components[0])
+		if !ok {
+			return nil
+		}
+	}
+	return path
+}
+
+func yamlSelectorOwnerPath(doc map[string]interface{}, path []string, next string) ([]string, bool) {
+	for {
+		owner, ok := resolvePath(doc, path)
+		if ok {
+			if _, present := childAt(owner, next); present {
+				return path, true
+			}
+		}
+		if len(path) == 0 {
+			return nil, false
+		}
+		path = path[:len(path)-1]
+	}
 }
 
 // anchoredKeyPrefix holds the value anchors that select the array element a

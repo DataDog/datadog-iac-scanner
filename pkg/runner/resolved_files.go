@@ -118,6 +118,8 @@ func (s *Service) storeResolvedFiles(
 				OriginalData:      cached.originalData,
 				LineInfoDocument:  lineInfoDocument,
 				Kind:              kind,
+				HasYAMLAliases:    documents.HasYAMLAliases(docIdx),
+				ParseDiagnostics:  documents.ParseDiagnostics,
 				FilePath:          rfile.FileName,
 				Reported:          rfile.Reported,
 				Archive:           rfile.Archive,

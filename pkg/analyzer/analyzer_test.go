@@ -490,6 +490,14 @@ func TestClassifyFile_CICDNeedsTopLevelOnAndJobs(t *testing.T) {
 			content: "'on':\n  push:\njobs:\n  build:\n    runs-on: ubuntu-latest\n",
 			want:    true,
 		},
+		"workflow with quoted jobs": {
+			content: "on: push\n\"jobs\": {build: {runs-on: ubuntu-latest}}\n",
+			want:    true,
+		},
+		"workflow with padded jobs": {
+			content: "on: push\njobs : {build: {runs-on: ubuntu-latest}}\n",
+			want:    true,
+		},
 		"workflow with an indented root": {
 			content: "  on: push\n  jobs:\n    build:\n      runs-on: ubuntu-latest\n",
 			want:    true,
@@ -1154,4 +1162,51 @@ func TestAnalyze_DockerfileVariants(t *testing.T) {
 	require.Equal(t, "dockerfile", ClassifyFile(ctx, mem, "Dockerfile.prod", nil, platforms.Supported))
 	require.Equal(t, "", ClassifyFile(ctx, mem, "Dockerfile.txt", nil, platforms.Supported))
 	require.Equal(t, "dockerfile", ClassifyFile(ctx, mem, "app.debian", nil, platforms.Supported))
+}
+
+func TestClassifyFile_CIEntrypoints(t *testing.T) {
+	for _, path := range []string{".gitlab-ci.yml", "ci/.gitlab-ci.yaml", ".github/workflows/ci.yml"} {
+		for _, content := range []string{
+			"build: {script: echo ok}\n",
+			".template: {image: alpine}\n",
+			"version: {script: echo version}\nupdates: {script: echo updates}\n",
+			"apiVersion: {script: echo api}\nkind: {script: echo kind}\n",
+			"build: [\n", "scalar\n", "# empty\n",
+		} {
+			t.Run(path+"/"+content, func(t *testing.T) {
+				for _, enabled := range [][]string{nil, {""}, {"CICD"}} {
+					require.Equal(t, "cicd", ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: []byte(content)}), path, []byte(content), enabled))
+				}
+				require.Empty(t, ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: []byte(content)}), path, []byte(content), []string{"Terraform"}))
+			})
+		}
+	}
+	for _, path := range []string{"pipeline.yml", "custom.gitlab-ci.yml", ".gitlab/ci/build.yml", ".gitlab-ci.YML"} {
+		require.Empty(t, ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: []byte("build: {script: echo ok}\n")}), path, []byte("build: {script: echo ok}\n"), nil))
+	}
+	path := filepath.Join(".github", "workflows", ".gitlab-ci.yml")
+	content := []byte("on: push\njobs: {build: {runs-on: ubuntu-latest}}\n")
+	require.Equal(t, "cicd", ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: content}), path, content, nil))
+}
+
+func TestClassifyFile_ActionNameDoesNotOverrideContent(t *testing.T) {
+	for _, tc := range []struct{ path, content, want string }{
+		{"k8s/action.yaml", "apiVersion: v1\nkind: Pod\nmetadata: {name: app}\nspec: {containers: []}\n", "kubernetes"},
+		{"roles/web/tasks/action.yml", "- name: deploy\n  debug: {msg: hello}\n", "ansible"},
+		{"action.yml", "runs: {using: composite, steps: [{run: echo ok, shell: bash}]}\n", "cicd"},
+		{"tools/action.yaml", "runs: {using: node24, main: index.js}\n", "cicd"},
+		{"action.yaml", "scalar\n", ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			content := []byte(tc.content)
+			fsys := vfs.NewMemFS(map[string][]byte{tc.path: content})
+			for _, enabled := range [][]string{nil, {"Kubernetes", "Ansible", "CICD"}, {"Kubernetes", "Ansible"}} {
+				want := tc.want
+				if len(enabled) == 2 && want == "cicd" {
+					want = ""
+				}
+				require.Equal(t, want, ClassifyFile(t.Context(), fsys, tc.path, content, enabled))
+			}
+		})
+	}
 }

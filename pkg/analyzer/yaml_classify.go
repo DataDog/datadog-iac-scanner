@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose/names"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 
@@ -368,4 +369,21 @@ func ansibleFromYAMLNode(root *yamlParser.Node) bool {
 		}
 	}
 	return false
+}
+
+// ciEntrypointPlatform routes canonical paths even when their contents
+// are malformed or template-only, while honoring explicit platform exclusion.
+func ciEntrypointPlatform(path string, enabled []string) (string, bool) {
+	if provider.Entrypoint(path) == provider.Unknown {
+		return "", false
+	}
+	if len(enabled) == 0 || enabled[0] == "" {
+		return cicd, true
+	}
+	for _, platform := range enabled {
+		if platform == cicd {
+			return cicd, true
+		}
+	}
+	return "", true
 }

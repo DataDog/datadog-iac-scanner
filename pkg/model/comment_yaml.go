@@ -36,7 +36,16 @@ func (ignore *Ignore) ignoreCommentsYAML(node *yaml.Node) {
 	linesIgnore := make([]int, 0)
 	if node.HeadComment != "" {
 		// Squence Node - Head Comment comes in root node
-		linesIgnore = append(linesIgnore, processCommentYAML((*comment)(&node.HeadComment), 0, node, node.Kind, false)...)
+		if node.Kind == yaml.MappingNode && (*comment)(&node.HeadComment).value() == IgnoreBlock {
+			// A comment on the mapping itself owns the whole mapping.
+			block := *node
+			if block.Line == 0 && len(block.Content) > 0 {
+				block.Line = block.Content[0].Line
+			}
+			linesIgnore = append(linesIgnore, processBlock(yaml.SequenceNode, []*yaml.Node{&block}, 0)...)
+		} else {
+			linesIgnore = append(linesIgnore, processCommentYAML((*comment)(&node.HeadComment), 0, node, node.Kind, false)...)
+		}
 		ignore.build(linesIgnore)
 		return
 	}
@@ -61,7 +70,7 @@ func processCommentYAML(comment *comment, position int, content *yaml.Node, kind
 	case IgnoreLine:
 		linesIgnore = append(linesIgnore, processLine(kind, content, position)...)
 	case IgnoreBlock:
-		if kind == yaml.ScalarNode {
+		if kind == yaml.ScalarNode || kind == yaml.AliasNode {
 			linesIgnore = append(linesIgnore, processLine(kind, content, position)...)
 		} else {
 			linesIgnore = append(linesIgnore, processBlock(kind, content.Content, position)...)
@@ -141,39 +150,69 @@ func processRegularLine(comment string, content *yaml.Node, position int, isFoot
 func processLine(kind yaml.Kind, content *yaml.Node, position int) (linesIgnore []int) {
 	linesIgnore = make([]int, 0)
 	var nodeToIgnore *yaml.Node
-	if kind == yaml.ScalarNode {
+	if kind == yaml.ScalarNode || kind == yaml.AliasNode {
 		nodeToIgnore = content
 	} else {
 		nodeToIgnore = content.Content[position]
 	}
 
 	linesIgnore = append(linesIgnore, nodeToIgnore.Line-1, nodeToIgnore.Line)
+	// A multiline alias use belongs to the key carrying the directive too.
+	if kind == yaml.MappingNode && position+1 < len(content.Content) && content.Content[position+1].Kind == yaml.AliasNode {
+		linesIgnore = append(linesIgnore, content.Content[position+1].Line)
+	}
 	return
 }
 
 // processBlock returns the lines to ignore for a block
 func processBlock(kind yaml.Kind, content []*yaml.Node, position int) (linesIgnore []int) {
 	linesIgnore = make([]int, 0)
+	if position < 0 || position >= len(content) {
+		return linesIgnore
+	}
 	var contentToIgnore []*yaml.Node
-	if kind == yaml.SequenceNode {
-		contentToIgnore = content[position].Content
-	} else if position == 0 {
-		contentToIgnore = content
-	} else {
+	switch kind {
+	case yaml.SequenceNode:
+		if position >= 0 && position < len(content) {
+			contentToIgnore = content[position].Content
+		}
+	case yaml.MappingNode:
+		if position == 0 {
+			contentToIgnore = content
+			break
+		}
+		if position+1 >= len(content) {
+			return linesIgnore
+		}
 		contentToIgnore = content[position+1].Content
+	default:
+		contentToIgnore = content
 	}
 
 	if len(contentToIgnore) == 0 {
-		if len(content) > position {
-			linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
-		}
-		return linesIgnore
+		linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
+		return append(linesIgnore, yamlBlockValueLines(kind, content, position)...)
 	}
 
 	linesIgnore = append(linesIgnore, content[position].Line, content[position].Line-1)
 	linesIgnore = append(linesIgnore, Range(contentToIgnore[0].Line,
 		getNodeLastLine(contentToIgnore[len(contentToIgnore)-1]))...)
-	return
+	return linesIgnore
+}
+
+// yamlBlockValueLines includes the value of a block directive attached to a key.
+func yamlBlockValueLines(kind yaml.Kind, content []*yaml.Node, position int) []int {
+	if kind != yaml.MappingNode || position+1 >= len(content) {
+		return nil
+	}
+	value := content[position+1]
+	if value.Kind == yaml.AliasNode {
+		return []int{value.Line}
+	}
+	if value.Kind == yaml.ScalarNode && strings.Contains(value.Value, "\n") {
+		return Range(value.Line, getNodeLastLine(value))
+	}
+	return nil
 }
 
 // getNodeLastLine returns the last line of a node

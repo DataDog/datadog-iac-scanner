@@ -1,0 +1,8 @@
+# Additional lines distinguish this template's source location.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: second-service
+  annotations:
+    checksum/config: second

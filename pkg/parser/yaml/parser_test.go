@@ -293,10 +293,10 @@ resources:
 				  "_dd_perm": {
 					"_dd_arr": [
 					  {
-						"_dd_<<": {
+						"_dd__default": {
 						  "_dd_line": 9
 						},
-						"_dd__default": {
+						"_dd_group": {
 						  "_dd_line": 9
 						}
 					  }
@@ -306,18 +306,14 @@ resources:
 				},
 				"perm": [
 					{
-						"_dd_lines": {
-							"_dd__default": {
-								"_dd_line": 9
-							}
-						},
+
 						"group": {
 							"_dd_lines": {
 								"_dd__default": {
-									"_dd_line": 4
+									"_dd_line": 9
 								},
 								"_dd_name": {
-									"_dd_line": 6
+									"_dd_line": 9
 								}
 							},
 							"name": "cx"
@@ -621,13 +617,116 @@ func TestNoDocumentsError(t *testing.T) {
 	_, _, _, _, err := ParseWithNodeTransform(ctx, nil, []byte("# only a comment\n"), "empty.yaml", false, 15, nil)
 	require.ErrorIs(t, err, ErrNoDocuments, "a file with no document is empty")
 
-	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("a: [\n"), "broken.yaml", false, 15, nil)
-	require.Error(t, err)
-	require.NotErrorIs(t, err, ErrNoDocuments, "a syntax error before any document is not an empty file")
+	for _, prefix := range []string{"", "valid: true\n---\n"} {
+		content := []byte(prefix + "a: [\n")
+		_, docs, _, _, parseErr := ParseWithNodeTransform(ctx, nil, content, "broken.yaml", false, 15, nil)
+		if prefix == "" {
+			require.Error(t, parseErr)
+			require.NotErrorIs(t, parseErr, ErrNoDocuments)
+		} else {
+			require.NoError(t, parseErr, "legacy YAML consumers retain completed documents")
+			require.Len(t, docs, 1)
+		}
+		docs, _, parseErr = ParseStrictNoResolve(ctx, content, "broken.yaml")
+		require.Error(t, parseErr)
+		require.Empty(t, docs, "strict CI source parsing is atomic")
+	}
 
 	// Resolved documents that all convert to nothing.
 	var scalar yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte("just a string\n"), &scalar))
 	_, err = convertResolvedNodes(ctx, []*yaml.Node{&scalar}, "resolved.yaml", nil)
 	require.ErrorIs(t, err, ErrNoDocuments, "resolved documents that give nothing are empty, as unresolved ones are")
+}
+
+func TestExcessiveAliasesPreserveDocuments(t *testing.T) {
+	source := "v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n"
+	for i := 1; i <= 8; i++ {
+		source += fmt.Sprintf("v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
+	for _, prefix := range []string{"", "safe: true\n---\n"} {
+		content := []byte(prefix + source + "unsafe: true\nsafe: false\nflag: &flag false\ncopy: *flag\n")
+		metadata := &model.YAMLParseMetadata{}
+		ctx := model.WithYAMLParseMetadata(context.Background(), metadata)
+		docs, _, err := ParseStrictNoResolve(ctx, content, "aliases.yaml")
+		require.NoError(t, err)
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.Equal(t, true, docs[len(docs)-1]["unsafe"])
+		require.Equal(t, false, docs[len(docs)-1]["safe"])
+		require.Equal(t, false, docs[len(docs)-1]["copy"])
+		if prefix != "" {
+			require.Equal(t, true, docs[0]["safe"])
+		}
+		_, docs, _, _, err = ParseWithNodeTransform(ctx, nil, content, "aliases.yaml", false, 0, nil)
+		require.NoError(t, err)
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.Equal(t, true, docs[len(docs)-1]["unsafe"])
+		require.Equal(t, false, docs[len(docs)-1]["safe"])
+		require.Equal(t, false, docs[len(docs)-1]["copy"])
+		if prefix != "" {
+			require.Equal(t, true, docs[0]["safe"])
+		}
+	}
+}
+
+func TestResolvedReferencesWithAliases(t *testing.T) {
+	for _, placement := range []string{"root", "leaf", "both", "field-sequence"} {
+		t.Run(placement, func(t *testing.T) {
+			dir := t.TempDir()
+			leaf := "enabled: false\n"
+			if placement != "root" {
+				leaf = "enabled: &flag false\ncopy: *flag\n"
+			}
+			if placement == "field-sequence" {
+				leaf += "items: [*flag]\n"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "layer0.yaml"), []byte(leaf), 0o600))
+			var content string
+			for depth := 1; depth <= 4; depth++ {
+				var source strings.Builder
+				if depth == 4 && placement != "leaf" {
+					source.WriteString("value: &v text\nalias: *v\n")
+				}
+				for j := 0; j < 10; j++ {
+					fmt.Fprintf(&source, "ref%d: layer%d.yaml\n", j, depth-1)
+				}
+				content = source.String()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("layer%d.yaml", depth)), []byte(content), 0o600))
+			}
+			_, docs, _, files, err := Parse(context.Background(), nil, []byte(content), filepath.Join(dir, "layer4.yaml"), true, 15)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			require.NotEmpty(t, files)
+			current := map[string]interface{}(docs[0])
+			for depth := 0; depth < 4; depth++ {
+				left := current["ref0"].(map[string]interface{})
+				right := current["ref1"].(map[string]interface{})
+				if depth < 3 {
+					require.Equal(t, reflect.ValueOf(left["ref0"]).Pointer(), reflect.ValueOf(right["ref0"]).Pointer())
+				}
+				if depth == 3 && placement == "field-sequence" {
+					require.Equal(t, reflect.ValueOf(left["items"]).Pointer(), reflect.ValueOf(right["items"]).Pointer(),
+						"resolved field sequences preserve sharing rather than rebuilding their aliases")
+				}
+				current = left
+			}
+			require.Equal(t, false, current["enabled"])
+			if placement != "root" {
+				require.Equal(t, false, current["copy"])
+			}
+		})
+	}
+}
+
+func TestAliasesKeepDuplicateKeyCompatibility(t *testing.T) {
+	source := []byte("unsafe: true\n---\nlabels: &labels {app: test}\nannotations: *labels\ndata: {key: first, key: last}\n")
+	for _, resolve := range []bool{false, true} {
+		metadata := &model.YAMLParseMetadata{}
+		_, docs, _, _, err := Parse(model.WithYAMLParseMetadata(t.Context(), metadata), nil, source, "duplicate.yaml", resolve, 15)
+		require.NoError(t, err)
+		require.Len(t, docs, 2)
+		require.Equal(t, true, docs[0]["unsafe"])
+		require.Equal(t, "last", docs[1]["data"].(map[string]interface{})["key"])
+		require.Empty(t, metadata.Diagnostics)
+	}
 }
