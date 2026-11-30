@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -123,6 +124,10 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 		}
 		return nil
 	}
+	for _, diagnostic := range documents.ParseDiagnostics {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Warn().Int("line", diagnostic.Line).Str("file", filename).Msg(diagnostic.Message)
+	}
 	var fileCommands model.CommentsCommands
 	if documents.Kind == model.KindTerraform {
 		// Checkout placeholders carry only the target path. File directives,
@@ -218,6 +223,8 @@ func (s *Service) sinkDocument(
 	key := s.documentKey(filename, documents.Kind, docIdx)
 	file := model.FileMetadata{
 		SourceDocumentIndex: docIdx,
+		HasYAMLAliases:      documents.HasYAMLAliases(docIdx),
+		ParseDiagnostics:    documents.ParseDiagnostics,
 
 		DocumentKey:   key,
 		ID:            key.ID(),
@@ -262,10 +269,13 @@ func (s *Service) sinkSharedParse(
 	maxResolverDepth int,
 	content []byte,
 ) error {
+	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
 	for docIdx, sharedDoc := range shared.docs {
 		docKey := s.documentKey(filename, shared.kind, docIdx)
 		file := model.FileMetadata{
 			SourceDocumentIndex: docIdx,
+			HasYAMLAliases:      docIdx < len(shared.yamlAliasDocuments) && shared.yamlAliasDocuments[docIdx],
+			ParseDiagnostics:    diagnostics,
 
 			DocumentKey:  docKey,
 			ID:           docKey.ID(),
@@ -339,4 +349,16 @@ func resolveJSONFilter(jsonFilter string) string {
 	}
 
 	return string(parsedByte)
+}
+
+// A cached parse belongs to this source path, including its diagnostics.
+func sharedParseDiagnostics(diagnostics []model.ParseDiagnostic, filename string) []model.ParseDiagnostic {
+	if len(diagnostics) == 0 {
+		return nil
+	}
+	result := slices.Clone(diagnostics)
+	for i := range result {
+		result[i].FilePath = filename
+	}
+	return result
 }

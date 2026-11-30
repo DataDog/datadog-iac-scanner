@@ -313,6 +313,10 @@ func (st *linesLazyState) cacheLineMatches(lines, n int) bool {
 
 // FileMetadata is a representation of basic information and content of a file
 type FileMetadata struct {
+	// HasYAMLAliases is recorded from parsed nodes, never inferred from source text.
+	HasYAMLAliases   bool              `json:"-"`
+	ParseDiagnostics []ParseDiagnostic `json:"-"`
+
 	DocumentKey DocumentKey `json:"-"`
 
 	// SourceDocumentIndex selects the written document within a source snapshot.
@@ -471,6 +475,8 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		IDInfo:              f.IDInfo,
 		HelmAttribution:     f.HelmAttribution,
 		SourceDocumentIndex: f.SourceDocumentIndex,
+		HasYAMLAliases:      f.HasYAMLAliases,
+		ParseDiagnostics:    f.ParseDiagnostics,
 		Reported:            f.Reported,
 		Archive:             f.Archive,
 		ModuleCallChain:     f.ModuleCallChain,
@@ -1331,8 +1337,11 @@ func (e Extensions) Include(ext string) bool {
 
 // LineObject is the struct that will hold line information for each key
 type LineObject struct {
-	Line int                      `json:"_dd_line"`
-	Arr  []map[string]*LineObject `json:"_dd_arr,omitempty"`
+	// Alias marks a source use whose descendants are not written at that site.
+	// It is scanner-only provenance and never part of the rule document JSON.
+	Alias bool                     `json:"-"`
+	Line  int                      `json:"_dd_line"`
+	Arr   []map[string]*LineObject `json:"_dd_arr,omitempty"`
 }
 
 // MatchedFilesRegex returns the regex rule to identify if an extension is supported or not

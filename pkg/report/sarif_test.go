@@ -39,8 +39,11 @@ func TestPrintSarifReportSchema(t *testing.T) {
 		name          string
 		empty         bool
 		justification string
+		incomplete    bool
 	}{
 		{name: "empty", empty: true},
+		{name: "incomplete empty", empty: true, incomplete: true},
+		{name: "incomplete finding", incomplete: true},
 		{name: "finding"},
 		{name: "ignore comment", justification: model.SuppressionJustificationIgnoreComment},
 		{name: "disable in file", justification: model.SuppressionJustificationDisableInFile},
@@ -48,6 +51,9 @@ func TestPrintSarifReportSchema(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			summary := model.Summary{}
+			if tt.incomplete {
+				summary.ParseDiagnostics = []model.ParseDiagnostic{{FilePath: "aliases.yaml", Line: 4, Message: "alias left unexpanded; analysis is incomplete"}}
+			}
 			if !tt.empty {
 				summary.Queries = model.QueryResultSlice{{
 					QueryID: "deletion-protection-disabled", QueryName: "Deletion protection disabled",
@@ -72,6 +78,12 @@ func TestPrintSarifReportSchema(t *testing.T) {
 
 			var output sarifReport
 			require.NoError(t, json.Unmarshal(raw, &output))
+			if tt.incomplete {
+				require.Contains(t, string(raw), `"executionSuccessful":false`)
+				require.Contains(t, string(raw), "aliases.yaml:4: alias left unexpanded; analysis is incomplete")
+			} else {
+				require.NotContains(t, string(raw), `"toolExecutionNotifications"`)
+			}
 			require.Len(t, output.Runs, 1)
 			if tt.empty {
 				require.Empty(t, output.Runs[0].Results)

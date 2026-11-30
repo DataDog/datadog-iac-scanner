@@ -1406,3 +1406,551 @@ func TestDocument_UnmarshalSharedYAML_SharesNodeReachedTwice(t *testing.T) {
 	require.Equal(t, "nginx", a["container"].(map[string]interface{})["image"])
 	require.Equal(t, reflect.ValueOf(a["container"]).Pointer(), reflect.ValueOf(b["container"]).Pointer())
 }
+
+// yaml.v3 is the independent value oracle; both conversion paths must retain
+// ordinary aliases and YAML merge precedence without changing scalar types.
+func TestDocument_YAMLAliasValues(t *testing.T) {
+	for _, source := range []string{
+		"base: &base {enabled: false, name: example}\ncopy: *base\n",
+		"base: &base [one, two]\ncopy: *base\n",
+		"text: &s text\nnumber: &n 42\nboolean: &b false\nnil_value: &z null\n" +
+			"copy: {s: *s, n: *n, b: *b, z: *z}\nitems: [*s, *n, *b, *z]\n",
+		"base: &base {enabled: false}\nitems: [*base, *base]\n",
+		"base: &base {}\nlist: &list []\ncopy: *base\nsequence: *list\n",
+		"base: &base {enabled: false, name: inherited}\ncopy: {enabled: true, <<: *base}\n",
+		"base: &base {enabled: true, name: inherited}\ncopy: {<<: *base, enabled: false}\n",
+		"a: &a {enabled: false, one: 1}\nb: &b {enabled: true, two: 2}\ncopy: {<<: [*a, *b]}\n",
+		"base: &base {enabled: false}\ncopy: {'<<': *base}\n",
+		"copy: {!!merge other: {enabled: false}}\n",
+		"copy: {<<: {enabled: false}, name: explicit}\n",
+		"base: &base {enabled: true}\ncopy: {<<: [{enabled: false}, *base]}\n",
+		"base: &base {enabled: true}\ncopy: {<<: [*base, {enabled: false}]}\n",
+		"base: &base {enabled: false}\ncopy: {<<: {<<: *base, nested: {enabled: true}}}\n",
+		"base: &base {<<: {nested: {enabled: false}}}\ncopy: *base\n",
+		"key: &key run\ncopy: {*key : echo unsafe}\n",
+		"key: &key '<<'\ncopy: {*key : {enabled: false}}\n",
+	} {
+		t.Run(source, func(t *testing.T) {
+			var root yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+			var want map[string]interface{}
+			require.NoError(t, root.Content[0].Decode(&want))
+			wantJSON, err := json.Marshal(want)
+			require.NoError(t, err)
+			for _, shared := range []bool{false, true} {
+				for _, lazy := range []bool{false, true} {
+					ctx := context.Background()
+					if lazy {
+						ctx = WithLazyLineInfo(ctx)
+					}
+					doc := Document{}
+					if shared {
+						require.NoError(t, doc.UnmarshalSharedYAML(ctx, root.Content[0]))
+					} else {
+						require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+					}
+					got, err := json.Marshal(stripDDLines(map[string]interface{}(doc)))
+					require.NoError(t, err)
+					require.JSONEq(t, string(wantJSON), string(got), "shared=%v lazy=%v", shared, lazy)
+				}
+			}
+		})
+	}
+}
+
+func decodeYAMLDoc(t testing.TB, ctx context.Context, source string, shared bool) Document {
+	t.Helper()
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	var doc Document
+	if shared {
+		require.NoError(t, doc.UnmarshalSharedYAML(ctx, root.Content[0]))
+	} else {
+		require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+	}
+	return doc
+}
+
+func TestDocument_YAMLAliasCycles(t *testing.T) {
+	for _, tc := range []struct{ source, want string }{
+		{"value: &self {next: *self}\n", `{"value":{"next":null}}`},
+		{"value: &self [*self]\n", `{"value":[null]}`},
+		{"value: &self {<<: *self, enabled: false}\n", `{"value":{"enabled":false}}`},
+	} {
+		for _, shared := range []bool{false, true} {
+			doc := decodeYAMLDoc(t, context.Background(), tc.source, shared)
+			b, err := json.Marshal(stripDDLines(map[string]interface{}(doc)))
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(b))
+			if strings.Contains(tc.source, "[*self]") {
+				markers := doc["_dd_lines"].(map[string]*LineObject)["_dd_value"].Arr
+				require.Len(t, markers, 1)
+				require.Empty(t, markers[0]["_dd__default"].Arr, "a null cut must have no nested array markers")
+			}
+		}
+	}
+}
+
+func TestDocument_YAMLAliasSourceAndIsolation(t *testing.T) {
+	const source = "job: &job\n  steps: &steps\n    - &step\n      run: echo unsafe\n" +
+		"copy: *job\nlist: *steps\nitems: [*step]\nbase: &base {enabled: false}\nmerged: {<<: *base}\n"
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	before, err := yaml.Marshal(&root)
+	require.NoError(t, err)
+	for _, shared := range []bool{false, true} {
+		doc := Document{}
+		if shared {
+			require.NoError(t, doc.UnmarshalSharedYAML(context.Background(), root.Content[0]))
+		} else {
+			require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+		}
+		copyJob := doc["copy"].(map[string]interface{})
+		lines := copyJob["_dd_lines"].(map[string]*LineObject)
+		require.Equal(t, 5, lines["_dd__default"].Line, "alias key uses its written location")
+		require.Equal(t, 5, lines["_dd_steps"].Line, "inherited field belongs to this alias use")
+		rootLines := doc["_dd_lines"].(map[string]*LineObject)
+		for _, key := range []string{"_dd_list", "_dd_items"} {
+			want := 6
+			if key == "_dd_items" {
+				want = 7
+			}
+			require.Equal(t, want, rootLines[key].Arr[0]["_dd_run"].Line)
+		}
+		merged := doc["merged"].(map[string]interface{})["_dd_lines"].(map[string]*LineObject)
+		require.Equal(t, 9, merged["_dd_enabled"].Line)
+		copyJob["steps"].([]interface{})[0].(map[string]interface{})["run"] = "echo safe"
+		original := doc["job"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
+		require.Equal(t, "echo unsafe", original["run"], "enriching one alias must not mutate its siblings")
+		after, err := yaml.Marshal(&root)
+		require.NoError(t, err)
+		require.Equal(t, string(before), string(after), "the borrowed source graph is immutable")
+	}
+}
+
+func TestDocument_YAMLAliasInlineContract(t *testing.T) {
+	for _, tc := range []struct{ prefix, value, alias, inline string }{
+		{"", "[one, [two, three]]", "copy: *value", "copy: [one, [two, three]]"},
+		{"", "{nested: [one, two]}", "items: [*value]", "items: [{nested: [one, two]}]"},
+		{"Resources: {}\n", "!Sub '${Name}'", "copy: *value", "copy: !Sub '${Name}'"},
+		{"Resources: {}\n", "!Join [':', [one, two]]", "copy: *value", "copy: !Join [':', [one, two]]"},
+		{"Resources: {}\n", "one", "copy: !Join [':', [*value, two]]", "copy: !Join [':', [one, two]]"},
+	} {
+		for _, shared := range []bool{false, true} {
+			var documents []interface{}
+			for _, field := range []string{tc.alias, tc.inline} {
+				source := tc.prefix + "value: &value " + tc.value + "\n" + field + "\n"
+				var root yaml.Node
+				require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+				doc := Document{}
+				if shared {
+					require.NoError(t, doc.UnmarshalSharedYAML(context.Background(), root.Content[0]))
+				} else {
+					require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+				}
+				documents = append(documents, stripDDLines(map[string]interface{}(doc)))
+			}
+			require.Equal(t, documents[0], documents[1], "alias must match existing inline contract: %s", tc.value)
+		}
+	}
+}
+
+func TestDocument_YAMLMergeSequenceLocations(t *testing.T) {
+	for _, tc := range []struct {
+		item               string
+		mergeLine, ownLine int
+	}{
+		{"  - <<: [*a, *b]\n    own: three\n", 4, 5},
+		{"  - own: three\n    <<: [*a, *b]\n", 5, 4},
+	} {
+		source := "a: &a {first: one}\nb: &b {second: two}\nitems:\n" + tc.item
+		doc := decodeYAMLDoc(t, context.Background(), source, false)
+		item := doc["items"].([]interface{})[0].(map[string]interface{})
+		require.NotContains(t, item, "_dd_lines", "list items use parent array markers")
+		lines := doc["_dd_lines"].(map[string]*LineObject)["_dd_items"].Arr[0]
+		require.Equal(t, 4, lines["_dd__default"].Line, "the item starts at its first written key")
+		for name, line := range map[string]int{"first": tc.mergeLine, "second": tc.mergeLine, "own": tc.ownLine} {
+			require.Contains(t, lines, "_dd_"+name)
+			require.Equal(t, line, lines["_dd_"+name].Line)
+		}
+	}
+}
+
+// A layered merge graph still has one effective field at every level. This
+// case must succeed, rather than being hidden behind an expansion budget.
+func repeatedYAMLMergeSource(depth int, cycle bool) string {
+	var source strings.Builder
+	if cycle {
+		source.WriteString("v0: &v0 {<<: *v0, enabled: false}\n")
+	} else {
+		source.WriteString("v0: &v0 {enabled: false}\n")
+	}
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(&source, "v%d: &v%d {<<: [", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				source.WriteByte(',')
+			}
+			fmt.Fprintf(&source, "*v%d", i-1)
+		}
+		source.WriteString("]}\n")
+	}
+	return source.String()
+}
+
+func TestDocument_YAMLRepeatedMerges(t *testing.T) {
+	for _, cycle := range []bool{false, true} {
+		for _, shared := range []bool{false, true} {
+			doc := decodeYAMLDoc(t, context.Background(), repeatedYAMLMergeSource(100, cycle), shared)
+			for i := 0; i <= 100; i++ {
+				require.Equal(t, false, doc[fmt.Sprintf("v%d", i)].(map[string]interface{})["enabled"])
+			}
+		}
+	}
+}
+
+func BenchmarkDocumentYAMLMerges(b *testing.B) {
+	for _, depth := range []int{10, 100, 500} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			var root yaml.Node
+			require.NoError(b, yaml.Unmarshal([]byte(repeatedYAMLMergeSource(depth, false)), &root))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				var doc Document
+				require.NoError(b, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLExcessiveSequenceAliases(t *testing.T) {
+	source := "v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n"
+	for i := 1; i <= 8; i++ {
+		source += fmt.Sprintf("v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	for _, shared := range []bool{false, true} {
+		for _, lazy := range []bool{false, true} {
+			ctx := context.Background()
+			if lazy {
+				ctx = WithLazyLineInfo(ctx)
+			}
+			metadata := &YAMLParseMetadata{}
+			ctx = WithYAMLParseMetadata(ctx, metadata)
+			doc := Document{}
+			var err error
+			if shared {
+				err = doc.UnmarshalSharedYAML(ctx, root.Content[0])
+			} else {
+				err = doc.UnmarshalYAML(ctx, root.Content[0], nil)
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, metadata.Diagnostics)
+			require.NotEmpty(t, doc)
+			require.Equal(t, "one", doc["v0"].([]interface{})[0])
+		}
+	}
+}
+
+func BenchmarkDocumentYAMLPlain(b *testing.B) {
+	var source strings.Builder
+	source.WriteString("Resources:\n")
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&source, "  Bucket%d:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: bucket%d\n      VersioningConfiguration: {Status: Enabled}\n", i, i)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(source.String()), &root); err != nil {
+		b.Fatal(err)
+	}
+	for _, lazy := range []bool{false, true} {
+		b.Run(fmt.Sprintf("lazy=%v", lazy), func(b *testing.B) {
+			ctx := context.Background()
+			if lazy {
+				ctx = WithLazyLineInfo(ctx)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				var doc Document
+				if err := doc.UnmarshalYAML(ctx, root.Content[0], nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLMergeOwnership(t *testing.T) {
+	const source = "base: &base {nested: {enabled: false}}\nfirst: {<<: *base}\nsecond: {<<: *base}\n"
+	for _, shared := range []bool{false, true} {
+		doc := decodeYAMLDoc(t, context.Background(), source, shared)
+		nested := func(name string) map[string]interface{} {
+			return doc[name].(map[string]interface{})["nested"].(map[string]interface{})
+		}
+		for name, line := range map[string]int{"base": 1, "first": 2, "second": 3} {
+			require.Equal(t, line, nested(name)["_dd_lines"].(map[string]*LineObject)["_dd_enabled"].Line)
+		}
+		nested("first")["enabled"] = true
+		require.Equal(t, false, nested("base")["enabled"])
+		require.Equal(t, false, nested("second")["enabled"])
+	}
+}
+
+// File resolution shares ordinary nodes; real aliases create separate uses.
+// Exercise both edge kinds together rather than testing their APIs in isolation.
+func sharedYAMLReferenceGraph(t testing.TB, depth int, aliases string) *yaml.Node {
+	t.Helper()
+	decode := func(source string) *yaml.Node {
+		var n yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(source), &n))
+		return n.Content[0]
+	}
+	leaf := decode("enabled: false\n")
+	if aliases == "leaf" {
+		leaf = decode("enabled: &flag false\ncopy: *flag\n")
+	}
+	if aliases == "mixed" {
+		leaf = decode("base: &base {enabled: false}\n<<: [*base, {copy: false}]\n")
+	}
+	graph := leaf
+	for i := 0; i < depth; i++ {
+		parent := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		child := graph
+		if aliases == "field-sequence" || aliases == "sequence-target" || aliases == "intrinsic-sequence" {
+			child = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{{Kind: yaml.AliasNode, Alias: graph}}}
+			if aliases == "intrinsic-sequence" {
+				child.Tag = "!Join"
+			}
+		}
+		for j := 0; j < 10; j++ {
+			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(j)}, child)
+		}
+		if aliases == "mixed" {
+			parent = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, parent}}
+		}
+		graph = parent
+	}
+	root := decode("kind: example\n")
+	if aliases == "intrinsic-sequence" {
+		root = decode("Resources: {}\n")
+	}
+	if aliases == "unrelated" {
+		root = decode("value: &v text\nalias: *v\n")
+	}
+	root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "refs"}, graph)
+	if aliases == "merge-target" {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<", Line: 2}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph, Line: 2})
+	}
+	if aliases == "target" || aliases == "sequence-target" {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "alias"}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph})
+	}
+	return root
+}
+
+func TestDocument_YAMLSharedReferenceAliases(t *testing.T) {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target", "field-sequence", "sequence-target", "intrinsic-sequence"} {
+		for _, lazy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lazy=%v", aliases, lazy), func(t *testing.T) {
+				root := sharedYAMLReferenceGraph(t, 4, aliases)
+				ctx := context.Background()
+				if lazy {
+					ctx = WithLazyLineInfo(ctx)
+				}
+				var doc Document
+				require.NoError(t, doc.UnmarshalSharedYAML(ctx, root))
+				value := doc["refs"].(map[string]interface{})
+				if aliases == "merge-target" {
+					require.Equal(t, reflect.ValueOf(doc["0"]).Pointer(), reflect.ValueOf(doc["1"]).Pointer(), "references within one merge alias stay shared")
+					require.NotEqual(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(doc["0"]).Pointer(), "an alias does not share mutable values with its definition")
+				}
+				if aliases == "target" || aliases == "sequence-target" {
+					require.NotEqual(t, reflect.ValueOf(value).Pointer(), reflect.ValueOf(doc["alias"]).Pointer())
+				}
+				for i := 0; i < 4; i++ {
+					require.Equal(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(value["1"]).Pointer(), "ordinary reference edges stay shared")
+					child := value["0"]
+					if aliases == "intrinsic-sequence" {
+						child = child.(map[string]interface{})["Fn::Join"]
+					}
+					if aliases == "field-sequence" || aliases == "sequence-target" || aliases == "intrinsic-sequence" {
+						child = child.([]interface{})[0]
+					}
+					value = child.(map[string]interface{})
+				}
+				require.Equal(t, false, value["enabled"])
+				if aliases == "leaf" {
+					require.Equal(t, false, value["copy"])
+				}
+			})
+		}
+	}
+}
+
+func TestDocument_YAMLSharedReferenceAllocationGrowth(t *testing.T) {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target", "field-sequence", "sequence-target", "intrinsic-sequence"} {
+		t.Run(aliases, func(t *testing.T) {
+			counts := make([]float64, 0, 2)
+			for _, depth := range []int{2, 4} {
+				root := sharedYAMLReferenceGraph(t, depth, aliases)
+				var err error
+				count := testing.AllocsPerRun(1, func() { var doc Document; err = doc.UnmarshalSharedYAML(context.Background(), root) })
+				require.NoError(t, err)
+				counts = append(counts, count)
+			}
+			require.Less(t, counts[1], 4*counts[0], "doubling a shared graph must not expand its reference paths")
+		})
+	}
+}
+
+func BenchmarkDocumentYAMLSharedReferences(b *testing.B) {
+	for _, mode := range []string{"unrelated", "field-sequence", "sequence-target", "intrinsic-sequence"} {
+		for _, depth := range []int{3, 5, 8, 20} {
+			b.Run(fmt.Sprintf("%s/%d", mode, depth), func(b *testing.B) {
+				root := sharedYAMLReferenceGraph(b, depth, mode)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					var doc Document
+					require.NoError(b, doc.UnmarshalSharedYAML(context.Background(), root))
+				}
+			})
+		}
+	}
+}
+
+func TestDocument_YAMLAliasesBelowSharedTargets(t *testing.T) {
+	// Each layer reaches the prior node through both an ordinary shared edge
+	// and two real alias uses. Pruning shared edges must not hide those aliases.
+	scalar := func(s string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s} }
+	graph := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{scalar("value"), scalar("leaf")}}
+	for i := 0; i < 14; i++ {
+		alias := &yaml.Node{Kind: yaml.AliasNode, Alias: graph}
+		graph = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{scalar("shared"), graph, scalar("first"), alias, scalar("second"), alias}}
+	}
+	for _, lazy := range []bool{false, true} {
+		ctx := context.Background()
+		if lazy {
+			ctx = WithLazyLineInfo(ctx)
+		}
+		metadata := &YAMLParseMetadata{}
+		ctx = WithYAMLParseMetadata(ctx, metadata)
+		var doc Document
+		require.NoError(t, doc.UnmarshalSharedYAML(ctx, graph))
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.NotEmpty(t, doc)
+	}
+}
+
+func TestDocument_YAMLAliasMergeAmplification(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("v0: &v0 {enabled: false}\n")
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&source, "v%d: &v%d {", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				source.WriteByte(',')
+			}
+			fmt.Fprintf(&source, "key%d: {<<: *v%d}", j, i-1)
+		}
+		source.WriteString("}\n")
+	}
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source.String()), &root))
+	// Check preparation first: a broken validator must fail this assertion
+	// rather than reaching the dangerous value expansion below.
+	sharedNodes := newSharedNodes()
+	prepareYAMLAliases(root.Content[0], sharedNodes)
+	require.NotEmpty(t, sharedNodes.omittedAliases)
+	for _, shared := range []bool{false, true} {
+		metadata := &YAMLParseMetadata{}
+		ctx := WithYAMLParseMetadata(context.Background(), metadata)
+		var doc Document
+		var err error
+		if shared {
+			err = doc.UnmarshalSharedYAML(ctx, root.Content[0])
+		} else {
+			err = doc.UnmarshalYAML(ctx, root.Content[0], nil)
+		}
+		require.NoError(t, err)
+		require.NotEmpty(t, metadata.Diagnostics)
+		require.NotEmpty(t, doc)
+	}
+}
+
+func TestGetIgnoreLines_LegacyBlockScopes(t *testing.T) {
+	for _, source := range []string{
+		"Resources:\n  Bucket:\n    # dd-iac-scan ignore-block\n    Type: AWS::S3::Bucket\n    Properties:\n      AccessControl: PublicReadWrite\n",
+		"jobs:\n  build:\n    # dd-iac-scan ignore-block\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo unsafe\n",
+	} {
+		lines := GetIgnoreLines(&FileMetadata{FilePath: "fixture.yaml", OriginalData: source})
+		require.Contains(t, lines, 6, "a block on the first mapping key retains main's whole-mapping scope")
+	}
+}
+
+func BenchmarkDocumentYAMLWideAlias(b *testing.B) {
+	for _, width := range []int{5000, 50000} {
+		b.Run(fmt.Sprint(width), func(b *testing.B) {
+			var source strings.Builder
+			source.WriteString("anchor: &a value\ncopy: *a\n")
+			for i := 0; i < width; i++ {
+				fmt.Fprintf(&source, "key%d: value\n", i)
+			}
+			var root yaml.Node
+			require.NoError(b, yaml.Unmarshal([]byte(source.String()), &root))
+			b.ReportAllocs()
+			for b.Loop() {
+				var doc Document
+				require.NoError(b, doc.UnmarshalYAML(WithLazyLineInfo(context.Background()), root.Content[0], nil))
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLSharedSequenceRepresentations(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		for _, shared := range []bool{false, true} {
+			for _, lazy := range []bool{false, true} {
+				var root, sequence yaml.Node
+				require.NoError(t, yaml.Unmarshal([]byte("Resources: {}\nvalue: &v text\nalias: *v\n"), &root))
+				require.NoError(t, yaml.Unmarshal([]byte("- [leaf]\n"), &sequence))
+				common := sequence.Content[0]
+				fields := []struct {
+					name string
+					node *yaml.Node
+				}{
+					{"field", common},
+					{"generic", &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{common}}},
+					{"intrinsic", &yaml.Node{Kind: yaml.SequenceNode, Tag: "!Join", Content: []*yaml.Node{common}}},
+				}
+				if reverse {
+					fields[0], fields[2] = fields[2], fields[0]
+				}
+				for _, field := range fields {
+					root.Content[0].Content = append(root.Content[0].Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field.name}, field.node)
+				}
+				ctx := context.Background()
+				if lazy {
+					ctx = WithLazyLineInfo(ctx)
+				}
+				var doc Document
+				if shared {
+					require.NoError(t, doc.UnmarshalSharedYAML(ctx, root.Content[0]))
+				} else {
+					require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+				}
+				for key, expected := range map[string]string{
+					"field":     `[{"playbooks":["leaf"]}]`,
+					"generic":   `[{"playbooks":[{"playbooks":["leaf"]}]}]`,
+					"intrinsic": `{"Fn::Join":[[["leaf"]]]}`,
+				} {
+					raw, err := json.Marshal(stripDDLines(doc[key]))
+					require.NoError(t, err)
+					require.JSONEq(t, expected, string(raw), "projection %s, shared=%v, reverse=%v, lazy=%v", key, shared, reverse, lazy)
+				}
+			}
+		}
+	}
+}

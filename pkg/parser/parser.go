@@ -182,6 +182,9 @@ func (c *Parser) FS() vfs.FS {
 
 // ParsedDocument is a struct containing data retrieved from parsing
 type ParsedDocument struct {
+	YAMLAliasDocuments []bool
+	ParseDiagnostics   []model.ParseDiagnostic
+
 	Docs          []model.Document
 	Kind          model.FileKind
 	Content       string
@@ -197,6 +200,11 @@ type ParsedDocument struct {
 	// (see directoryDependentParser); the runner must not share them across
 	// files with identical content.
 	DirectoryDependent bool
+}
+
+// HasYAMLAliases reports whether this source document contained actual aliases.
+func (d *ParsedDocument) HasYAMLAliases(index int) bool {
+	return index >= 0 && index < len(d.YAMLAliasDocuments) && d.YAMLAliasDocuments[index]
 }
 
 // CommentsCommands gets commands on comments in the file beginning, before the code starts
@@ -291,6 +299,8 @@ func (c *Parser) parseContent(
 		}
 	}
 
+	metadata := &model.YAMLParseMetadata{}
+	ctx = model.WithYAMLParseMetadata(ctx, metadata)
 	out, err := c.parseDocuments(ctx, fileContent, filePath, openAPIResolveReferences, maxResolverDepth)
 	if err != nil {
 		return ParsedDocument{}, err
@@ -319,7 +329,14 @@ func (c *Parser) parseContent(
 		directoryDependent = true
 	}
 
+	aliasDocuments := make([]bool, len(out.Documents))
+	for index, doc := range out.Documents {
+		aliasDocuments[index] = metadata.DocumentHasAliases(doc)
+	}
+
 	return ParsedDocument{
+		YAMLAliasDocuments: aliasDocuments,
+		ParseDiagnostics:   metadata.Diagnostics,
 		Docs:               out.Documents,
 		Kind:               kind,
 		Content:            cont,

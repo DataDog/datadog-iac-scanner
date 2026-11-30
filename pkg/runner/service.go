@@ -170,6 +170,9 @@ type parseCacheKey struct {
 // (children shared), kind, ignore lines and counts. Callers shallow-copy the
 // top-level maps, which Combine augments with per-file id/file entries.
 type sharedParse struct {
+	yamlAliasDocuments []bool
+	parseDiagnostics   []model.ParseDiagnostic
+
 	// content is the interned content, the files' OriginalData.
 	content     string
 	docs        []model.Document
@@ -252,12 +255,14 @@ func (s *Service) storeSharedParse(contract, key string, documents *parser.Parse
 		s.parsedShares = make(map[parseCacheKey]*sharedParse)
 	}
 	s.parsedShares[parseCacheKey{contract: contract, content: key}] = &sharedParse{
-		content:     key,
-		docs:        cached,
-		kind:        documents.Kind,
-		ignoreLines: documents.IgnoreLines,
-		countLines:  documents.CountLines,
-		isMinified:  documents.IsMinified,
+		content:            key,
+		yamlAliasDocuments: documents.YAMLAliasDocuments,
+		parseDiagnostics:   documents.ParseDiagnostics,
+		docs:               cached,
+		kind:               documents.Kind,
+		ignoreLines:        documents.IgnoreLines,
+		countLines:         documents.CountLines,
+		isMinified:         documents.IsMinified,
 	}
 	s.parsedShareMu.Unlock()
 }
