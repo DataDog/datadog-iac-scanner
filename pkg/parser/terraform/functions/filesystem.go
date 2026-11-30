@@ -181,7 +181,8 @@ func joinUnderRoots(base, root, rel string) string {
 }
 
 func verifyResolvedConfined(fsys vfs.FS, root, joined string) error {
-	if vfs.IsInMemory(fsys) {
+	if vfs.IsInMemory(fsys) || vfs.Source(fsys, joined) != filepath.Clean(joined) {
+		// A view serving the path from another file has confined that file (vfs.Source).
 		return nil
 	}
 	realRoot := root

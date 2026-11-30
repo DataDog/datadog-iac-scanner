@@ -121,7 +121,9 @@ type Viewer interface {
 
 // Source returns the real file that serves name: the cleaned path itself unless
 // fsys shows another file there (a working copy). Use it to name files in
-// locations that people read.
+// locations that people read. A view that serves a path from another file must
+// itself confine that file, so callers may rely on it instead of re-checking
+// the path's real location.
 func Source(fsys FS, name string) string {
 	if s, ok := fsys.(Sourcer); ok {
 		return s.Source(name)
