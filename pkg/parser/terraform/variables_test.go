@@ -1127,8 +1127,20 @@ variable "rules" {
     to_port     = string
     protocol    = string
     cidr_blocks = list(string)
+    description = optional(string)
   }))
   default = [{ from_port = 22, to_port = 22, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"] }]
+}
+variable "duplicate_ports" {
+  type    = set(string)
+  default = [22, 22]
+}
+variable "duplicate_rules" {
+  type = set(object({ from_port = string, to_port = string }))
+  default = [
+    { from_port = 22, to_port = 22 },
+    { from_port = 22, to_port = 22 },
+  ]
 }
 locals {
   port = one(var.ports)
@@ -1147,6 +1159,17 @@ resource "aws_security_group" "dynamic" {
 resource "aws_security_group" "whole" {
   ingress = var.rules
 }
+resource "aws_security_group" "duplicates" {
+  dynamic "ingress" {
+    for_each = var.duplicate_ports
+    content {
+      from_port = ingress.value
+    }
+  }
+}
+resource "aws_security_group" "duplicate_whole" {
+  ingress = var.duplicate_rules
+}
 resource "aws_cloudwatch_log_group" "g" {
   flag  = one(var.flags)
   local = local.port
@@ -1160,22 +1183,26 @@ resource "aws_cloudwatch_log_group" "g" {
 	resources := docs[0]["resource"].(model.Document)
 	groups := resources["aws_security_group"].(model.Document)
 
-	dynamic := groups["dynamic"].(model.Document)["ingress"]
-	ingress, ok := dynamic.(model.Document)
-	if !ok {
-		list, isList := dynamic.([]interface{})
-		require.True(t, isList, "ingress = %#v", dynamic)
-		require.Len(t, list, 1)
-		ingress = list[0].(model.Document)
+	for _, name := range []string{"dynamic", "duplicates"} {
+		dynamic := groups[name].(model.Document)["ingress"]
+		ingress, ok := dynamic.(model.Document)
+		if !ok {
+			list, isList := dynamic.([]interface{})
+			require.True(t, isList, "%s ingress = %#v", name, dynamic)
+			require.Len(t, list, 1, name)
+			ingress = list[0].(model.Document)
+		}
+		requireNumber(t, ingress["from_port"], 22)
 	}
-	requireNumber(t, ingress["from_port"], 22)
 
-	whole := groups["whole"].(model.Document)["ingress"]
-	rules, ok := whole.(ctyjson.SimpleJSONValue)
-	require.True(t, ok, "ingress = %#v", whole)
-	require.Equal(t, 1, rules.LengthInt())
-	rule := rules.AsValueSlice()[0]
-	require.True(t, rule.GetAttr("from_port").RawEquals(cty.NumberIntVal(22)), "%#v", rule)
+	for _, name := range []string{"whole", "duplicate_whole"} {
+		whole := groups[name].(model.Document)["ingress"]
+		rules, ok := whole.(ctyjson.SimpleJSONValue)
+		require.True(t, ok, "%s ingress = %#v", name, whole)
+		require.Equal(t, 1, rules.LengthInt(), name)
+		rule := rules.AsValueSlice()[0]
+		require.True(t, rule.GetAttr("from_port").RawEquals(cty.NumberIntVal(22)), "%s: %#v", name, rule)
+	}
 
 	group := resources["aws_cloudwatch_log_group"].(model.Document)["g"].(model.Document)
 	requireBool(t, group["flag"], false)

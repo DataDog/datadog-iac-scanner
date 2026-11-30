@@ -11,6 +11,8 @@
 package vartype
 
 import (
+	"slices"
+
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
@@ -80,16 +82,17 @@ func (c Constraint) Conform(v cty.Value) (converted, kept cty.Value, err error) 
 	if err != nil {
 		return v, v, err
 	}
-	kept, _ = keepGivenPrimitives(v, converted)
+	kept, _ = keepGivenPrimitives(v, converted, c.Type)
 	return converted, kept, nil
 }
 
 // keepGivenPrimitives returns converted with each string the conversion made
 // from a bool or number of given replaced by that bool or number, and whether
-// it replaced any. A list holding a replaced value becomes a tuple, and a map
-// an object. A set is rebuilt from the elements of given (see
-// keepGivenSetElements).
-func keepGivenPrimitives(given, converted cty.Value) (cty.Value, bool) {
+// it replaced any. ty is the type converted was converted to, with the
+// optional attributes of its objects, or cty.DynamicPseudoType when unknown.
+// A list holding a replaced value becomes a tuple, and a map an object. A
+// set is rebuilt from the elements of given (see keepGivenSetElements).
+func keepGivenPrimitives(given, converted cty.Value, ty cty.Type) (cty.Value, bool) {
 	if !materialized(given) || !materialized(converted) {
 		return converted, false
 	}
@@ -98,11 +101,11 @@ func keepGivenPrimitives(given, converted cty.Value) (cty.Value, bool) {
 	case ct == cty.String && (gt == cty.Bool || gt == cty.Number):
 		return given, true
 	case isSequence(gt) && (ct.IsListType() || ct.IsTupleType()):
-		return keepGivenElements(given, converted)
+		return keepGivenElements(given, converted, ty)
 	case isSequence(gt) && ct.IsSetType():
-		return keepGivenSetElements(given, converted)
+		return keepGivenSetElements(given, converted, ty)
 	case isMapping(gt) && isMapping(ct):
-		return keepGivenAttributes(given, converted)
+		return keepGivenAttributes(given, converted, ty)
 	}
 	return converted, false
 }
@@ -121,17 +124,21 @@ func isMapping(ty cty.Type) bool {
 
 // keepGivenSetElements is keepGivenPrimitives for a set. A set orders its
 // elements by value, so they cannot be paired with those of given by
-// position: each element of given is converted to the element type on its
-// own and paired with that conversion. The result is a set when its elements
-// share one type, and a tuple, in the order of given, otherwise. When two
-// elements of given convert to the same element, such as 22 and "22", or an
-// element does not convert on its own, the set is kept as converted.
-func keepGivenSetElements(given, converted cty.Value) (cty.Value, bool) {
-	if given.LengthInt() != converted.LengthInt() {
+// position: each distinct element of given is converted to the element type
+// of ty on its own, with its optional attributes, and paired with that
+// conversion. The result is a set when its elements share one type, and a
+// tuple, in the order of given, otherwise. When two different elements of
+// given convert to the same element, such as 22 and "22", or an element does
+// not convert on its own, the set is kept as converted.
+func keepGivenSetElements(given, converted cty.Value, ty cty.Type) (cty.Value, bool) {
+	givenElems := distinctElements(given)
+	if len(givenElems) != converted.LengthInt() {
 		return converted, false
 	}
 	elemType := converted.Type().ElementType()
-	givenElems := given.AsValueSlice()
+	if ty.IsSetType() && !ty.ElementType().HasDynamicTypes() {
+		elemType = ty.ElementType()
+	}
 	elems := make([]cty.Value, len(givenElems))
 	changed, uniform := false, true
 	for i, g := range givenElems {
@@ -140,7 +147,7 @@ func keepGivenSetElements(given, converted cty.Value) (cty.Value, bool) {
 			return converted, false
 		}
 		var replaced bool
-		elems[i], replaced = keepGivenPrimitives(g, c)
+		elems[i], replaced = keepGivenPrimitives(g, c, elemType)
 		changed = changed || replaced
 		uniform = uniform && elems[i].Type().Equals(elems[0].Type())
 	}
@@ -153,6 +160,18 @@ func keepGivenSetElements(given, converted cty.Value) (cty.Value, bool) {
 	return cty.TupleVal(elems), true
 }
 
+// distinctElements returns the elements of v, without those identical to an
+// earlier one, as a set holds them once.
+func distinctElements(v cty.Value) []cty.Value {
+	var out []cty.Value
+	for _, elem := range v.AsValueSlice() {
+		if !slices.ContainsFunc(out, elem.RawEquals) {
+			out = append(out, elem)
+		}
+	}
+	return out
+}
+
 // materialized reports whether v is known, not null and not marked.
 func materialized(v cty.Value) bool {
 	return v.IsKnown() && !v.IsNull() && !v.IsMarked()
@@ -160,7 +179,7 @@ func materialized(v cty.Value) bool {
 
 // keepGivenElements is keepGivenPrimitives for a sequence, pairing elements
 // by position.
-func keepGivenElements(given, converted cty.Value) (cty.Value, bool) {
+func keepGivenElements(given, converted cty.Value, ty cty.Type) (cty.Value, bool) {
 	if given.LengthInt() != converted.LengthInt() {
 		return converted, false
 	}
@@ -168,7 +187,7 @@ func keepGivenElements(given, converted cty.Value) (cty.Value, bool) {
 	changed := false
 	for i := range elems {
 		var replaced bool
-		elems[i], replaced = keepGivenPrimitives(givenElems[i], elems[i])
+		elems[i], replaced = keepGivenPrimitives(givenElems[i], elems[i], sequenceElementType(ty, i))
 		changed = changed || replaced
 	}
 	if !changed {
@@ -177,10 +196,21 @@ func keepGivenElements(given, converted cty.Value) (cty.Value, bool) {
 	return cty.TupleVal(elems), true
 }
 
+// sequenceElementType is the type of element i of a list or tuple of type ty.
+func sequenceElementType(ty cty.Type, i int) cty.Type {
+	switch {
+	case ty.IsListType():
+		return ty.ElementType()
+	case ty.IsTupleType() && i < len(ty.TupleElementTypes()):
+		return ty.TupleElementType(i)
+	}
+	return cty.DynamicPseudoType
+}
+
 // keepGivenAttributes is keepGivenPrimitives for a map or an object, pairing
 // attributes by name. An attribute given lacks, such as an optional one, is
 // kept as converted.
-func keepGivenAttributes(given, converted cty.Value) (cty.Value, bool) {
+func keepGivenAttributes(given, converted cty.Value, ty cty.Type) (cty.Value, bool) {
 	givenAttrs, attrs := given.AsValueMap(), converted.AsValueMap()
 	changed := false
 	for name, value := range attrs {
@@ -189,11 +219,22 @@ func keepGivenAttributes(given, converted cty.Value) (cty.Value, bool) {
 			continue
 		}
 		var replaced bool
-		attrs[name], replaced = keepGivenPrimitives(g, value)
+		attrs[name], replaced = keepGivenPrimitives(g, value, attributeType(ty, name))
 		changed = changed || replaced
 	}
 	if !changed {
 		return converted, false
 	}
 	return cty.ObjectVal(attrs), true
+}
+
+// attributeType is the type of attribute name of a map or object of type ty.
+func attributeType(ty cty.Type, name string) cty.Type {
+	switch {
+	case ty.IsMapType():
+		return ty.ElementType()
+	case ty.IsObjectType() && ty.HasAttribute(name):
+		return ty.AttributeType(name)
+	}
+	return cty.DynamicPseudoType
 }

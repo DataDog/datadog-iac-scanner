@@ -121,6 +121,31 @@ func TestConformKeepsPrimitivesItWouldOnlyStringify(t *testing.T) {
 			})}),
 		},
 		{
+			name:       "set of objects omitting an optional attribute without a default",
+			constraint: `set(object({ from_port = string, description = optional(string) }))`,
+			given:      cty.TupleVal([]cty.Value{obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22)})}),
+			want: cty.SetVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "description": cty.NullVal(cty.String)}),
+			}),
+		},
+		{
+			name:       "identical numbers in a set",
+			constraint: `set(string)`,
+			given:      cty.TupleVal([]cty.Value{cty.NumberIntVal(22), cty.NumberIntVal(22)}),
+			want:       cty.SetVal([]cty.Value{cty.NumberIntVal(22)}),
+		},
+		{
+			name:       "identical objects in a set",
+			constraint: `set(object({ from_port = string, to_port = string }))`,
+			given: cty.TupleVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "to_port": cty.NumberIntVal(22)}),
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "to_port": cty.NumberIntVal(22)}),
+			}),
+			want: cty.SetVal([]cty.Value{
+				obj(map[string]cty.Value{"from_port": cty.NumberIntVal(22), "to_port": cty.NumberIntVal(22)}),
+			}),
+		},
+		{
 			name:       "a set of strings keeps its conversion",
 			constraint: `set(string)`,
 			given:      cty.TupleVal([]cty.Value{cty.StringVal("b"), cty.StringVal("a")}),
