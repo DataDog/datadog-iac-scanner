@@ -13,85 +13,169 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func declarations(t testing.TB, source string) map[string]Declaration {
+func parsed(t testing.TB, source string) *yaml.Node {
 	t.Helper()
 	var root yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
-	out := map[string]Declaration{}
-	for d := range Declarations(root.Content[0]) {
-		out[d.Name] = d
-	}
-	return out
+	return root.Content[0]
 }
 
-func TestDeclarationContextsAndSourceOrder(t *testing.T) {
-	ds := declarations(t, "include: missing.yml\n.base: &base {script: echo base}\ndefault: {script: ignored, before_script: echo setup}\n"+
-		"before_script: echo legacy\nid: {script: echo id}\nfile: *base\ngitlab_scripts: {extends: .base}\nvariables: {script: literal}\n")
-	require.Equal(t, Global, ds["variables"].Kind)
-	require.Empty(t, ds["variables"].Scripts())
-	require.Equal(t, Template, ds[".base"].Kind)
-	require.Equal(t, Default, ds["default"].Kind)
-	require.Len(t, ds["file"].Scripts(), 1)
-	require.NotNil(t, ds["file"].Scripts()[0].Use)
-	require.Empty(t, ds["gitlab_scripts"].Scripts(), "extends is not resolved")
-	require.Len(t, ds["before_script"].Scripts(), 1)
-	require.Equal(t, "echo legacy", ds["before_script"].Scripts()[0].Sources[0].Node.Value)
-	require.Equal(t, "echo setup", ds["default"].Scripts()[0].Sources[0].Node.Value)
-	var root yaml.Node
-	require.NoError(t, yaml.Unmarshal([]byte("include: x\n42: {}\n.base: {}\ndefault: {}\n'0': {}\njob: {}\n"), &root))
+func TestDeclarationInventoryAndScriptContexts(t *testing.T) {
+	root := parsed(t, "include: missing.yml\n.base: &base {script: echo base}\ndefault: {script: ignored, before_script: echo setup}\n"+
+		"before_script: echo legacy\nid: {script: echo id}\nfile: *base\nvariables: {script: literal}\n")
 	var names []string
-	for d := range Declarations(root.Content[0]) {
+	for d := range Declarations(root) {
 		names = append(names, d.Name)
 	}
-	require.Equal(t, []string{"include", ".base", "default", "0", "job"}, names)
+	require.Equal(t, []string{"include", ".base", "default", "before_script", "id", "file", "variables"}, names)
+	v := Scripts(root)
+	require.Len(t, v.Blocks, 5)
+	require.Equal(t, []string{".base", "default", "before_script", "id", "file"}, []string{v.Blocks[0].Path[0].Key, v.Blocks[1].Path[0].Key, v.Blocks[2].Path[0].Key, v.Blocks[3].Path[0].Key, v.Blocks[4].Path[0].Key})
+	require.Equal(t, "before_script", v.Blocks[1].Field)
+	require.Same(t, v.Blocks[4].Use, root.Content[11])
+	require.Empty(t, v.DeclarationIssues)
 }
 
-func TestWrittenScriptFieldsDoNotCompose(t *testing.T) {
-	ds := declarations(t, ".base: &base {script: echo inherited}\ndefault: {script: ignored, after_script: echo after}\n"+
-		"job: {<<: *base, extends: .base, script: [], after_script: ''}\n")
-	require.Equal(t, "echo inherited", ds[".base"].Scripts()[0].Sources[0].Node.Value)
-	require.Len(t, ds["default"].Scripts(), 1)
-	require.Equal(t, afterScript, ds["default"].Scripts()[0].Field)
-	blocks := ds["job"].Scripts()
-	require.Len(t, blocks, 2)
-	require.Empty(t, blocks[0].Sources[0].Node.Content)
-	require.Equal(t, "", blocks[1].Sources[0].Node.Value)
-	require.Empty(t, declarations(t, ".base: &base {script: echo inherited}\njob: {<<: *base}\n")["job"].Scripts())
+func TestSharedGraphAcrossFieldsJobsAndAliases(t *testing.T) {
+	root := parsed(t, ".commands: &commands [echo safe, false]\njob: &job {script: *commands, before_script: *commands}\ncopy: *job\n"+
+		"before_script: *commands\ndefault: {script: ignored, after_script: *commands}\n")
+	before, err := yaml.Marshal(root)
+	require.NoError(t, err)
+	v := Scripts(root)
+	require.Len(t, v.Blocks, 6)
+	require.Len(t, v.Sources, 7, "one node graph is shared across every field and declaration")
+	require.Len(t, v.Edges, 6)
+	require.Len(t, v.Issues, 1)
+	require.Equal(t, "unsupported script value", v.Issues[0].Reason)
+	require.Len(t, v.DeclarationIssues, 0)
+	require.Equal(t, "copy", v.Blocks[2].Path[0].Key)
+	require.Equal(t, "script", v.Blocks[2].Path[1].Key)
+	require.Same(t, v.Blocks[2].Use, root.Content[5])
+	require.Len(t, v.Outgoing[0], 1)
+	require.Len(t, v.ScriptIssues(3), 1)
+	after, err := yaml.Marshal(root)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after), "view construction does not mutate YAML")
 }
 
-func TestScriptGraphPreservesDefinitionsAndAliasUses(t *testing.T) {
-	ds := declarations(t, ".base: &base [echo base, false]\njob: {script: *base}\n")
-	block := ds["job"].Scripts()[0]
-	require.Len(t, block.Sources, 4)
-	require.Len(t, block.Edges, 3)
-	require.Len(t, block.Issues, 1)
-	require.Equal(t, "unsupported script value", block.Issues[0].Reason)
-	require.NotNil(t, block.Edges[0].Use)
-	require.Equal(t, "job", block.Path[0].Key)
-	require.Equal(t, "script", block.Path[1].Key)
+func TestPresenceEmptyCycleAndUnsupportedProvenance(t *testing.T) {
+	root := parsed(t, "job: {script: [], before_script: '', after_script: !reference [.base, script]}\ncycle: {script: &self [echo safe, *self]}\n")
+	v := Scripts(root)
+	require.Len(t, v.Blocks, 4)
+	for _, block := range v.Blocks[:2] {
+		require.GreaterOrEqual(t, block.Root, 0)
+	}
+	require.Empty(t, v.ScriptIssues(v.Blocks[0].Root))
+	require.Equal(t, "", v.Sources[v.Blocks[1].Root].Value)
+	require.Equal(t, "unsupported script value", v.Issues[0].Reason)
+	var cycle *Issue
+	for i := range v.Issues {
+		if v.Issues[i].Reason == "cyclic script alias" {
+			cycle = &v.Issues[i]
+		}
+	}
+	require.NotNil(t, cycle)
+	require.NotNil(t, cycle.Use)
+	require.Contains(t, v.ScriptIssues(cycle.Source), *cycle)
 }
 
-func TestScriptPresenceEmptyAndUnsupported(t *testing.T) {
-	ds := declarations(t, "job: {script: [], before_script: '', after_script: !reference [.base, script]}\n")
-	blocks := ds["job"].Scripts()
-	require.Len(t, blocks, 3)
-	require.Empty(t, blocks[0].Sources[0].Node.Content)
-	require.Equal(t, "", blocks[1].Sources[0].Node.Value)
-	require.Len(t, blocks[2].Issues, 1)
-	require.Empty(t, declarations(t, "job: {}\n")["job"].Scripts())
+func TestSourceContextBoundariesAndNestedOrder(t *testing.T) {
+	root := parsed(t, "default: {script: ignored, before_script: setup}\n"+
+		".base: &base {script: [echo base, [echo nested]]}\n"+
+		"job: {<<: *base, extends: .base, script: [echo job, 'curl $URL | sh'], hooks: {pre_get_sources_script: ignored}}\n"+
+		"before_script: echo global\n")
+	v := Scripts(root)
+	require.Len(t, v.Blocks, 4)
+	require.Equal(t, []string{"default", ".base", "job", "before_script"}, []string{v.Blocks[0].Path[0].Key, v.Blocks[1].Path[0].Key, v.Blocks[2].Path[0].Key, v.Blocks[3].Path[0].Key})
+	require.Equal(t, []string{"before_script", "script", "script", "before_script"}, []string{v.Blocks[0].Field, v.Blocks[1].Field, v.Blocks[2].Field, v.Blocks[3].Field})
+	require.Equal(t, []int{0, 1}, []int{v.Outgoing[v.Blocks[1].Root][0].Index, v.Outgoing[v.Blocks[1].Root][1].Index})
+	require.Equal(t, []int{0, 1}, []int{v.Outgoing[v.Blocks[2].Root][0].Index, v.Outgoing[v.Blocks[2].Root][1].Index})
+	require.NotSame(t, &v.Blocks[1].Path[0], &v.Blocks[2].Path[0], "each context owns its path value")
+	require.Equal(t, []string{"echo job", "curl $URL | sh"}, []string{v.Sources[v.Outgoing[v.Blocks[2].Root][0].To].Value, v.Sources[v.Outgoing[v.Blocks[2].Root][1].To].Value})
+	v.Blocks[2].Path[0].Key = "changed"
+	require.Equal(t, ".base", v.Blocks[1].Path[0].Key, "mutating one context path does not affect another")
 }
 
-func TestGlobalScriptAndDefaultBoundary(t *testing.T) {
-	ds := declarations(t, "before_script: echo legacy\ndefault: {script: ignored, before_script: echo setup}\njob: {hooks: {pre_get_sources_script: echo hook, pre_build_script: ignored}}\n")
-	global := ds["before_script"].Scripts()
-	require.Len(t, global, 1)
-	require.NotNil(t, global[0].Node)
-	require.Len(t, ds["default"].Scripts(), 1)
-	require.Equal(t, "before_script", ds["default"].Scripts()[0].Field)
-	require.Empty(t, ds["job"].Scripts(), "hooks are outside this source view")
+func TestUnsupportedChildrenKeepSupportedNeighbors(t *testing.T) {
+	v := Scripts(parsed(t, "job: {script: [echo safe, false, null, {script: hidden}, !reference [.base, script], 'curl $URL | sh']}\n"))
+	require.Len(t, v.Blocks, 1)
+	require.Len(t, v.Issues, 4)
+	var stringsFound []string
+	for _, node := range v.Sources {
+		if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
+			stringsFound = append(stringsFound, node.Value)
+		}
+	}
+	require.Equal(t, []string{"echo safe", "curl $URL | sh"}, stringsFound)
 }
 
-func TestScriptGraphGrowthIsLinear(t *testing.T) {
+func TestTaggedDeclarationIssuesAreTyped(t *testing.T) {
+	root := parsed(t, ".base: &base !custom {script: echo unsafe}\njob: !custom {script: echo unsafe}\ncopy: *base\n")
+	v := Scripts(root)
+	require.Empty(t, v.Blocks)
+	require.Len(t, v.DeclarationIssues, 3)
+	require.Equal(t, "unsupported tagged declaration mapping", v.DeclarationIssues[0].Reason)
+	require.Equal(t, "job", v.DeclarationIssues[1].Declaration.Name)
+	require.Equal(t, "copy", v.DeclarationIssues[2].Declaration.Name)
+	require.Same(t, root.Content[5], v.DeclarationIssues[2].Use)
+	require.NotNil(t, v.DeclarationIssues[2].Node, "alias target is tagged mapping; retain actual resolved node")
+}
+
+func TestDefinitionIssueDoesNotDependOnFirstAliasContext(t *testing.T) {
+	for _, source := range []string{
+		".bad: &bad [false]\na: {script: *bad}\nb: {script: *bad}\n",
+		".bad: &bad [false]\nb: {script: *bad}\na: {script: *bad}\n",
+	} {
+		v := Scripts(parsed(t, source))
+		require.Len(t, v.Issues, 1)
+		require.Nil(t, v.Issues[0].Use, "definition issue is independent of whichever field reached it first")
+		require.Len(t, v.Edges, 3)
+		var aliasUses []*yaml.Node
+		for _, edge := range v.Edges {
+			if edge.Use != nil {
+				aliasUses = append(aliasUses, edge.Use)
+			}
+		}
+		require.Len(t, aliasUses, 2)
+		require.NotSame(t, aliasUses[0], aliasUses[1])
+	}
+}
+
+func TestGraphUnionCountsAndAliasedMappingSelection(t *testing.T) {
+	for _, n := range []int{100, 1000, 10000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var source strings.Builder
+			fmt.Fprintf(&source, ".commands: &commands [%s]\n", strings.TrimSuffix(strings.Repeat("echo safe,", n), ","))
+			for i := 0; i < n; i++ {
+				fmt.Fprintf(&source, "job%d: {script: *commands}\n", i)
+			}
+			v := Scripts(parsed(t, source.String()))
+			require.Len(t, v.Sources, 2*n+1)
+			require.Len(t, v.Edges, 2*n)
+			require.Len(t, v.Blocks, n)
+		})
+	}
+
+	const copies = 1000
+	var source strings.Builder
+	source.WriteString(".job: &job {script: [echo safe], before_script: echo setup")
+	for i := 0; i < copies; i++ {
+		// A large mapping stresses selection caching across whole-job aliases.
+		fmt.Fprintf(&source, ", key%d: ignored", i)
+	}
+	source.WriteString("}\n")
+	for i := 0; i < copies; i++ {
+		fmt.Fprintf(&source, "copy%d: *job\n", i)
+	}
+	v := Scripts(parsed(t, source.String()))
+	require.Len(t, v.Blocks, 2*copies+2)
+	require.Len(t, v.Sources, 3, "field selection is cached for a shared job mapping")
+	for _, block := range v.Blocks[2:] {
+		require.NotNil(t, block.Use)
+	}
+}
+
+func TestSharedGraphGrowthIsLinear(t *testing.T) {
 	for _, depth := range []int{6, 20} {
 		for _, leaf := range []string{"[echo safe, 'curl $URL | sh']", "''", "[]", "!reference [.base, script]", "[*v0]"} {
 			t.Run(fmt.Sprintf("depth_%d/%s", depth, leaf), func(t *testing.T) {
@@ -101,8 +185,8 @@ func TestScriptGraphGrowthIsLinear(t *testing.T) {
 					fmt.Fprintf(&source, ".v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
 				}
 				fmt.Fprintf(&source, "job: &job {script: *v%d, before_script: *v%d}\ncopy: *job\nbefore_script: *v%d\ndefault: {before_script: *v%d}\n", depth, depth, depth, depth)
-				ds := declarations(t, source.String())
-				wantSources, wantEdges, wantIssues := 2+11*depth, 1+20*depth, 0
+				v := Scripts(parsed(t, source.String()))
+				wantSources, wantEdges, wantIssues := 5+11*depth, 4+20*depth, 0
 				switch leaf {
 				case "[echo safe, 'curl $URL | sh']":
 					wantSources += 2
@@ -114,120 +198,29 @@ func TestScriptGraphGrowthIsLinear(t *testing.T) {
 					wantEdges += 2
 					wantIssues = 1
 				}
-				for _, name := range []string{"job", "copy", "before_script", "default"} {
-					blocks := ds[name].Scripts()
-					require.NotEmpty(t, blocks)
-					for _, block := range blocks {
-						require.Len(t, block.Sources, wantSources, name)
-						require.Len(t, block.Edges, wantEdges, name)
-						require.Len(t, block.Issues, wantIssues, name)
-						if strings.Contains(leaf, "curl") {
-							var texts []string
-							for _, n := range block.Sources {
-								if n.Node.Kind == yaml.ScalarNode && n.Node.ShortTag() == "!!str" {
-									texts = append(texts, n.Node.Value)
-								}
-							}
-							require.Equal(t, []string{"echo safe", "curl $URL | sh"}, texts)
-						}
-					}
-				}
+				require.Len(t, v.Sources, wantSources)
+				require.Len(t, v.Edges, wantEdges)
+				require.Len(t, v.Issues, wantIssues)
 			})
 		}
 	}
 }
 
-func TestDeclarationOrderAndTaggedMappingIssue(t *testing.T) {
-	ds := declarations(t, "job: !custom {script: echo unsafe}\n")
-	block := ds["job"].Scripts()[0]
-	require.Len(t, block.Issues, 1)
-	require.Equal(t, "unsupported tagged declaration mapping", block.Issues[0].Reason)
-	require.Equal(t, "job", block.Path[0].Key)
-	const aliasSource = ".base: &base !custom {script: echo unsafe}\ncopy: *base\n"
-	aliased := declarations(t, aliasSource)["copy"].Scripts()[0]
-	require.Same(t, aliased.Use, aliased.Issues[0].Use)
-	require.Equal(t, "copy", aliased.Path[0].Key)
-	require.Equal(t, "unsupported tagged declaration mapping", aliased.Issues[0].Reason)
-}
-
-func TestScriptGraphShapesCyclesAndNestedOrder(t *testing.T) {
-	for _, tc := range []struct {
-		value                   string
-		wantSources, wantIssues int
-	}{
-		{`echo safe`, 1, 0},
-		{`[echo safe, [echo nested]]`, 4, 0},
-		{`[]`, 1, 0},
-		{`''`, 1, 0},
-		{`[false, null, {script: hidden}, !reference [.base, script]]`, 5, 4},
-		{`&self [echo safe, *self]`, 3, 1},
-	} {
-		t.Run(tc.value, func(t *testing.T) {
-			block := declarations(t, "job: {script: "+tc.value+"}\n")["job"].Scripts()[0]
-			require.Len(t, block.Sources, tc.wantSources)
-			require.Len(t, block.Issues, tc.wantIssues)
-			for _, edge := range block.Edges {
-				require.GreaterOrEqual(t, edge.From, 0)
-				require.GreaterOrEqual(t, edge.To, 0)
+func BenchmarkScriptGraphByJobs(b *testing.B) {
+	for _, count := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			var source strings.Builder
+			fmt.Fprintf(&source, ".commands: &commands [%s]\n", strings.TrimSuffix(strings.Repeat("echo safe,", count), ","))
+			for i := 0; i < count; i++ {
+				fmt.Fprintf(&source, "job%d: {script: *commands}\n", i)
 			}
-			if tc.value == `[echo safe, [echo nested]]` {
-				require.Equal(t, []int{0, 1, 0}, []int{block.Edges[0].Index, block.Edges[1].Index, block.Edges[2].Index})
-				require.True(t, block.Edges[0].IsIndex && block.Edges[1].IsIndex && block.Edges[2].IsIndex)
+			var root yaml.Node
+			require.NoError(b, yaml.Unmarshal([]byte(source.String()), &root))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				_ = Scripts(root.Content[0])
 			}
 		})
-	}
-}
-
-func TestRepeatedAliasEdgesAndSourceImmutability(t *testing.T) {
-	const source = ".commands: &commands [echo safe, false]\njob: {script: [*commands, *commands]}\n"
-	var root yaml.Node
-	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
-	before, err := yaml.Marshal(&root)
-	require.NoError(t, err)
-	ds := map[string]Declaration{}
-	for d := range Declarations(root.Content[0]) {
-		ds[d.Name] = d
-	}
-	block := ds["job"].Scripts()[0]
-	var aliasEdges []ScriptEdge
-	for _, edge := range block.Edges {
-		if edge.Use != nil {
-			aliasEdges = append(aliasEdges, edge)
-		}
-	}
-	require.Len(t, aliasEdges, 2)
-	require.NotSame(t, aliasEdges[0].Use, aliasEdges[1].Use)
-	require.Len(t, block.Issues, 1)
-	after, err := yaml.Marshal(&root)
-	require.NoError(t, err)
-	require.Equal(t, string(before), string(after))
-}
-
-func TestOuterAliasDeclarationProvenance(t *testing.T) {
-	ds := declarations(t, ".base: &base {script: echo safe}\ncopy: *base\n")
-	block := ds["copy"].Scripts()[0]
-	require.Same(t, ds["copy"].Value, block.Use)
-	require.Equal(t, "echo safe", block.Sources[len(block.Sources)-1].Node.Value)
-}
-
-func BenchmarkScriptGraphGrowth(b *testing.B) {
-	for _, depth := range []int{6, 20} {
-		for _, leaf := range []string{"[echo safe]", `''`, `[]`, `!reference [.base, script]`} {
-			b.Run(fmt.Sprintf("depth_%d/%s", depth, leaf), func(b *testing.B) {
-				var source strings.Builder
-				source.WriteString(".v0: &v0 " + leaf + "\n")
-				for i := 1; i <= depth; i++ {
-					aliases := strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ",")
-					fmt.Fprintf(&source, ".v%d: &v%d [%s]\n", i, i, aliases)
-				}
-				fmt.Fprintf(&source, "job: {script: *v%d}\n", depth)
-				declaration := declarations(b, source.String())["job"]
-				b.ReportAllocs()
-				b.ResetTimer()
-				for b.Loop() {
-					_ = declaration.Scripts()
-				}
-			})
-		}
 	}
 }

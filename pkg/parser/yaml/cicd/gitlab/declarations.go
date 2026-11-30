@@ -82,40 +82,22 @@ func (d Declaration) Mapping() *yaml.Node {
 	return node
 }
 
-// ScriptBlock records a written script-like field as a compact source graph.
-// Sources[0] is the written value except for declaration-level issues, which
-// have no source graph. The graph follows supported sequences and ordinary
-// aliases; unsupported values stay opaque in their source node and issue.
-// Sources and edges are unique; edge order is depth first and each parent's
-// edges retain child order. Edges retain exact YAML alias-use nodes. Path is
-// the field's written context; source Node pointers retain definition locations.
-// Issue.Source indexes a source node, or is -1 for a declaration-level issue.
-// Only script, before_script and after_script are collected. Hooks including
-// pre_get_sources_script are excluded. Pipeline composition (defaults,
-// inheritance, includes, extends, references, and interpolation) is not done.
+// ScriptBlock identifies a written field within a document-owned ScriptView.
+// Root indexes ScriptView.Sources. Path and Use retain this field's context.
 type ScriptBlock struct {
 	Field string
 	Path  model.SourcePath
-	Node  *yaml.Node
-	// Use is the declaration-level alias when the job itself is an alias.
-	Use     *yaml.Node
-	Sources []ScriptSource
-	Edges   []ScriptEdge
-	Issues  []Issue
-}
-
-type ScriptSource struct {
-	Node *yaml.Node
+	Root  int
+	Use   *yaml.Node
 }
 
 // ScriptEdge preserves structural order and alias-use provenance. Index is
 // meaningful for sequence edges; alias edges retain their written alias node.
 type ScriptEdge struct {
-	From    int
-	To      int
-	Index   int
-	IsIndex bool
-	Use     *yaml.Node
+	From, To int
+	Index    int
+	IsIndex  bool
+	Use      *yaml.Node
 }
 
 type Issue struct {
@@ -125,46 +107,161 @@ type Issue struct {
 	Reason string
 }
 
-// Scripts returns source graphs for explicitly written script fields. Absence
-// here is not evidence of absence from the effective pipeline. A tagged mapping
-// returns a declaration-level issue block with Field set to "declaration".
-func (d Declaration) Scripts() []ScriptBlock {
-	mapping := d.Mapping()
-	if d.Kind == Global {
-		if d.Name != beforeScript && d.Name != afterScript {
-			return nil
-		}
-		block := ScriptBlock{Field: d.Name, Path: model.SourcePath{{Key: d.Name}}, Node: d.Value}
-		buildGraph(&block, d.Value)
-		return []ScriptBlock{block}
-	}
-	if mapping == nil {
+// DeclarationIssue represents a declaration-level condition separately from
+// script graph issues, which always identify an actual graph source.
+type DeclarationIssue struct {
+	Declaration Declaration
+	Use         *yaml.Node
+	Node        *yaml.Node
+	Reason      string
+}
+
+// ScriptView is an immutable completed view of all written script fields in a
+// document. Nodes and edges are shared across declarations and fields.
+type ScriptView struct {
+	Sources           []*yaml.Node
+	Edges             []ScriptEdge
+	Issues            []Issue
+	Outgoing          [][]ScriptEdge
+	SourceIssues      [][]Issue
+	Blocks            []ScriptBlock
+	DeclarationIssues []DeclarationIssue
+}
+
+// ScriptIssues returns the issues attached to one graph source without scanning
+// all document issues.
+func (v *ScriptView) ScriptIssues(source int) []Issue {
+	if v == nil || source < 0 || source >= len(v.SourceIssues) {
 		return nil
 	}
-	if mapping.ShortTag() != "!!map" {
-		path := model.SourcePath{{Key: d.Name}}
-		use := aliasUse(d.Value)
-		issue := Issue{Use: use, Source: -1, Node: mapping, Reason: "unsupported tagged declaration mapping"}
-		return []ScriptBlock{{Field: "declaration", Path: path, Node: mapping, Use: use, Issues: []Issue{issue}}}
+	return v.SourceIssues[source]
+}
+
+// Scripts extracts the document graph once, preserving source order and every
+// alias-use edge. Call once per YAML document and share the returned view.
+// The view borrows immutable YAML nodes and must not outlive or mutate them.
+// Only script, before_script and after_script fields are included; hooks such
+// as pre_get_sources_script are excluded. Defaults, inheritance, includes,
+// extends, references and interpolation are not composed, so this is not an
+// execution view of the effective pipeline.
+func Scripts(root *yaml.Node) *ScriptView {
+	b := scriptBuilder{
+		view: &ScriptView{}, indices: make(map[*yaml.Node]int),
+		active: make(map[*yaml.Node]bool), selection: make(map[*yaml.Node][]fieldSelection),
 	}
-	var blocks []ScriptBlock
+	for d := range Declarations(root) {
+		b.declaration(d)
+	}
+	return b.view
+}
+
+type scriptBuilder struct {
+	view      *ScriptView
+	indices   map[*yaml.Node]int
+	active    map[*yaml.Node]bool
+	selection map[*yaml.Node][]fieldSelection
+}
+
+func (b *scriptBuilder) visit(node, use *yaml.Node, parent, edgeIndex int, sequenceEdge bool) int {
+	if node == nil {
+		if parent >= 0 {
+			addIssue(b.view, Issue{Use: use, Source: parent, Reason: "missing alias target"})
+		}
+		return -1
+	}
+	if idx, ok := b.indices[node]; ok {
+		if parent >= 0 {
+			addEdge(b.view, ScriptEdge{From: parent, To: idx, Index: edgeIndex, IsIndex: sequenceEdge, Use: use})
+		}
+		if b.active[node] {
+			addIssue(b.view, Issue{Use: use, Source: parent, Node: node, Reason: "cyclic script alias"})
+		}
+		return idx
+	}
+	idx := len(b.view.Sources)
+	b.indices[node] = idx
+	b.active[node] = true
+	b.view.Sources = append(b.view.Sources, node)
+	b.view.Outgoing = append(b.view.Outgoing, nil)
+	b.view.SourceIssues = append(b.view.SourceIssues, nil)
+	if parent >= 0 {
+		addEdge(b.view, ScriptEdge{From: parent, To: idx, Index: edgeIndex, IsIndex: sequenceEdge, Use: use})
+	}
+	switch {
+	case node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str":
+	case node.Kind == yaml.SequenceNode && node.ShortTag() == "!!seq":
+		for i, child := range node.Content {
+			b.visit(child, nil, idx, i, true)
+		}
+	case node.Kind == yaml.AliasNode:
+		b.visit(node.Alias, node, idx, 0, false)
+	default:
+		addIssue(b.view, Issue{Source: idx, Node: node, Reason: "unsupported script value"})
+	}
+	delete(b.active, node)
+	return idx
+}
+
+func (b *scriptBuilder) declaration(d Declaration) {
+	if d.Kind == Global {
+		if d.Name == beforeScript || d.Name == afterScript {
+			b.block(d.Name, model.SourcePath{{Key: d.Name}}, d.Value, nil)
+		}
+		return
+	}
+	mapping := d.Mapping()
+	if mapping == nil {
+		return
+	}
+	if mapping.ShortTag() != "!!map" {
+		b.view.DeclarationIssues = append(b.view.DeclarationIssues, DeclarationIssue{
+			Declaration: d, Use: aliasUse(d.Value), Node: mapping, Reason: "unsupported tagged declaration mapping",
+		})
+		return
+	}
+	for _, field := range b.fields(mapping) {
+		if d.Kind == Default && field.name == scriptKey {
+			continue
+		}
+		b.block(field.name, model.SourcePath{{Key: d.Name}, {Key: field.name}}, field.node, aliasUse(d.Value))
+	}
+}
+
+func (b *scriptBuilder) block(field string, path model.SourcePath, node, use *yaml.Node) {
+	root := b.visit(node, nil, -1, 0, false)
+	b.view.Blocks = append(b.view.Blocks, ScriptBlock{Field: field, Path: path, Root: root, Use: use})
+}
+
+func (b *scriptBuilder) fields(mapping *yaml.Node) []fieldSelection {
+	if fields, ok := b.selection[mapping]; ok {
+		return fields
+	}
+	var fields []fieldSelection
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		key, node := mapping.Content[i], mapping.Content[i+1]
-		if key.Kind != yaml.ScalarNode || key.Tag != yamlStringTag {
-			continue
+		if key.Kind == yaml.ScalarNode && key.Tag == yamlStringTag && scriptField(key.Value) {
+			fields = append(fields, fieldSelection{key.Value, node})
 		}
-		if !scriptField(key.Value) {
-			continue
-		}
-		if d.Kind == Default && key.Value == scriptKey {
-			continue
-		}
-		path := model.SourcePath{{Key: d.Name}, {Key: key.Value}}
-		block := ScriptBlock{Field: key.Value, Path: path, Node: node, Use: aliasUse(d.Value)}
-		buildGraph(&block, node)
-		blocks = append(blocks, block)
 	}
-	return blocks
+	b.selection[mapping] = fields
+	return fields
+}
+
+func addEdge(v *ScriptView, edge ScriptEdge) {
+	v.Edges = append(v.Edges, edge)
+	v.Outgoing[edge.From] = append(v.Outgoing[edge.From], edge)
+}
+
+func addIssue(v *ScriptView, issue Issue) {
+	v.Issues = append(v.Issues, issue)
+	if issue.Source >= 0 && issue.Source < len(v.SourceIssues) {
+		v.SourceIssues[issue.Source] = append(v.SourceIssues[issue.Source], issue)
+	}
+}
+
+type fieldSelection struct {
+	name string
+	node *yaml.Node
 }
 
 func aliasUse(node *yaml.Node) *yaml.Node {
@@ -173,52 +270,9 @@ func aliasUse(node *yaml.Node) *yaml.Node {
 	}
 	return nil
 }
-
 func scriptField(field string) bool {
 	return field == scriptKey || field == beforeScript || field == afterScript
 }
-
-func buildGraph(block *ScriptBlock, root *yaml.Node) {
-	indices := map[*yaml.Node]int{}
-	active := map[*yaml.Node]bool{}
-	var visit func(*yaml.Node, *yaml.Node, int, int, bool)
-	visit = func(node *yaml.Node, use *yaml.Node, parent int, edgeIndex int, sequenceEdge bool) {
-		if node == nil {
-			block.Issues = append(block.Issues, Issue{Use: use, Source: parent, Reason: "missing alias target"})
-			return
-		}
-		if idx, ok := indices[node]; ok {
-			if parent >= 0 {
-				block.Edges = append(block.Edges, ScriptEdge{From: parent, To: idx, Index: edgeIndex, IsIndex: sequenceEdge, Use: use})
-			}
-			if active[node] {
-				block.Issues = append(block.Issues, Issue{Use: use, Source: parent, Node: node, Reason: "cyclic script alias"})
-			}
-			return
-		}
-		idx := len(block.Sources)
-		indices[node] = idx
-		active[node] = true
-		block.Sources = append(block.Sources, ScriptSource{Node: node})
-		if parent >= 0 {
-			block.Edges = append(block.Edges, ScriptEdge{From: parent, To: idx, Index: edgeIndex, IsIndex: sequenceEdge, Use: use})
-		}
-		switch {
-		case node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str":
-		case node.Kind == yaml.SequenceNode && node.ShortTag() == "!!seq":
-			for i, child := range node.Content {
-				visit(child, nil, idx, i, true)
-			}
-		case node.Kind == yaml.AliasNode:
-			visit(node.Alias, node, idx, 0, false)
-		default:
-			block.Issues = append(block.Issues, Issue{Use: use, Source: idx, Node: node, Reason: "unsupported script value"})
-		}
-		delete(active, node)
-	}
-	visit(root, nil, -1, 0, false)
-}
-
 func globalKeyword(key string) bool {
 	switch key {
 	case "include", "stages", "variables", "workflow", "spec", "image", "services", "cache", "before_script", "after_script", "types":
