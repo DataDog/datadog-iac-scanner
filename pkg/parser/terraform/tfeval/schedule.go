@@ -494,7 +494,7 @@ func (s *resourceSchedule) cycle(component []int) {
 }
 
 func (s *resourceSchedule) finish(hasOutputs bool, needed []bool) {
-	needManagedRefs := hasOutputs
+	needManagedRefs := hasOutputs || s.graph.data > 0
 	if !needManagedRefs {
 		for _, v := range s.scope.localGraph.order {
 			if _, done := s.localValues[s.scope.localGraph.names[v]]; !done && s.scope.localGraph.deps[v].resources {
@@ -507,13 +507,6 @@ func (s *resourceSchedule) finish(hasOutputs bool, needed []bool) {
 	if needManagedRefs {
 		units = make([]int, 0, len(s.graph.blocks))
 		for i := range s.graph.blocks {
-			if len(needed) == 0 || needed[i] {
-				units = append(units, i)
-			}
-		}
-	} else if s.graph.data > 0 {
-		units = make([]int, 0, s.graph.data)
-		for i := s.graph.resources; i < len(s.graph.blocks); i++ {
 			if len(needed) == 0 || needed[i] {
 				units = append(units, i)
 			}

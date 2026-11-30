@@ -14,7 +14,6 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,7 +47,6 @@ type moduleResolutionResult struct {
 	docs                 []model.Document
 	syntheticFiles       []*model.FileMetadata
 	rootResources        rootResourceProjection
-	rootApplied          map[string]bool
 	suppressed           instantiatedIndex
 	calledDirs           map[string]bool
 	successfulRoots      map[string]bool
@@ -100,19 +98,18 @@ func (c *Inspector) instantiateLocalModules(
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
 		}
-		if !res.rootApplied[f.ID] {
-			if replaced := res.suppressed[f.ID]; len(replaced) > 0 {
-				if res.unresolvedModuleDirs[moduleFileDir(f.FilePath, res.evaluationBase)] {
-					continue
-				}
-				// Drop projected blocks and successfully evaluated root declarations
-				// with no instances. Failed evaluations retain their original input.
-				// Other blocks (variable/output/locals) remain available to rules.
-				removeInstantiatedResources(f.Document, replaced)
-				if projection := res.rootResources[f.ID]; projection != nil {
-					overlayRootResources(f.Document, projection)
-					f.TerraformInstances = projection.instances
-				}
+		if replaced := res.suppressed[f.ID]; len(replaced) > 0 {
+			if res.unresolvedModuleDirs[moduleFileDir(f.FilePath, res.evaluationBase)] {
+				continue
+			}
+			// Drop projected blocks and successfully evaluated root declarations
+			// with no instances. Failed evaluations retain their original input.
+			// Other blocks (variable/output/locals) remain available to rules.
+			removeInstantiatedResources(f.Document, replaced)
+			if projection := res.rootResources[f.ID]; projection != nil {
+				overlayRootResources(f.Document, projection)
+				f.TerraformInstances = projection.instances
+				delete(res.rootResources, f.ID)
 			}
 		}
 		// Only remove local module call-sites that were instantiated; remote/registry
@@ -377,7 +374,7 @@ func (c *Inspector) resolveModulesSafely(
 	inv = c.newTerraformInventory(lookup, externalModuleFile, occurrences)
 	return resolveModuleDocuments(
 		ctx, files, c.repoPath, resolver, targets, lookup, c.mergeAllow, c.fsys,
-		externalModuleFile, inv, c.terraformRootVars, make(map[string]bool),
+		externalModuleFile, inv, c.terraformRootVars,
 	)
 }
 
@@ -398,7 +395,6 @@ func evaluateRootModules(
 	extras map[string][]extraCallerInfo,
 	instantiated instantiatedIndex,
 	rootResources rootResourceProjection,
-	rootApplied map[string]bool,
 	successfulRoots map[string]bool,
 	unresolvedModuleDirs map[string]bool,
 	actualCalledDirs map[string]bool,
@@ -415,7 +411,6 @@ func evaluateRootModules(
 		targets: targets, lookup: lookup, byAbsPath: byAbsPath, seen: seen, extras: extras,
 		instantiated: instantiated, successfulRoots: successfulRoots, unresolvedModuleDirs: unresolvedModuleDirs,
 		rootResources:    rootResources,
-		rootApplied:      rootApplied,
 		actualCalledDirs: actualCalledDirs, extra: extra, syntheticFiles: syntheticFiles,
 		resourceCount: resourceCount, rootEvalOK: rootEvalOK, moduleCalls: moduleCalls, inventory: inv,
 		overrides: overrides,
@@ -457,7 +452,6 @@ type rootMerge struct {
 	unresolvedModuleDirs map[string]bool
 	actualCalledDirs     map[string]bool
 	rootResources        rootResourceProjection
-	rootApplied          map[string]bool
 	extra                *[]model.Document
 	syntheticFiles       *[]*model.FileMetadata
 	resourceCount        *int
@@ -512,12 +506,8 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		m.actualCalledDirs[d] = true
 	}
 	attributions := newModuleAttributionCache()
-	if result.rootDeclarationsUnique {
-		if m.rootApplied != nil && !m.unresolvedModuleDirs[dir] && !slices.Contains(result.notEvaluated, dir) {
-			m.applyRootProjection(dir, result.rootProjection)
-		} else if len(result.rootProjection) > 0 {
-			m.mergeRootProjection(result.rootProjection)
-		}
+	if result.rootDeclarationsUnique && len(result.rootProjection) > 0 {
+		m.mergeRootProjection(result.rootProjection)
 	}
 	docs, syn, count := instantiatedDocs(
 		m.ctx, result.resources, m.byAbsPath, m.repoPath, m.targets, m.seen, m.extras, m.instantiated, m.lookup,
@@ -752,7 +742,6 @@ func resolveModuleDocuments(
 	externalModuleFile func(string) bool,
 	inv *terraformInventory,
 	rootVars map[string]cty.Value,
-	rootApplied map[string]bool,
 ) moduleResolutionResult {
 	externalModuleFile = externalModuleFiles(repoPath, externalModuleFile)
 	base, err := terraformEvaluationBase(repoPath, fsys)
@@ -824,7 +813,7 @@ func resolveModuleDocuments(
 
 	evaluateRootModules(
 		ctx, evaluator, evaluatedRoots, filesByDir, repoPath, resolver, targets, lookup,
-		byAbsPath, seen, extras, instantiated, rootResources, rootApplied,
+		byAbsPath, seen, extras, instantiated, rootResources,
 		successfulRoots, unresolvedModuleDirs, actualCalledDirs,
 		&extra, &syntheticFiles, &resourceCount, &rootEvalOK, moduleCalls, inv, overrides,
 	)
@@ -855,7 +844,6 @@ func resolveModuleDocuments(
 	result := moduleResolutionResult{
 		evaluationBase:       repoPath,
 		rootResources:        rootResources,
-		rootApplied:          rootApplied,
 		docs:                 extra,
 		syntheticFiles:       syntheticFiles,
 		suppressed:           instantiated,

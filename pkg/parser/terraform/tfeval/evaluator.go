@@ -284,9 +284,17 @@ func (e *Evaluator) NotEvaluatedDirs() []string {
 	return dirs
 }
 
+func dirCacheKey(dir, packageRoot string, skipNonEval bool) string {
+	mode := "0"
+	if skipNonEval {
+		mode = "1"
+	}
+	return filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot) + "\x00" + mode
+}
+
 func (e *Evaluator) parseDirForChain(ctx context.Context, dir, packageRoot, addr string) dirParse {
 	if addr == "" && e.skipRootResources {
-		key := filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot)
+		key := dirCacheKey(dir, packageRoot, false)
 		e.parseMu.Lock()
 		cached, ok := e.dirCache[key]
 		e.parseMu.Unlock()
@@ -304,12 +312,18 @@ func (e *Evaluator) parseDir(ctx context.Context, dir, packageRoot string) dirPa
 }
 
 func (e *Evaluator) parseDirWithFilter(ctx context.Context, dir, packageRoot string, skipNonEval bool) dirParse {
-	key := filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot)
+	key := dirCacheKey(dir, packageRoot, skipNonEval)
 
 	e.parseMu.Lock()
 	if dp, ok := e.dirCache[key]; ok {
 		e.parseMu.Unlock()
 		return dp
+	}
+	if skipNonEval {
+		if dp, ok := e.dirCache[dirCacheKey(dir, packageRoot, false)]; ok {
+			e.parseMu.Unlock()
+			return dp
+		}
 	}
 	e.parseMu.Unlock()
 
@@ -387,7 +401,7 @@ func (e *Evaluator) SetTrackModuleInstances(track bool) { e.trackInstances = tra
 // also accounts for declarations that expanded to zero instances. Files skipped
 // by the parser contribute no declarations. Call before ForgetRootParse.
 func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hclsyntax.Block {
-	parsed := e.parseDir(ctx, dir, "")
+	parsed := e.parseDirWithFilter(ctx, dir, "", e.rootResourceFilter != nil)
 	var dataBlocks []*hclsyntax.Block
 	if parsed.locals != nil {
 		dataBlocks = parsed.locals.dataBlocks
@@ -463,9 +477,9 @@ func (e *Evaluator) ForgetRootParse(dir string) {
 	if err != nil {
 		abs = filepath.Clean(dir)
 	}
-	key := filepath.Clean(abs) + "\x00" + filepath.Clean("")
 	e.parseMu.Lock()
-	delete(e.dirCache, key)
+	delete(e.dirCache, dirCacheKey(abs, "", false))
+	delete(e.dirCache, dirCacheKey(abs, "", true))
 	e.parseMu.Unlock()
 }
 

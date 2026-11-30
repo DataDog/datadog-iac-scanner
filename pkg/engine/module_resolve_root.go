@@ -359,24 +359,6 @@ func collectRootSuppressed(
 	return suppressed
 }
 
-func (m *rootMerge) applyRootProjection(dir string, projected rootResourceProjection) {
-	for _, f := range m.filesByDir[dir] {
-		if f == nil {
-			continue
-		}
-		replaced := m.instantiated[f.ID]
-		if len(replaced) == 0 {
-			continue
-		}
-		removeInstantiatedResources(f.Document, replaced)
-		if projection := projected[f.ID]; projection != nil {
-			overlayRootResources(f.Document, projection)
-			f.TerraformInstances = projection.instances
-		}
-		m.rootApplied[f.ID] = true
-	}
-}
-
 func (m *rootMerge) mergeRootProjection(projected rootResourceProjection) {
 	for fileID, proj := range projected {
 		existing := m.rootResources[fileID]
