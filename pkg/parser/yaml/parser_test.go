@@ -293,14 +293,11 @@ resources:
 				  "_dd_perm": {
 					"_dd_arr": [
 					  {
-						"_dd_<<": {
-						  "_dd_line": 9
-						},
 						"_dd__default": {
 						  "_dd_line": 9
 						},
 						"_dd_group": {
-						  "_dd_line": 4
+						  "_dd_line": 9
 						}
 					  }
 					],
@@ -309,24 +306,14 @@ resources:
 				},
 				"perm": [
 					{
-						"_dd_lines": {
-						  "_dd_<<": {
-						    "_dd_line": 9
-						  },
-							"_dd__default": {
-								"_dd_line": 9
-							},
-							"_dd_group": {
-							  "_dd_line": 4
-							}
-						},
+
 						"group": {
 							"_dd_lines": {
 								"_dd__default": {
-									"_dd_line": 4
+									"_dd_line": 9
 								},
 								"_dd_name": {
-									"_dd_line": 6
+									"_dd_line": 9
 								}
 							},
 							"name": "cx"
@@ -650,4 +637,20 @@ func TestNoDocumentsError(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte("just a string\n"), &scalar))
 	_, err = convertResolvedNodes(ctx, []*yaml.Node{&scalar}, "resolved.yaml", nil)
 	require.ErrorIs(t, err, ErrNoDocuments, "resolved documents that give nothing are empty, as unresolved ones are")
+}
+
+func TestAliasValidationFailsWholeFile(t *testing.T) {
+	source := "v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n"
+	for i := 1; i <= 8; i++ {
+		source += fmt.Sprintf("v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
+	for _, prefix := range []string{"", "safe: true\n---\n"} {
+		content := []byte(prefix + source)
+		docs, _, err := ParseStrictNoResolve(context.Background(), content, "aliases.yaml")
+		require.ErrorIs(t, err, model.ErrYAMLAliases)
+		require.Empty(t, docs)
+		_, docs, _, _, err = ParseWithNodeTransform(context.Background(), nil, content, "aliases.yaml", false, 0, nil)
+		require.ErrorIs(t, err, model.ErrYAMLAliases)
+		require.Empty(t, docs)
+	}
 }

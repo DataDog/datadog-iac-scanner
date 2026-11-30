@@ -252,14 +252,11 @@ resources:
 				  "_dd_perm": {
 					"_dd_arr": [
 					  {
-						"_dd_<<": {
-						  "_dd_line": 9
-						},
 						"_dd__default": {
 						  "_dd_line": 9
 						},
 						"_dd_group": {
-						  "_dd_line": 4
+						  "_dd_line": 9
 						}
 					  }
 					],
@@ -268,24 +265,14 @@ resources:
 				},
 				"perm": [
 					{
-						"_dd_lines": {
-						  "_dd_<<": {
-						    "_dd_line": 9
-						  },
-							"_dd__default": {
-								"_dd_line": 9
-							},
-							"_dd_group": {
-							  "_dd_line": 4
-							}
-						},
+
 						"group": {
 							"_dd_lines": {
 								"_dd__default": {
-									"_dd_line": 4
+									"_dd_line": 9
 								},
 								"_dd_name": {
-									"_dd_line": 6
+									"_dd_line": 9
 								}
 							},
 							"name": "cx"

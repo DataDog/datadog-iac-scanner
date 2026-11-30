@@ -955,8 +955,40 @@ func TestYAMLAliasFindingLines(t *testing.T) {
 	file := &model.FileMetadata{
 		FilePath: "ci.yaml", Kind: model.KindYAML, OriginalData: source, LineInfoDocument: doc,
 	}
-	for _, job := range []string{"first", "second", "third", "fourth"} {
+	for job, line := range map[string]int{"first": 5, "second": 6, "third": 7, "fourth": 8} {
 		result := NewDetectLine(3).DetectLine(ctx, file, "jobs."+job+".steps.0.run")
-		require.Equal(t, 5, result.Line, job+" must point to the written run declaration")
+		require.Equal(t, line, result.Line, job+" must point to its written use")
+	}
+}
+
+func TestYAMLStructuralLocationsPreserveSelectors(t *testing.T) {
+	const source = "metadata:\n  name: app\nspec:\n  replicas: 2\nvalue: &v unsafe\nlabels: {'x=y': *v}\n"
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	var doc model.Document
+	require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+	file := &model.FileMetadata{FilePath: "pod.yaml", Kind: model.KindYAML, OriginalData: source, LineInfoDocument: doc}
+	for key, line := range map[string]int{"metadata.name={{app}}.spec.replicas": 4, "metadata.name={{app}}": 2, `labels["x=y"]`: 6} {
+		require.Equal(t, line, NewDetectLine(2).DetectLine(context.Background(), file, key).Line, key)
+	}
+}
+
+func TestYAMLMergeFindingLocations(t *testing.T) {
+	for _, tc := range []struct {
+		item               string
+		mergeLine, ownLine int
+	}{
+		{"  - <<: *base\n    own: 2\n", 3, 4},
+		{"  - own: 2\n    <<: *base\n", 4, 3},
+	} {
+		source := "base: &base {inherited: 1}\nitems:\n" + tc.item
+		var root yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+		var doc model.Document
+		require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+		file := &model.FileMetadata{FilePath: "items.yaml", Kind: model.KindYAML, OriginalData: source, LineInfoDocument: doc}
+		for key, line := range map[string]int{"items.0": 3, "items.0.own": tc.ownLine, "items.0.inherited": tc.mergeLine} {
+			require.Equal(t, line, NewDetectLine(2).DetectLine(context.Background(), file, key).Line, key)
+		}
 	}
 }

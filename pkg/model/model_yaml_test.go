@@ -1454,23 +1454,35 @@ func TestDocument_YAMLAliasValues(t *testing.T) {
 	}
 }
 
+func decodeYAMLDoc(t testing.TB, ctx context.Context, source string, shared bool) Document {
+	t.Helper()
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	var doc Document
+	if shared {
+		require.NoError(t, doc.UnmarshalSharedYAML(ctx, root.Content[0]))
+	} else {
+		require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+	}
+	return doc
+}
+
 func TestDocument_YAMLAliasCycles(t *testing.T) {
-	for _, source := range []string{
-		"value: &self {next: *self}\n",
-		"value: &self [*self]\n",
-		"value: &self {<<: *self, enabled: false}\n",
+	for _, tc := range []struct{ source, want string }{
+		{"value: &self {next: *self}\n", `{"value":{"next":null}}`},
+		{"value: &self [*self]\n", `{"value":[null]}`},
+		{"value: &self {<<: *self, enabled: false}\n", `{"value":{"enabled":false}}`},
 	} {
-		var root yaml.Node
-		require.NoError(t, yaml.Unmarshal([]byte(source), &root))
 		for _, shared := range []bool{false, true} {
-			doc := Document{}
-			if shared {
-				require.NoError(t, doc.UnmarshalSharedYAML(context.Background(), root.Content[0]))
-			} else {
-				require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+			doc := decodeYAMLDoc(t, context.Background(), tc.source, shared)
+			b, err := json.Marshal(stripDDLines(map[string]interface{}(doc)))
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(b))
+			if strings.Contains(tc.source, "[*self]") {
+				markers := doc["_dd_lines"].(map[string]*LineObject)["_dd_value"].Arr
+				require.Len(t, markers, 1)
+				require.Empty(t, markers[0]["_dd__default"].Arr, "a null cut must have no nested array markers")
 			}
-			_, err := json.Marshal(doc)
-			require.NoError(t, err, "cycles must not create recursive document values")
 		}
 	}
 }
@@ -1480,6 +1492,8 @@ func TestDocument_YAMLAliasSourceAndIsolation(t *testing.T) {
 		"copy: *job\nlist: *steps\nitems: [*step]\nbase: &base {enabled: false}\nmerged: {<<: *base}\n"
 	var root yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
+	before, err := yaml.Marshal(&root)
+	require.NoError(t, err)
 	for _, shared := range []bool{false, true} {
 		doc := Document{}
 		if shared {
@@ -1490,16 +1504,23 @@ func TestDocument_YAMLAliasSourceAndIsolation(t *testing.T) {
 		copyJob := doc["copy"].(map[string]interface{})
 		lines := copyJob["_dd_lines"].(map[string]*LineObject)
 		require.Equal(t, 5, lines["_dd__default"].Line, "alias key uses its written location")
-		require.Equal(t, 2, lines["_dd_steps"].Line, "inherited field points to its definition")
+		require.Equal(t, 5, lines["_dd_steps"].Line, "inherited field belongs to this alias use")
 		rootLines := doc["_dd_lines"].(map[string]*LineObject)
 		for _, key := range []string{"_dd_list", "_dd_items"} {
-			require.Equal(t, 4, rootLines[key].Arr[0]["_dd_run"].Line)
+			want := 6
+			if key == "_dd_items" {
+				want = 7
+			}
+			require.Equal(t, want, rootLines[key].Arr[0]["_dd_run"].Line)
 		}
 		merged := doc["merged"].(map[string]interface{})["_dd_lines"].(map[string]*LineObject)
-		require.Equal(t, 8, merged["_dd_enabled"].Line)
+		require.Equal(t, 9, merged["_dd_enabled"].Line)
 		copyJob["steps"].([]interface{})[0].(map[string]interface{})["run"] = "echo safe"
 		original := doc["job"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
 		require.Equal(t, "echo unsafe", original["run"], "enriching one alias must not mutate its siblings")
+		after, err := yaml.Marshal(&root)
+		require.NoError(t, err)
+		require.Equal(t, string(before), string(after), "the borrowed source graph is immutable")
 	}
 }
 
@@ -1531,15 +1552,140 @@ func TestDocument_YAMLAliasInlineContract(t *testing.T) {
 }
 
 func TestDocument_YAMLMergeSequenceLocations(t *testing.T) {
-	const source = "a: &a {first: one}\nb: &b {second: two}\nitems:\n  - <<: [*a, *b]\n    own: three\n"
+	for _, tc := range []struct {
+		item               string
+		mergeLine, ownLine int
+	}{
+		{"  - <<: [*a, *b]\n    own: three\n", 4, 5},
+		{"  - own: three\n    <<: [*a, *b]\n", 5, 4},
+	} {
+		source := "a: &a {first: one}\nb: &b {second: two}\nitems:\n" + tc.item
+		doc := decodeYAMLDoc(t, context.Background(), source, false)
+		item := doc["items"].([]interface{})[0].(map[string]interface{})
+		require.NotContains(t, item, "_dd_lines", "list items use parent array markers")
+		lines := doc["_dd_lines"].(map[string]*LineObject)["_dd_items"].Arr[0]
+		require.Equal(t, 4, lines["_dd__default"].Line, "the item starts at its first written key")
+		for name, line := range map[string]int{"first": tc.mergeLine, "second": tc.mergeLine, "own": tc.ownLine} {
+			require.Contains(t, lines, "_dd_"+name)
+			require.Equal(t, line, lines["_dd_"+name].Line)
+		}
+	}
+}
+
+// A layered merge graph still has one effective field at every level. This
+// case must succeed, rather than being hidden behind an expansion budget.
+func repeatedYAMLMergeSource(depth int, cycle bool) string {
+	var source strings.Builder
+	if cycle {
+		source.WriteString("v0: &v0 {<<: *v0, enabled: false}\n")
+	} else {
+		source.WriteString("v0: &v0 {enabled: false}\n")
+	}
+	for i := 1; i <= depth; i++ {
+		fmt.Fprintf(&source, "v%d: &v%d {<<: [", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				source.WriteByte(',')
+			}
+			fmt.Fprintf(&source, "*v%d", i-1)
+		}
+		source.WriteString("]}\n")
+	}
+	return source.String()
+}
+
+func TestDocument_YAMLRepeatedMerges(t *testing.T) {
+	for _, cycle := range []bool{false, true} {
+		for _, shared := range []bool{false, true} {
+			doc := decodeYAMLDoc(t, context.Background(), repeatedYAMLMergeSource(100, cycle), shared)
+			for i := 0; i <= 100; i++ {
+				require.Equal(t, false, doc[fmt.Sprintf("v%d", i)].(map[string]interface{})["enabled"])
+			}
+		}
+	}
+}
+
+func BenchmarkDocumentYAMLMerges(b *testing.B) {
+	for _, depth := range []int{10, 100, 500} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			var root yaml.Node
+			require.NoError(b, yaml.Unmarshal([]byte(repeatedYAMLMergeSource(depth, false)), &root))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				var doc Document
+				require.NoError(b, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLExcessiveSequenceAliases(t *testing.T) {
+	source := "v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n"
+	for i := 1; i <= 8; i++ {
+		source += fmt.Sprintf("v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
 	var root yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte(source), &root))
-	var doc Document
-	require.NoError(t, doc.UnmarshalYAML(context.Background(), root.Content[0], nil))
-	item := doc["items"].([]interface{})[0].(map[string]interface{})
-	lines := item["_dd_lines"].(map[string]*LineObject)
-	for name, line := range map[string]int{"first": 1, "second": 2, "own": 5} {
-		require.Contains(t, lines, "_dd_"+name)
-		require.Equal(t, line, lines["_dd_"+name].Line)
+	for _, shared := range []bool{false, true} {
+		for _, lazy := range []bool{false, true} {
+			ctx := context.Background()
+			if lazy {
+				ctx = WithLazyLineInfo(ctx)
+			}
+			doc := Document{}
+			var err error
+			if shared {
+				err = doc.UnmarshalSharedYAML(ctx, root.Content[0])
+			} else {
+				err = doc.UnmarshalYAML(ctx, root.Content[0], nil)
+			}
+			require.ErrorContains(t, err, "excessive aliasing")
+			require.Empty(t, doc, "do not expose a partially converted document")
+		}
+	}
+}
+
+func BenchmarkDocumentYAMLPlain(b *testing.B) {
+	var source strings.Builder
+	source.WriteString("Resources:\n")
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&source, "  Bucket%d:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: bucket%d\n      VersioningConfiguration: {Status: Enabled}\n", i, i)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(source.String()), &root); err != nil {
+		b.Fatal(err)
+	}
+	for _, lazy := range []bool{false, true} {
+		b.Run(fmt.Sprintf("lazy=%v", lazy), func(b *testing.B) {
+			ctx := context.Background()
+			if lazy {
+				ctx = WithLazyLineInfo(ctx)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				var doc Document
+				if err := doc.UnmarshalYAML(ctx, root.Content[0], nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLMergeOwnership(t *testing.T) {
+	const source = "base: &base {nested: {enabled: false}}\nfirst: {<<: *base}\nsecond: {<<: *base}\n"
+	for _, shared := range []bool{false, true} {
+		doc := decodeYAMLDoc(t, context.Background(), source, shared)
+		nested := func(name string) map[string]interface{} {
+			return doc[name].(map[string]interface{})["nested"].(map[string]interface{})
+		}
+		for name, line := range map[string]int{"base": 1, "first": 2, "second": 3} {
+			require.Equal(t, line, nested(name)["_dd_lines"].(map[string]*LineObject)["_dd_enabled"].Line)
+		}
+		nested("first")["enabled"] = true
+		require.Equal(t, false, nested("base")["enabled"])
+		require.Equal(t, false, nested("second")["enabled"])
 	}
 }

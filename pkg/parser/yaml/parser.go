@@ -123,7 +123,11 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 			}
 			break
 		}
-		documents = appendDocument(ctx, documents, &node, filePath, fn, ignore)
+		var convertErr error
+		documents, convertErr = appendDocument(ctx, documents, &node, filePath, fn, ignore)
+		if convertErr != nil {
+			return nil, []int{}, convertErr
+		}
 	}
 
 	if decodeErr != nil && (strict || len(documents) == 0) {
@@ -146,7 +150,10 @@ func convertResolvedNodes(ctx context.Context, nodes []*yaml.Node, filePath stri
 	err error) {
 	ctx = model.WithYAMLFilePath(ctx, filePath)
 	for _, node := range nodes {
-		documents = appendDocument(ctx, documents, node, filePath, fn, nil)
+		documents, err = appendDocument(ctx, documents, node, filePath, fn, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(documents) == 0 {
 		return nil, ErrNoDocuments
@@ -158,9 +165,9 @@ func convertResolvedNodes(ctx context.Context, nodes []*yaml.Node, filePath stri
 // skipping empty and unparseable ones. A nil ignore marks a resolved document,
 // whose nodes can be shared (see model.Document.UnmarshalSharedYAML).
 func appendDocument(ctx context.Context, documents []model.Document, node *yaml.Node, filePath string,
-	fn func(node *yaml.Node), ignore *model.Ignore) []model.Document {
+	fn func(node *yaml.Node), ignore *model.Ignore) ([]model.Document, error) {
 	if IsEmptyDocument(node) {
-		return documents
+		return documents, nil
 	}
 	contentNode := node.Content[0]
 	if fn != nil {
@@ -173,15 +180,18 @@ func appendDocument(ctx context.Context, documents []model.Document, node *yaml.
 	} else {
 		err = doc.UnmarshalYAML(ctx, contentNode, ignore)
 	}
+	if errors.Is(err, model.ErrYAMLAliases) {
+		return nil, err
+	}
 	if err != nil {
 		fixtureutils.WarnUnlessFixture(ctx, filePath).Err(err).Msgf("skipping unparseable yaml document in %s", filePath)
-		return documents
+		return documents, nil
 	}
 	if len(doc) > 0 {
 		doc["_path"] = filePath
 		documents = append(documents, doc)
 	}
-	return documents
+	return documents, nil
 }
 
 // IsEmptyDocument reports whether a decoded YAML document holds nothing, an

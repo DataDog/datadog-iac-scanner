@@ -17,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	testhelpers "github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // offlineBundleRule is a self-contained rule (no library helpers) that flags an
@@ -133,6 +134,12 @@ func Test_E2ETemplateReferences(t *testing.T) {
 // library), as `fetch-bundle` would write, with no network access.
 func scanWithOfflineBundle(t *testing.T, path, rulePlatform, library string, rule *datadog.Rule) scan.ScanMetadata {
 	t.Helper()
+	metadata, _ := scanWithOfflineBundleOutput(t, path, rulePlatform, library, rule)
+	return metadata
+}
+
+func scanWithOfflineBundleOutput(t *testing.T, path, rulePlatform, library string, rule *datadog.Rule) (scan.ScanMetadata, string) {
+	t.Helper()
 	dir := t.TempDir()
 	rulesPath := filepath.Join(dir, "rules.json")
 	librariesPath := filepath.Join(dir, "libraries.json")
@@ -161,7 +168,7 @@ func scanWithOfflineBundle(t *testing.T, path, rulePlatform, library string, rul
 		},
 	))
 	require.NoError(t, err)
-	return metadata
+	return metadata, params.OutputPath
 }
 
 func writeJSON(t *testing.T, path string, v any) {
@@ -310,6 +317,71 @@ DatadogPolicy contains result if {
 					want = 2
 				}
 				require.Equal(t, want, metadata.Stats.Violations)
+			})
+		}
+	}
+}
+
+// Pin self-contained rules and inspect the actual SARIF, so scanner-side
+// normalization and lazy marker loading cannot erase alias provenance.
+func Test_E2EYAMLAliasFindingLocationsAndSuppressions(t *testing.T) {
+	const cfn = "Resources:\n  Public: &bucket\n    Type: AWS::S3::Bucket\n    Properties:\n      AccessControl: PublicReadWrite\n  PublicCopy: *bucket\n  Internal:\n    Type: AWS::S3::Bucket\n    Properties:\n      # dd-iac-scan ignore-line\n      AccessControl: Private\n"
+	const compose = "x-common: &common\n  privileged: true\n  network_mode: host\nservices:\n  # dd-iac-scan ignore-block\n  legacy:\n    <<: *common\n  active:\n    <<: *common\n"
+	for _, tc := range []struct {
+		platform, filename, source, query, unsafe, safe string
+		want                                            map[int]bool
+	}{
+		{"CloudFormation", "stack.yaml", cfn, `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ some name, bucket in doc.Resources
+ bucket.Properties.AccessControl == "PublicReadWrite"
+ result := {"documentId": doc.id, "resourceType": "AWS::S3::Bucket", "resourceName": name,
+ "searchKey": sprintf("Resources.%s.Properties.AccessControl",[name])}
+}`, "PublicReadWrite", "Private", map[int]bool{5: false, 6: false}},
+		{"DockerCompose", "docker-compose.yaml", compose, `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ some name, service in doc.services
+ service.privileged == true
+ result := {"documentId": doc.id, "resourceType": "service", "resourceName": name,
+ "searchKey": sprintf("services.%s.privileged",[name])}
+}`, "true", "false", map[int]bool{7: true, 9: false}},
+	} {
+		for _, safe := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/safe=%v", tc.platform, safe), func(t *testing.T) {
+				content := tc.source
+				if safe {
+					content = strings.ReplaceAll(content, tc.unsafe, tc.safe)
+				}
+				directory, err := os.MkdirTemp(".", "alias-report-")
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(directory)) })
+				path := filepath.Join(directory, tc.filename)
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				_, output := scanWithOfflineBundleOutput(t, path, tc.platform, strings.ToLower(tc.platform), &datadog.Rule{
+					ID: "yaml-alias-test", Name: "Alias test", ShortDescription: "Alias test", Platform: tc.platform,
+					Type: "rego", RegoQuery: []byte(tc.query), Severity: "HIGH", IsPublished: true,
+				})
+				report, err := os.ReadFile(filepath.Join(output, "kics-result.sarif"))
+				require.NoError(t, err)
+				results := gjson.GetBytes(report, "runs.0.results").Array()
+				if safe {
+					require.Empty(t, results)
+					return
+				}
+				require.Len(t, results, len(tc.want))
+				seen := make(map[int]bool)
+				for _, result := range results {
+					line := int(result.Get("locations.0.physicalLocation.region.startLine").Int())
+					expected, ok := tc.want[line]
+					require.True(t, ok, "unexpected finding location %d", line)
+					require.False(t, seen[line], "duplicate finding at %d", line)
+					seen[line] = true
+					require.Equal(t, expected, len(result.Get("suppressions").Array()) > 0, "line %d", line)
+				}
 			})
 		}
 	}
