@@ -327,6 +327,8 @@ DatadogPolicy contains result if {
 func Test_E2EYAMLAliasFindingLocationsAndSuppressions(t *testing.T) {
 	const cfn = "Resources:\n  Public: &bucket\n    Type: AWS::S3::Bucket\n    Properties:\n      AccessControl: PublicReadWrite\n  PublicCopy: *bucket\n  Internal:\n    Type: AWS::S3::Bucket\n    Properties:\n      # dd-iac-scan ignore-line\n      AccessControl: Private\n"
 	const compose = "x-common: &common\n  privileged: true\n  network_mode: host\nservices:\n  # dd-iac-scan ignore-block\n  legacy:\n    <<: *common\n  active:\n    <<: *common\n"
+	const mixed = "x-common: &common {network_mode: host}\nservices:\n  web:\n    <<:\n      - *common\n      - # dd-iac-scan ignore-line\n        privileged: true\n  active: {privileged: true}\n"
+	const selector = "app: &app app\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  # dd-iac-scan ignore-line\n  name: *app\nspec:\n  replicas: 2\n"
 	for _, tc := range []struct {
 		platform, filename, source, query, unsafe, safe string
 		want                                            map[int]bool
@@ -340,6 +342,23 @@ DatadogPolicy contains result if {
  result := {"documentId": doc.id, "resourceType": "AWS::S3::Bucket", "resourceName": name,
  "searchKey": sprintf("Resources.%s.Properties.AccessControl",[name])}
 }`, "PublicReadWrite", "Private", map[int]bool{5: false, 6: false}},
+		{"Kubernetes", "deployment.yaml", selector, `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ doc.spec.replicas == 2
+ result := {"documentId": doc.id, "resourceType": "Deployment", "resourceName": "app",
+ "searchKey": "metadata.name={{app}}.spec.replicas"}
+}`, "replicas: 2", "replicas: 3", map[int]bool{8: false}},
+		{"DockerCompose", "compose-mixed.yaml", mixed, `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ some name, service in doc.services
+ service.privileged == true
+ result := {"documentId": doc.id, "resourceType": "service", "resourceName": name,
+ "searchKey": sprintf("services.%s.privileged",[name])}
+}`, "true", "false", map[int]bool{7: true, 8: false}},
 		{"DockerCompose", "docker-compose.yaml", compose, `package datadog
 import rego.v1
 DatadogPolicy contains result if {
@@ -361,7 +380,11 @@ DatadogPolicy contains result if {
 				t.Cleanup(func() { require.NoError(t, os.RemoveAll(directory)) })
 				path := filepath.Join(directory, tc.filename)
 				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-				_, output := scanWithOfflineBundleOutput(t, path, tc.platform, strings.ToLower(tc.platform), &datadog.Rule{
+				library := strings.ToLower(tc.platform)
+				if tc.platform == "Kubernetes" {
+					library = "k8s"
+				}
+				_, output := scanWithOfflineBundleOutput(t, path, tc.platform, library, &datadog.Rule{
 					ID: "yaml-alias-test", Name: "Alias test", ShortDescription: "Alias test", Platform: tc.platform,
 					Type: "rego", RegoQuery: []byte(tc.query), Severity: "HIGH", IsPublished: true,
 				})

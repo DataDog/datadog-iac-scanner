@@ -654,3 +654,45 @@ func TestAliasValidationFailsWholeFile(t *testing.T) {
 		require.Empty(t, docs)
 	}
 }
+
+func TestResolvedReferencesWithAliases(t *testing.T) {
+	for _, placement := range []string{"root", "leaf", "both"} {
+		t.Run(placement, func(t *testing.T) {
+			dir := t.TempDir()
+			leaf := "enabled: false\n"
+			if placement != "root" {
+				leaf = "enabled: &flag false\ncopy: *flag\n"
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "layer0.yaml"), []byte(leaf), 0o600))
+			var content string
+			for depth := 1; depth <= 4; depth++ {
+				var source strings.Builder
+				if depth == 4 && placement != "leaf" {
+					source.WriteString("value: &v text\nalias: *v\n")
+				}
+				for j := 0; j < 10; j++ {
+					fmt.Fprintf(&source, "ref%d: layer%d.yaml\n", j, depth-1)
+				}
+				content = source.String()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("layer%d.yaml", depth)), []byte(content), 0o600))
+			}
+			_, docs, _, files, err := Parse(context.Background(), nil, []byte(content), filepath.Join(dir, "layer4.yaml"), true, 15)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			require.NotEmpty(t, files)
+			current := map[string]interface{}(docs[0])
+			for depth := 0; depth < 4; depth++ {
+				left := current["ref0"].(map[string]interface{})
+				right := current["ref1"].(map[string]interface{})
+				if depth < 3 {
+					require.Equal(t, reflect.ValueOf(left["ref0"]).Pointer(), reflect.ValueOf(right["ref0"]).Pointer())
+				}
+				current = left
+			}
+			require.Equal(t, false, current["enabled"])
+			if placement != "root" {
+				require.Equal(t, false, current["copy"])
+			}
+		})
+	}
+}

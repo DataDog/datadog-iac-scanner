@@ -1423,6 +1423,10 @@ func TestDocument_YAMLAliasValues(t *testing.T) {
 		"base: &base {enabled: false}\ncopy: {'<<': *base}\n",
 		"copy: {!!merge other: {enabled: false}}\n",
 		"copy: {<<: {enabled: false}, name: explicit}\n",
+		"base: &base {enabled: true}\ncopy: {<<: [{enabled: false}, *base]}\n",
+		"base: &base {enabled: true}\ncopy: {<<: [*base, {enabled: false}]}\n",
+		"base: &base {enabled: false}\ncopy: {<<: {<<: *base, nested: {enabled: true}}}\n",
+		"base: &base {<<: {nested: {enabled: false}}}\ncopy: *base\n",
 		"key: &key run\ncopy: {*key : echo unsafe}\n",
 		"key: &key '<<'\ncopy: {*key : {enabled: false}}\n",
 	} {
@@ -1687,5 +1691,159 @@ func TestDocument_YAMLMergeOwnership(t *testing.T) {
 		nested("first")["enabled"] = true
 		require.Equal(t, false, nested("base")["enabled"])
 		require.Equal(t, false, nested("second")["enabled"])
+	}
+}
+
+// File resolution shares ordinary nodes; real aliases create separate uses.
+// Exercise both edge kinds together rather than testing their APIs in isolation.
+func sharedYAMLReferenceGraph(t testing.TB, depth int, aliases string) *yaml.Node {
+	t.Helper()
+	decode := func(source string) *yaml.Node {
+		var n yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(source), &n))
+		return n.Content[0]
+	}
+	leaf := decode("enabled: false\n")
+	if aliases == "leaf" {
+		leaf = decode("enabled: &flag false\ncopy: *flag\n")
+	}
+	if aliases == "mixed" {
+		leaf = decode("base: &base {enabled: false}\n<<: [*base, {copy: false}]\n")
+	}
+	graph := leaf
+	for i := 0; i < depth; i++ {
+		parent := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		for j := 0; j < 10; j++ {
+			parent.Content = append(parent.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: fmt.Sprint(j)}, graph)
+		}
+		if aliases == "mixed" {
+			parent = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, parent}}
+		}
+		graph = parent
+	}
+	root := decode("kind: example\n")
+	if aliases == "unrelated" {
+		root = decode("value: &v text\nalias: *v\n")
+	}
+	root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "refs"}, graph)
+	if aliases == "merge-target" {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<", Line: 2}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph, Line: 2})
+	}
+	if aliases == "target" {
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "alias"}, &yaml.Node{Kind: yaml.AliasNode, Alias: graph})
+	}
+	return root
+}
+
+func TestDocument_YAMLSharedReferenceAliases(t *testing.T) {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target"} {
+		for _, lazy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lazy=%v", aliases, lazy), func(t *testing.T) {
+				root := sharedYAMLReferenceGraph(t, 4, aliases)
+				ctx := context.Background()
+				if lazy {
+					ctx = WithLazyLineInfo(ctx)
+				}
+				var doc Document
+				require.NoError(t, doc.UnmarshalSharedYAML(ctx, root))
+				value := doc["refs"].(map[string]interface{})
+				if aliases == "merge-target" {
+					require.Equal(t, reflect.ValueOf(doc["0"]).Pointer(), reflect.ValueOf(doc["1"]).Pointer(), "references within one merge alias stay shared")
+					require.NotEqual(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(doc["0"]).Pointer(), "an alias does not share mutable values with its definition")
+				}
+				if aliases == "target" {
+					require.NotEqual(t, reflect.ValueOf(value).Pointer(), reflect.ValueOf(doc["alias"]).Pointer())
+				}
+				for i := 0; i < 4; i++ {
+					require.Equal(t, reflect.ValueOf(value["0"]).Pointer(), reflect.ValueOf(value["1"]).Pointer(), "ordinary reference edges stay shared")
+					value = value["0"].(map[string]interface{})
+				}
+				require.Equal(t, false, value["enabled"])
+				if aliases == "leaf" {
+					require.Equal(t, false, value["copy"])
+				}
+			})
+		}
+	}
+}
+
+func TestDocument_YAMLSharedReferenceAllocationGrowth(t *testing.T) {
+	for _, aliases := range []string{"none", "unrelated", "leaf", "target", "mixed", "merge-target"} {
+		t.Run(aliases, func(t *testing.T) {
+			counts := make([]float64, 0, 2)
+			for _, depth := range []int{2, 4} {
+				root := sharedYAMLReferenceGraph(t, depth, aliases)
+				var err error
+				count := testing.AllocsPerRun(1, func() { var doc Document; err = doc.UnmarshalSharedYAML(context.Background(), root) })
+				require.NoError(t, err)
+				counts = append(counts, count)
+			}
+			require.Less(t, counts[1], 4*counts[0], "doubling a shared graph must not expand its reference paths")
+		})
+	}
+}
+
+func BenchmarkDocumentYAMLSharedReferences(b *testing.B) {
+	for _, depth := range []int{3, 5, 8, 20} {
+		b.Run(fmt.Sprint(depth), func(b *testing.B) {
+			root := sharedYAMLReferenceGraph(b, depth, "unrelated")
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				var doc Document
+				require.NoError(b, doc.UnmarshalSharedYAML(context.Background(), root))
+			}
+		})
+	}
+}
+
+func TestDocument_YAMLAliasesBelowSharedTargets(t *testing.T) {
+	// Each layer reaches the prior node through both an ordinary shared edge
+	// and two real alias uses. Pruning shared edges must not hide those aliases.
+	scalar := func(s string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: s} }
+	graph := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{scalar("value"), scalar("leaf")}}
+	for i := 0; i < 14; i++ {
+		alias := &yaml.Node{Kind: yaml.AliasNode, Alias: graph}
+		graph = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{scalar("shared"), graph, scalar("first"), alias, scalar("second"), alias}}
+	}
+	for _, lazy := range []bool{false, true} {
+		ctx := context.Background()
+		if lazy {
+			ctx = WithLazyLineInfo(ctx)
+		}
+		var doc Document
+		require.ErrorIs(t, doc.UnmarshalSharedYAML(ctx, graph), ErrYAMLAliases)
+		require.Empty(t, doc)
+	}
+}
+
+func TestDocument_YAMLAliasMergeAmplification(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("v0: &v0 {enabled: false}\n")
+	for i := 1; i <= 4; i++ {
+		fmt.Fprintf(&source, "v%d: &v%d {", i, i)
+		for j := 0; j < 10; j++ {
+			if j > 0 {
+				source.WriteByte(',')
+			}
+			fmt.Fprintf(&source, "key%d: {<<: *v%d}", j, i-1)
+		}
+		source.WriteString("}\n")
+	}
+	var root yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(source.String()), &root))
+	// Check preparation first: a broken validator must fail this assertion
+	// rather than reaching the dangerous value expansion below.
+	_, err := prepareYAMLAliases(root.Content[0], newSharedNodes())
+	require.ErrorIs(t, err, ErrYAMLAliases)
+	for _, shared := range []bool{false, true} {
+		var doc Document
+		if shared {
+			err = doc.UnmarshalSharedYAML(context.Background(), root.Content[0])
+		} else {
+			err = doc.UnmarshalYAML(context.Background(), root.Content[0], nil)
+		}
+		require.ErrorIs(t, err, ErrYAMLAliases)
+		require.Empty(t, doc)
 	}
 }

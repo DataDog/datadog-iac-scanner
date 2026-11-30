@@ -259,10 +259,103 @@ func prepareYAMLAliases(root *yaml.Node, shared *sharedNodes) (*yaml.Node, error
 	}
 	normalize(prepared)
 	var decoded interface{}
-	if err := prepared.Decode(&decoded); err != nil {
+	if err := yamlAliasValidationGraph(prepared, shared).Decode(&decoded); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrYAMLAliases, err)
 	}
 	return prepared, nil
+}
+
+// Validation preserves real alias scopes while pruning repeated ordinary
+// reference edges within each scope. Merge aliases removed from Content during
+// normalization are reconstructed from selected-field provenance. This keeps
+// resolved DAGs compact without hiding amplification through nested merges.
+type yamlValidationScope struct{ owner, alias *yaml.Node }
+
+type yamlAliasValidator struct {
+	shared  *sharedNodes
+	targets map[*yaml.Node]*yaml.Node
+	merges  map[yamlValidationScope]*yaml.Node
+}
+
+func yamlAliasValidationGraph(root *yaml.Node, shared *sharedNodes) *yaml.Node {
+	validator := yamlAliasValidator{shared: shared, targets: make(map[*yaml.Node]*yaml.Node), merges: make(map[yamlValidationScope]*yaml.Node)}
+	return validator.target(root)
+}
+
+func (v *yamlAliasValidator) target(n *yaml.Node) *yaml.Node {
+	if projected, ok := v.targets[n]; ok {
+		return projected
+	}
+	projected := v.project(n, make(map[*yaml.Node]bool))
+	v.targets[n] = projected
+	return projected
+}
+
+func (v *yamlAliasValidator) project(n *yaml.Node, seen map[*yaml.Node]bool) *yaml.Node {
+	if n == nil || n.Kind == yaml.ScalarNode {
+		return n
+	}
+	out := *n
+	if n.Kind == yaml.AliasNode {
+		out.Alias = v.target(n.Alias)
+		return &out
+	}
+	if seen[n] {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
+	}
+	seen[n] = true
+	if n.Kind == yaml.MappingNode {
+		out.Content = v.mapping(n, seen)
+	} else {
+		out.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			out.Content[i] = v.project(child, seen)
+		}
+	}
+	return &out
+}
+
+func (v *yamlAliasValidator) mapping(n *yaml.Node, seen map[*yaml.Node]bool) []*yaml.Node {
+	fields := slices.Collect(v.shared.mappingFields(n))
+	groups := make(map[*yaml.Node][]yamlField)
+	for _, field := range fields {
+		if field.alias != nil {
+			groups[field.alias] = append(groups[field.alias], field)
+		}
+	}
+	content := make([]*yaml.Node, 0, 2*len(fields))
+	for _, field := range fields {
+		value := field.value
+		if field.alias == nil {
+			value = v.project(value, seen)
+		} else {
+			group := groups[field.alias]
+			if len(group) == 0 {
+				continue
+			}
+			delete(groups, field.alias)
+			value = &yaml.Node{Kind: yaml.AliasNode, Alias: v.merge(n, field.alias, group)}
+		}
+		// The first selected field names the validation-only alias group. Selected
+		// keys are disjoint, so this cannot collide with another field or group.
+		content = append(content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field.name}, value)
+	}
+	return content
+}
+
+func (v *yamlAliasValidator) merge(owner, alias *yaml.Node, fields []yamlField) *yaml.Node {
+	key := yamlValidationScope{owner: owner, alias: alias}
+	if projected := v.merges[key]; projected != nil {
+		return projected
+	}
+	projected := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	seen := make(map[*yaml.Node]bool)
+	for _, field := range fields {
+		name := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: field.name}
+		projected.Content = append(projected.Content, name, v.project(field.value, seen))
+	}
+	v.merges[key] = projected
+	return projected
 }
 
 func yamlSourceHasAliases(root *yaml.Node, resolved bool) bool {
@@ -344,13 +437,13 @@ func yamlFieldLines(ctx context.Context, node *yaml.Node, def int, shared *share
 	return getYAMLLines(node, def, shared, visited, origin)
 }
 
-// yamlField is an effective mapping field. It borrows source nodes; inherited
-// fields carry the merging key's location rather than the anchor's location.
+// yamlField borrows a selected source field. Actual alias provenance determines
+// its use-site location and conversion scope; inline merges retain written fields.
 type yamlField struct {
-	name      string
-	value     *yaml.Node
-	line      int
-	inherited bool
+	name  string
+	value *yaml.Node
+	line  int
+	alias *yaml.Node
 }
 
 // yamlFields resolves merge precedence once, without materializing values from
@@ -375,11 +468,17 @@ func yamlFields(n *yaml.Node, memo map[*yaml.Node][]yamlField, active map[*yaml.
 	inherit := func(source *yaml.Node, line int) {
 		inherited, ok := yamlFields(source, memo, active)
 		complete = complete && ok
-		fields = inheritYAMLFields(fields, names, inherited, line)
+		fields = inheritYAMLFields(fields, names, inherited, source, line)
 	}
 	switch n.Kind {
 	case yaml.AliasNode:
-		fields, complete = yamlFields(n.Alias, memo, active)
+		var inherited []yamlField
+		inherited, complete = yamlFields(n.Alias, memo, active)
+		fields = append([]yamlField(nil), inherited...)
+		for i := range fields {
+			fields[i].line = n.Line
+			fields[i].alias = n
+		}
 	case yaml.SequenceNode:
 		for _, child := range n.Content {
 			inherit(child, 0)
@@ -401,16 +500,46 @@ func yamlFields(n *yaml.Node, memo map[*yaml.Node][]yamlField, active map[*yaml.
 	return fields, complete
 }
 
-func inheritYAMLFields(fields []yamlField, names map[string]bool, inherited []yamlField, line int) []yamlField {
+// Only aliases at the merge-source boundary inherit the merge-key location.
+// Aliases nested inside an inline source retain their own written use sites.
+func yamlMergeAliasUses(source *yaml.Node) map[*yaml.Node]bool {
+	var uses map[*yaml.Node]bool
+	seen := make(map[*yaml.Node]bool)
+	var visit func(*yaml.Node)
+	visit = func(n *yaml.Node) {
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		switch n.Kind {
+		case yaml.AliasNode:
+			if uses == nil {
+				uses = make(map[*yaml.Node]bool)
+			}
+			uses[n] = true
+		case yaml.SequenceNode:
+			for _, child := range n.Content {
+				visit(child)
+			}
+		}
+	}
+	visit(source)
+	return uses
+}
+
+func inheritYAMLFields(fields []yamlField, names map[string]bool, inherited []yamlField, source *yaml.Node, line int) []yamlField {
+	var uses map[*yaml.Node]bool
+	if line > 0 {
+		uses = yamlMergeAliasUses(source)
+	}
 	for _, field := range inherited {
 		const lineInfoKey = "_dd_lines"
 		if names[field.name] || field.name == lineInfoKey {
 			continue
 		}
 		names[field.name] = true
-		if line > 0 {
+		if line > 0 && uses[field.alias] {
 			field.line = line
-			field.inherited = true
 		}
 		fields = append(fields, field)
 	}
@@ -820,13 +949,21 @@ func unmarshalWithDepth(ctx context.Context, val *yaml.Node, visited map[*yaml.N
 	}
 
 	tmp := make(map[string]interface{}, len(val.Content)/2+1)
+	// One alias use owns one conversion scope. Ordinary references inside it
+	// remain shared; a different alias use gets independent mutable values.
+	var aliasScopes map[*yaml.Node]*sharedNodes
 	for field := range shared.mappingFields(val) {
 		fieldCtx, fieldShared := ctx, shared
-		if field.inherited {
+		if field.alias != nil {
 			fieldCtx = yamlAliasContext(ctx, field.line)
-			// Inherited mutable values belong to this use, just as an ordinary
-			// alias does. Only immutable effective-field descriptions are shared.
-			fieldShared = shared.forAlias()
+			if aliasScopes == nil {
+				aliasScopes = make(map[*yaml.Node]*sharedNodes)
+			}
+			fieldShared = aliasScopes[field.alias]
+			if fieldShared == nil {
+				fieldShared = shared.forAlias()
+				aliasScopes[field.alias] = fieldShared
+			}
 		}
 		tmp[internYAMLScalar(field.name)] = unmarshalYAMLField(fieldCtx, field.value, field.line, visited, fieldShared, ignore, skipLines)
 	}
@@ -923,7 +1060,7 @@ func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*y
 	lineMap map[string]*LineObject, origin int) {
 	for field := range shared.mappingFields(val) {
 		fieldOrigin := origin
-		if fieldOrigin == 0 && field.inherited {
+		if fieldOrigin == 0 && field.alias != nil {
 			fieldOrigin = field.line
 		}
 		array := []map[string]*LineObject{}
@@ -940,7 +1077,7 @@ func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*y
 		}
 		line, alias := yamlAliasFieldLine(field, origin)
 		lineMap["_dd_"+field.name] = &LineObject{Line: line, Arr: array, Alias: alias}
-		if field.inherited {
+		if field.alias != nil {
 			lineMap["_dd__default"].Alias = true
 		}
 	}
@@ -950,7 +1087,7 @@ func yamlAliasFieldLine(field yamlField, origin int) (int, bool) {
 	if origin > 0 {
 		return origin, true
 	}
-	if field.inherited {
+	if field.alias != nil {
 		return field.line, true
 	}
 	if field.value.Kind == yaml.AliasNode {

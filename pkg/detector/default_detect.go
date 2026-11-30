@@ -349,7 +349,10 @@ func (d defaultDetectLine) prepareResolvedFiles(resFiles map[string]model.Resolv
 
 func detectYAMLStructuralLine(file *model.FileMetadata, searchKey string, lines []string, outputLines int) *model.VulnerabilityLines {
 	if (file.Kind == model.KindYAML || file.Kind == model.KindYML) && file.LineInfoDocument != nil {
-		path, _ := LegacyPathComponents(searchKey)
+		path, anchored := LegacyPathComponents(searchKey)
+		if anchored {
+			return nil
+		}
 		line := yamlAliasLineByPath(path, file)
 		if line > 0 && line <= len(lines) {
 			return &model.VulnerabilityLines{Line: line, VulnLines: GetAdjacentVulnLines(line-1, outputLines, lines),
