@@ -89,7 +89,7 @@ func referencedResourceAttrs(dp *dirParse) map[string][]string {
 	for _, body := range dp.bodies {
 		for _, block := range body.Blocks {
 			switch block.Type {
-			case scheduledResource, blockTypeData, "locals", blockTypeModule, "output":
+			case scheduledResource, blockTypeData, blockTypeLocals, blockTypeModule, blockTypeOutput:
 				_ = hclsyntax.VisitAll(block.Body, r.visit)
 			}
 		}

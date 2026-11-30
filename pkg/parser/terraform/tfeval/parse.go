@@ -31,7 +31,11 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
 
-const blockTypeModule = "module"
+const (
+	blockTypeModule = "module"
+	blockTypeLocals = "locals"
+	blockTypeOutput = "output"
+)
 
 // reservedModuleAttrs are module-block keys that are not passed as inputs.
 var reservedModuleAttrs = map[string]bool{
@@ -390,7 +394,7 @@ func collectBlocks(bodies []*hclsyntax.Body) (
 					continue
 				}
 				varDecls[block.Labels[0]] = newVariableDecl(block.Body)
-			case "locals":
+			case blockTypeLocals:
 				for name, attr := range block.Body.Attributes {
 					localExprs[name] = attr.Expr
 				}
@@ -401,7 +405,7 @@ func collectBlocks(bodies []*hclsyntax.Body) (
 					continue
 				}
 				resources = append(resources, block)
-			case "output":
+			case blockTypeOutput:
 				if len(block.Labels) != 1 {
 					continue
 				}

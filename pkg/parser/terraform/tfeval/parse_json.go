@@ -19,9 +19,9 @@ import (
 var jsonConfigSchema = &hcl.BodySchema{
 	Blocks: []hcl.BlockHeaderSchema{
 		{Type: "terraform"},
-		{Type: "locals"},
+		{Type: blockTypeLocals},
 		{Type: "variable", LabelNames: []string{"name"}},
-		{Type: "output", LabelNames: []string{"name"}},
+		{Type: blockTypeOutput, LabelNames: []string{"name"}},
 		{Type: blockTypeModule, LabelNames: []string{"name"}},
 		{Type: "resource", LabelNames: []string{"type", "name"}},
 		{Type: "data", LabelNames: []string{"type", "name"}},
