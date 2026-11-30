@@ -45,7 +45,7 @@ var reservedModuleAttrs = map[string]bool{
 
 // parseDir parses HCL and JSON config in dir (non-recursively) and returns
 // their bodies, with the source of each parsed file by the filename its ranges
-// carry. Files that fail to parse are skipped. Reads go through fsys so
+// carry (the real file behind it, see vfs.Source). Files that fail to parse are skipped. Reads go through fsys so
 // content-push scans only ever see pushed files.
 func parseDir(
 	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
@@ -75,9 +75,10 @@ func parseDir(
 		if rErr != nil {
 			continue
 		}
-		if body, ok := parseConfigBody(src, path); ok {
+		name := vfs.Source(fsys, path)
+		if body, ok := parseConfigBody(src, name); ok {
 			bodies = append(bodies, body)
-			sources[path] = src
+			sources[name] = src
 		}
 	}
 	return bodies, sources, nil
@@ -203,6 +204,7 @@ func readRootFileSlots(
 		if rErr != nil {
 			continue
 		}
+		path = vfs.Source(fsys, path)
 		if !mayAffectRootModules(src, path) {
 			slots = append(slots, rootFileSlot{path: path, src: src, deferred: true})
 			deferredCount++

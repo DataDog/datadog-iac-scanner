@@ -33,6 +33,8 @@ type evalCacheKey struct {
 	dir         string
 	rootDir     string
 	packageRoot string
+	// view is the vfs.ViewID of the filesystem the module directory is read through.
+	view        string
 	inputs      inputsDigest
 	canSkipRoot bool
 }

@@ -203,12 +203,17 @@ type Evaluator struct {
 	instanceWatermark int
 	trackInstances    bool
 
+	// moduleViews, when set, picks the filesystem a module call reads its directory through.
+	moduleViews ModuleViews
+
 	// parseMu guards dirCache, which evaluators forked from one another share.
 	parseMu  *sync.Mutex
 	dirCache map[string]dirParse
 	// funcFS serves the Terraform filesystem functions of every module this
 	// evaluator reaches, so paths confined once stay resolved for the scan.
 	funcFS *tffunctions.ScanFS
+	// viewFuncFS holds the same for module views, by vfs.ViewID; forks share it.
+	viewFuncFS map[string]*tffunctions.ScanFS
 
 	// mergeAllow, when set, limits OpenTofu twin-shadowing to inventory paths.
 	mergeAllow map[string]struct{}
@@ -217,6 +222,12 @@ type Evaluator struct {
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
 }
+
+// ModuleViews returns the filesystem to read moduleDir through (parse and file
+// functions) for the module call callAddr of the root rootDir, or nil for the
+// evaluator's own. The answer must depend only on rootDir and moduleDir, and
+// views with the same vfs.ViewID must show the same files.
+type ModuleViews func(rootDir, callAddr, moduleDir string) vfs.FS
 
 // dirParse is a parsed module directory: its files, the blocks evaluation
 // reads, and the graph of its locals and data blocks.
@@ -257,6 +268,7 @@ func NewWithFS(fsys vfs.FS) *Evaluator {
 		parseMu:          &sync.Mutex{},
 		dirCache:         make(map[string]dirParse),
 		funcFS:           tffunctions.NewScanFS(fsys),
+		viewFuncFS:       make(map[string]*tffunctions.ScanFS),
 		notEvaluatedDirs: make(map[string]bool),
 		fsys:             fsys,
 	}
@@ -280,7 +292,7 @@ func (e *Evaluator) NotEvaluatedDirs() []string {
 	return dirs
 }
 
-func (e *Evaluator) parseDirForChain(ctx context.Context, dir, packageRoot, addr string) dirParse {
+func (e *Evaluator) parseDirForChain(ctx context.Context, dir, packageRoot, addr string, fsys vfs.FS) dirParse {
 	if addr == "" && e.skipRootResources {
 		key := filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot)
 		e.parseMu.Lock()
@@ -291,12 +303,25 @@ func (e *Evaluator) parseDirForChain(ctx context.Context, dir, packageRoot, addr
 		}
 		return e.parseRootDirForModules(ctx, dir, packageRoot)
 	}
-	return e.parseDir(ctx, dir, packageRoot)
+	return e.parseDirIn(ctx, dir, packageRoot, fsys)
 }
 
 // parseDir returns the parsed module directory, shared by all evaluator forks.
 func (e *Evaluator) parseDir(ctx context.Context, dir, packageRoot string) dirParse {
+	return e.parseDirIn(ctx, dir, packageRoot, e.fsys)
+}
+
+// dirKey keys a parsed directory by the view it is read through.
+func dirKey(dir, packageRoot string, fsys vfs.FS) string {
 	key := filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot)
+	if view := vfs.ViewID(fsys); view != "" {
+		key += "\x00" + view
+	}
+	return key
+}
+
+func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsys vfs.FS) dirParse {
+	key := dirKey(dir, packageRoot, fsys)
 
 	e.parseMu.Lock()
 	if dp, ok := e.dirCache[key]; ok {
@@ -305,7 +330,7 @@ func (e *Evaluator) parseDir(ctx context.Context, dir, packageRoot string) dirPa
 	}
 	e.parseMu.Unlock()
 
-	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, e.fsys)
+	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
 	dp := dirParse{bodies: bodies, sources: sources, err: err}
 	if err == nil {
 		dp.bodies, dp.overrides = resolveResourceOverrides(ctx, bodies, sources)
@@ -335,6 +360,7 @@ func (e *Evaluator) Fork() *Evaluator {
 	return &Evaluator{
 		funcs:             e.funcs,
 		fsys:              e.fsys,
+		moduleViews:       e.moduleViews,
 		explicitRootVars:  e.explicitRootVars,
 		cache:             make(map[evalCacheKey]*evalCacheEntry),
 		remoteResolver:    e.remoteResolver,
@@ -342,6 +368,7 @@ func (e *Evaluator) Fork() *Evaluator {
 		parseMu:           e.parseMu,
 		dirCache:          e.dirCache,
 		funcFS:            e.funcFS,
+		viewFuncFS:        e.viewFuncFS,
 		mergeAllow:        e.mergeAllow,
 		trackInstances:    e.trackInstances,
 		skipRootResources: e.skipRootResources,
@@ -447,6 +474,37 @@ func (e *Evaluator) ForgetRootParse(dir string) {
 	e.parseMu.Unlock()
 }
 
+// SetModuleViews makes module calls read their directory through the
+// filesystem views returns (nil keeps the evaluator's own). It applies to
+// module calls, not to roots, and forks inherit it. Set it before evaluating.
+func (e *Evaluator) SetModuleViews(views ModuleViews) { e.moduleViews = views }
+
+// moduleFS is the filesystem the module call at addr reads dir through.
+func (e *Evaluator) moduleFS(rootDir, addr, dir string) vfs.FS {
+	if e.moduleViews != nil && addr != "" {
+		if fsys := e.moduleViews(rootDir, addr, dir); fsys != nil {
+			return fsys
+		}
+	}
+	return e.fsys
+}
+
+// viewScanFS returns the Terraform filesystem functions' FS for a view.
+func (e *Evaluator) viewScanFS(fsys vfs.FS) *tffunctions.ScanFS {
+	view := vfs.ViewID(fsys)
+	if view == vfs.ViewID(e.fsys) {
+		return e.funcFS
+	}
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	if s, ok := e.viewFuncFS[view]; ok {
+		return s
+	}
+	s := tffunctions.NewScanFS(fsys)
+	e.viewFuncFS[view] = s
+	return s
+}
+
 func (e *Evaluator) SetRemoteResolver(r RemoteResolver) {
 	e.remoteResolver = r
 }
@@ -462,6 +520,7 @@ func (e *Evaluator) ReleaseCaches() {
 	e.dirCache = make(map[string]dirParse)
 	e.parseMu.Unlock()
 	e.funcFS = tffunctions.NewScanFS(e.fsys)
+	e.viewFuncFS = make(map[string]*tffunctions.ScanFS)
 }
 
 // ReleaseEvalCache drops memoized module evaluations while keeping parsed HCL
@@ -551,7 +610,8 @@ func (e *Evaluator) evaluateChain(
 	effects := run.beginEffects()
 	defer run.finishEffects(effects, e.notEvaluatedDirs, true)
 
-	identity, err := e.moduleDirectoryIdentity(ctx, dir)
+	fsys := e.moduleFS(rootDir, addr, dir)
+	identity, err := e.moduleDirectoryIdentity(ctx, fsys, dir)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -570,10 +630,11 @@ func (e *Evaluator) evaluateChain(
 		dir:         dir,
 		rootDir:     rootDir,
 		packageRoot: packageRoot,
+		view:        vfs.ViewID(fsys),
 		inputs:      inputsKey,
 		canSkipRoot: canSkipRoot,
 	}
-	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
+	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, &cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
 		return resources, outputs, nil
 	}
 
@@ -594,12 +655,12 @@ func (e *Evaluator) evaluateChain(
 	subtreeVisited := &directorySet{}
 	defer allVisited.include(subtreeVisited)
 
-	parsed := e.parseDirForChain(ctx, dir, packageRoot, addr)
+	parsed := e.parseDirForChain(ctx, dir, packageRoot, addr, fsys)
 	if parsed.err != nil {
 		return nil, nil, parsed.err
 	}
 	moduleBlocks, resourceBlocks := parsed.modules, parsed.resources
-	scope := e.newModuleScope(ctx, dir, rootDir, &parsed, inputs)
+	scope := e.newModuleScope(ctx, dir, rootDir, &parsed, inputs, fsys)
 	if addr == "" {
 		e.loadRootFileInputs(ctx, &parsed, inputs, scope)
 	}
@@ -736,19 +797,19 @@ func (e *Evaluator) installModuleOutputs(
 // moduleDirectoryIdentity is used only for ancestry, not for evaluation keys or
 // source paths: aliases can have distinct path.module and reporting provenance.
 // Only the real disk resolves physical links; in-memory and overlay-only
-// directories keep their cleaned path.
-func (e *Evaluator) moduleDirectoryIdentity(ctx context.Context, dir string) (string, error) {
+// directories keep their cleaned path. It is read through the module's view.
+func (e *Evaluator) moduleDirectoryIdentity(ctx context.Context, fsys vfs.FS, dir string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	return vfs.RealPathWith(e.fsys, dir, func(p string) (string, error) {
+	return vfs.RealPathWith(fsys, dir, func(p string) (string, error) {
 		return pathutil.EvalSymlinksCached(ctx, p)
 	})
 }
 
 func (e *Evaluator) reuseCachedEvaluation(
 	ctx context.Context,
-	key evalCacheKey,
+	key *evalCacheKey,
 	inputsKeyOK bool,
 	addr string,
 	chain *callChain,
@@ -758,7 +819,7 @@ func (e *Evaluator) reuseCachedEvaluation(
 	if !inputsKeyOK {
 		return nil, nil, false
 	}
-	entry, ok := e.cache[key]
+	entry, ok := e.cache[*key]
 	if !ok {
 		return nil, nil, false
 	}
@@ -904,7 +965,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 		if siblings != nil {
 			callCtx = siblings.contextFor(&reads[blockIndex])
 		}
-		call, ok := e.resolveModuleCall(ctx, mb, callCtx, dir, packageRoot)
+		call, ok := e.resolveModuleCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
 		if !ok {
 			results.finish(blockIndex)
 			continue
@@ -1030,12 +1091,17 @@ func isReportableModuleEvalError(err error) bool {
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
+// resolveModuleDir resolves a call's source; a local source is looked up
+// through the caller's filesystem (its view, if any).
 func (e *Evaluator) resolveModuleDir(
-	ctx context.Context, callerDir, packageRoot, source, version, callerFile, moduleName string,
+	ctx context.Context, fsys vfs.FS, callerDir, packageRoot, source, version, callerFile, moduleName string,
 ) (dir, childPackageRoot string, ok bool) {
+	if fsys == nil {
+		fsys = e.fsys
+	}
 	if tfmodules.LooksLikeLocalModuleSource(source) {
 		if packageRoot == "" {
-			dir, _, err := tfmodules.LocalModuleDirWithContext(ctx, e.fsys, callerDir, source)
+			dir, _, err := tfmodules.LocalModuleDirWithContext(ctx, fsys, callerDir, source)
 			return dir, "", err == nil
 		}
 		localDir := resolveLocalDir(callerDir, source)
@@ -1797,7 +1863,7 @@ func (e *Evaluator) preliminaryModuleOutputs(
 		if ctx.Err() != nil {
 			return out
 		}
-		call, ok := e.resolveModuleCall(ctx, mb, callCtx, dir, packageRoot)
+		call, ok := e.resolveModuleCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
 		if !ok {
 			continue
 		}
