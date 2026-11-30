@@ -215,6 +215,18 @@ func (o *Overlay) RealPathWith(name string, evalSymlinks func(string) (string, e
 	return filepath.Join(dir, filepath.Base(display)), nil
 }
 
+// Source is the overlay file's own path, which no other file backs; any other
+// path answers as the base does.
+func (o *Overlay) Source(name string) string {
+	if _, ok := o.files[o.key(name)]; ok {
+		return filepath.Clean(name)
+	}
+	return Source(o.base, name)
+}
+
+// ViewID answers as the base does: the overlay adds files, not another view.
+func (o *Overlay) ViewID() string { return ViewID(o.base) }
+
 // RecordMissing answers as the base does.
 func (o *Overlay) RecordMissing(name string) bool { return RecordMissing(o.base, name) }
 
@@ -397,4 +409,6 @@ var (
 	_ UnrecordedReadDirer = (*Overlay)(nil)
 	_ MissingRecorder     = (*Overlay)(nil)
 	_ DirInfoer           = (*Overlay)(nil)
+	_ Sourcer             = (*Overlay)(nil)
+	_ Viewer              = (*Overlay)(nil)
 )

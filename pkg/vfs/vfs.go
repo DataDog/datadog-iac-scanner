@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 // FS is the set of read operations the cross-file resolution code performs.
@@ -106,6 +107,44 @@ type DirInfoer interface {
 	DirInfo(name string) (fs.FileInfo, bool)
 }
 
+// Sourcer names the real file behind a path.
+type Sourcer interface {
+	Source(name string) string
+}
+
+// Viewer identifies a view whose contents differ from its base's.
+type Viewer interface {
+	// ViewID is "" for a plain filesystem. A view's id must identify its
+	// contents: two views with the same id show the same files.
+	ViewID() string
+}
+
+// Source returns the real file that serves name: the cleaned path itself unless
+// fsys shows another file there (a working copy). Use it to name files in
+// locations that people read.
+func Source(fsys FS, name string) string {
+	if s, ok := fsys.(Sourcer); ok {
+		return s.Source(name)
+	}
+	return filepath.Clean(name)
+}
+
+// ViewID identifies fsys as a view of its base, "" for plain filesystems and
+// wrappers. Nested views combine their ids so that two different nestings
+// never share one.
+func ViewID(fsys FS) string {
+	if v, ok := fsys.(Viewer); ok {
+		return v.ViewID()
+	}
+	return ""
+}
+
+// combineViewID puts a view's id before its base's, each length-prefixed, so
+// distinct sequences of ids give distinct strings.
+func combineViewID(id, base string) string {
+	return strconv.Itoa(len(id)) + ":" + id + "|" + base
+}
+
 // RealPath returns the identity of name: on the real disk the path with its
 // symlinks resolved; for in-memory files, and paths that exist only in an
 // overlay, the cleaned path.
@@ -178,6 +217,12 @@ func (w Wrapper) ReadDirUnrecorded(name string) ([]fs.DirEntry, error) {
 	return ReadDirUnrecorded(w.FS, name)
 }
 
+// Source answers as the wrapped FS does.
+func (w Wrapper) Source(name string) string { return Source(w.FS, name) }
+
+// ViewID answers as the wrapped FS does.
+func (w Wrapper) ViewID() string { return ViewID(w.FS) }
+
 // RecordMissing answers as the wrapped FS does.
 func (w Wrapper) RecordMissing(name string) bool { return RecordMissing(w.FS, name) }
 
@@ -193,6 +238,8 @@ var (
 	_ UnrecordedReadDirer = Wrapper{}
 	_ MissingRecorder     = Wrapper{}
 	_ DirInfoer           = Wrapper{}
+	_ Sourcer             = Wrapper{}
+	_ Viewer              = Wrapper{}
 )
 
 // RepositoryRoot returns the nearest directory at or above dir holding a .git

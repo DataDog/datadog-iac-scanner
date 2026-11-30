@@ -7,6 +7,7 @@
 package vfs
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,4 +80,91 @@ func TestOverlayDirInfoCoversItsOwnDirectories(t *testing.T) {
 	require.False(t, ok, "a file is no directory")
 	_, ok = DirInfo(o, "/other")
 	require.False(t, ok)
+}
+
+func TestSourceDefaultsToTheCleanedPath(t *testing.T) {
+	for name, fsys := range nestings(t, DiskFS{}) {
+		require.Equal(t, filepath.FromSlash("/ws/a/b.tf"), Source(fsys, "/ws/a/../a/./b.tf"), name)
+	}
+	for name, fsys := range nestings(t, NewMemFS(map[string][]byte{"/ws/a.tf": nil})) {
+		require.Equal(t, filepath.FromSlash("/ws/a.tf"), Source(fsys, "/ws//a.tf"), name)
+	}
+}
+
+func TestOverlaySourceIsItsOwnPathForOverlayFiles(t *testing.T) {
+	base := NewMemFS(map[string][]byte{"/ws/a.tf": []byte("a")})
+	o := mustOverlay(t, base, map[string][]byte{"/ws/a.tf": []byte("x"), "/ws/gen.tf": []byte("g")})
+	for name, fsys := range map[string]FS{"bare": o, "wrapped": wrapped(o), "twice": mustOverlay(t, wrapped(o), nil)} {
+		require.Equal(t, filepath.FromSlash("/ws/gen.tf"), Source(fsys, "/ws/gen.tf"), name)
+		require.Equal(t, filepath.FromSlash("/ws/a.tf"), Source(fsys, "/ws/a.tf"), name)
+		require.Equal(t, filepath.FromSlash("/ws/other.tf"), Source(fsys, "/ws/other.tf"), name)
+	}
+}
+
+// viewOver is a minimal view with an id and a custom source.
+type viewOver struct {
+	Wrapper
+	id  string
+	src string
+}
+
+func (v viewOver) ViewID() string            { return combineViewID(v.id, ViewID(v.FS)) }
+func (v viewOver) Source(name string) string { return v.src + name }
+
+func TestSourceDelegatesThroughWrappers(t *testing.T) {
+	v := viewOver{Wrapper: Wrapper{FS: DiskFS{}}, id: "a", src: "src:"}
+	for name, fsys := range map[string]FS{
+		"wrapper":         wrapped(v),
+		"overlay":         mustOverlay(t, v, nil),
+		"wrapper+overlay": wrapped(mustOverlay(t, v, nil)),
+		"overlay+wrapper": mustOverlay(t, wrapped(v), nil),
+	} {
+		require.Equal(t, "src:/p", Source(fsys, "/p"), name)
+	}
+}
+
+func TestViewID(t *testing.T) {
+	for name, fsys := range nestings(t, DiskFS{}) {
+		require.Empty(t, ViewID(fsys), name)
+	}
+	require.Empty(t, ViewID(NewMemFS(nil)))
+
+	a := viewOver{Wrapper: Wrapper{FS: DiskFS{}}, id: "a"}
+	require.Equal(t, "1:a|", ViewID(a))
+	for name, fsys := range map[string]FS{
+		"wrapper":         wrapped(a),
+		"overlay":         mustOverlay(t, a, nil),
+		"wrapper+overlay": wrapped(mustOverlay(t, a, nil)),
+		"overlay+wrapper": mustOverlay(t, wrapped(a), nil),
+	} {
+		require.Equal(t, "1:a|", ViewID(fsys), name)
+	}
+}
+
+func TestViewIDNestingsNeverCollide(t *testing.T) {
+	mk := func(ids ...string) FS {
+		var f FS = DiskFS{}
+		for i := len(ids) - 1; i >= 0; i-- {
+			f = viewOver{Wrapper: Wrapper{FS: f}, id: ids[i]}
+		}
+		return f
+	}
+	seen := map[string][]string{}
+	for _, ids := range [][]string{
+		{"a"}, {"b"}, {"a", "b"}, {"b", "a"}, {"a", "a"}, {"ab"}, {"1:a|"}, {"1:a|", "x"},
+		{"a", "1:b|"}, {"", "a"}, {"a", ""}, {""}, {"a|b"}, {"a", "b", "c"}, {"a", "bc"},
+	} {
+		id := ViewID(mk(ids...))
+		require.NotEmpty(t, id)
+		prev, dup := seen[id]
+		require.False(t, dup, "%q collides with %q", ids, prev)
+		seen[id] = ids
+	}
+}
+
+func TestOverlayFileHasNoSourceInTheBase(t *testing.T) {
+	v := viewOver{Wrapper: Wrapper{FS: NewMemFS(nil)}, id: "a", src: "src:"}
+	o := mustOverlay(t, v, map[string][]byte{"/ws/gen.tf": []byte("g")})
+	require.Equal(t, filepath.FromSlash("/ws/gen.tf"), Source(o, "/ws/gen.tf"))
+	require.Equal(t, "src:/ws/real.tf", Source(o, "/ws/real.tf"))
 }
