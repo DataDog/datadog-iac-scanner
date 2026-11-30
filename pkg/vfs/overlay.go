@@ -194,9 +194,6 @@ func (o *Overlay) baseDir(p string) bool {
 	return err == nil
 }
 
-// Unwrap returns the base FS, so type checks can see through the overlay.
-func (o *Overlay) Unwrap() FS { return o.base }
-
 // InMemory answers as the base does: overlay files are in memory anyway.
 func (o *Overlay) InMemory() bool { return IsInMemory(o.base) }
 
@@ -216,6 +213,18 @@ func (o *Overlay) RealPathWith(name string, evalSymlinks func(string) (string, e
 		return filepath.Clean(name), nil
 	}
 	return filepath.Join(dir, filepath.Base(display)), nil
+}
+
+// RecordMissing answers as the base does.
+func (o *Overlay) RecordMissing(name string) bool { return RecordMissing(o.base, name) }
+
+// DirInfo describes a directory only the overlay holds, else answers as the base does.
+func (o *Overlay) DirInfo(name string) (fs.FileInfo, bool) {
+	key := o.key(name)
+	if len(o.kids[key]) > 0 {
+		return memFileInfo{name: path.Base(key), dir: true}, true
+	}
+	return DirInfo(o.base, name)
 }
 
 // synthesized reports whether only the overlay serves the path.
@@ -386,4 +395,6 @@ var (
 	_ RealPather          = (*Overlay)(nil)
 	_ InMemoryFS          = (*Overlay)(nil)
 	_ UnrecordedReadDirer = (*Overlay)(nil)
+	_ MissingRecorder     = (*Overlay)(nil)
+	_ DirInfoer           = (*Overlay)(nil)
 )

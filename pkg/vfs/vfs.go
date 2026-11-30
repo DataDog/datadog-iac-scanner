@@ -60,19 +60,6 @@ func (DiskFS) Abs(name string) (string, error) { return filepath.Abs(name) }
 // Default returns the filesystem used when none is injected (the real disk).
 func Default() FS { return DiskFS{} }
 
-// Unwrap returns the innermost FS of a wrapper chain: each wrapper exposes its
-// base through an Unwrap() FS method. Use it only for capabilities a wrapper
-// never changes (MissingRecorder, DirInfo); the others have their own helpers.
-func Unwrap(fsys FS) FS {
-	for {
-		w, ok := fsys.(interface{ Unwrap() FS })
-		if !ok {
-			return fsys
-		}
-		fsys = w.Unwrap()
-	}
-}
-
 // IsDisk reports whether fsys is itself the real filesystem, by value or
 // pointer. A wrapper such as an Overlay is not: its files may not be on disk.
 // Use it where code loads straight from disk, never to ask what a path means.
@@ -106,6 +93,19 @@ type UnrecordedReadDirer interface {
 	ReadDirUnrecorded(name string) ([]fs.DirEntry, error)
 }
 
+// MissingRecorder collects escalation requests for paths the scan needed but
+// was not given. RecordMissing reports whether a filesystem recorded it: MemFS
+// does, the real disk cannot.
+type MissingRecorder interface {
+	RecordMissing(name string) bool
+}
+
+// DirInfoer describes directories a filesystem that only knows files
+// synthesizes (MemFS), where Stat fails for them.
+type DirInfoer interface {
+	DirInfo(name string) (fs.FileInfo, bool)
+}
+
 // RealPath returns the identity of name: on the real disk the path with its
 // symlinks resolved; for in-memory files, and paths that exist only in an
 // overlay, the cleaned path.
@@ -135,6 +135,24 @@ func ReadDirUnrecorded(fsys FS, name string) ([]fs.DirEntry, error) {
 	return fsys.ReadDir(name)
 }
 
+// RecordMissing asks fsys to record name as missing, and reports whether
+// it did.
+func RecordMissing(fsys FS, name string) bool {
+	if r, ok := fsys.(MissingRecorder); ok {
+		return r.RecordMissing(name)
+	}
+	return false
+}
+
+// DirInfo returns the info of the directory fsys synthesizes at name, when its
+// Stat does not know directories.
+func DirInfo(fsys FS, name string) (fs.FileInfo, bool) {
+	if d, ok := fsys.(DirInfoer); ok {
+		return d.DirInfo(name)
+	}
+	return nil, false
+}
+
 // RealPathWith resolves symlinks of the real disk.
 func (DiskFS) RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error) {
 	return evalSymlinks(name)
@@ -146,9 +164,6 @@ func (DiskFS) InMemory() bool { return false }
 // Wrapper is the base of a wrapper that changes no capability: embed it to
 // answer them as the wrapped FS does, and override only what differs.
 type Wrapper struct{ FS }
-
-// Unwrap returns the wrapped FS.
-func (w Wrapper) Unwrap() FS { return w.FS }
 
 // RealPathWith answers as the wrapped FS does.
 func (w Wrapper) RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error) {
@@ -163,6 +178,12 @@ func (w Wrapper) ReadDirUnrecorded(name string) ([]fs.DirEntry, error) {
 	return ReadDirUnrecorded(w.FS, name)
 }
 
+// RecordMissing answers as the wrapped FS does.
+func (w Wrapper) RecordMissing(name string) bool { return RecordMissing(w.FS, name) }
+
+// DirInfo answers as the wrapped FS does.
+func (w Wrapper) DirInfo(name string) (fs.FileInfo, bool) { return DirInfo(w.FS, name) }
+
 var (
 	_ FS                  = DiskFS{}
 	_ RealPather          = DiskFS{}
@@ -170,6 +191,8 @@ var (
 	_ RealPather          = Wrapper{}
 	_ InMemoryFS          = Wrapper{}
 	_ UnrecordedReadDirer = Wrapper{}
+	_ MissingRecorder     = Wrapper{}
+	_ DirInfoer           = Wrapper{}
 )
 
 // RepositoryRoot returns the nearest directory at or above dir holding a .git

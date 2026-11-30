@@ -222,7 +222,7 @@ func TestOverlay_NilBaseIsDisk(t *testing.T) {
 	o := mustOverlay(t, nil, nil)
 	require.False(t, IsDisk(o))
 	require.False(t, IsInMemory(o))
-	require.Equal(t, DiskFS{}, Unwrap(o))
+	require.False(t, RecordMissing(o, "/x"), "the real disk records nothing")
 }
 
 func TestOverlay_MemFSMissesNotRecordedByOverlayReads(t *testing.T) {
@@ -256,29 +256,4 @@ func TestOverlay_MemFSReadDirMissesRecordedOnlyForUnknownDirs(t *testing.T) {
 	_, err = nested.ReadDir("/unknown")
 	require.Error(t, err)
 	require.Equal(t, []string{"/unknown"}, m.MissingFiles(), "unknown directories still escalate")
-}
-
-type wrapperFS struct{ FS }
-
-func (n wrapperFS) Unwrap() FS { return n.FS }
-
-func TestUnwrapAndIsDisk(t *testing.T) {
-	mem := NewMemFS(nil)
-	require.Same(t, mem, Unwrap(mem))
-	require.Same(t, mem, Unwrap(mustOverlay(t, mustOverlay(t, mem, nil), nil)))
-	require.Equal(t, DiskFS{}, Unwrap(wrapperFS{DiskFS{}}))
-
-	require.True(t, IsDisk(DiskFS{}))
-	require.True(t, IsDisk(&DiskFS{}))
-	require.False(t, IsDisk(mustOverlay(t, DiskFS{}, nil)))
-	require.False(t, IsDisk(wrapperFS{DiskFS{}}))
-	require.False(t, IsDisk(mem))
-}
-
-func TestOverlay_MissingRecorderThroughUnwrap(t *testing.T) {
-	mem := NewMemFS(nil)
-	_, ok := Unwrap(mustOverlay(t, mem, nil)).(MissingRecorder)
-	require.True(t, ok)
-	_, ok = Unwrap(mustOverlay(t, DiskFS{}, nil)).(MissingRecorder)
-	require.False(t, ok)
 }

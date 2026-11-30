@@ -163,15 +163,15 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
 	return func(p string) ([]byte, error) {
-		abs, ok := a.resolve(p)
+		lookup, abs, ok := a.resolveBoth(p)
 		if !ok {
 			return nil, fs.ErrNotExist
 		}
-		info, err := r.fsys.Stat(abs)
+		info, err := r.fsys.Stat(lookup)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, fs.ErrNotExist
 		}
-		return a.load(abs, IsKustomizationFile(filepath.Base(p)))
+		return a.load(abs, lookup, IsKustomizationFile(filepath.Base(p)))
 	}
 }
 
@@ -398,21 +398,21 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 	if time.Now().After(deadline) {
 		return "", &RenderError{Reason: ReasonTimeout}
 	}
-	var kustFile string
+	var kustFile, kustLookup string
 	for _, n := range KustomizationFileNames {
-		abs, _, ok := a.stat(filepath.Join(root, n))
+		lookup, abs, _, ok := a.statAt(filepath.Join(root, n))
 		if !ok {
 			continue
 		}
 		if kustFile != "" {
 			return "", &RenderError{Reason: ReasonRenderError}
 		}
-		kustFile = abs
+		kustFile, kustLookup = abs, lookup
 	}
 	if kustFile == "" {
 		return "", &RenderError{Reason: ReasonMissingFile}
 	}
-	content, err := a.load(kustFile, true)
+	content, err := a.load(kustFile, kustLookup, true)
 	if err != nil {
 		reason := a.reason
 		if reason == "" {
