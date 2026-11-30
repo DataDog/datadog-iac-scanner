@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -325,6 +326,41 @@ func TestAttachMissingDependencies_VendoredOrderAtCap(t *testing.T) {
 	require.Equal(t, "zeta", deps[1].Name())
 	require.Empty(t, deps[1].Dependencies())
 	require.Equal(t, maxAttachedCharts, attacher.locator.attached)
+}
+
+func TestSortChartDependencies_IdenticalUnpackedCopies(t *testing.T) {
+	const chartYAML = "apiVersion: v2\nname: shared\nversion: 1.0.0\n"
+	const service = "apiVersion: v1\nkind: Service\nmetadata:\n  name: same-service\n"
+	fsys := vfs.NewMemFS(map[string][]byte{
+		"app/Chart.yaml":                           []byte("apiVersion: v2\nname: app\nversion: 1.0.0\n"),
+		"app/charts/first/Chart.yaml":              []byte(chartYAML),
+		"app/charts/first/templates/service.yaml":  []byte(service),
+		"app/charts/second/Chart.yaml":             []byte(chartYAML),
+		"app/charts/second/templates/service.yaml": []byte(service),
+	})
+	ctx := context.Background()
+	ch, err := loadChart(ctx, fsys, "app")
+	require.NoError(t, err)
+	require.Len(t, ch.Dependencies(), 2)
+
+	// Exercise both possible orders from Helm's loader without relying on
+	// the runtime's map iteration to produce a particular permutation.
+	for range 2 {
+		sortChartDependencies(ch)
+		locator := locateDependencies(ctx, fsys, ch, "app")
+		var orderedPaths []string
+		for _, dep := range ch.Dependencies() {
+			require.Len(t, dep.Templates, 1)
+			realPath, ok := locator.realPath(dep.Templates[0])
+			require.True(t, ok)
+			orderedPaths = append(orderedPaths, filepath.ToSlash(realPath))
+		}
+		require.Equal(t, []string{
+			"app/charts/first/templates/service.yaml",
+			"app/charts/second/templates/service.yaml",
+		}, orderedPaths)
+		slices.Reverse(ch.Dependencies())
+	}
 }
 
 // dependencyTreeHeight returns the number of dependency edges on the longest

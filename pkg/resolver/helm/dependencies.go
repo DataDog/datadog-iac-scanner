@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	chartMetadataFile  = "Chart.yaml"
 	maxDependencyDepth = 10
 	// maxAttachedCharts bounds the charts attached to one render. Helm renders
 	// a copy of a dependency per parent, so a chart reached through several
@@ -61,7 +62,7 @@ func (idx *chartIndex) contains(dir string) bool {
 func (idx *chartIndex) load() {
 	idx.byName = make(map[string][]indexedChart, len(idx.dirs))
 	for _, dir := range idx.dirs {
-		data, err := idx.fsys.ReadFile(filepath.Join(dir, "Chart.yaml"))
+		data, err := idx.fsys.ReadFile(filepath.Join(dir, chartMetadataFile))
 		if err != nil {
 			continue
 		}
@@ -282,16 +283,18 @@ func (a *attacher) attachFrom(ch *chart.Chart, dir string, depth int) {
 	if ch.Metadata == nil || depth >= maxDependencyDepth {
 		return
 	}
-	unpacked := map[*chart.Chart]bool{}
-	for _, vendored := range vendoredDependencies(a.fsys, ch, dir) {
-		unpacked[vendored.chart] = true
-		a.locator.record(vendored.chart, vendored.dir)
-		a.descend(vendored.chart, vendored.dir, depth)
+	unpacked := unpackedDependencyDirs(ch)
+	for _, dep := range ch.Dependencies() {
+		if subdir, ok := unpacked[dep]; ok {
+			depDir := filepath.Join(dir, dependenciesDirName, subdir)
+			a.locator.record(dep, depDir)
+			a.descend(dep, depDir, depth)
+		}
 	}
 	vendoredNames := map[string]bool{}
 	for _, dep := range ch.Dependencies() {
 		vendoredNames[dep.Name()] = true
-		if !unpacked[dep] {
+		if _, ok := unpacked[dep]; !ok {
 			a.locator.recordPackaged(dep, dir)
 		}
 	}
@@ -372,67 +375,38 @@ func (a *attacher) descend(ch *chart.Chart, dir string, depth int) {
 	delete(a.ancestors, key)
 }
 
-type vendoredDependency struct {
-	chart *chart.Chart
-	dir   string
-}
-
-// vendoredDependencies pairs the dependencies Helm loaded from the charts/
-// directory of dir with the directory each was unpacked in. That directory is
-// named freely, so it is found by the chart name it declares when it is not the
-// name itself. Packaged dependencies have no directory and are left out.
-func vendoredDependencies(fsys vfs.FS, ch *chart.Chart, dir string) []vendoredDependency {
+// unpackedDependencyDirs pairs each unpacked chart with its directory name
+// under charts/. Helm's loader retains the original path in the parent's Raw
+// files and reuses the same data slice for the child's Raw file. The backing
+// slice identifies each Chart.yaml even when two files have identical contents.
+// Chart.yaml from an archive is read from the decompressed data.
+func unpackedDependencyDirs(ch *chart.Chart) map[*chart.Chart]string {
 	deps := ch.Dependencies()
 	if len(deps) == 0 {
 		return nil
 	}
-	chartsDir := filepath.Join(dir, dependenciesDirName)
-	var byDeclaredName map[string]string
-	vendored := make([]vendoredDependency, 0, len(deps))
+	dirsByChartFile := make(map[*byte]string, len(deps))
+	for _, f := range ch.Raw {
+		rel, inCharts := strings.CutPrefix(f.Name, dependenciesDirName+"/")
+		subdir, name, _ := strings.Cut(rel, "/")
+		if inCharts && name == chartMetadataFile && len(f.Data) > 0 {
+			dirsByChartFile[&f.Data[0]] = subdir
+		}
+	}
+
+	unpacked := make(map[*chart.Chart]string, len(deps))
 	for _, dep := range deps {
-		depDir := filepath.Join(chartsDir, dep.Name())
-		if _, err := fsys.Stat(filepath.Join(depDir, "Chart.yaml")); err != nil {
-			if byDeclaredName == nil {
-				byDeclaredName = chartDirsByName(fsys, chartsDir)
-			}
-			var ok bool
-			if depDir, ok = byDeclaredName[dep.Name()]; !ok {
+		for _, f := range dep.Raw {
+			if f.Name != chartMetadataFile || len(f.Data) == 0 {
 				continue
 			}
-		}
-		vendored = append(vendored, vendoredDependency{chart: dep, dir: depDir})
-	}
-	return vendored
-}
-
-// chartDirsByName maps the chart names declared under chartsDir to their directories.
-func chartDirsByName(fsys vfs.FS, chartsDir string) map[string]string {
-	dirs := map[string]string{}
-	entries, err := fsys.ReadDir(chartsDir)
-	if err != nil {
-		return dirs
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		chartFile := filepath.Join(chartsDir, entry.Name(), "Chart.yaml")
-		// Stat first: a miss on an in-memory FS would become an escalation request.
-		if _, err := fsys.Stat(chartFile); err != nil {
-			continue
-		}
-		data, err := fsys.ReadFile(chartFile)
-		if err != nil {
-			continue
-		}
-		var meta struct {
-			Name string `yaml:"name"`
-		}
-		if yaml.Unmarshal(data, &meta) == nil && meta.Name != "" {
-			dirs[meta.Name] = filepath.Join(chartsDir, entry.Name())
+			if subdir, ok := dirsByChartFile[&f.Data[0]]; ok {
+				unpacked[dep] = subdir
+			}
+			break
 		}
 	}
-	return dirs
+	return unpacked
 }
 
 func dependencyDir(dep *chart.Dependency, dir string, idx *chartIndex, anyVersion bool) (string, bool) {

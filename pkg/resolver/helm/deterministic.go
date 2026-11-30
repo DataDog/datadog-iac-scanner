@@ -164,6 +164,7 @@ func sortChartDependencies(ch *chart.Chart) {
 		for _, dep := range dependencies {
 			aliases[dep] = chartDependencyAlias(dep, ch.Metadata.Dependencies)
 		}
+		var unpackedDirs map[*chart.Chart]string
 		slices.SortFunc(dependencies, func(a, b *chart.Chart) int {
 			if order := strings.Compare(a.Name(), b.Name()); order != 0 {
 				return order
@@ -175,12 +176,19 @@ func sortChartDependencies(ch *chart.Chart) {
 				return order
 			}
 			// The same chart version can appear in more than one archive or directory.
-			return slices.CompareFunc(a.Raw, b.Raw, func(x, y *chart.File) int {
+			if order := slices.CompareFunc(a.Raw, b.Raw, func(x, y *chart.File) int {
 				if order := strings.Compare(x.Name, y.Name); order != 0 {
 					return order
 				}
 				return bytes.Compare(x.Data, y.Data)
-			})
+			}); order != 0 {
+				return order
+			}
+			// Identical copies can report findings at different paths.
+			if unpackedDirs == nil {
+				unpackedDirs = unpackedDependencyDirs(ch)
+			}
+			return strings.Compare(unpackedDirs[a], unpackedDirs[b])
 		})
 		ch.SetDependencies(dependencies...)
 	}
