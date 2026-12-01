@@ -2,6 +2,7 @@ package helm
 
 import (
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"text/template/parse"
@@ -41,10 +42,11 @@ func (p valuePath) String() string { return ".Values." + strings.Join(p, ".") }
 // Nothing of the chart is rewritten and no template runs, so the render stays
 // the one Helm does. vals is not modified.
 func withDeployTimeValues(ch *chart.Chart, vals map[string]interface{}) (map[string]interface{}, error) {
-	effective, err := chartutil.CoalesceValues(ch, vals)
+	coalesced, err := chartutil.CoalesceValues(ch, vals)
 	if err != nil {
 		return nil, err
 	}
+	effective := underAliases(ch, coalesced)
 	out := copyMap(vals)
 	var visit func(c *chart.Chart, scope valuePath)
 	visit = func(c *chart.Chart, scope valuePath) {
@@ -55,13 +57,19 @@ func withDeployTimeValues(ch *chart.Chart, vals map[string]interface{}) (map[str
 		for depth := len(scope); depth >= 0; depth-- {
 			at := scope[:depth]
 			for _, p := range reads.maps {
-				complete(out, effective, scoped(at, p), nil)
+				if !definedBelow(effective, scope, p) {
+					complete(out, effective, scoped(at, p), nil)
+				}
 			}
 			for _, t := range reads.typed {
-				complete(out, effective, scoped(at, t.path), &leafValue{t.zero})
+				if !definedBelow(effective, scope, t.path) {
+					complete(out, effective, scoped(at, t.path), &leafValue{t.zero})
+				}
 			}
 			for _, p := range reads.required {
-				complete(out, effective, scoped(at, p), &leafValue{p.String()})
+				if !definedBelow(effective, scope, p) {
+					complete(out, effective, scoped(at, p), &leafValue{p.String()})
+				}
 			}
 		}
 		for _, dep := range c.Dependencies() {
@@ -72,6 +80,56 @@ func withDeployTimeValues(ch *chart.Chart, vals map[string]interface{}) (map[str
 	}
 	visit(ch, nil)
 	return out, nil
+}
+
+// underAliases returns vals with the values of each dependency also under its
+// alias, where Helm puts them when it installs, after this runs. Nothing in vals
+// is modified.
+func underAliases(c *chart.Chart, vals map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(vals))
+	for k, v := range vals {
+		out[k] = v
+	}
+	for _, dep := range c.Dependencies() {
+		sub, ok := vals[dep.Name()].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		sub = underAliases(dep, sub)
+		out[dep.Name()] = sub
+		for _, key := range valuesKeys(c, dep) {
+			out[key] = sub
+		}
+	}
+	return out
+}
+
+// definedBelow reports that a global value is already set by a chart between
+// the root and the one at scope: Helm lets the values of the charts above it
+// replace the ones it sets, so completing them there would override its own.
+func definedBelow(effective map[string]interface{}, scope, p valuePath) bool {
+	if len(p) == 0 || p[0] != globalValues {
+		return false
+	}
+	for depth := 0; depth <= len(scope); depth++ {
+		if lookup(effective, append(append(valuePath{}, scope[:depth]...), p...)) {
+			return true
+		}
+	}
+	return false
+}
+
+// lookup reports whether path has a non-nil value in values.
+func lookup(values map[string]interface{}, path valuePath) bool {
+	var cur interface{} = values
+	for _, key := range path {
+		m, ok := cur.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		cur = m[key]
+	}
+	return cur != nil
 }
 
 // valuesKeys returns the keys the values of dep are under in those of its
@@ -236,9 +294,16 @@ func templateReads(c *chart.Chart) reads {
 		if _, err := t.Parse(string(f.Data), "", "", trees); err != nil {
 			continue
 		}
-		for _, tree := range trees {
+		// In a fixed order, so a path read with conflicting types, which no value
+		// satisfies, is given the same one every time.
+		names := make([]string, 0, len(trees))
+		for name := range trees {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
 			w := &readWalker{vars: map[string]valuePath{}, addMap: addMap, addReq: addReq, addTyped: addTyped}
-			w.walk(tree.Root)
+			w.walk(trees[name].Root)
 		}
 	}
 	return r

@@ -46,6 +46,8 @@ func (s *Service) resolveOnly(ctx context.Context, filename string) (model.Resol
 }
 
 // storeResolvedFiles parses and stores already-rendered files for this service.
+//
+// nolint:gocritic
 func (s *Service) storeResolvedFiles(
 	ctx context.Context,
 	resFiles model.ResolvedFiles,

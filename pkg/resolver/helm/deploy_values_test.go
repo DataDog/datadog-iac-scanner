@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -140,6 +141,42 @@ func TestWithDeployTimeValues_Deterministic(t *testing.T) {
 	first, err := withDeployTimeValues(ch, map[string]interface{}{})
 	require.NoError(t, err)
 	for range 20 {
+		again, err := withDeployTimeValues(ch, map[string]interface{}{})
+		require.NoError(t, err)
+		require.Equal(t, first, again)
+	}
+}
+
+// What the charts already define is never replaced by a completion, whatever
+// the dependency is called and wherever a global is set.
+func TestWithDeployTimeValues_KeepsWhatChartsDefine(t *testing.T) {
+	lib := testChart(
+		map[string]interface{}{
+			"image":  map[string]interface{}{"tag": "stable"},
+			"global": map[string]interface{}{"enabled": true},
+		},
+		map[string]string{"t.yaml": `{{ .Values.image.tag | trunc 5 }}{{ ternary 1 2 .Values.global.enabled }}{{ .Values.missing.x }}`})
+	lib.Metadata.Name = "lib"
+	parent := testChart(nil, map[string]string{"t.yaml": `x`}, lib)
+	parent.Metadata.Dependencies = []*chart.Dependency{{Name: "lib", Alias: "first"}}
+
+	got, err := withDeployTimeValues(parent, map[string]interface{}{})
+	require.NoError(t, err)
+	first, _ := got["first"].(map[string]interface{})
+	image, _ := first["image"].(map[string]interface{})
+	require.NotContains(t, image, "tag", "the aliased dependency's own default stands")
+	require.NotContains(t, got, "global", "a global a dependency sets is not set again above it")
+	require.Contains(t, first, "missing", "what is missing is still completed")
+}
+
+// Reads of one path with types no value satisfies are settled the same way
+// on every run.
+func TestWithDeployTimeValues_ConflictingTypesAreStable(t *testing.T) {
+	ch := testChart(nil, map[string]string{"a.yaml": strings.Repeat(
+		`{{ define "h1" }}{{ .Values.x | trunc 3 }}{{ end }}{{ define "h2" }}{{ ternary 1 2 .Values.x }}{{ end }}{{ define "h3" }}{{ .Values.x | trunc 2 }}{{ end }}`, 1)})
+	first, err := withDeployTimeValues(ch, map[string]interface{}{})
+	require.NoError(t, err)
+	for range 50 {
 		again, err := withDeployTimeValues(ch, map[string]interface{}{})
 		require.NoError(t, err)
 		require.Equal(t, first, again)
