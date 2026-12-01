@@ -105,14 +105,15 @@ func (nopLineInfoStorage) GetVulnerabilities(context.Context, string) ([]model.V
 func TestSinkCICDDeclarationParseIsolation(t *testing.T) {
 	content := []byte("on: push\njobs: {build: {steps: [{run: echo literal, env: {CONFIG: ./config.yaml}}]}}\n")
 	paths := []string{".github/workflows/a.yml", ".github/workflows/b.yml",
-		"a/.gitlab-ci.yml", "b/.gitlab-ci.yaml", "pipeline.yml", ".github/workflows/.gitlab-ci.yml"}
+		"a/.gitlab-ci.yml", "b/.gitlab-ci.yaml", "pipeline.yml", ".github/workflows/.gitlab-ci.yml",
+		"azure-pipelines.yml", "ci/azure-pipelines.yaml", ".github/workflows/azure-pipelines.yml"}
 	fsFiles := make(map[string][]byte)
 	for _, path := range paths {
 		fsFiles[path] = content
 	}
 	fsFiles[".github/workflows/config.yaml"] = []byte("injected: true\n")
 	fsys := vfs.NewMemFS(fsFiles)
-	orders := [][]string{paths, {paths[3], paths[2], paths[4], paths[5], paths[1], paths[0]}}
+	orders := [][]string{paths, {paths[3], paths[2], paths[4], paths[5], paths[1], paths[0], paths[6], paths[7], paths[8]}, {paths[7], paths[3], paths[2], paths[4], paths[5], paths[1], paths[0], paths[6], paths[8]}}
 	for _, order := range orders {
 		ctx := context.Background()
 		counted := &countingCIParser{Parser: &cicd.Parser{}, calls: make(map[string]int)}
@@ -125,14 +126,14 @@ func TestSinkCICDDeclarationParseIsolation(t *testing.T) {
 			require.NoError(t, svc.sinkContent(ctx, path, "scan", &Content{Content: &data}, nil, false, 1))
 		}
 		require.Len(t, svc.files, len(paths))
-		require.Len(t, svc.parsedShares, 2, "identical bytes share only within their parse contract")
-		require.Equal(t, map[string]int{provider.LegacyEnriched: 1, provider.GitLabDeclarations: 1}, counted.calls,
-			"duplicates must skip parsing, including GitLab declarations")
+		require.Len(t, svc.parsedShares, 3, "identical bytes share only within their parse contract")
+		require.Equal(t, map[string]int{provider.LegacyEnriched: 1, provider.GitLabDeclarations: 1, provider.AzureDeclarations: 1}, counted.calls,
+			"duplicates must skip parsing within each provider contract")
 		for _, f := range svc.files {
 			contract := svc.Parser.Contract(f.FilePath)
 			encoded, err := json.Marshal(f.Document)
 			require.NoError(t, err)
-			if provider.Entrypoint(f.FilePath) == provider.GitLab {
+			if provider.Entrypoint(f.FilePath) == provider.GitLab || provider.Entrypoint(f.FilePath) == provider.Azure {
 				require.NotContains(t, string(encoded), "_parsed_run")
 			} else {
 				require.Contains(t, string(encoded), "_parsed_run")
@@ -147,11 +148,15 @@ func TestSinkCICDDeclarationParseIsolation(t *testing.T) {
 			pointers[contract] = pointer
 			require.NoError(t, f.UseLineInfoDocument(ctx, func(doc map[string]interface{}) error {
 				require.Equal(t, f.FilePath, doc["_path"])
+				encoded, err := json.Marshal(doc)
+				require.NoError(t, err)
+				require.NotContains(t, string(encoded), "_parsed_run", "line-only reparses must not add shell facts")
 				return nil
 			}))
 		}
 		var rows []model.ResourceOccurrence
 		occurrence.Documents(ctx, svc.files, func(f *model.FileMetadata, r *model.ResourceOccurrence) {
+			require.NotEqual(t, provider.Azure, provider.Entrypoint(f.FilePath), "Azure must not emit GitHub inventory")
 			if provider.Entrypoint(f.FilePath) == provider.GitLab {
 				require.Equal(t, "gitlab_ci_job", r.ResourceType)
 				require.Equal(t, "jobs", r.ResourceName)
@@ -161,7 +166,7 @@ func TestSinkCICDDeclarationParseIsolation(t *testing.T) {
 			}
 			rows = append(rows, *r)
 		})
-		require.Len(t, rows, len(paths))
+		require.Len(t, rows, len(paths)-2)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -827,18 +828,36 @@ func TestParser_ParseContract(t *testing.T) {
 		{".github/workflows/.gitlab-ci.yml", provider.GitHub, provider.LegacyEnriched},
 		{".github/dependabot.yml", provider.Unknown, provider.LegacyEnriched},
 		{"action.yml", provider.Unknown, provider.LegacyEnriched},
-		{"azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{"azure-pipelines.yml", provider.Azure, provider.AzureDeclarations},
+		{"ci/azure-pipelines.yaml", provider.Azure, provider.AzureDeclarations},
+		{`C:\repo\azure-pipelines.yml`, provider.Azure, provider.AzureDeclarations},
+		{".github/workflows/azure-pipelines.yml", provider.GitHub, provider.LegacyEnriched},
+		{".github/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{".github/../ci/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\..\ci\azure-pipelines.yml`, provider.Unknown, provider.LegacyEnriched},
+		{"ci/.github/tools/azure-pipelines.yaml", provider.Unknown, provider.LegacyEnriched},
+		{".github/workflows/sub/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\azure-pipelines.yml`, provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\workflows\sub\azure-pipelines.yaml`, provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\workflows\azure-pipelines.yaml`, provider.GitHub, provider.LegacyEnriched},
+		{".github-extra/azure-pipelines.yml", provider.Azure, provider.AzureDeclarations},
+		{"prefix.github/azure-pipelines.yaml", provider.Azure, provider.AzureDeclarations},
+		{".github/.gitlab-ci.yml", provider.GitLab, provider.GitLabDeclarations},
+		{".github/workflows/sub/.gitlab-ci.yaml", provider.GitLab, provider.GitLabDeclarations},
+		{"azure-pipelines.YML", provider.Unknown, provider.LegacyEnriched},
+		{"custom.azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
 		{"bitbucket-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
 		{"custom.gitlab-ci.yml", provider.Unknown, provider.LegacyEnriched},
 	} {
 		t.Run(tt.path, func(t *testing.T) {
 			t.Parallel()
+			require.Equal(t, tt.provider, provider.Entrypoint(tt.path))
 			require.Equal(t, tt.contract, root.Contract(tt.path))
 			parsed, err := root.ParseContent(ctx, tt.path, content, false, false, 1)
 			require.NoError(t, err)
 			encoded, err := json.Marshal(parsed.Docs)
 			require.NoError(t, err)
-			if tt.provider == provider.GitLab {
+			if tt.provider == provider.GitLab || tt.provider == provider.Azure {
 				require.NotContains(t, string(encoded), "_parsed_run")
 			} else {
 				require.Contains(t, string(encoded), "_parsed_run", "legacy fallback retains enrichment")
@@ -852,7 +871,7 @@ func TestParser_ParseContract(t *testing.T) {
 // CI files must be pure declarations even when scalar values name real files.
 func TestParser_CILiteralReferences(t *testing.T) {
 	content := []byte("on: push\njobs: {build: {steps: [{run: echo ok, env: {CONFIG: ./config.yaml}}]}}\n")
-	for _, path := range []string{".github/workflows/ci.yml", "action.yaml", ".gitlab-ci.yml", "pipeline.yml"} {
+	for _, path := range []string{".github/workflows/ci.yml", "action.yaml", ".gitlab-ci.yml", "azure-pipelines.yml", "pipeline.yml"} {
 		t.Run(path, func(t *testing.T) {
 			fsys := vfs.NewMemFS(map[string][]byte{"config.yaml": []byte("injected: true\n"),
 				".github/workflows/config.yaml": []byte("injected: true\n")})
@@ -1008,5 +1027,42 @@ func TestParser_ParsedRunCanonicalValue(t *testing.T) {
 		got, err := parsed.CanonicalDocumentValue()
 		require.NoError(t, err)
 		require.Equal(t, expected, got)
+	}
+}
+
+// Azure recognition promises native YAML, not template evaluation or shell analysis.
+func TestParser_AzureNativeDeclarations(t *testing.T) {
+	sources := []string{
+		"steps: [{script: 'echo $(NAME) ${{ parameters.name }} $[variables.name]'}, {bash: echo ok}, {pwsh: Write-Host ok}, {powershell: Write-Host ok}]\n",
+		"jobs: [{job: build, steps: [{script: echo ok}]}]\n",
+		"stages: [{stage: build, jobs: [{job: build, steps: [{bash: echo ok}]}]}]\n",
+		"extends: {template: missing.yml, parameters: {enabled: false}}\n",
+		"jobs: [{deployment: ship, strategy: {runOnce: {deploy: {steps: [{script: echo deploy}]}}}}]\n",
+		"# dd-iac-scan ignore-block\njobs:\n  build:\n    steps:\n      # dd-iac-scan ignore-line\n      - run: echo literal\n        env: {CONFIG: missing.yml}\nruns: {steps: [{run: echo literal}]}\n",
+		"steps: [{script: ''}, {script: []}, {script: null}, {task: Bash@3, inputs: {script: echo literal}}]\n---\nvariables: {flag: false, count: 2}\n",
+		"steps: [{script: echo ok}]\n---\nbroken: [\n",
+		"scalar\n", "# empty\n",
+	}
+	for i, source := range sources {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
+				for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context()), parser.WithLineInfoOnly(t.Context())} {
+					want, wantIgnore, wantErr := yamlParser.ParseStrictNoResolve(ctx, []byte(source), path)
+					for _, resolve := range []bool{false, true} {
+						raw, got, ignore, files, err := (&Parser{}).Parse(ctx, []byte(source), path, resolve, 15)
+						if wantErr != nil {
+							require.Error(t, err)
+							require.Nil(t, got, "malformed tails must discard all documents")
+							continue
+						}
+						require.NoError(t, err)
+						require.Equal(t, []byte(source), raw)
+						require.Empty(t, files)
+						require.Equal(t, want, got, "native values and locations must survive unchanged")
+						require.Equal(t, wantIgnore, ignore)
+					}
+				}
+			}
+		})
 	}
 }

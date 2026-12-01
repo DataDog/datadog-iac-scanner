@@ -437,3 +437,25 @@ func TestGitLabDeclaredJobOccurrences(t *testing.T) {
 		require.Equal(t, "job", got[0].ResourceName)
 	}
 }
+
+func TestAzureDoesNotEmitGitHubJobOccurrences(t *testing.T) {
+	for _, source := range []string{
+		"jobs: [{job: build, steps: [{script: echo ok}]}]\n",
+		"jobs: {build: {steps: [{run: echo literal}]}}\n",
+		"stages: [{stage: build, jobs: [{job: build}]}]\n",
+		"steps: [{script: echo ok}]\n",
+		"extends: {template: other.yml}\n",
+	} {
+		for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
+			for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context())} {
+				_, docs, _, _, err := (&yamlparser.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+				require.NoError(t, err)
+				var files model.FileMetadatas
+				for _, doc := range docs {
+					files = append(files, &model.FileMetadata{ID: "doc", FilePath: path, OriginalData: source, Platform: platforms.CICD, Document: doc})
+				}
+				require.Empty(t, collectDocumentResources(files), "Azure inventory is deferred, including malformed GitHub-shaped jobs")
+			}
+		}
+	}
+}
