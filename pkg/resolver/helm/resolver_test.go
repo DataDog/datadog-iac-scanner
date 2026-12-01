@@ -2,6 +2,7 @@ package helm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -675,11 +676,11 @@ func TestHelm_Resolve(t *testing.T) { //nolint
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-helm-test_helm
+  name: test-helm-test_helm
   labels:
     helm.sh/chart: test_helm-0.1.0
     app.kubernetes.io/name: test_helm
-    app.kubernetes.io/instance: dd-helm
+    app.kubernetes.io/instance: test-helm
     app.kubernetes.io/version: "1.16.0"
     app.kubernetes.io/managed-by: Helm
 spec:
@@ -691,7 +692,7 @@ spec:
       name: http
   selector:
     app.kubernetes.io/name: test_helm
-    app.kubernetes.io/instance: dd-helm
+    app.kubernetes.io/instance: test-helm
 `),
 						OriginalData: []byte(`# KICS_HELM_ID_2_0:
 apiVersion: v1
@@ -739,11 +740,11 @@ spec:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: dd-helm-test_helm_subchart
+  name: test-helm-subchart-test_helm_subchart
   labels:
     helm.sh/chart: test_helm_subchart-0.1.0
     app.kubernetes.io/name: test_helm_subchart
-    app.kubernetes.io/instance: dd-helm
+    app.kubernetes.io/instance: test-helm-subchart
     app.kubernetes.io/version: "1.16.0"
     app.kubernetes.io/managed-by: Helm
 `),
@@ -772,11 +773,11 @@ metadata:
 apiVersion: v1
 kind: Service
 metadata:
-  name: dd-helm-subchart
+  name: test-helm-subchart
   labels:
     helm.sh/chart: subchart-0.1.0
     app.kubernetes.io/name: subchart
-    app.kubernetes.io/instance: dd-helm
+    app.kubernetes.io/instance: test-helm-subchart
     app.kubernetes.io/version: "1.16.0"
     app.kubernetes.io/managed-by: Helm
 spec:
@@ -788,7 +789,7 @@ spec:
       name: http
   selector:
     app.kubernetes.io/name: subchart
-    app.kubernetes.io/instance: dd-helm
+    app.kubernetes.io/instance: test-helm-subchart
 `),
 						OriginalData: []byte(`# KICS_HELM_ID_5_0:
 apiVersion: v1
@@ -894,4 +895,93 @@ func requireStampLine(t *testing.T, stamp string, line int, msg string) {
 	id, ok := helmmarker.ParseIDLine(stamp)
 	require.True(t, ok, "%s: %q is not an ID stamp", msg, stamp)
 	require.Equal(t, line, id.Line, msg)
+}
+
+func TestHelm_Resolve_DefaultReleaseNameAndHooks(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	write("payments/Chart.yaml", "apiVersion: v2\nname: payments\nversion: 1.0.0\n")
+	write("payments/templates/deployment.yaml", "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}-api\n")
+	write("payments/templates/migrate.yaml", "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: {{ .Release.Name }}-migrate\n"+
+		"  annotations:\n    helm.sh/hook: pre-upgrade,post-install\n")
+	write("payments/templates/test-pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: {{ .Release.Name }}-test\n"+
+		"  annotations:\n    helm.sh/hook: test\n")
+
+	got, err := (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "payments"))
+	require.NoError(t, err)
+
+	var names []string
+	for _, f := range got.File {
+		names = append(names, filepath.ToSlash(f.RenderedPath))
+	}
+	require.Contains(t, names, "payments/templates/deployment.yaml")
+	require.Contains(t, names, "payments/templates/migrate.yaml")
+	require.NotContains(t, names, "payments/templates/test-pod.yaml")
+
+	dep := findResolvedBySuffix(t, got.File, "templates/deployment.yaml")
+	require.Contains(t, string(dep.Content), "name: payments-api")
+	mig := findResolvedBySuffix(t, got.File, "templates/migrate.yaml")
+	require.Contains(t, string(mig.Content), "name: payments-migrate")
+	requireStampLine(t, mig.SplitID, 0, "hook manifest should retain source line attribution")
+	require.NotEmpty(t, mig.IDInfo)
+}
+
+// A chart that fails after it is loaded reports what it is rendered as, so its
+// raw templates are named like the rendered ones would be.
+func TestHelm_Resolve_RenderFailureCarriesChartRelease(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	write("My_Payments/Chart.yaml", "apiVersion: v2\nname: My_Payments\nversion: 1.0.0\n")
+	write("My_Payments/templates/deployment.yaml",
+		"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ required \"set a name\" .Values.name }}\n")
+
+	_, err := (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "My_Payments"))
+	require.Error(t, err)
+
+	var failure *model.ChartRenderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, model.UnrenderedChart{Chart: "My_Payments", Release: "my-payments", Namespace: releaseNamespace}, failure.Chart)
+	require.Contains(t, err.Error(), "set a name", "the render error is not altered")
+
+	// A chart that cannot be loaded still has the name its Chart.yaml gives.
+	write("Unloadable/Chart.yaml", "apiVersion: v2\nname: Unloadable\nversion: 1.0.0\n")
+	write("Unloadable/values.yaml", "a: [unterminated\n")
+	_, err = (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "Unloadable"))
+	require.Error(t, err)
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, model.UnrenderedChart{Chart: "Unloadable", Release: "unloadable", Namespace: releaseNamespace}, failure.Chart)
+
+	// A chart whose Chart.yaml cannot be read has nothing to carry.
+	write("broken/Chart.yaml", ":\n- not a chart")
+	_, err = (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "broken"))
+	require.Error(t, err)
+	require.False(t, errors.As(err, &failure))
+}
+
+func TestDefaultReleaseNameFor(t *testing.T) {
+	tests := []struct {
+		chart string
+		want  string
+	}{
+		{"payments", "payments"},
+		{"my-app.v1", "my-app.v1"},
+		{"test_helm", "test-helm"},
+		{"My_App__Service!", "my-app-service"},
+		{strings.Repeat("a", 60), strings.Repeat("a", 53)},
+		{"", defaultReleaseName},
+		{"___", defaultReleaseName},
+	}
+	for _, tc := range tests {
+		require.Equal(t, tc.want, defaultReleaseNameFor(tc.chart), "chart=%q", tc.chart)
+	}
 }

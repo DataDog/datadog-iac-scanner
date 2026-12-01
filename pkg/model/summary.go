@@ -380,7 +380,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 		resolvedPath := resolvePath(item.FileName, pathExtractionMap, repoDir)
 
 		// Stamp the fingerprint here so every report format reads one shared value.
-		identityFile, identityLine, ruleID := fingerprintFields(&item)
+		identityFile, identityLine, identityName, ruleID := fingerprintFields(&item)
 		fingerprintPath := resolvedPath
 		if identityFile != item.FileName {
 			fingerprintPath = resolvePath(identityFile, pathExtractionMap, repoDir)
@@ -393,7 +393,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			fingerprintPath,
 			item.Platform,
 			item.ResourceType,
-			item.ResourceName,
+			identityName,
 			ruleID,
 			identityLine,
 			item.ModuleCallChain,

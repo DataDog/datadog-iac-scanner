@@ -386,7 +386,31 @@ type FileMetadata struct {
 	// "ansible", "kubernetes", "terraform"); "" when undetermined. Used by the
 	// engine to evaluate each query only against documents of its own platform.
 	Platform string
+	// UnrenderedHelm holds what is known of a Helm chart that could not be
+	// rendered when its raw templates are scanned as written.
+	UnrenderedHelm *UnrenderedChart
 }
+
+// UnrenderedChart holds the chart and release metadata known for a chart that
+// could not be rendered, used to resolve template actions in resource names.
+type UnrenderedChart struct {
+	Chart     string
+	Release   string
+	Namespace string
+}
+
+// ChartRenderError is the failure to render a Helm chart whose metadata was
+// loaded. It carries what the chart is rendered as, so its raw templates can be
+// named the same way.
+type ChartRenderError struct {
+	Chart UnrenderedChart
+	Err   error
+}
+
+func (e *ChartRenderError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the render failure.
+func (e *ChartRenderError) Unwrap() error { return e.Err }
 
 // TerraformInstance is a written block label and its count/for_each suffix.
 type TerraformInstance struct {
@@ -1048,6 +1072,11 @@ type Vulnerability struct {
 	VulnLines             *[]CodeLine      `json:"vulnLines"`
 	ResourceType          string           `db:"resource_type" json:"resourceType"`
 	ResourceName          string           `db:"resource_name" json:"resourceName"`
+	// IdentityResourceName holds the original resource name expression when
+	// ResourceName was rewritten to a display placeholder (for example, on an
+	// unrendered Helm template). Used for deduplication and report fingerprints
+	// so distinct expressions that share a display placeholder never collide.
+	IdentityResourceName  string           `json:"-"`
 	SearchKey             string           `db:"search_key" json:"searchKey"`
 	SearchLine            int              `db:"search_line" json:"searchLine"`
 	SearchValue           string           `db:"search_value" json:"searchValue"`

@@ -84,6 +84,27 @@ func (s *Service) parseFailureReason(filename string, content []byte) string {
 	}
 }
 
+// recordParseFailure logs and tracks a file the parser gave no documents for.
+func (s *Service) recordParseFailure(ctx context.Context, filename string, content []byte, err error) {
+	if errors.Is(err, yamlparser.ErrNoDocuments) {
+		// Nothing is missing from a file that holds no document (for example a
+		// comment-only values.yaml): not a failure to report.
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf("skipping file with no documents: %s", filename)
+		s.Tracker.TrackFileEmpty(filename)
+		return
+	}
+	reason := s.parseFailureReason(filename, content)
+	s.logParseFailure(ctx, filename, reason, err)
+	if errors.Is(err, yamlparser.ErrNoConvertibleDocuments) {
+		// Content the scan could not use stays visible in the log, but nothing
+		// in it was lost to a failure.
+		s.Tracker.TrackFileEmpty(filename)
+		return
+	}
+	s.Tracker.TrackFileFailed(filename, reason)
+}
+
 // sinkContent parses already-read file content; used when one read feeds several parsers.
 func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	c *Content, getErr error,
@@ -103,10 +124,13 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	}
 	// Use the same path-derived contract for cache lookup and insertion.
 	contract := s.Parser.Contract(filename)
+	// Only the file decides which failed chart renders it, so look it up once
+	// for all of its documents.
+	unrendered := s.unrenderedHelmChart(filename)
 	if shared := s.lookupSharedParse(contract, *content); shared != nil {
 		fileCommands := s.Parser.CommentsCommands(ctx, filename, *content)
 		return s.sinkSharedParse(ctx, filename, scanID, shared.content, shared,
-			fileCommands, c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content)
+			unrendered, fileCommands, c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content)
 	}
 
 	// Line info is rebuilt on demand (see SetLineInfoLoader below), so the
@@ -114,14 +138,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	documents, err := s.Parser.Parse(iacparser.WithLazyLineInfo(ctx), filename, *content,
 		openAPIResolveReferences, c.IsMinified, maxResolverDepth)
 	if err != nil {
-		reason := s.parseFailureReason(filename, *content)
-		s.logParseFailure(ctx, filename, reason, err)
-		if errors.Is(err, yamlparser.ErrNoDocuments) {
-			// Nothing is missing from a file that holds no document.
-			s.Tracker.TrackFileEmpty(filename)
-		} else {
-			s.Tracker.TrackFileFailed(filename, reason)
-		}
+		s.recordParseFailure(ctx, filename, *content, err)
 		return nil
 	}
 	for _, diagnostic := range documents.ParseDiagnostics {
@@ -155,7 +172,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	var sharedDocs []model.Document
 
 	for docIdx := range documents.Docs {
-		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, shareable,
+		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, shareable,
 			c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content, fileCommands); doc != nil {
 			sharedDocs = append(sharedDocs, doc)
 		}
@@ -184,6 +201,7 @@ func (s *Service) sinkDocument(
 	filename, scanID string,
 	documents *iacparser.ParsedDocument,
 	docIdx int,
+	unrendered *model.UnrenderedChart,
 	shareable, isMinified, openAPIResolveReferences bool,
 	maxResolverDepth int,
 	content []byte,
@@ -243,6 +261,7 @@ func (s *Service) sinkDocument(
 	if docIdx < len(documents.YAMLTextLines) {
 		file.YAMLTextLine = documents.YAMLTextLines[docIdx]
 	}
+	file.UnrenderedHelm = unrendered
 	file.SetLineInfoLoader(newLineInfoLoader(
 		s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
 	file.SetLineInfoOptional()
@@ -268,6 +287,7 @@ func (s *Service) sinkSharedParse(
 	ctx context.Context,
 	filename, scanID, key string,
 	shared *sharedParse,
+	unrendered *model.UnrenderedChart,
 	fileCommands model.CommentsCommands,
 	isMinified, openAPIResolveReferences bool,
 	maxResolverDepth int,
@@ -301,6 +321,7 @@ func (s *Service) sinkSharedParse(
 		if docIdx < len(shared.yamlTextLines) {
 			file.YAMLTextLine = shared.yamlTextLines[docIdx]
 		}
+		file.UnrenderedHelm = unrendered
 		file.SetLineInfoLoader(newLineInfoLoader(
 			s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
 		file.SetLineInfoOptional()

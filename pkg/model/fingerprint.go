@@ -48,13 +48,13 @@ func GetDatadogFingerprintHash(
 // FindingIdentity is what a scan reports one finding for: findings of equal
 // identity share a fingerprint, and only the last of them is reported.
 func FindingIdentity(v *Vulnerability) string {
-	fileName, line, ruleID := fingerprintFields(v)
-	if id, ok := chainedIdentity(fileName, v.Platform, v.ResourceType, v.ResourceName, ruleID, vulnerabilityKustomizeIdentity(v)); ok {
+	fileName, line, identityName, ruleID := fingerprintFields(v)
+	if id, ok := chainedIdentity(fileName, v.Platform, v.ResourceType, identityName, ruleID, vulnerabilityKustomizeIdentity(v)); ok {
 		return id.WithChain(v.ModuleCallChain)
 	}
 	// SCIInfo is constant within a scan; an empty value yields the same grouping.
 	return fingerprintInput(
-		SCIInfo{}, fileName, v.Platform, v.ResourceType, v.ResourceName, ruleID, line, v.ModuleCallChain, vulnerabilityKustomizeIdentity(v),
+		SCIInfo{}, fileName, v.Platform, v.ResourceType, identityName, ruleID, line, v.ModuleCallChain, vulnerabilityKustomizeIdentity(v),
 	)
 }
 
@@ -69,8 +69,8 @@ type ChainedIdentity struct {
 // IdentityBeforeLine returns v's identity less its call chain. It returns
 // false when v's platform puts the line in the identity.
 func IdentityBeforeLine(v *Vulnerability) (ChainedIdentity, bool) {
-	fileName, _, ruleID := fingerprintFields(v)
-	return chainedIdentity(fileName, v.Platform, v.ResourceType, v.ResourceName, ruleID, vulnerabilityKustomizeIdentity(v))
+	fileName, _, identityName, ruleID := fingerprintFields(v)
+	return chainedIdentity(fileName, v.Platform, v.ResourceType, identityName, ruleID, vulnerabilityKustomizeIdentity(v))
 }
 
 // ChainedIdentityFor is IdentityBeforeLine for a finding that is not built
@@ -115,13 +115,22 @@ func (id ChainedIdentity) AppendWithChain(dst []byte, chain string) []byte {
 	return dst
 }
 
-// fingerprintFields picks the file, line and rule ID that identify a finding.
-// FindingIdentity and CreateSummary's fingerprint must group findings on
-// exactly the same fields, or storage could keep one finding where the report
-// still shows two, or the reverse.
-func fingerprintFields(v *Vulnerability) (file, line, ruleID string) {
+// fingerprintFields picks the file, line, resource name and rule ID that
+// identify a finding. FindingIdentity, IdentityBeforeLine, CompareFindings and
+// CreateSummary's fingerprint must group findings on exactly the same fields,
+// or storage could keep one finding where the report still shows two, or the
+// reverse. The resource name is the original expression when ResourceName was
+// replaced with a display placeholder.
+func fingerprintFields(v *Vulnerability) (file, line, resourceName, ruleID string) {
 	file, line = v.Identity()
-	return file, line, utils.ChooseQueryID(v.QueryID, v.LegacyQueryID)
+	return file, line, identityResourceName(v), utils.ChooseQueryID(v.QueryID, v.LegacyQueryID)
+}
+
+func identityResourceName(v *Vulnerability) string {
+	if v.IdentityResourceName != "" {
+		return v.IdentityResourceName
+	}
+	return v.ResourceName
 }
 
 // nolint:gocritic

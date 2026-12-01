@@ -112,14 +112,14 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 	require.Equal(t, lineOf(t, inventoryK8sYAML, "apiVersion: v1"), service.LineStart)
 	require.Equal(t, lineOf(t, inventoryK8sYAML, "- port: 80"), service.LineEnd)
 
-	helm, ok := rows["apps/v1/Deployment//dd-helm-api"]
+	helm, ok := rows["apps/v1/Deployment//api-api"]
 	require.True(t, ok, "rows: %v", rows)
 	require.Equal(t, inventory.Resource{
-		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//dd-helm-api",
-		ResourcePath:       "apps/v1/Deployment//dd-helm-api",
+		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//api-api",
+		ResourcePath:       "apps/v1/Deployment//api-api",
 		Platform:           "kubernetes",
 		ResourceType:       "Deployment",
-		ResourceName:       "dd-helm-api",
+		ResourceName:       "api-api",
 		File:               "charts/api/templates/deployment.yaml",
 		LineStart:          1,
 		Completeness:       inventory.CompletenessComplete,

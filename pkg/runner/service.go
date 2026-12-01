@@ -117,8 +117,9 @@ type Service struct {
 	// failedHelmChartDirsMu guards failedHelmChartDirs.
 	failedHelmChartDirsMu sync.RWMutex
 	// failedHelmChartDirs tracks chart directories that could not be rendered,
-	// so their raw template files are not mistaken for parse bugs in sink.
-	failedHelmChartDirs map[string]struct{}
+	// so their raw template files are not mistaken for parse bugs in sink and
+	// retain what is known of their chart for resource name resolution.
+	failedHelmChartDirs map[string]*model.UnrenderedChart
 	// contentInterner dedups OriginalData strings across files with identical
 	// content (47%+ on community-operators); guarded by contentInternerMu.
 	contentInternerMu sync.Mutex
@@ -340,7 +341,7 @@ func cloneSharedParseDocument(d model.Document, filename string) model.Document 
 	return clone
 }
 
-func (s *Service) recordFailedHelmChart(chartDir string) {
+func (s *Service) recordFailedHelmChart(chartDir string, chart *model.UnrenderedChart) {
 	// Absolutize so that relative roots (e.g. ".") match correctly when
 	// isUnderFailedHelmChart receives the children reported by filepath.Walk.
 	if abs, err := filepath.Abs(chartDir); err == nil {
@@ -353,28 +354,41 @@ func (s *Service) recordFailedHelmChart(chartDir string) {
 	s.failedHelmChartDirsMu.Lock()
 	defer s.failedHelmChartDirsMu.Unlock()
 	if s.failedHelmChartDirs == nil {
-		s.failedHelmChartDirs = make(map[string]struct{})
+		s.failedHelmChartDirs = make(map[string]*model.UnrenderedChart)
 	}
-	s.failedHelmChartDirs[templatesDir] = struct{}{}
+	s.failedHelmChartDirs[templatesDir] = chart
 }
 
 func (s *Service) isUnderFailedHelmChart(filePath string) bool {
+	_, ok := s.failedHelmChartOf(filePath)
+	return ok
+}
+
+func (s *Service) unrenderedHelmChart(filePath string) *model.UnrenderedChart {
+	chart, _ := s.failedHelmChartOf(filePath)
+	return chart
+}
+
+func (s *Service) failedHelmChartOf(filePath string) (*model.UnrenderedChart, bool) {
 	s.failedHelmChartDirsMu.RLock()
 	defer s.failedHelmChartDirsMu.RUnlock()
 	if len(s.failedHelmChartDirs) == 0 {
-		return false
+		return nil, false
 	}
 	// Normalize to absolute so relative paths (e.g. from a "." root walk)
 	// match the absolute dirs stored by recordFailedHelmChart.
 	if abs, err := filepath.Abs(filePath); err == nil {
 		filePath = filepath.ToSlash(abs)
 	}
-	for dir := range s.failedHelmChartDirs {
-		if strings.HasPrefix(filePath, dir+"/") {
-			return true
+	// The deepest chart holding the file is the one rendering it, so walk its
+	// parent directories from the deepest: the cost depends on how deep the
+	// file is, not on how many charts failed.
+	for end := strings.LastIndexByte(filePath, '/'); end > 0; end = strings.LastIndexByte(filePath[:end], '/') {
+		if chart, ok := s.failedHelmChartDirs[filePath[:end]]; ok {
+			return chart, true
 		}
 	}
-	return false
+	return nil, false
 }
 
 // StartScan executes scan over the context, using the scanID as reference

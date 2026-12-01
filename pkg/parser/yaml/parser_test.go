@@ -636,7 +636,10 @@ func TestNoDocumentsError(t *testing.T) {
 	var scalar yaml.Node
 	require.NoError(t, yaml.Unmarshal([]byte("just a string\n"), &scalar))
 	_, err = convertResolvedNodes(ctx, []*yaml.Node{&scalar}, "resolved.yaml", nil)
-	require.ErrorIs(t, err, ErrNoDocuments, "resolved documents that give nothing are empty, as unresolved ones are")
+	require.ErrorIs(t, err, ErrNoConvertibleDocuments, "content that cannot be converted is not an empty file")
+	require.NotErrorIs(t, err, ErrNoDocuments)
+	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("just a string\n"), "scalar.yaml", false, 15, nil)
+	require.ErrorIs(t, err, ErrNoConvertibleDocuments)
 }
 
 func TestExcessiveAliasesPreserveDocuments(t *testing.T) {

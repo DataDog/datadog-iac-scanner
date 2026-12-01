@@ -490,8 +490,8 @@ func TestUnrenderedHelmChartsSummary(t *testing.T) {
 
 func TestIsUnderFailedHelmChart(t *testing.T) {
 	svc := &Service{}
-	svc.recordFailedHelmChart("/repo/charts/watchdog")
-	svc.recordFailedHelmChart("/repo/charts/ingester/")
+	svc.recordFailedHelmChart("/repo/charts/watchdog", nil)
+	svc.recordFailedHelmChart("/repo/charts/ingester/", nil)
 
 	tests := []struct {
 		name     string
@@ -517,6 +517,20 @@ func TestIsUnderFailedHelmChart(t *testing.T) {
 	}
 }
 
+func TestUnrenderedHelmChart_DeepestChartRenders(t *testing.T) {
+	svc := &Service{}
+	parent := &model.UnrenderedChart{Chart: "parent"}
+	sub := &model.UnrenderedChart{Chart: "sub"}
+	svc.recordFailedHelmChart("/repo/parent", parent)
+	svc.recordFailedHelmChart("/repo/parent/charts/sub", sub)
+
+	require.Same(t, parent, svc.unrenderedHelmChart("/repo/parent/templates/deploy.yaml"))
+	require.Same(t, parent, svc.unrenderedHelmChart("/repo/parent/templates/nested/cm.yaml"))
+	require.Same(t, sub, svc.unrenderedHelmChart("/repo/parent/charts/sub/templates/deploy.yaml"))
+	require.Nil(t, svc.unrenderedHelmChart("/repo/parent/charts/sub/values.yaml"))
+	require.Nil(t, svc.unrenderedHelmChart("/repo/other/templates/deploy.yaml"))
+}
+
 func TestIsUnderFailedHelmChart_NilMap(t *testing.T) {
 	// Before any chart has failed, the map is nil; iterating it must be a no-op.
 	svc := &Service{}
@@ -527,7 +541,7 @@ func TestIsUnderFailedHelmChart_RelativeRoot(t *testing.T) {
 	// filepath.Walk(".") reports children as "templates/deploy.yaml" (no leading "./"),
 	// so prefix matching must work even when the chart dir is relative.
 	svc := &Service{}
-	svc.recordFailedHelmChart(".")
+	svc.recordFailedHelmChart(".", nil)
 
 	require.True(t, svc.isUnderFailedHelmChart("templates/deploy.yaml"))
 	require.True(t, svc.isUnderFailedHelmChart("templates/subdir/cm.yaml"))

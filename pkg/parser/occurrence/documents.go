@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
@@ -191,10 +192,11 @@ func (e *documentEnumerator) kubernetesOccurrence(
 	}
 	namespace := e.metadataField(f, object, metadata, "namespace")
 	row := model.ResourceOccurrence{
-		ResourcePath:   apiVersion + "/" + kind + "/" + namespace + "/" + name,
-		Platform:       platforms.Kubernetes,
-		ResourceType:   kind,
-		ResourceName:   name,
+		ResourcePath: apiVersion + "/" + kind + "/" + namespace + "/" + name,
+		Platform:     platforms.Kubernetes,
+		ResourceType: kind,
+		// The path keeps the name as written: it is the row's stable identity.
+		ResourceName:   helmaction.ResolveFileName(name, f),
 		File:           f.FilePath,
 		StructuralPath: object.path,
 	}
