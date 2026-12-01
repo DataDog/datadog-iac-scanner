@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1096,27 +1097,110 @@ variable "enable" {
 				require.NotContains(t, f.Document, "resource", "the module's default drops the resource")
 			}
 			files = append(files, modFiles...)
-			ins := newTestInspector(t, inspectorOpts{
-				queries: []model.QueryMetadata{{
-					Query:       "acl_rule",
-					Content:     aclRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "acl-rule"},
-					Aggregation: 1,
-				}},
-				repoPath:      root,
-				vb:            DefaultVulnerabilityBuilder,
-				flagEvaluator: featureflags.NewLocalEvaluator(),
-			})
-
-			vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-			require.NoError(t, err)
-			require.Empty(t, ins.GetFailedQueries())
+			vulns := inspectACL(t, root, files, aclRuleID)
 			require.Len(t, vulns, 1, "the call turns the resource on")
 			require.Equal(t, "stack/"+caller.file+"|module."+caller.label, vulns[0].ModuleCallChain)
+			require.Equal(t, modPath, vulns[0].FileName, "detected at the module's block")
+			require.Equal(t, lineOf(t, tc.module, "public-read"), vulns[0].Line)
+			requireCalledFrom(t, vulns[0], "stack/"+caller.file, "modules/bucket/"+tc.file)
+			requireReportedLikeNormalPath(t, root, files, aclRuleID, vulns)
 		})
 	}
+
+	// The engine names a module finding after its block, without the instance
+	// key, so the same call creating the first instance only shows that the
+	// finding comes from the second one.
+	t.Run("two instances, only the second insecure", func(t *testing.T) {
+		const module = `
+variable "n" {
+  type    = number
+  default = 0
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.n
+  acl   = count.index == 1 ? "public-read" : "private"
+}
+`
+		scan := func(n string, alwaysOn bool) (string, model.FileMetadatas, []model.Vulnerability) {
+			root := t.TempDir()
+			files := parseDroppingFixture(t, root, map[string]string{
+				"stack/main.tf":          "\nmodule \"bucket\" {\n  source = \"../modules/bucket\"\n  n      = " + n + "\n}\n",
+				"modules/bucket/main.tf": module,
+			})
+			if alwaysOn {
+				files = append(files, parseAlwaysTargeted(t, root)...)
+			}
+			return root, files, inspectACL(t, root, files, aclRuleID)
+		}
+		_, _, firstOnly := scan("1", true)
+		require.Empty(t, firstOnly, "the first instance alone is not flagged, though the gate is open")
+
+		root, files, vulns := scan("2", false)
+		require.Len(t, vulns, 1, "one finding, on the second instance")
+		require.Equal(t, filepath.Join(root, "modules", "bucket", "main.tf"), vulns[0].FileName)
+		require.Equal(t, lineOf(t, module, "public-read"), vulns[0].Line)
+		require.Equal(t, "stack/main.tf|module.bucket", vulns[0].ModuleCallChain)
+		requireCalledFrom(t, vulns[0], "stack/main.tf", "modules/bucket/main.tf")
+		require.Equal(t, 3, vulns[0].ModuleAttribution.CallSite.LineStart, "no argument sets acl: the source line")
+		requireReportedLikeNormalPath(t, root, files, aclRuleID, vulns)
+	})
+
+	t.Run("an ignored caller alongside one that reports", func(t *testing.T) {
+		root := t.TempDir()
+		const module = `
+variable "enable" {
+  type    = bool
+  default = false
+}
+
+variable "acl" {
+  type = string
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.enable ? 1 : 0
+  acl   = var.acl
+}
+`
+		files := parseDroppingFixture(t, root, map[string]string{
+			"stack-a/main.tf": `
+module "bucket" {
+  source = "../modules/bucket"
+  enable = true
+  # dd-iac-scan ignore-line
+  acl    = "public-read"
+}
+`,
+			"stack-b/main.tf": `
+module "bucket" {
+  source = "../modules/bucket"
+  enable = true
+  acl    = "public-read"
+}
+`,
+			"modules/bucket/main.tf": module,
+		})
+		vulns := inspectACL(t, root, files, aclRuleIDByCaller)
+		require.Len(t, vulns, 2, "one finding per caller, the ignored one kept as suppressed")
+		var reported []model.Vulnerability
+		for _, v := range vulns {
+			require.Equal(t, filepath.Join(root, "modules", "bucket", "main.tf"), v.FileName)
+			require.Equal(t, lineOf(t, module, "var.acl"), v.Line)
+			require.NotNil(t, v.ModuleAttribution)
+			if v.IsSuppressed {
+				requireCalledFrom(t, v, "stack-a/main.tf", "modules/bucket/main.tf")
+				require.Equal(t, model.SuppressionJustificationIgnoreComment, v.SuppressionJustification)
+				continue
+			}
+			reported = append(reported, v)
+		}
+		require.Len(t, reported, 1)
+		require.Equal(t, "stack-b/main.tf|module.bucket", reported[0].ModuleCallChain)
+		requireCalledFrom(t, reported[0], "stack-b/main.tf", "modules/bucket/main.tf")
+		require.Equal(t, 5, reported[0].ModuleAttribution.CallSite.LineStart, "narrowed to the acl argument")
+		requireReportedLikeNormalPath(t, root, files, aclRuleIDByCaller, vulns)
+	})
 }
 
 // A root that calls no module can also hold a targeted block only its source
@@ -1128,6 +1212,9 @@ func TestInspect_RootResourceDroppedFromDocument(t *testing.T) {
 	cases := []struct {
 		name, src string
 		findings  int
+		// gateOpen adds parseAlwaysTargeted, so that no finding means
+		// none on the instances Terraform creates.
+		gateOpen bool
 	}{
 		{
 			name: "created once the default takes its declared type",
@@ -1159,6 +1246,38 @@ resource "aws_s3_bucket" "this" {
 `,
 			findings: 0,
 		},
+		{
+			name: "created twice, only the second instance insecure",
+			src: `
+variable "n" {
+  type    = string
+  default = 2
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.n == "2" ? 2 : 0
+  acl   = count.index == 1 ? "public-read" : "private"
+}
+`,
+			findings: 1,
+		},
+		{
+			// The control of the case above: its first instance alone.
+			name: "created once, only a second instance would be insecure",
+			src: `
+variable "n" {
+  type    = string
+  default = 1
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.n == "1" ? 1 : 0
+  acl   = count.index == 1 ? "public-read" : "private"
+}
+`,
+			findings: 0,
+			gateOpen: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1169,26 +1288,141 @@ resource "aws_s3_bucket" "this" {
 			for _, f := range files {
 				require.NotContains(t, f.Document, "resource", "the parser drops the resource")
 			}
-			ins := newTestInspector(t, inspectorOpts{
-				queries: []model.QueryMetadata{{
-					Query:       "acl_rule",
-					Content:     aclRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "acl-rule"},
-					Aggregation: 1,
-				}},
-				repoPath:      root,
-				vb:            DefaultVulnerabilityBuilder,
-				flagEvaluator: featureflags.NewLocalEvaluator(),
-			})
-
-			vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-			require.NoError(t, err)
-			require.Empty(t, ins.GetFailedQueries())
+			if tc.gateOpen {
+				files = append(files, parseAlwaysTargeted(t, root)...)
+			}
+			vulns := inspectACL(t, root, files, aclRuleID)
 			require.Len(t, vulns, tc.findings)
+			if tc.findings == 0 {
+				return
+			}
+			for _, v := range vulns {
+				require.Equal(t, path, v.FileName)
+				require.Equal(t, lineOf(t, tc.src, "public-read"), v.Line)
+				require.Empty(t, v.ModuleCallChain, "a root resource has no caller")
+				require.Nil(t, v.ModuleAttribution)
+			}
+			requireReportedLikeNormalPath(t, root, files, aclRuleID, vulns)
 		})
 	}
+}
+
+// aclRuleID identifies aclRule. aclRuleIDByCaller also puts the call chain in
+// the finding identity, as the Terraform rules do, so that two callers of one
+// module get a finding each.
+var (
+	aclRuleID         = map[string]interface{}{"id": "acl-rule"}
+	aclRuleIDByCaller = map[string]interface{}{"id": "acl-rule", "platform": "Terraform"}
+)
+
+// inspectACL scans files, under the repository root, with aclRule.
+func inspectACL(t *testing.T, root string, files model.FileMetadatas, metadata map[string]interface{}) []model.Vulnerability {
+	t.Helper()
+	ins := newTestInspector(t, inspectorOpts{
+		queries: []model.QueryMetadata{{
+			Query:       "acl_rule",
+			Content:     aclRule,
+			InputData:   "{}",
+			Platform:    "terraform",
+			Metadata:    metadata,
+			Aggregation: 1,
+		}},
+		repoPath:      root,
+		vb:            DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	return vulns
+}
+
+// parseDroppingFixture writes files (repository-relative path to content)
+// under root, parses them, and checks that the parser drops every targeted
+// block they hold.
+func parseDroppingFixture(t *testing.T, root string, files map[string]string) model.FileMetadatas {
+	t.Helper()
+	var parsed model.FileMetadatas
+	for rel, src := range files {
+		parsed = append(parsed, parseTerraform(t, writeCallerFixture(t, root, rel, src))...)
+	}
+	for _, f := range parsed {
+		require.NotContains(t, f.Document, "resource", "the parser drops every targeted block of the fixture")
+	}
+	return parsed
+}
+
+// parseAlwaysTargeted writes, in a directory of its own under root, a
+// targeted resource aclRule does not flag, and parses it. Its document
+// declares a targeted type, so a scan holding it opens the gate from the
+// parsed documents: the evaluation path taken before the source fallback.
+func parseAlwaysTargeted(t *testing.T, root string) model.FileMetadatas {
+	t.Helper()
+	return parseTerraform(t, writeCallerFixture(t, root, "always/main.tf", `
+resource "aws_s3_bucket" "always" {
+  acl = "private"
+}
+`))
+}
+
+// requireReportedLikeNormalPath checks that the findings a scan of files
+// recovered through the source fallback are reported, fingerprint included,
+// as the normal evaluation path reports them: the same scan with
+// parseAlwaysTargeted.
+func requireReportedLikeNormalPath(
+	t *testing.T, root string, files model.FileMetadatas, metadata map[string]interface{}, recovered []model.Vulnerability,
+) {
+	t.Helper()
+	normal := inspectACL(t, root, append(slices.Clone(files), parseAlwaysTargeted(t, root)...), metadata)
+	want, got := reportedFindings(t, root, normal), reportedFindings(t, root, recovered)
+	require.Len(t, got, len(recovered))
+	for _, f := range got {
+		require.NotEmpty(t, f.Fingerprint)
+	}
+	require.Equal(t, want, got)
+}
+
+// reportedFindings returns the summary entries of vulns, in report order,
+// without the fields that name a parsed document, which differ between two
+// scans of the same files.
+func reportedFindings(t *testing.T, root string, vulns []model.Vulnerability) []model.VulnerableFile {
+	t.Helper()
+	summary := model.CreateSummary(context.Background(), model.Counters{}, vulns, "test", nil, root, model.SCIInfo{})
+	var out []model.VulnerableFile
+	for _, q := range summary.Queries {
+		for _, f := range q.Files {
+			f.FileID = ""
+			f.ResourceOccurrences = nil
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// requireCalledFrom checks that v is attributed to the module call in the
+// repository-relative file callSite, and reported there, while its module
+// code is in moduleFile.
+func requireCalledFrom(t *testing.T, v model.Vulnerability, callSite, moduleFile string) {
+	t.Helper()
+	require.NotNil(t, v.ModuleAttribution)
+	require.Equal(t, callSite, filepath.ToSlash(v.ModuleAttribution.CallSite.Filename))
+	require.Equal(t, moduleFile, filepath.ToSlash(v.ModuleAttribution.ModuleCodeLocation.Filename))
+	require.NotNil(t, v.ReportLocation)
+	require.Equal(t, callSite, filepath.ToSlash(v.ReportLocation.Filename), "reported at the caller")
+}
+
+// lineOf returns the 1-based line of the only line of src holding text.
+func lineOf(t *testing.T, src, text string) int {
+	t.Helper()
+	line := 0
+	for i, l := range strings.Split(src, "\n") {
+		if strings.Contains(l, text) {
+			require.Zero(t, line, "text is on one line only")
+			line = i + 1
+		}
+	}
+	require.NotZero(t, line)
+	return line
 }
 
 // Exercise the existing rule interface against evaluated root instances. Each
