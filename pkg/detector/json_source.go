@@ -40,22 +40,20 @@ func (cache *sourceDocumentCache) jsonLine(ctx context.Context, file *model.File
 		return 0, err
 	}
 	lines := file.Lines()
-	if cache.jsonDocuments == nil || cache.kind != model.KindJSON || !sameSourceLines(lines, cache.lines) {
+	key := sourceKey{kind: model.KindJSON}
+	if cache.cur.json == nil || cache.cur.key != key || !sameSourceLines(lines, cache.cur.lines) {
 		documents, err := decodeWrittenJSON(ctx, strings.Join(lines, "\n"))
 		if err != nil {
 			return 0, err
 		}
-		cache.kind, cache.lines, cache.jsonDocuments = model.KindJSON, lines, documents
-		cache.documents, cache.mappings = nil, nil
-		cache.byLine, cache.originalSource = nil, ""
-	} else {
-		cache.lines = lines
+		cache.cur = sourceSnapshot{key: key, lines: lines, json: documents}
 	}
+
 	index := file.SourceDocumentIndex
-	if index < 0 || index >= len(cache.jsonDocuments) {
+	if index < 0 || index >= len(cache.cur.json) {
 		return 0, fmt.Errorf("source document index unavailable")
 	}
-	root := cache.jsonDocuments[index]
+	root := cache.cur.json[index]
 	if root.kind != '{' {
 		return 0, fmt.Errorf("JSON source document is not an object")
 	}

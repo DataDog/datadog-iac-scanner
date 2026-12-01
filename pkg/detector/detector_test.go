@@ -145,26 +145,36 @@ func TestStructuredSourceContexts(t *testing.T) {
 	got, err := first.DetectPath(ctx, a, path)
 	require.NoError(t, err)
 	require.Equal(t, 2, got.Line)
-	root := first.source.documents[0]
+	root := first.source.cur.yaml[0]
 	_, err = second.DetectPath(ctx, b, model.SourcePath{{Key: "second"}})
 	require.NoError(t, err)
 	for range 3 {
 		_, err = first.DetectPath(ctx, a, path)
 		require.NoError(t, err)
-		require.Same(t, root, first.source.documents[0])
+		require.Same(t, root, first.source.cur.yaml[0])
 	}
-	require.Nil(t, parent.source.documents, "legacy detector must not acquire a source tree")
+	require.Nil(t, parent.source.cur.yaml, "legacy detector must not acquire a source tree")
 	// Each context keeps only its current source; returning to another snapshot
 	// can reparse without affecting other concurrent decode contexts.
 	_, err = first.DetectPath(ctx, b, model.SourcePath{{Key: "second"}})
 	require.NoError(t, err)
-	require.NotSame(t, root, first.source.documents[0])
-	previous := first.source.documents[0]
+	require.NotSame(t, root, first.source.cur.yaml[0])
+	previous := first.source.cur.yaml[0]
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	_, err = first.DetectPath(canceled, a, path)
 	require.ErrorIs(t, err, context.Canceled)
-	require.Same(t, previous, first.source.documents[0], "cancellation must not replace the cached source")
+	require.Same(t, previous, first.source.cur.yaml[0], "cancellation must not replace the cached source")
+	for _, kind := range []model.FileKind{model.KindYAML, model.KindJSON} {
+		before := first.source.cur
+		_, err = first.DetectPath(ctx, &model.FileMetadata{Kind: kind, OriginalData: "["}, nil)
+		require.Error(t, err)
+		require.Equal(t, before, first.source.cur, "a failed decode must preserve the complete current snapshot")
+		got, err = first.DetectPath(ctx, b, model.SourcePath{{Key: "second"}})
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Line)
+		require.Same(t, previous, first.source.cur.yaml[0])
+	}
 }
 
 func TestStructuredSourceMappingIndex(t *testing.T) {
@@ -181,15 +191,15 @@ func TestStructuredSourceMappingIndex(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, index+1, got.Line)
 		if index == 0 {
-			require.Len(t, d.source.mappings, 1)
+			require.Len(t, d.source.cur.mappings, 1)
 		}
 	}
-	root := d.source.documents[0]
-	cached := d.source.mappings[root]
+	root := d.source.cur.yaml[0]
+	cached := d.source.cur.mappings[root]
 	require.Len(t, cached.members, 128)
 	_, err := d.DetectPath(ctx, file, model.SourcePath{{Key: "property_0"}})
 	require.NoError(t, err)
-	require.Same(t, cached, d.source.mappings[root], "all property lookups reuse one index of borrowed source nodes")
+	require.Same(t, cached, d.source.cur.mappings[root], "all property lookups reuse one index of borrowed source nodes")
 }
 
 func TestCISourceSnapshotCacheIdentity(t *testing.T) {
@@ -203,8 +213,8 @@ func TestCISourceSnapshotCacheIdentity(t *testing.T) {
 	}{
 		{"initial CI", withCR, platforms.CICD, 1}, {"same CI bytes", withCR, platforms.CICD, 1},
 		{"different original bytes", withoutCR, platforms.CICD, 2}, {"return to original bytes", withCR, platforms.CICD, 1},
-		// Non-CI CR handling is a known limitation preserved by this CI-only fix.
-		{"current non-CI limitation", withCR, platforms.Kubernetes, 2}, {"return to CI mode", withCR, platforms.CICD, 1},
+		// Both modes resolve the same original source snapshot.
+		{"non-CI original source", withCR, platforms.Kubernetes, 1}, {"return to CI mode", withCR, platforms.CICD, 1},
 	} {
 		var raw yaml.Node
 		require.NoError(t, yaml.Unmarshal([]byte(tc.source), &raw))
@@ -219,7 +229,15 @@ func TestCISourceSnapshotCacheIdentity(t *testing.T) {
 	got, err := d.DetectPath(t.Context(), jsonFile, model.SourcePath{{Key: "visible"}})
 	require.NoError(t, err)
 	require.Equal(t, 1, got.Line)
-	require.Empty(t, d.source.originalSource, "the cache retains only the active source snapshot")
+	require.Empty(t, d.source.cur.yaml, "the cache retains only the active source snapshot")
+	require.Empty(t, d.source.cur.byLine)
+	require.Empty(t, d.source.cur.textLines)
+	require.Empty(t, d.source.cur.mappings)
+	require.Empty(t, d.source.cur.key.source)
+	jsonRoot := d.source.cur.json[0]
+	_, err = d.DetectPath(t.Context(), jsonFile, model.SourcePath{{Key: "visible"}})
+	require.NoError(t, err)
+	require.Same(t, jsonRoot, d.source.cur.json[0], "repeated JSON lookups reuse the active snapshot")
 	// Display-only CI callers cannot prove the original source coordinates.
 	lines := *utils.SplitLines(withoutCR)
 	for _, platform := range []string{platforms.CICD, platforms.Kubernetes} {
@@ -232,7 +250,7 @@ func TestCISourceSnapshotCacheIdentity(t *testing.T) {
 			require.Equal(t, 2, got.Line)
 		}
 	}
-
+	require.Empty(t, d.source.cur.json, "returning to YAML releases the JSON tree")
 }
 
 func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
@@ -255,9 +273,9 @@ func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, want, got.Line)
 			if cached == nil {
-				cached = d.source.documents[i]
+				cached = d.source.cur.yaml[i]
 			}
-			require.Same(t, cached, d.source.documents[i], "repeated lookup reuses the parsed tree")
+			require.Same(t, cached, d.source.cur.yaml[i], "repeated lookup reuses the parsed tree")
 		}
 	}
 }

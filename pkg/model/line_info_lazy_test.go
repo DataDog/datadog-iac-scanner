@@ -575,7 +575,8 @@ func TestLineInfoReleasePreservesRequiredSource(t *testing.T) {
 		retain   bool
 	}{
 		{KindYAML, platforms.CICD, true}, {KindTerraform, platforms.Terraform, true},
-		{KindTerraformPlan, platforms.Terraform, true}, {KindYAML, platforms.Kubernetes, false},
+		{KindTerraformPlan, platforms.Terraform, true}, {KindYAML, platforms.Kubernetes, true},
+		{KindYML, platforms.DockerCompose, true}, {KindJSON, platforms.CloudFormation, false},
 	} {
 		t.Run(fmt.Sprint(tc.kind, tc.platform), func(t *testing.T) {
 			f := &FileMetadata{Kind: tc.kind, Platform: tc.platform, OriginalData: source}

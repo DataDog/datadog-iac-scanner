@@ -28,15 +28,23 @@ type pathDetector interface {
 // sourceDocumentCache retains only the current source snapshot. It is populated
 // exclusively by structured findings; legacy marker trees are not source authority.
 type sourceDocumentCache struct {
-	mu              sync.Mutex
-	kind            model.FileKind
-	lines           []string
-	originalSource  string
-	documents       []*yaml.Node
-	byLine          map[int]int
-	textCoordinates bool
-	jsonDocuments   []*jsonSourceNode
-	mappings        map[*yaml.Node]*sourceMapping
+	mu  sync.Mutex
+	cur sourceSnapshot
+}
+
+type sourceKey struct {
+	kind   model.FileKind
+	source string
+}
+
+type sourceSnapshot struct {
+	key       sourceKey
+	lines     []string
+	yaml      []*yaml.Node
+	byLine    map[int]int
+	textLines utils.YAMLTextLines
+	json      []*jsonSourceNode
+	mappings  map[*yaml.Node]*sourceMapping
 }
 
 type sourceMember struct {
@@ -69,75 +77,61 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 		}
 		return sourceLines(file, line, d.outputLines)
 	}
-	documents, err := d.source.load(ctx, file)
+	line, err := d.source.yamlLine(ctx, file, path)
 	if err != nil {
 		return model.VulnerabilityLines{}, err
+	}
+	result, err := sourceLines(file, d.source.cur.textLines.Line(line), d.outputLines)
+	if file.Platform != platforms.CICD && result.Line != line {
+		result.SuppressionLine = line
+	}
+	return result, err
+}
+
+func (cache *sourceDocumentCache) yamlLine(ctx context.Context, file *model.FileMetadata, path model.SourcePath) (int, error) {
+	documents, err := cache.load(ctx, file)
+	if err != nil {
+		return 0, err
 	}
 	index := file.SourceDocumentIndex
 	if file.Platform == platforms.CICD && file.YAMLSourceLine > 0 {
 		var found bool
-		index, found = d.source.byLine[file.YAMLSourceLine]
+		index, found = cache.cur.byLine[file.YAMLSourceLine]
 		if !found {
-			return model.VulnerabilityLines{}, fmt.Errorf("source document line unavailable")
+			return 0, fmt.Errorf("source document line unavailable")
 		}
 	}
 	if index < 0 || index >= len(documents) {
-		return model.VulnerabilityLines{}, fmt.Errorf("source document index unavailable")
+		return 0, fmt.Errorf("source document index unavailable")
 	}
-	line, err := d.source.writtenNodeLine(ctx, documents[index], path)
-	if err != nil {
-		return model.VulnerabilityLines{}, err
-	}
-	return sourceLines(file, line, d.outputLines)
-}
-
-func (cache *sourceDocumentCache) matchesYAMLSource(file *model.FileMetadata, lines []string) bool {
-	nativeCI := file.Platform == platforms.CICD
-	return cache.documents != nil && cache.kind == file.Kind &&
-		cache.textCoordinates == nativeCI && (!nativeCI || cache.originalSource == file.OriginalData) &&
-		sameSourceLines(lines, cache.lines)
+	return cache.writtenNodeLine(ctx, documents[index], path)
 }
 
 func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMetadata) ([]*yaml.Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	nativeCI := file.Platform == platforms.CICD
-	if nativeCI && file.OriginalData == "" {
+	if file.Platform == platforms.CICD && file.OriginalData == "" {
 		return nil, fmt.Errorf("original CI source unavailable for structured location lookup")
 	}
 	lines := file.Lines()
-	// Native CI provenance refers to the original YAML coordinates. Display
-	// lines strip CR and cannot identify or reconstruct that source snapshot.
-	if cache.matchesYAMLSource(file, lines) {
-		cache.lines = lines
-		return cache.documents, nil
+	key := sourceKey{kind: file.Kind, source: file.OriginalData}
+	if cache.cur.yaml != nil && cache.cur.key == key && sameSourceLines(lines, cache.cur.lines) {
+		return cache.cur.yaml, nil
 	}
-	source := file.OriginalData
-	if !nativeCI {
+	source := key.source
+	if source == "" {
 		source = strings.Join(lines, "\n")
 	}
 	documents, err := decodeWrittenYAML(ctx, source)
 	if err != nil {
 		return nil, err
 	}
-	cache.kind, cache.lines, cache.documents, cache.mappings = file.Kind, lines, documents, nil
-	cache.jsonDocuments = nil
-	cache.textCoordinates = nativeCI
-	cache.originalSource = ""
-	if nativeCI {
-		cache.originalSource = file.OriginalData
-	}
-	cache.byLine = make(map[int]int, len(documents))
+	byLine := make(map[int]int, len(documents))
 	for i, node := range documents {
-		cache.byLine[node.Line] = i
+		byLine[node.Line] = i
 	}
-	if file.Platform == platforms.CICD {
-		textLines := utils.NewYAMLTextLines(source)
-		for _, node := range documents {
-			textLines.Apply(node)
-		}
-	}
+	cache.cur = sourceSnapshot{key: key, lines: lines, yaml: documents, byLine: byLine, textLines: utils.NewYAMLTextLines(source)}
 	return documents, nil
 }
 
@@ -220,17 +214,17 @@ func (cache *sourceDocumentCache) writtenNodeChild(
 // Index only mapping nodes actually visited by a finding. Values and keys are
 // borrowed from the syntax tree; no second document/value tree is constructed.
 func (cache *sourceDocumentCache) writtenMappingChild(ctx context.Context, node *yaml.Node, key string) (*yaml.Node, int, error) {
-	index := cache.mappings[node]
+	index := cache.cur.mappings[node]
 	if index == nil {
 		var err error
 		index, err = indexWrittenMapping(ctx, node)
 		if err != nil {
 			return nil, 0, err
 		}
-		if cache.mappings == nil {
-			cache.mappings = make(map[*yaml.Node]*sourceMapping)
+		if cache.cur.mappings == nil {
+			cache.cur.mappings = make(map[*yaml.Node]*sourceMapping)
 		}
-		cache.mappings[node] = index
+		cache.cur.mappings[node] = index
 	}
 	if member, found := index.members[key]; found {
 		return member.value, member.line, nil
