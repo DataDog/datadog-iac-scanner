@@ -1359,3 +1359,26 @@ func TestHelm_Resolve_DeduplicatesIdenticalContentPreservesDifferences(t *testin
 	require.Nil(t, res.installations)
 	require.Nil(t, res.chartIndex)
 }
+
+func TestHashNormalizedScalingYAML(t *testing.T) {
+	base := []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 4\n" +
+		"  template:\n    spec:\n      containers:\n      - name: app\n        resources:\n" +
+		"          limits:\n            cpu: \"2\"\n            memory: 4Gi\n")
+	sameScaling := []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 12\n" +
+		"  template:\n    spec:\n      containers:\n      - name: app\n        resources:\n" +
+		"          limits:\n            cpu: \"8\"\n            memory: 16Gi\n")
+	singleReplica := []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n" +
+		"  template:\n    spec:\n      containers:\n      - name: app\n        resources:\n" +
+		"          limits:\n            cpu: \"2\"\n            memory: 4Gi\n")
+	missingLimit := []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 4\n" +
+		"  template:\n    spec:\n      containers:\n      - name: app\n        resources:\n" +
+		"          limits:\n            cpu: \"2\"\n            memory: \"\"\n")
+	privileged := []byte("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 4\n" +
+		"  template:\n    spec:\n      containers:\n      - name: app\n        securityContext:\n          privileged: true\n" +
+		"        resources:\n          limits:\n            cpu: \"2\"\n            memory: 4Gi\n")
+
+	require.Equal(t, hashNormalizedScalingYAML(base), hashNormalizedScalingYAML(sameScaling))
+	require.NotEqual(t, hashNormalizedScalingYAML(base), hashNormalizedScalingYAML(singleReplica))
+	require.NotEqual(t, hashNormalizedScalingYAML(base), hashNormalizedScalingYAML(missingLimit))
+	require.NotEqual(t, hashNormalizedScalingYAML(base), hashNormalizedScalingYAML(privileged))
+}

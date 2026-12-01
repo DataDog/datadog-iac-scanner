@@ -26,9 +26,9 @@ import (
 var contentCacheMu sync.Mutex
 
 // chartJobsPerCPU bounds the ordered render window. Waiting jobs release
-// their CPU slots so later charts can keep rendering. Eight jobs per CPU
-// reduced chart scan time compared with two or four in corpus measurements.
-const chartJobsPerCPU = 8
+// their CPU slots so later charts can keep rendering while limiting in-flight
+// memory held by multi-installation chart renders.
+const chartJobsPerCPU = 4
 
 // DiskSourceProvider returns the disk provider when every service shares one.
 func DiskSourceProvider(services []*Service) (*provider.FileSystemSourceProvider, bool) {

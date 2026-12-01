@@ -7,6 +7,9 @@
 package helminstall
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -217,8 +220,11 @@ func (d *discovery) deployApp(path, dir, target, mainRelease, namespace string, 
 	}
 	filesRunner := d.compileValuesJS(filesSrc, chartFiles, chartFileSet, path)
 	mapRunner := d.compileValuesJS(mapSrc, nil, nil, path)
+	seenEquiv := make(map[string]struct{}, len(clusters))
 	for _, c := range clusters {
-		d.deployAppCluster(path, chartDir, release, appNamespace, target, c, chartFiles, filesRunner, mapRunner)
+		if d.deployAppCluster(path, chartDir, release, appNamespace, target, c, chartFiles, filesRunner, mapRunner, seenEquiv) {
+			break
+		}
 	}
 }
 
@@ -230,7 +236,7 @@ func (d *discovery) compileValuesJS(src string, chartFiles []string, chartFileSe
 }
 
 func (d *discovery) deployAppCluster(path, chartDir, release, appNamespace, target string, c deployCluster,
-	chartFiles []string, filesRunner, mapRunner *valuesJSRunner) {
+	chartFiles []string, filesRunner, mapRunner *valuesJSRunner, seenEquiv map[string]struct{}) (allClustersIdentical bool) {
 	var req map[string]interface{}
 	if filesRunner != nil || mapRunner != nil {
 		req = deployRequest(release, appNamespace, target, c, chartFiles)
@@ -249,12 +255,107 @@ func (d *discovery) deployAppCluster(path, chartDir, release, appNamespace, targ
 			}
 		}
 	}
+	var jsValues map[string]interface{}
 	if mapRunner != nil {
 		if values := d.valuesMapJSWith(mapRunner, req, path); len(values) > 0 {
+			jsValues = values
 			inst.Layers = append(inst.Layers, Layer{Values: values})
 		}
 	}
+	if seenEquiv != nil {
+		equivKey := clusterEquivKey(c, inst.Layers, jsValues)
+		if _, dup := seenEquiv[equivKey]; dup {
+			return false
+		}
+		seenEquiv[equivKey] = struct{}{}
+	}
 	d.recordInstallation(chartDir, &inst)
+	// Without JS extensions or environment files, every cluster in this target
+	// produces the exact same installation.
+	return filesRunner == nil && mapRunner == nil && len(d.envFiles[chartDir]) == 0
+}
+
+// clusterEquivKey identifies a cluster's effective configuration within its
+// (datacenter, environment): clusters that select the exact same values files
+// and whose valuesMapJs output differs only by substituting the cluster's own
+// name/FQDN produce the same key, so one representative cluster is rendered
+// while any cluster with distinct values files or distinct JS values is kept.
+func clusterEquivKey(c deployCluster, layers []Layer, jsValues map[string]interface{}) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%s\x00", c.datacenter, c.environment)
+	for _, l := range layers {
+		if l.File != "" {
+			_, _ = fmt.Fprintf(h, "f:%s\x00", filepath.Clean(l.File))
+		}
+	}
+	if len(jsValues) > 0 {
+		norm := normalizeClusterValue(jsValues, c)
+		data, _ := json.Marshal(norm)
+		_, _ = fmt.Fprintf(h, "v:%s\x00", data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func normalizeClusterValue(v interface{}, c deployCluster) interface{} {
+	switch x := v.(type) {
+	case string:
+		s := replaceClusterToken(x, c.fqdn, "<cluster>")
+		return replaceClusterToken(s, c.name, "<cluster>")
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(x))
+		for k, val := range x {
+			out[k] = normalizeClusterValue(val, c)
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, e := range x {
+			out[i] = normalizeClusterValue(e, c)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// replaceClusterToken replaces token with placeholder when it matches the whole
+// string or appears as a separator-delimited token (avoiding accidental
+// substring matches for short cluster names inside unrelated words).
+func replaceClusterToken(s, token, placeholder string) string {
+	if token == "" {
+		return s
+	}
+	if s == token {
+		return placeholder
+	}
+	if len(token) < 2 || !strings.Contains(s, token) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		idx := strings.Index(s[i:], token)
+		if idx < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		start := i + idx
+		end := start + len(token)
+		leftOK := start == 0 || !isASCIIAlnum(s[start-1])
+		rightOK := end == len(s) || !isASCIIAlnum(s[end])
+		if leftOK && rightOK {
+			b.WriteString(s[i:start])
+			b.WriteString(placeholder)
+			i = end
+		} else {
+			b.WriteString(s[i : start+1])
+			i = start + 1
+		}
+	}
+	return b.String()
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
 // installationName is the CNAB installation name of an app on a cluster, with

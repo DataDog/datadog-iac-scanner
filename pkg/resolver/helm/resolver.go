@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"hash"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -302,6 +303,7 @@ func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePat
 
 	acc := newInstallationAccumulator(len(installs) > 1)
 	var firstErr error
+	prepFailures := 0
 	for i := range installs {
 		inst := &installs[i]
 		if prep != nil {
@@ -314,6 +316,12 @@ func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePat
 				splits, loaded := splitManifestYAMLWithCache(helmRelease, cloned, prep.sources, prep.locator, prep.idMaps)
 				acc.add(splits, loaded, prep.excluded, prep.rewrote.missing)
 				continue
+			}
+			prepFailures++
+			if acc.rendered == 0 && prepFailures >= 2 {
+				// rewritePlaceholders is incompatible with this chart; stop
+				// paying a failing fast-path attempt before every fallback.
+				prep = nil
 			}
 		}
 		splits, loaded, excluded, instMissing, err := renderHelm(ctx, fsys, r.chartIndex, filePath, inst)
@@ -383,13 +391,182 @@ func splitDedupKey(sp *splitManifest) string {
 			trimmed = nil
 		}
 	}
-	sum := sha256.Sum256(helmmarker.RemoveIDLines(trimmed))
+	sum := hashNormalizedScalingYAML(helmmarker.RemoveIDLines(trimmed))
 	pos := sp.splitID
 	if id, ok := helmmarker.ParseIDLine(sp.splitID); ok {
 		pos = strconv.Itoa(id.Line)
 	}
 	first := sp.helmInvocations.First()
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d:%d\x00%x", sp.realPath, sp.path, pos, first.Line, first.Col, sum)
+}
+
+// hashNormalizedScalingYAML hashes rendered Kubernetes YAML while collapsing
+// only pure scaling quantities that do not change security posture:
+//   - replicas >= 2 -> "2+" (0 and 1 stay distinct for HA checks)
+//   - non-empty cpu/memory/ephemeral-storage under resources.{requests,limits}
+//     -> "<qty>" (missing or empty values stay distinct for limit checks)
+//
+// All security-relevant fields (names, namespaces, labels, annotations,
+// securityContext, images, env, args, volumes, RBAC, NetworkPolicy, etc.) are
+// hashed verbatim.
+type scalingYAMLHasher struct {
+	h                 hash.Hash
+	resourcesIndent   int
+	resSubIndent      int
+	blockScalarIndent int
+}
+
+func hashNormalizedScalingYAML(data []byte) [sha256.Size]byte {
+	s := scalingYAMLHasher{
+		h:                 sha256.New(),
+		resourcesIndent:   -1,
+		resSubIndent:      -1,
+		blockScalarIndent: -1,
+	}
+	for len(data) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(data, '\n'); nl >= 0 {
+			line = data[:nl+1]
+			data = data[nl+1:]
+		} else {
+			line = data
+			data = nil
+		}
+		s.writeLine(line)
+	}
+	var sum [sha256.Size]byte
+	s.h.Sum(sum[:0])
+	return sum
+}
+
+func (s *scalingYAMLHasher) writeLine(line []byte) {
+	trimmed := bytes.TrimRight(line, "\r\n")
+	indent := leadingSpaces(trimmed)
+	rest := trimmed[indent:]
+
+	if s.inBlockScalar(indent, rest) || len(rest) == 0 || rest[0] == '#' {
+		_, _ = s.h.Write(line)
+		return
+	}
+	s.popScopes(indent)
+
+	colon, key, val, ok := splitYAMLKeyValue(rest)
+	if !ok {
+		_, _ = s.h.Write(line)
+		return
+	}
+	if isYAMLBlockScalar(val) {
+		s.blockScalarIndent = indent
+		_, _ = s.h.Write(line)
+		return
+	}
+	if s.enterResourcesScope(indent, key, val) {
+		_, _ = s.h.Write(line)
+		return
+	}
+	if replacement := s.normalizedValue(indent, key, val); replacement != nil {
+		_, _ = s.h.Write(trimmed[:indent+colon+1])
+		_, _ = s.h.Write(replacement)
+		return
+	}
+	_, _ = s.h.Write(line)
+}
+
+func (s *scalingYAMLHasher) inBlockScalar(indent int, rest []byte) bool {
+	if s.blockScalarIndent < 0 {
+		return false
+	}
+	if len(rest) == 0 || indent > s.blockScalarIndent {
+		return true
+	}
+	s.blockScalarIndent = -1
+	return false
+}
+
+func (s *scalingYAMLHasher) popScopes(indent int) {
+	if s.resourcesIndent >= 0 && indent <= s.resourcesIndent {
+		s.resourcesIndent = -1
+		s.resSubIndent = -1
+	}
+	if s.resSubIndent >= 0 && indent <= s.resSubIndent {
+		s.resSubIndent = -1
+	}
+}
+
+func (s *scalingYAMLHasher) enterResourcesScope(indent int, key, val []byte) bool {
+	if len(val) != 0 {
+		return false
+	}
+	if bytes.Equal(key, []byte("resources")) {
+		s.resourcesIndent = indent
+		s.resSubIndent = -1
+		return true
+	}
+	if s.resourcesIndent >= 0 && indent > s.resourcesIndent &&
+		(bytes.Equal(key, []byte("limits")) || bytes.Equal(key, []byte("requests"))) {
+		s.resSubIndent = indent
+		return true
+	}
+	return false
+}
+
+func (s *scalingYAMLHasher) normalizedValue(indent int, key, val []byte) []byte {
+	if bytes.Equal(key, []byte("replicas")) && isReplicaAtLeastTwo(val) {
+		return []byte(" 2+\n")
+	}
+	if s.resSubIndent >= 0 && indent > s.resSubIndent && isResourceQuantityKey(key) && isNonEmptyYAMLValue(val) {
+		return []byte(" <qty>\n")
+	}
+	return nil
+}
+
+func splitYAMLKeyValue(rest []byte) (colon int, key, val []byte, ok bool) {
+	colon = bytes.IndexByte(rest, ':')
+	if colon <= 0 || (colon+1 < len(rest) && rest[colon+1] != ' ' && rest[colon+1] != '\t') {
+		return 0, nil, nil, false
+	}
+	return colon, rest[:colon], bytes.TrimSpace(rest[colon+1:]), true
+}
+
+func leadingSpaces(b []byte) int {
+	i := 0
+	for i < len(b) && b[i] == ' ' {
+		i++
+	}
+	return i
+}
+
+func isYAMLBlockScalar(val []byte) bool {
+	return len(val) > 0 && (val[0] == '|' || val[0] == '>')
+}
+
+func isReplicaAtLeastTwo(val []byte) bool {
+	if len(val) == 0 {
+		return false
+	}
+	n, err := strconv.Atoi(string(val))
+	return err == nil && n >= 2
+}
+
+func isResourceQuantityKey(key []byte) bool {
+	return bytes.Equal(key, []byte("cpu")) ||
+		bytes.Equal(key, []byte("memory")) ||
+		bytes.Equal(key, []byte("ephemeral-storage"))
+}
+
+func isNonEmptyYAMLValue(val []byte) bool {
+	s := strings.TrimSpace(string(val))
+	switch s {
+	case "", "~", "''":
+		return false
+	}
+	if strings.EqualFold(s, "null") { //nolint:goconst // YAML null literal
+		return false
+	}
+	if len(s) == 2 && s[0] == '"' && s[1] == '"' {
+		return false
+	}
+	return s[0] != '#'
 }
 
 // SupportedTypes returns the supported fileKinds for this resolver

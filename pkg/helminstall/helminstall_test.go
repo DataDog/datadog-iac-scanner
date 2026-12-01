@@ -134,7 +134,7 @@ func TestFromParentsOrderIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestDeployConfigPrioritizesDistinctDatacenters(t *testing.T) {
+func TestDeployConfigDeduplicatesClusterIdentityPreservesDifferences(t *testing.T) {
 	files := map[string][]byte{
 		"repo/MODULE.bazel":        []byte("module(name = \"repo\")\n"),
 		"repo/svc/Chart.yaml":      []byte("apiVersion: v2\nname: svc\nversion: 1.0.0\n"),
@@ -150,7 +150,9 @@ func TestDeployConfigPrioritizesDistinctDatacenters(t *testing.T) {
     valuesFilesJs: |
       (req) => glob(["values/" + req.datacenter.name.split(".")[0]])
     valuesMapJs: |
-      (req) => ({ cluster: req.cluster.name })
+      (req) => req.cluster.name === "c3"
+        ? ({ cluster: req.cluster.name, privileged: true })
+        : ({ cluster: req.cluster.name })
   targets:
   - name: prod
     selector: cluster.name in ["c1.us1.prod.example", "c2.us1.prod.example", "c3.us1.prod.example", "c4.eu1.prod.example", "c5.ap1.prod.example"]
@@ -163,11 +165,18 @@ func TestDeployConfigPrioritizesDistinctDatacenters(t *testing.T) {
 		ChartRoots: []string{"repo/svc"},
 	})
 	got := idx.For("repo/svc")
-	require.Len(t, got, 5)
+	// c1 and c2 in us1.prod only differ by cluster name -> collapsed to 1;
+	// c3 sets privileged: true -> kept; c4 (eu1) and c5 (ap1) -> kept.
+	require.Len(t, got, 4)
 	var dcs []string
-	for _, inst := range got[:3] {
+	var sawPrivileged bool
+	for _, inst := range got {
 		vals, _ := inst.Resolve(fsys, func(error) {})
 		dcs = append(dcs, fmt.Sprint(vals["dc"]))
+		if p, ok := vals["privileged"].(bool); ok && p {
+			sawPrivileged = true
+		}
 	}
-	require.ElementsMatch(t, []string{"us1", "eu1", "ap1"}, dcs)
+	require.ElementsMatch(t, []string{"us1", "us1", "eu1", "ap1"}, dcs)
+	require.True(t, sawPrivileged)
 }
