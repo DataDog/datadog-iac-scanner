@@ -241,3 +241,38 @@ func Test_E2ETerraformPlanFlag(t *testing.T) {
 		require.Equal(t, 1, metadata.Stats.Files, "Should scan exactly 1 file (tfplan.json), CloudFormation JSON excluded")
 	})
 }
+
+// Test_E2EIgnoreSizeLimit checks that IgnoreSizeLimitPaths lifts the file size limit.
+func Test_E2EIgnoreSizeLimit(t *testing.T) {
+	plan := mustAbs(t, filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	for name, tc := range map[string]struct {
+		exempt []string
+		files  int
+	}{
+		"over the limit and not listed": {exempt: nil, files: 0},
+		"over the limit and listed":     {exempt: []string{plan}, files: 1},
+		"over the limit and globbed":    {exempt: []string{filepath.Join(filepath.Dir(plan), "*.json")}, files: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{plan}
+			params.OutputPath = t.TempDir()
+			params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
+			params.ShouldScanTfPlans = true
+			// 0 MB rejects every non-empty file.
+			params.MaxFileSizeFlag = 0
+			params.RepoPath = filepath.Dir(plan)
+			params.IgnoreSizeLimitPaths = tc.exempt
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				DiffAware:            model.DiffAware{Enabled: false},
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+
+			metadata, err := console.ExecuteScan(ctx, params)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
+		})
+	}
+}

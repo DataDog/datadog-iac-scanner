@@ -53,6 +53,11 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, nil
 	}
 
+	sizeExemption, err := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
+	if err != nil {
+		return provider.ExtractedPath{}, nil, err
+	}
+
 	a := &analyzer.Analyzer{
 		RepoPath:          c.ScanParams.RepoPath,
 		Paths:             allPaths.Path,
@@ -62,6 +67,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		GitIgnoreFileName: ".gitignore",
 		ExcludeGitIgnore:  c.ScanParams.ExcludeGitIgnore,
 		MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
+		SizeExemption:     sizeExemption,
 		NumWorkers:        c.ScanParams.ParallelScanFlag,
 	}
 

@@ -95,6 +95,8 @@ type Service struct {
 	filesMu            sync.Mutex
 	ScanRoot           string
 	MaxFileSize        int
+	// SizeExemption lists the files MaxFileSize does not apply to.
+	SizeExemption *utils.SizeExemption
 	// Platforms is the scan's effective platform set, used to classify each
 	// parsed file's platform consistently with the analyzer so the engine can
 	// scope queries to their own platform's documents.
@@ -429,8 +431,9 @@ func getContent(rc io.Reader, data []byte, maxSizeMB int, filename string) (*Con
 		CountLines: 0,
 	}
 
+	remainingMB := maxSizeMB
 	for {
-		if maxSizeMB < 0 {
+		if maxSizeMB >= 0 && remainingMB < 0 {
 			return c, errors.New("file size limit exceeded")
 		}
 		data = data[:cap(data)]
@@ -442,7 +445,7 @@ func getContent(rc io.Reader, data []byte, maxSizeMB int, filename string) (*Con
 			return c, err
 		}
 		content = append(content, data[:n]...)
-		maxSizeMB--
+		remainingMB--
 	}
 	c.Content = &content
 	// Count lines from the assembled content so chunked reads match a single

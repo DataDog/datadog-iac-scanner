@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	git "github.com/go-git/go-git/v5"
 	cli "github.com/urfave/cli/v3"
 )
@@ -64,6 +65,10 @@ var scanAction = &cli.Command{
 			Name:  "max-file-size",
 			Usage: "maximum file size that will be scanned, in MB",
 			Value: 5,
+		},
+		&cli.StringSliceFlag{
+			Name:  "ignore-size-limit",
+			Usage: "repository file or glob exempt from --max-file-size, relative to the repository root",
 		},
 		&cli.IntFlag{
 			Name:  "max-resolver-depth",
@@ -320,6 +325,11 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	cfg.OnlyPaths = onlyPaths
 	cfg.IgnoreRules = append(c.StringSlice("exclude-queries"), cfg.IgnoreRules...)
 
+	ignoreSizeLimitPaths, err := getSizeLimitExemptions(repoDir, c.StringSlice("ignore-size-limit"))
+	if err != nil {
+		return errorWithExitCode(fmt.Errorf("invalid --ignore-size-limit path: %w", err), constants.InvalidConfigErrorCode)
+	}
+
 	for ruleID, rc := range cfg.RuleConfigs {
 		resolvedIgnore, pathErr := getRepoRelativePaths(repoDir, rc.IgnorePaths)
 		if pathErr != nil {
@@ -390,6 +400,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		DisableSecrets:              true,
 		ScanID:                      "console",
 		MaxFileSizeFlag:             c.Int("max-file-size"),
+		IgnoreSizeLimitPaths:        ignoreSizeLimitPaths,
 		MaxResolverDepth:            c.Int("max-resolver-depth"),
 		PayloadPath:                 payloadPath,
 		InventoryPath:               inventoryPath,
@@ -741,6 +752,58 @@ func getAbsolutePaths(paths []string) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, res)
+	}
+	return out, nil
+}
+
+// getSizeLimitExemptions anchors --ignore-size-limit paths and globs to the repository root.
+func getSizeLimitExemptions(repoDir string, patterns []string) ([]string, error) {
+	var literals, globs []string
+	for _, p := range patterns {
+		if !utils.IsGlob(p) {
+			literals = append(literals, p)
+			continue
+		}
+		if !filepath.IsLocal(p) {
+			return nil, fmt.Errorf("glob %q is not relative to the repository root", p)
+		}
+		if _, err := filepath.Match(p, ""); err != nil {
+			return nil, fmt.Errorf("invalid glob %q: %w", p, err)
+		}
+		globs = append(globs, filepath.Join(repoDir, p))
+	}
+	out, err := getRepoFilePaths(repoDir, literals)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, globs...), nil
+}
+
+// getRepoFilePaths is getRepoRelativePaths for regular files whose symlinks stay in the repository.
+func getRepoFilePaths(repoDir string, paths []string) ([]string, error) {
+	out, err := getRepoRelativePaths(repoDir, paths)
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	realRepo, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range out {
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return nil, err
+		}
+		if rel, err := filepath.Rel(realRepo, resolved); err != nil || !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("path %q resolves outside the repository", p)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("path %q is not a regular file", p)
+		}
 	}
 	return out, nil
 }

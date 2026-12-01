@@ -282,3 +282,50 @@ func TestCreateOutputDirs(t *testing.T) {
 	require.Error(t, createOutputDirs(out, filepath.Join(blocker, "sub", "payload.json")),
 		"a payload directory that cannot be created stops the scan")
 }
+
+func TestGetRepoFilePaths(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "plans"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "plans", "plan.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "secret.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(root, "secret.json"), filepath.Join(repo, "escape.json")))
+	require.NoError(t, os.Symlink(filepath.Join(repo, "plans", "plan.json"), filepath.Join(repo, "inside.json")))
+
+	got, err := getRepoFilePaths(repo, []string{"plans/plan.json", "inside.json"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(repo, "plans", "plan.json"), filepath.Join(repo, "inside.json")}, got)
+
+	for name, path := range map[string]string{
+		"dot-dot":         "../secret.json",
+		"absolute":        filepath.Join(root, "secret.json"),
+		"symlink outside": "escape.json",
+		"missing":         "nope.json",
+		"directory":       "plans",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := getRepoFilePaths(repo, []string{path})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestGetSizeLimitExemptions(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "plan.json"), []byte("{}"), 0o600))
+
+	got, err := getSizeLimitExemptions(repo, []string{"plan.json", "**/tfplan.json"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(repo, "plan.json"), filepath.Join(repo, "**", "tfplan.json")}, got)
+
+	for name, pattern := range map[string]string{
+		"dot-dot":     "../*.json",
+		"absolute":    "/etc/*",
+		"bad pattern": "plans/[.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := getSizeLimitExemptions(repo, []string{pattern})
+			require.Error(t, err)
+		})
+	}
+}
