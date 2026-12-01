@@ -424,7 +424,6 @@ core,github.com/goccy/go-json/internal/encoder/vm_indent,MIT,Copyright (c) 2020 
 core,github.com/goccy/go-json/internal/errors,MIT,Copyright (c) 2020 Masaaki Goshima
 core,github.com/goccy/go-json/internal/runtime,MIT,Copyright (c) 2020 Masaaki Goshima
 core,github.com/golang/groupcache/lru,Apache-2.0,Copyright (c) 2009 The Go Authors. All rights reserved.
-core,github.com/golang/mock/gomock,Apache-2.0,Copyright (c) 2009 The Go Authors. All rights reserved.
 core,github.com/google/btree,Apache-2.0,Copyright 2014 Google Inc.
 core,github.com/google/gnostic-models/compiler,Apache-2.0,Copyright 2022 Google Inc.
 core,github.com/google/gnostic-models/extensions,Apache-2.0,Copyright 2022 Google Inc.
