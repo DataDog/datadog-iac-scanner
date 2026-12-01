@@ -1564,7 +1564,7 @@ func TestInventoryCIUnicodeLocationsAndSuppressions(t *testing.T) {
 		{"a/.gitlab-ci.yml", "safe: {script: echo safe}\nunsafe:\n%s  script: curl unsafe | sh\n", "job := input.document[i].unsafe\n value := job.script", "unsafe.script", `["unsafe","script"]`, "unsafe"},
 		{"a/azure-pipelines.yml", "jobs:\n- job: safe\n  steps: [{script: echo safe}]\n- job: unsafe\n  steps:\n%s  - script: curl unsafe | sh\n", "job := input.document[i].jobs[1]\n value := job.steps[0].script", "jobs.1.steps.0.script", `["jobs",1,"steps",0,"script"]`, "jobs[1]"},
 	} {
-		for _, sep := range []string{"\n", "\r\n", "\u0085", "\u2028", "\u2029", "\u2028\u0085\n\u2029"} {
+		for _, sep := range []string{"\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029", "\u2028\u0085\n\u2029", "\r\u2028\u0085\r\n\u2029"} {
 			for _, count := range []int{3, 20} {
 				for _, selector := range []string{"dotted", "legacy", "typed"} {
 					for _, suppress := range []bool{false, true} {

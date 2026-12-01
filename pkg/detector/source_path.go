@@ -31,6 +31,7 @@ type sourceDocumentCache struct {
 	mu              sync.Mutex
 	kind            model.FileKind
 	lines           []string
+	originalSource  string
 	documents       []*yaml.Node
 	byLine          map[int]int
 	textCoordinates bool
@@ -95,22 +96,30 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 		return nil, err
 	}
 	lines := file.Lines()
-	// Lines are immutable snapshots and stay available after OriginalData is
-	// released. Most findings reuse the same slice; multi-document files may
-	// have separate slices with the same content.
+	nativeCI := file.Platform == platforms.CICD
+	// Native CI provenance refers to the original YAML coordinates. Display
+	// lines strip CR and cannot identify or reconstruct that source snapshot.
 	if cache.documents != nil && cache.kind == file.Kind &&
-		cache.textCoordinates == (file.Platform == platforms.CICD) && sameSourceLines(lines, cache.lines) {
+		cache.textCoordinates == nativeCI && (!nativeCI || cache.originalSource == file.OriginalData) &&
+		sameSourceLines(lines, cache.lines) {
 		cache.lines = lines
 		return cache.documents, nil
 	}
-	source := strings.Join(lines, "\n")
+	source := file.OriginalData
+	if !nativeCI || source == "" {
+		source = strings.Join(lines, "\n")
+	}
 	documents, err := decodeWrittenYAML(ctx, source)
 	if err != nil {
 		return nil, err
 	}
 	cache.kind, cache.lines, cache.documents, cache.mappings = file.Kind, lines, documents, nil
 	cache.jsonDocuments = nil
-	cache.textCoordinates = file.Platform == platforms.CICD
+	cache.textCoordinates = nativeCI
+	cache.originalSource = ""
+	if nativeCI {
+		cache.originalSource = file.OriginalData
+	}
 	cache.byLine = make(map[int]int, len(documents))
 	for i, node := range documents {
 		cache.byLine[node.Line] = i

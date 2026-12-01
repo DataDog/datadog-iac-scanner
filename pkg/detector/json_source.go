@@ -47,6 +47,7 @@ func (cache *sourceDocumentCache) jsonLine(ctx context.Context, file *model.File
 		}
 		cache.kind, cache.lines, cache.jsonDocuments = model.KindJSON, lines, documents
 		cache.documents, cache.mappings = nil, nil
+		cache.byLine, cache.originalSource = nil, ""
 	} else {
 		cache.lines = lines
 	}
