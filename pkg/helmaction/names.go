@@ -98,11 +98,15 @@ func ResolveName(name string, chart *model.UnrenderedChart) string {
 // action.
 const trimChars = " \t\r\n"
 
+// minTrimmedActionLen is the shortest action that can carry a trim marker: "{{-"
+// and a space, or a space and "-}}".
+const minTrimmedActionLen = 6
+
 // trimMarkers reports whether action carries a left ("{{- ") and a right
 // (" -}}") trim marker. Helm removes the whitespace of the surrounding text
 // there, so a name written around such an action has none of it once rendered.
 func trimMarkers(action string) (left, right bool) {
-	if len(action) < 6 {
+	if len(action) < minTrimmedActionLen {
 		return false, false
 	}
 	left = strings.HasPrefix(action, "{{-") && strings.IndexByte(trimChars, action[3]) >= 0
