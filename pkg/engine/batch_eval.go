@@ -31,6 +31,9 @@ type queryBatch struct {
 	queryIDs []int
 	prepared *rego.PreparedEvalQuery
 	payload  ast.Value
+	// compiler and store let the unknown-value prototype trace one rule of the batch.
+	compiler *ast.Compiler
+	store    storage.Store
 }
 
 // isPartialSetPolicy reports whether every DatadogPolicy rule in mod is a
@@ -121,7 +124,7 @@ func prepareBatchChunk(
 		return queryBatch{}, false
 	}
 	p := pq
-	return queryBatch{queryIDs: chunk, prepared: &p, payload: payload}, true
+	return queryBatch{queryIDs: chunk, prepared: &p, payload: payload, compiler: compiler, store: store}, true
 }
 
 // buildQueryBatches groups eligible partial-set queries that share the same
@@ -203,6 +206,9 @@ func (c *Inspector) evalQueryBatch(
 	out []QueryResult,
 ) {
 	results, evalDuration, err := evalBatchSafely(ctx, batch)
+	if err == nil {
+		err = dropUnknownBatchFindings(ctx, batch, results) // prototype: unknowns.Enabled
+	}
 	if err != nil {
 		if topdown.IsCancel(err) || ctx.Err() != nil {
 			cancelErr := errors.Wrap(err, "query evaluation canceled (scan aborting)")

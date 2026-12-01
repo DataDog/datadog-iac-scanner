@@ -1,0 +1,608 @@
+[
+ {
+  "name": "C object.get on an unknown attribute",
+  "body": "DatadogPolicy contains k if { some k, o in input.objs; object.get(o, \"y\", 0) == 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "y": {
+      "$unknown": true
+     }
+    },
+    "r2": {}
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "D list with one unknown member",
+  "body": "DatadogPolicy contains i if { some i, v in input.xs; v == \"open\" }",
+  "input": {
+   "xs": [
+    "open",
+    {
+     "$unknown": true
+    }
+   ]
+  },
+  "want": [
+   0
+  ]
+ },
+ {
+  "name": "E every over a list with an unknown member",
+  "body": "DatadogPolicy contains 1 if { every v in input.xs { v != \"deny\" } }",
+  "input": {
+   "xs": [
+    "a",
+    {
+     "$unknown": true
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "F negation of an unknown",
+  "body": "DatadogPolicy contains 1 if { not input.a.b == true }",
+  "input": {
+   "a": {
+    "b": {
+     "$unknown": true
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "G count == 0 on an unknown list",
+  "body": "DatadogPolicy contains 1 if { count(input.a.refs) == 0 }",
+  "input": {
+   "a": {
+    "refs": {
+     "$unknown": true
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "H key absent from an unknown map",
+  "body": "DatadogPolicy contains k if { some k, o in input.objs; not \"Team\" in object.keys(o.tags) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "tags": {}
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "I helper under negation",
+  "body": "g(o) if o.x == 1\n\nDatadogPolicy contains k if { some k, o in input.objs; not g(o) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "x": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "x": 2
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "J ordering with an unknown bound",
+  "body": "DatadogPolicy contains k if { some k, o in input.objs; o.from <= 22; o.to >= 22 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "from": {
+      "$unknown": true
+     },
+     "to": 22
+    },
+    "r2": {
+     "from": 0,
+     "to": 65535
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "K comprehension over an unknown map",
+  "body": "DatadogPolicy contains k if { some k, o in input.objs; count({\"team\"} - {lower(t) | some t, _ in o.tags}) > 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "tags": {
+      "Env": "p"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "L unknown neighbour does not silence",
+  "body": "DatadogPolicy contains k if { some k, o in input.objs; not o.monitoring == true }",
+  "input": {
+   "objs": {
+    "r1": {
+     "ami": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "monitoring": {
+      "$unknown": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R1 reading into an unknown block (msk logging)",
+  "body": "DatadogPolicy contains n if { some n, c in input.objs; is_object(c.logging_info); not c.logging_info.broker_logs.s3 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "logging_info": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "logging_info": {
+      "broker_logs": {}
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R2 object.get on an unknown block returns the default",
+  "body": "DatadogPolicy contains n if { some n, i in input.objs; object.get(i.metadata_options, \"http_tokens\", \"optional\") == \"optional\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "metadata_options": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "metadata_options": {}
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R3 else := false turns unknown into false (sqs sse)",
+  "body": "sse(o) := true if { is_string(o.kms); o.kms != \"\" } else := true if { o.managed == true } else := false\n\nDatadogPolicy contains n if { some n, r in input.objs; sse(r) == false }",
+  "input": {
+   "objs": {
+    "r1": {
+     "managed": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "managed": false
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R3b else value chosen because a check on an unknown failed",
+  "body": "lvl(r) := \"ok\" if { r.bits >= 2048 } else := \"weak\"\n\nDatadogPolicy contains n if { some n, r in input.objs; lvl(r) == \"weak\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "bits": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "bits": 1024
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R4 not over a helper that reads other resources",
+  "body": "has_pab(n) if { some p in input.pabs; p.bucket == n }\n\nDatadogPolicy contains n if { some n, _ in input.buckets; not has_pab(n) }",
+  "input": {
+   "buckets": {
+    "a": {},
+    "b": {}
+   },
+   "pabs": [
+    {
+     "bucket": {
+      "$unknown": true
+     }
+    },
+    {
+     "bucket": "b"
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "R5 comprehension with an undeclared index",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count({x | x := r.res[_]; x == \"secrets\"}) == 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "res": [
+      {
+       "$unknown": true
+      }
+     ]
+    },
+    "r2": {
+     "res": [
+      "other"
+     ]
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R6 ordering inside a helper (has_sensitive_port style)",
+  "body": "between(p, lo, hi) if { lo <= p; p <= hi }\n\nDatadogPolicy contains n if { some n, r in input.objs; between(22, r.from, r.to) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "from": 0,
+     "to": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "from": 0,
+     "to": 100
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R7 a builtin drops the unknown before a not (split)",
+  "body": "names contains split(w.arn, \"/\")[1] if { some w in input.wafs }\n\nDatadogPolicy contains n if { some n, _ in input.lbs; not n in names }",
+  "input": {
+   "lbs": {
+    "a": {}
+   },
+   "wafs": [
+    {
+     "arn": {
+      "$unknown": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "R8 walk over a resource for secrets",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; walk(r, [_, v]); is_string(v); regex.match(\"^AKIA\", v) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "key": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "key": "AKIAXYZ"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R9 not valid_key on a resource with an unrelated unknown (must report)",
+  "body": "valid_key(o, k) if { _ = o[k] }\n\nDatadogPolicy contains n if { some n, r in input.objs; not valid_key(r, \"template_body\") }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "template_body": "x"
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R10 list with one unknown member next to a known match (must report)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; some c in array.concat(r.a, r.b); c == \"0.0.0.0/0\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": [
+      "0.0.0.0/0"
+     ],
+     "b": [
+      {
+       "$unknown": true
+      }
+     ]
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R11 default rule whose body reads an unknown",
+  "body": "default enabled := false\n\nenabled if input.cfg.on == true\n\nDatadogPolicy contains 1 if { enabled == false }",
+  "input": {
+   "cfg": {
+    "on": {
+     "$unknown": true
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "R12 every over statements with an unknown one",
+  "body": "DatadogPolicy contains 1 if { every s in input.ss { s.Effect != \"Deny\" } }",
+  "input": {
+   "ss": [
+    {
+     "Effect": "Allow"
+    },
+    {
+     "$unknown": true
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "R13 positive helper finds a known match next to an unknown (must report)",
+  "body": "open_rule(g) if { some r in g.ingress; r.cidr == \"0.0.0.0/0\" }\n\nDatadogPolicy contains n if { some n, g in input.gs; open_rule(g) }",
+  "input": {
+   "gs": {
+    "g1": {
+     "ingress": [
+      {
+       "$unknown": true
+      },
+      {
+       "cidr": "0.0.0.0/0"
+      }
+     ]
+    }
+   }
+  },
+  "want": [
+   "g1"
+  ]
+ },
+ {
+  "name": "R14 cached rule value read under not",
+  "body": "tagged contains n if { some n, o in input.objs; o.tags.Team }\n\nDatadogPolicy contains n if { some n, _ in input.objs; not n in tagged }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "tags": {}
+    },
+    "r3": {
+     "tags": {
+      "Team": "a"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R15 count of a list with an unknown member (must report; iam users)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; r.users != null; is_array(r.users); count(r.users) > 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "users": [
+      {
+       "$unknown": true,
+       "not_null": true
+      }
+     ]
+    },
+    "r2": {
+     "users": {
+      "$unknown": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R16 keys-only loop over a map with unknown values (must report; gcp labels)",
+  "body": "has_key(m, key) if { some k, _ in m; lower(k) == lower(key) }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_key(r.labels, \"Team\") }",
+  "input": {
+   "objs": {
+    "r1": {
+     "labels": {
+      "email": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "labels": {
+      "$unknown": true
+     }
+    },
+    "r3": {
+     "labels": {
+      "team": "a"
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R17 loop that uses the unknown values under not (must not report)",
+  "body": "open(m) if { some _, v in m; v == \"open\" }\n\nDatadogPolicy contains n if { some n, r in input.objs; not open(r.tags) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "a": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "tags": {
+      "a": "closed"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R18 count of a set built from unknown members (must not report)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count({x | some x in r.l}) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "l": [
+      {
+       "$unknown": true
+      },
+      "a"
+     ]
+    },
+    "r2": {
+     "l": [
+      "a",
+      "b"
+     ]
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "R19 object.keys of a map with unknown values (must report)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not \"Team\" in object.keys(r.tags) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "env": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "tags": {
+      "$unknown": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "R20 function result replayed from OPA's cache (must not report r1 twice)",
+  "body": "f(o) if { o.tags }\n\nDatadogPolicy contains n if { some n, o in input.objs; f(o) }\n\nDatadogPolicy contains concat(\"-\", [n, \"again\"]) if { some n, o in input.objs; f(o) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "tags": {
+      "a": 1
+     }
+    }
+   }
+  },
+  "want": [
+   "r2",
+   "r2-again"
+  ]
+ }
+]

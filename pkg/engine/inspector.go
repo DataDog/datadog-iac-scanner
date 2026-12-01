@@ -31,6 +31,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/terraform"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/unknowns"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -612,6 +613,7 @@ func (c *Inspector) Inspect(
 	platforms []string) ([]model.Vulnerability, error) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("engine.Inspect()")
+	defer logUnknownStats(ctx)
 
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
@@ -1122,6 +1124,9 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 
 	evalStart := time.Now()
 	results, err := qCtx.Query.OpaQuery.Eval(qCtx.Ctx, options...)
+	if err == nil {
+		results, err = dropUnknownFindings(qCtx.Ctx, &qCtx.Query.OpaQuery, payload, results)
+	}
 	evalDuration := time.Since(evalStart)
 	qCtx.payload = nil
 	if err != nil {
@@ -1238,6 +1243,18 @@ func (c *Inspector) interfaceToPayloadValue(
 }
 
 func (c *Inspector) stringToPayloadValue(ctx context.Context, s string, cons *payloadHashCons) ast.Value {
+	v := c.stringToPayloadValueUnmarked(ctx, s, cons)
+	if cons.markUnknowns {
+		if str, ok := v.(ast.String); ok {
+			if m, ok := unknowns.Marker(string(str)); ok {
+				return m
+			}
+		}
+	}
+	return v
+}
+
+func (c *Inspector) stringToPayloadValueUnmarked(ctx context.Context, s string, cons *payloadHashCons) ast.Value {
 	converted := ast.String(s)
 	if !strings.Contains(s, "jsonencode(") {
 		return converted
@@ -1414,6 +1431,9 @@ type payloadHashCons struct {
 	// jsonencodeCache memoizes TransformJsonencodeInPayload results per
 	// input scalar value.
 	jsonencodeCache map[ast.Value]ast.Value
+	// markUnknowns: the document being converted is Terraform and the
+	// unknown-value prototype is on.
+	markUnknowns bool
 }
 
 // pointerMemo is a byPointer entry: the converted value plus a fingerprint of
@@ -1965,6 +1985,7 @@ func (c *Inspector) buildPlatformPayloads(
 	cons := newPayloadHashCons()
 	for i, doc := range allDocs {
 		idxBuilder.addDoc(doc, bucketsPerDoc[i])
+		cons.markUnknowns = unknowns.Enabled && isTerraformDocument(filesMap, doc)
 		v, err := c.interfaceToPayloadValue(ctx, doc, cons)
 		if err != nil {
 			return platformPayloads{}, err
