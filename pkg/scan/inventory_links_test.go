@@ -1409,3 +1409,46 @@ func documentParamsWithInventory(t *testing.T, root string) *Parameters {
 	params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
 	return params
 }
+
+func TestInventoryAzureFindingAttributionAndSARIFParity(t *testing.T) {
+	for _, suppress := range []bool{false, true} {
+		t.Run(fmt.Sprint(suppress), func(t *testing.T) {
+			comment := ""
+			if suppress {
+				comment = "    # dd-iac-scan ignore-line\n"
+			}
+			content := "stages:\n- stage: Build\n  jobs:\n  - job: same\n    steps: [{script: echo safe}]\n  - job: same\n    steps:\n" + comment + "    - script: curl unsafe | sh\n"
+			root := writeRepo(t, map[string]string{"azure-pipelines.yml": content})
+			rule := syntheticQuery("test-azure-source", "cicd", "CICD", `
+ job := input.document[i].stages[0].jobs[1]
+ job.steps[0].script == "curl unsafe | sh"
+ typ := "job"
+ name := job.job
+ key := "stages.0.jobs.1.steps.0.script"`)
+			params := documentParams(root)
+			params.Platform = []string{"CICD"}
+			inv, fps := scanLinks(t, params, rule)
+			require.Len(t, inv.Resources, 3)
+			require.Len(t, fps, 1, "SARIF retains suppressed results with an accepted suppression")
+			require.Equal(t, []string{"azure-pipelines.yml|stages[0].jobs[1]"}, linkedRefs(inv)[fps[0]])
+			results := readSARIFRun(t, params).Results
+			line := 8
+			if suppress {
+				line = 9
+				require.Len(t, results[0].Suppressions, 1)
+				require.Equal(t, "accepted", results[0].Suppressions[0].Status)
+			} else {
+				require.Empty(t, results[0].Suppressions)
+			}
+			require.Equal(t, line, results[0].ResultLocations[0].PhysicalLocation.Region.StartLine)
+
+			with, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
+			require.NoError(t, err)
+			params.InventoryPath = ""
+			scanWithRules(t, context.Background(), params, rule)
+			without, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
+			require.NoError(t, err)
+			require.Equal(t, string(executionTime.ReplaceAll(with, []byte("TIME"))), string(executionTime.ReplaceAll(without, []byte("TIME"))))
+		})
+	}
+}

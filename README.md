@@ -109,6 +109,31 @@ analysis, or introduce GitLab security rules. Custom entrypoints and fragments
 are not discovered as GitLab CI. GitHub workflow paths retain their existing
 behavior.
 
+### Azure Pipelines declaration inventory
+
+Canonical `azure-pipelines.yml` and `azure-pipelines.yaml` entrypoints inventory
+explicit stages, jobs and deployment jobs as `azure_pipelines_stage`,
+`azure_pipelines_job` and `azure_pipelines_deployment_job`. Indexed source paths
+such as `stages[0].jobs[2]` identify rows; names are retained literally, including
+expressions. Duplicate names remain distinct. Rows include original source spans.
+These are written declarations, not evaluated pipeline instances.
+
+Only direct sequence entries with a first-key `stage`, `job` or `deployment`
+discriminator and a nonempty string name are enumerated. Root `steps` do not
+create an implicit job row. Templates, conditional/iteration wrappers, aliases,
+anchored/tagged declarations and merge-derived fields are not expanded; direct
+supported siblings remain available. Ambiguous root forms, duplicate collection
+keys and conflicting discriminators are omitted at that boundary. Includes,
+`extends`, matrices, conditions, variables and scripts are not evaluated.
+Inventory completeness retains its existing source-processing meaning; it does
+not promise exhaustive Azure execution coverage. No new Azure security rules or
+rule-input fields are introduced.
+
+Entrypoints inside `.github` trees retain content-based discovery, while direct
+`.github/workflows/` entrypoints keep GitHub precedence. GitLab routing is
+unchanged. Custom Azure entrypoint paths and template discovery remain outside
+this support.
+
 ### Configuring the scan
 
 Create a file named `code-security.datadog.yaml` at the root of your repository to customize scanner behavior. Use this file to choose which rules run, restrict scanning to specific paths, or filter findings by severity and category.
