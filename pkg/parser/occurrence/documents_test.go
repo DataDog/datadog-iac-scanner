@@ -45,14 +45,14 @@ kind: Service
 metadata:
   name: web
 `
-	require.Equal(t, []lineRange{{2, 5}, {9, 14}, {18, 21}}, parseYAMLFile(content).ranges)
-	require.Empty(t, parseYAMLFile("# only a comment\n").ranges)
+	require.Equal(t, []lineRange{{2, 5}, {9, 14}, {18, 21}}, parseYAMLFile(content, false).ranges)
+	require.Empty(t, parseYAMLFile("# only a comment\n", false).ranges)
 	require.Equal(t, []lineRange{{3, 3}, {7, 7}, {9, 9}},
-		parseYAMLFile("{}\n---\nfirst: {}\n---\n{}\n---\n[]\n---\nlast: {}\n").ranges,
+		parseYAMLFile("{}\n---\nfirst: {}\n---\n{}\n---\n[]\n---\nlast: {}\n", false).ranges,
 		"runtime lazy parsing drops empty mappings but retains empty sequences")
 
-	require.Equal(t, []lineRange{{1, 1}}, parseYAMLFile("a: b\n---\nc: [\n").ranges, "documents before a syntax error are kept, as the parser keeps them")
-	require.Equal(t, []lineRange{{1, 1}, {5, 5}}, parseYAMLFile("a: 1\n---\njust a string\n---\nb: 2\n").ranges,
+	require.Equal(t, []lineRange{{1, 1}}, parseYAMLFile("a: b\n---\nc: [\n", false).ranges, "documents before a syntax error are kept, as the parser keeps them")
+	require.Equal(t, []lineRange{{1, 1}, {5, 5}}, parseYAMLFile("a: 1\n---\njust a string\n---\nb: 2\n", false).ranges,
 		"a scalar document is skipped, as the parser skips it")
 	for _, tt := range []struct {
 		platform, first, second, name1, name2 string
@@ -554,6 +554,12 @@ func TestAzureDocumentAlignment(t *testing.T) {
 		rows := azureResources(t, source, lazy)
 		require.Len(t, rows, 3)
 		require.Equal(t, 5, rows[0].Source.Start.Line)
+		expectedIndex := 0
+		if !lazy {
+			expectedIndex = 1
+		}
+		require.Equal(t, expectedIndex, rows[0].DocumentIndex)
+		require.Equal(t, fmt.Sprint(expectedIndex), rows[0].DocumentID)
 		require.Equal(t, 9, rows[1].Source.Start.Line)
 		require.Equal(t, 9, rows[2].Source.Start.Line)
 		require.Equal(t, rows[1].DocumentIndex, rows[2].DocumentIndex)
@@ -583,5 +589,57 @@ func BenchmarkAzureWrittenInventory(b *testing.B) {
 			}
 
 		})
+	}
+}
+
+func TestAzureFlowDeclarationRanges(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		for _, prefix := range []string{"", "{}\n---\n"} {
+			source := prefix + "jobs: [{job: first,\n steps: [{script: echo safe}],\n condition: true}, {job: second, steps: [{script: echo unsafe}]}]\n"
+			rows := azureResources(t, source, lazy)
+			require.Len(t, rows, 2)
+			offset := strings.Count(prefix, "\n")
+			require.Equal(t, lineRange{1 + offset, 3 + offset}, lineRange{rows[0].Source.Start.Line, rows[0].Source.End.Line})
+			require.Equal(t, lineRange{3 + offset, 3 + offset}, lineRange{rows[1].Source.Start.Line, rows[1].Source.End.Line})
+		}
+	}
+}
+
+func TestCIProvidersDocumentOwnershipModes(t *testing.T) {
+	for _, path := range []string{".github/workflows/build.yml", ".gitlab-ci.yml", "azure-pipelines.yml"} {
+		for _, lazy := range []bool{false, true} {
+			t.Run(fmt.Sprint(path, lazy), func(t *testing.T) {
+				body := "jobs: {first: {runs-on: ubuntu-latest}}\n"
+				if path == ".gitlab-ci.yml" {
+					body = "first: {script: echo safe}\n"
+				}
+				if path == "azure-pipelines.yml" {
+					body = "jobs: [{job: first}]\n"
+				}
+				source := "{}\n---\n" + body + "---\n{}\n---\n[]\n---\n" + body
+				ctx := context.Background()
+				if lazy {
+					ctx = model.WithLazyLineInfo(ctx)
+				}
+				_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+				require.NoError(t, err)
+				var files model.FileMetadatas
+				for i, doc := range docs {
+					files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: path, OriginalData: source, Platform: platforms.CICD, Kind: model.KindYAML, Document: doc})
+				}
+				// Enumeration does not need to inherit the parser's context options.
+				rows := collectDocumentResources(files)
+				require.Len(t, rows, 2)
+				indices := []int{0, 2}
+				if !lazy {
+					indices = []int{1, 4}
+				}
+				for i, row := range rows {
+					require.Equal(t, indices[i], row.DocumentIndex)
+					require.Equal(t, fmt.Sprint(indices[i]), row.DocumentID)
+					require.Equal(t, 3+i*6, row.Source.Start.Line)
+				}
+			})
+		}
 	}
 }

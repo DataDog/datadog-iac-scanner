@@ -1411,44 +1411,93 @@ func documentParamsWithInventory(t *testing.T, root string) *Parameters {
 }
 
 func TestInventoryAzureFindingAttributionAndSARIFParity(t *testing.T) {
-	for _, suppress := range []bool{false, true} {
-		t.Run(fmt.Sprint(suppress), func(t *testing.T) {
-			comment := ""
-			if suppress {
-				comment = "    # dd-iac-scan ignore-line\n"
-			}
-			content := "stages:\n- stage: Build\n  jobs:\n  - job: same\n    steps: [{script: echo safe}]\n  - job: same\n    steps:\n" + comment + "    - script: curl unsafe | sh\n"
-			root := writeRepo(t, map[string]string{"azure-pipelines.yml": content})
-			rule := syntheticQuery("test-azure-source", "cicd", "CICD", `
+	for _, legacy := range []bool{false, true} {
+		for _, empty := range []bool{false, true} {
+			for _, suppress := range []bool{false, true} {
+				t.Run(fmt.Sprint(legacy, empty, suppress), func(t *testing.T) {
+					comment := ""
+					if suppress {
+						comment = "    # dd-iac-scan ignore-line\n"
+					}
+					content := "stages:\n- stage: Build\n  jobs:\n  - job: same\n    steps: [{script: echo safe}]\n  - job: same\n    steps:\n" + comment + "    - script: curl unsafe | sh\n"
+					if empty {
+						content = "{}\n---\n" + content
+					}
+					root := writeRepo(t, map[string]string{"azure-pipelines.yml": content})
+					rule := syntheticQuery("test-azure-source", "cicd", "CICD", `
  job := input.document[i].stages[0].jobs[1]
  job.steps[0].script == "curl unsafe | sh"
  typ := "job"
  name := job.job
  key := "stages.0.jobs.1.steps.0.script"`)
+					if legacy {
+						rule = syntheticQuery("test-azure-source", "cicd", "CICD", `
+ job := input.document[i].stages[0].jobs[1]
+ job.steps[0].script == "curl unsafe | sh"
+ typ := "job"
+ name := job.job
+ key := "script={{curl unsafe | sh}}"`)
+					}
+					params := documentParams(root)
+					params.Platform = []string{"CICD"}
+					inv, fps := scanLinks(t, params, rule)
+					require.Len(t, inv.Resources, 3)
+					require.Len(t, fps, 1, "SARIF retains suppressed results with an accepted suppression")
+					require.Equal(t, []string{"azure-pipelines.yml|stages[0].jobs[1]"}, linkedRefs(inv)[fps[0]])
+					results := readSARIFRun(t, params).Results
+					line := 8
+					if suppress {
+						line = 9
+						require.Len(t, results[0].Suppressions, 1)
+						require.Equal(t, "accepted", results[0].Suppressions[0].Status)
+					} else {
+						require.Empty(t, results[0].Suppressions)
+					}
+					if empty {
+						line += 2
+					}
+					require.Equal(t, line, results[0].ResultLocations[0].PhysicalLocation.Region.StartLine)
+
+					with, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
+					require.NoError(t, err)
+					params.InventoryPath = ""
+					scanWithRules(t, context.Background(), params, rule)
+					without, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
+					require.NoError(t, err)
+					require.Equal(t, string(executionTime.ReplaceAll(with, []byte("TIME"))), string(executionTime.ReplaceAll(without, []byte("TIME"))))
+				})
+			}
+		}
+	}
+}
+
+func TestInventoryAzureSharedFlowLineAttribution(t *testing.T) {
+	for _, structural := range []bool{false, true} {
+		t.Run(fmt.Sprint(structural), func(t *testing.T) {
+			content := "{}\n---\njobs: [{job: first,\n steps: [{script: echo safe},\n {script: curl unsafe | sh}]}, {job: second, steps: [{script: echo safe}]}]\n"
+			root := writeRepo(t, map[string]string{"azure-pipelines.yml": content})
+			key := "script={{curl unsafe | sh}}"
+			if structural {
+				key = "jobs.0.steps.1.script"
+			}
+			rule := syntheticQuery("test-azure-flow", "cicd", "CICD", fmt.Sprintf(`
+ job := input.document[i].jobs[0]
+ job.steps[1].script == "curl unsafe | sh"
+ typ := "job"
+ name := job.job
+ key := %q`, key))
 			params := documentParams(root)
 			params.Platform = []string{"CICD"}
 			inv, fps := scanLinks(t, params, rule)
-			require.Len(t, inv.Resources, 3)
-			require.Len(t, fps, 1, "SARIF retains suppressed results with an accepted suppression")
-			require.Equal(t, []string{"azure-pipelines.yml|stages[0].jobs[1]"}, linkedRefs(inv)[fps[0]])
+			require.Len(t, inv.Resources, 2)
+			require.Len(t, fps, 1)
 			results := readSARIFRun(t, params).Results
-			line := 8
-			if suppress {
-				line = 9
-				require.Len(t, results[0].Suppressions, 1)
-				require.Equal(t, "accepted", results[0].Suppressions[0].Status)
+			require.Equal(t, 5, results[0].ResultLocations[0].PhysicalLocation.Region.StartLine)
+			if structural {
+				require.Equal(t, []string{"azure-pipelines.yml|jobs[0]"}, linkedRefs(inv)[fps[0]])
 			} else {
-				require.Empty(t, results[0].Suppressions)
+				require.Empty(t, inv.FindingLinks, "a line shared by siblings cannot establish legacy ownership")
 			}
-			require.Equal(t, line, results[0].ResultLocations[0].PhysicalLocation.Region.StartLine)
-
-			with, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
-			require.NoError(t, err)
-			params.InventoryPath = ""
-			scanWithRules(t, context.Background(), params, rule)
-			without, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
-			require.NoError(t, err)
-			require.Equal(t, string(executionTime.ReplaceAll(with, []byte("TIME"))), string(executionTime.ReplaceAll(without, []byte("TIME"))))
 		})
 	}
 }

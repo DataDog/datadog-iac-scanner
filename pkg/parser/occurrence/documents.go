@@ -45,6 +45,10 @@ func Documents(ctx context.Context, files model.FileMetadatas, add func(*model.F
 			index++
 		} else {
 			index = 0
+			e.documentCount = 1
+			for j := i + 1; j < len(byPath) && byPath[j].FilePath == f.FilePath; j++ {
+				e.documentCount++
+			}
 		}
 		rows := e.documentOccurrences(f, index)
 		for j := range rows {
@@ -56,7 +60,8 @@ func Documents(ctx context.Context, files model.FileMetadatas, add func(*model.F
 }
 
 type documentEnumerator struct {
-	ctx context.Context
+	ctx           context.Context
+	documentCount int
 	// yaml is the file at yamlPath, decoded once for all its documents.
 	yamlPath string
 	yaml     *yamlFile
@@ -347,7 +352,23 @@ func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*ya
 
 func (e *documentEnumerator) yamlFile(f *model.FileMetadata) *yamlFile {
 	if e.yaml == nil || e.yamlPath != f.FilePath {
-		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData)
+		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData, true)
+		// Eager conversion retains empty maps via line metadata; lazy conversion
+		// drops them. Align against the actual parsed list, not the caller context.
+		if len(e.yaml.nodes) != e.documentCount {
+			kept := 0
+			for i, node := range e.yaml.nodes {
+				if node.Kind == yaml.MappingNode && len(node.Content) == 0 {
+					continue
+				}
+				e.yaml.nodes[kept], e.yaml.ranges[kept] = node, e.yaml.ranges[i]
+				kept++
+			}
+			e.yaml.nodes, e.yaml.ranges = e.yaml.nodes[:kept], e.yaml.ranges[:kept]
+			if kept != e.documentCount {
+				e.yaml.nodes, e.yaml.ranges = nil, nil
+			}
+		}
 	}
 	return e.yaml
 }
@@ -355,7 +376,7 @@ func (e *documentEnumerator) yamlFile(f *model.FileMetadata) *yamlFile {
 // parseYAMLFile decodes the documents of a YAML file. A document ends at its
 // last line that is neither blank, a comment nor a document marker, before
 // the next document.
-func parseYAMLFile(content string) *yamlFile {
+func parseYAMLFile(content string, keepEmptyMappings bool) *yamlFile {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	var nodes []*yaml.Node
 	var starts []int
@@ -370,7 +391,7 @@ func parseYAMLFile(content string) *yamlFile {
 		}
 		// Runtime scans use lazy line info: an empty mapping has no payload
 		// and appendDocument drops it. Keep source indexes aligned with that list.
-		if node.Content[0].Kind == yaml.MappingNode && len(node.Content[0].Content) == 0 {
+		if !keepEmptyMappings && node.Content[0].Kind == yaml.MappingNode && len(node.Content[0].Content) == 0 {
 			continue
 		}
 		nodes = append(nodes, node.Content[0])
