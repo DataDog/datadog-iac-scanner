@@ -145,6 +145,8 @@ func mutationTable() []func(v *Vulnerability) {
 		func(v *Vulnerability) { v.SuppressionKind = SuppressionKindInSource },
 		func(v *Vulnerability) { v.SuppressionJustification = SuppressionJustificationIgnoreComment },
 		func(v *Vulnerability) { v.ModuleCallChain = "stack/main.tf|module.a" },
+		func(v *Vulnerability) { v.RenderRoot = "overlays/prod" },
+		func(v *Vulnerability) { v.KustomizeResourceID = "apps/Deployment|prod|web" },
 		func(v *Vulnerability) { v.DetectedFileName = "modules/app/main.tf" },
 		func(v *Vulnerability) { v.ReportLocation = &SourceLocation{} },
 		func(v *Vulnerability) { v.ReportLocation = &SourceLocation{Filename: "stack/main.tf"} },
@@ -289,4 +291,11 @@ func TestFirstFindingPerIdentityRecording_KeepsOccurrencesOfDuplicates(t *testin
 	second.FileID += "\x00layer"
 	second.ResourceOccurrences = expected[1:2]
 	require.ElementsMatch(t, expected[:2], FirstFindingPerIdentityRecording([]Vulnerability{first, second})[0].ResourceOccurrences)
+}
+
+func TestRenderedFindingOrder(t *testing.T) {
+	a := Vulnerability{FileName: "base/deploy.yaml", Line: 9, QueryID: "q", Platform: "Kubernetes", ResourceType: "Deployment", ResourceName: "web", RenderRoot: "overlays/a", KustomizeResourceID: "apps/Deployment||web"}
+	b := a
+	b.RenderRoot = "overlays/b"
+	require.Equal(t, FirstFindingPerIdentity([]Vulnerability{a, b}), FirstFindingPerIdentity([]Vulnerability{b, a}))
 }

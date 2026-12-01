@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,8 +23,10 @@ import (
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -106,8 +109,35 @@ func render(t *testing.T, dir, root string) (*Result, error) {
 	res, err := r.Render(context.Background(), filepath.Join(dir, root))
 	if err == nil {
 		checkDocumentCounts(t, r, res)
+		checkUniqueResourceIDs(t, res)
+		checkKustomizeObjectIndex(t, res)
 	}
 	return res, err
+}
+
+func checkKustomizeObjectIndex(t *testing.T, res *Result) {
+	t.Helper()
+	if len(res.Documents) == 0 {
+		return
+	}
+	objects := res.Documents[0].Kustomize.Objects
+	require.NotNil(t, objects)
+	require.Len(t, objects.Objects, len(res.Documents))
+	for _, document := range res.Documents {
+		require.Same(t, objects, document.Kustomize.Objects)
+	}
+}
+
+func checkUniqueResourceIDs(t *testing.T, res *Result) {
+	t.Helper()
+	seen := make(map[string]string, len(res.Documents))
+	for _, document := range res.Documents {
+		id := document.Kustomize.ResourceID
+		if previous, ok := seen[id]; ok {
+			t.Errorf("rendered documents %q and %q share resource ID %q", previous, document.FileName, id)
+		}
+		seen[id] = document.FileName
+	}
 }
 
 // checkDocumentCounts checks that the mapping indexes the documents of every
@@ -1404,7 +1434,6 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	for name, ks := range map[string][]types.Kustomization{
 		"merge":         {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "merge", false)}}},
 		"repeated name": {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}, {SecretGenerator: []types.SecretArgs{{GeneratorArgs: gen("g", "", false).GeneratorArgs}}}},
-		"mixed hashing": {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}, {ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}},
 	} {
 		var g generatorEntries
 		ok := true
@@ -1414,6 +1443,11 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		if ok {
 			t.Errorf("%s: generator entries proved unambiguous", name)
 		}
+	}
+	var mixed generatorEntries
+	if !mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
+		!mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
+		t.Error("entries hashing differently are matched by their own hashing")
 	}
 	var g generatorEntries
 	if !g.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
@@ -1613,8 +1647,64 @@ func TestRenderSymlinkedRootKustomizationFails(t *testing.T) {
 	}
 }
 
-// TestRenderChainIntermediate records every kustomization between the root
-// and the source file, not only the two ends.
+// TestRenderIdentityNameHashDisabled keeps a generated name that only looks
+// hashed when its generator disabled the content-hash suffix, by its own
+// options or the kustomization's generatorOptions.
+func TestRenderIdentityNameHashDisabled(t *testing.T) {
+	const kust = "configMapGenerator:\n  - name: settings-bcdfgh2m4k\n    literals:\n      - TOKEN=1\n"
+	for name, option := range map[string]string{
+		"global generatorOptions": "generatorOptions:\n  disableNameSuffixHash: true\n" + kust,
+		"generator options":       kust + "    options:\n      disableNameSuffixHash: true\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := render(t, writeTree(t, map[string]string{"o/kustomization.yaml": option}), "o")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range res.Documents {
+				a := d.Kustomize
+				if a.Kind != "ConfigMap" {
+					continue
+				}
+				if a.RenderedName != "settings-bcdfgh2m4k" {
+					t.Errorf("precondition: rendered name %q, want the generator name whole", a.RenderedName)
+				}
+				if a.ResourceID != "/ConfigMap||"+a.RenderedName {
+					t.Errorf("identity name %q lost a suffix that was never a hash", a.ResourceID)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderIdentityMixedGeneratorSettings retains rendered names when sibling
+// generators use different hash settings, since the origin is ambiguous.
+func TestRenderIdentityMixedGeneratorSettings(t *testing.T) {
+	for _, names := range []struct{ hashed, literal string }{
+		{"app-config", "app"}, {"settings", "settings-d252m8c876"},
+	} {
+		t.Run(names.hashed, func(t *testing.T) {
+			get := func(value string) map[string]string {
+				t.Helper()
+				tree := map[string]string{"o/kustomization.yaml": fmt.Sprintf("configMapGenerator:\n- name: %s\n  namespace: a\n  literals: [A=%s]\n- name: %s\n  namespace: b\n  options:\n    disableNameSuffixHash: true\n  literals: [A=literal]\n", names.hashed, value, names.literal)}
+				res, err := render(t, writeTree(t, tree), "o")
+				require.NoError(t, err)
+				ids := make(map[string]string, len(res.Documents))
+				for _, doc := range res.Documents {
+					ids[doc.Kustomize.RenderedNamespace] = doc.Kustomize.ResourceID
+					require.Equal(t, "/ConfigMap|"+doc.Kustomize.RenderedNamespace+"|"+doc.Kustomize.RenderedName, doc.Kustomize.ResourceID)
+				}
+				return ids
+			}
+			first, second := get("one"), get("two")
+			require.Equal(t, "/ConfigMap|b|"+names.literal, first["b"])
+			require.Equal(t, first["b"], second["b"])
+			require.True(t, strings.HasPrefix(first["a"], "/ConfigMap|a|"+names.hashed+"-"))
+			require.NotEqual(t, first["a"], second["a"], "mixed settings consistently retain the rendered content hash")
+		})
+	}
+}
+
 func TestRenderChainIntermediate(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"top/kustomization.yaml":  "resources:\n  - ../mid\n",
@@ -1938,4 +2028,264 @@ func TestRenderThroughASymlinkedDirectoryUsesOverlayEntries(t *testing.T) {
 	if len(res.Documents) != 1 || res.Documents[0].Kustomize.RenderedName != "overlay" {
 		t.Fatalf("documents: %+v", res.Documents)
 	}
+}
+
+// identities renders root in tree and returns the resource IDs of the
+// rendered objects.
+func identities(t *testing.T, tree map[string]string, root string) []string {
+	t.Helper()
+	res, err := render(t, writeTree(t, tree), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, d := range res.Documents {
+		ids = append(ids, d.Kustomize.ResourceID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// TestRenderIdentity uses the final rendered Kubernetes identity for ordinary
+// resources and generated resources whose content hash can be proven.
+func TestRenderIdentity(t *testing.T) {
+	files := map[string]string{
+		"base/kustomization.yaml": "resources: [deployment.yaml]\n",
+		"base/deployment.yaml":    "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+		"o/kustomization.yaml":    "resources: [../base]\nnamePrefix: dev-\nnamespace: dev\nconfigMapGenerator:\n- name: settings\n  literals: [A=one]\n",
+	}
+	got := identities(t, files, "o")
+	want := []string{"/ConfigMap|dev|dev-settings", "apps/Deployment|dev|dev-web"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+
+	moved := map[string]string{
+		"base/kustomization.yaml": "resources: [moved.yaml]\n",
+		"base/moved.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+		"o/kustomization.yaml":    files["o/kustomization.yaml"],
+	}
+	if movedIDs := identities(t, moved, "o"); !reflect.DeepEqual(movedIDs, got) {
+		t.Errorf("moving a manifest changed rendered identity: %v -> %v", got, movedIDs)
+	}
+}
+
+func TestRenderIdentityTracksRenderedNameAndGVKChanges(t *testing.T) {
+	get := func(name, kind string) string {
+		t.Helper()
+		files := map[string]string{
+			"o/object.yaml":        "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n",
+			"o/kustomization.yaml": "resources: [object.yaml]\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return res.Documents[0].Kustomize.ResourceID
+	}
+	original := get("settings", "ConfigMap")
+	require.Equal(t, "/ConfigMap||settings", original)
+	require.Equal(t, "/ConfigMap||renamed", get("renamed", "ConfigMap"))
+	require.Equal(t, "/Secret||settings", get("settings", "Secret"))
+}
+
+func TestRenderIdentityFollowsKustomizeWriters(t *testing.T) {
+	t.Run("static JSON patch rename and retype leave unrelated identity unchanged", func(t *testing.T) {
+		files := map[string]string{
+			"o/objects.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n---\n" +
+				"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: untouched}\n",
+			"o/kustomization.yaml": "resources: [objects.yaml]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    - op: replace\n      path: /metadata/name\n      value: api\n    - op: replace\n      path: /kind\n      value: Secret\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		ids := map[string]string{}
+		for _, doc := range res.Documents {
+			ids[doc.Kustomize.Kind+"/"+doc.Kustomize.RenderedName] = doc.Kustomize.ResourceID
+		}
+		require.Equal(t, "apps/Secret||api", ids["Secret/api"])
+		require.Equal(t, "apps/Deployment||untouched", ids["Deployment/untouched"])
+	})
+
+	t.Run("replacement name follows generated value", func(t *testing.T) {
+		get := func(value string) string {
+			t.Helper()
+			files := map[string]string{
+				"o/object.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+				"o/kustomization.yaml": "resources: [object.yaml]\nconfigMapGenerator:\n- name: settings\n  literals: [TARGET=" + value + "]\n" +
+					"replacements:\n- source: {kind: ConfigMap, name: settings, fieldPath: data.TARGET}\n" +
+					"  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n",
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err)
+			for _, doc := range res.Documents {
+				if doc.Kustomize.Kind == "Deployment" {
+					require.Equal(t, value, doc.Kustomize.RenderedName)
+					return doc.Kustomize.ResourceID
+				}
+			}
+			t.Fatal("missing replaced Deployment")
+			return ""
+		}
+		require.Equal(t, "apps/Deployment||renamed-one", get("renamed-one"))
+		require.Equal(t, "apps/Deployment||renamed-two", get("renamed-two"))
+	})
+}
+
+func TestRenderIdentityStaticPatchAndComponentPrefix(t *testing.T) {
+	t.Run("static JSON patch rename leaves unrelated identity unchanged", func(t *testing.T) {
+		files := map[string]string{
+			"o/objects.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n---\n" +
+				"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: untouched}\n",
+			"o/kustomization.yaml": "resources: [objects.yaml]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    - op: replace\n      path: /metadata/name\n      value: api\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		ids := map[string]string{}
+		for _, doc := range res.Documents {
+			ids[doc.Kustomize.RenderedName] = doc.Kustomize.ResourceID
+		}
+		require.Equal(t, "apps/Deployment||api", ids["api"])
+		require.Equal(t, "apps/Deployment||untouched", ids["untouched"])
+	})
+
+	t.Run("component prefix is part of final identity", func(t *testing.T) {
+		get := func(prefix string) string {
+			t.Helper()
+			files := map[string]string{
+				"o/kustomization.yaml":        "resources: [web.yaml]\ncomponents: [prefix]\n",
+				"o/web.yaml":                  "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\n",
+				"o/prefix/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nnamePrefix: " + prefix + "\n",
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err)
+			require.Len(t, res.Documents, 1)
+			return res.Documents[0].Kustomize.ResourceID
+		}
+		require.Equal(t, "apps/Deployment||a-web", get("a-"))
+		require.Equal(t, "apps/Deployment||b-web", get("b-"))
+	})
+}
+
+func TestRenderIdentityNamespaceScope(t *testing.T) {
+	get := func(namespace string) map[string]string {
+		t.Helper()
+		files := map[string]string{
+			"o/objects.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata: {name: admin}\n---\n" +
+				"apiVersion: v1\nkind: Service\nmetadata: {name: web}\n",
+			"o/kustomization.yaml": "resources: [objects.yaml]\nnamespace: " + namespace + "\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		ids := map[string]string{}
+		for _, doc := range res.Documents {
+			ids[doc.Kustomize.Kind] = doc.Kustomize.ResourceID
+		}
+		return ids
+	}
+	prod, qa := get("prod"), get("qa")
+	require.Equal(t, "rbac.authorization.k8s.io/ClusterRole||admin", prod["ClusterRole"])
+	require.Equal(t, "rbac.authorization.k8s.io/ClusterRole||admin", qa["ClusterRole"])
+	require.Equal(t, "/Service|prod|web", prod["Service"])
+	require.Equal(t, "/Service|qa|web", qa["Service"])
+}
+
+func TestAssignResourceIDsCollisionFallbacks(t *testing.T) {
+	const root = "/repo"
+	newResource := func() *resource.Resource {
+		rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]interface{}{"name": "duplicate", "namespace": "prod"},
+		})
+		require.NoError(t, err)
+		return rs
+	}
+	result := &Result{Root: root}
+	for range 2 {
+		result.Documents = append(result.Documents, model.ResolvedHelm{
+			FileName: filepath.Join(root, "base/deployment.yaml"), SourceDocumentIndex: 2,
+			Kustomize: &model.KustomizeAttribution{RenderRoot: root, Kind: "Deployment"},
+		})
+	}
+	r := NewRenderer(vfs.Default(), root, 5<<20)
+	err := r.assignResourceIDs(result, []*resource.Resource{newResource(), newResource()}, nil, func() bool { return false })
+	require.NoError(t, err)
+	require.Equal(t, "source:base%2Fdeployment.yaml#2~0", result.Documents[0].Kustomize.ResourceID)
+	require.Equal(t, "source:base%2Fdeployment.yaml#2~1", result.Documents[1].Kustomize.ResourceID)
+	require.NotEqual(t, result.Documents[0].Kustomize.ResourceID, result.Documents[1].Kustomize.ResourceID)
+}
+
+func TestAssignResourceIDsUnnamedFallbackAndTimeout(t *testing.T) {
+	newResource := func() *resource.Resource {
+		rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]interface{}{"namespace": "prod"},
+		})
+		require.NoError(t, err)
+		return rs
+	}
+	result := &Result{Root: "/repo", Documents: []model.ResolvedHelm{{
+		FileName: filepath.Join("/repo", "base/unnamed.yaml"), SourceDocumentIndex: 4,
+		Kustomize: &model.KustomizeAttribution{RenderRoot: "/repo", Kind: "ConfigMap"},
+	}}}
+	r := NewRenderer(vfs.Default(), result.Root, 5<<20)
+	err := r.assignResourceIDs(result, []*resource.Resource{newResource()}, nil, func() bool { return false })
+	require.NoError(t, err)
+	require.Equal(t, "source:base%2Funnamed.yaml#4", result.Documents[0].Kustomize.ResourceID)
+
+	err = r.assignResourceIDs(result, []*resource.Resource{newResource()}, nil, func() bool { return true })
+	var renderErr *RenderError
+	require.ErrorAs(t, err, &renderErr)
+	require.Equal(t, ReasonTimeout, renderErr.Reason)
+}
+
+func TestRenderIdentityGeneratedHashStability(t *testing.T) {
+	get := func(value string) string {
+		t.Helper()
+		files := map[string]string{
+			"o/kustomization.yaml": "configMapGenerator:\n- name: settings\n  literals: [TOKEN=" + value + "]\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return res.Documents[0].Kustomize.ResourceID
+	}
+	first, second := get("one"), get("two")
+	require.Equal(t, "/ConfigMap||settings", first)
+	require.Equal(t, first, second, "content hash changes must not change a proven generator identity")
+}
+
+func TestRenderIdentityPreservesUnprovenGeneratorNames(t *testing.T) {
+	t.Run("hash disabled literal suffix", func(t *testing.T) {
+		files := map[string]string{
+			"o/kustomization.yaml": "configMapGenerator:\n- name: settings-bcdfgh2m4k\n  options:\n    disableNameSuffixHash: true\n  literals: [TOKEN=one]\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		require.Equal(t, "/ConfigMap||settings-bcdfgh2m4k", res.Documents[0].Kustomize.ResourceID)
+	})
+	t.Run("component merge keeps hash-shaped hash-disabled name", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml": "configMapGenerator:\n- name: settings-bcdfgh2m4k\n  options:\n    disableNameSuffixHash: true\n  literals: [BASE=one]\n",
+			"o/kustomization.yaml":    "resources: [../base]\ncomponents: [merge]\n",
+			"o/merge/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n" +
+				"configMapGenerator:\n- name: settings-bcdfgh2m4k\n  behavior: merge\n  options:\n    disableNameSuffixHash: true\n  literals: [EXTRA=two]\n",
+		}
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		require.Equal(t, "settings-bcdfgh2m4k", res.Documents[0].Kustomize.RenderedName)
+		require.Equal(t, "/ConfigMap||settings-bcdfgh2m4k", res.Documents[0].Kustomize.ResourceID)
+	})
+
+}
+
+func TestRenderIdentityDistinctRenderedObjects(t *testing.T) {
+	files := map[string]string{
+		"o/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"o/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n---\n" +
+			"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: prod\n",
+	}
+	ids := identities(t, files, "o")
+	require.Len(t, ids, 2)
+	require.NotEqual(t, ids[0], ids[1], "namespace is part of the rendered Kubernetes identity")
 }
