@@ -200,9 +200,16 @@ func TestDeclaresTargetedResource(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "a count followed by a newline is read off the source",
+			name: "a count followed by a tab is read off the source",
 			files: model.FileMetadatas{
-				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count\n  = 0\n}\n"},
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count\t= 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a CRLF source is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\r\n  count = 0\r\n}\r\n"},
 			},
 			want: true,
 		},
@@ -229,5 +236,15 @@ func TestDeclaresTargetedResource(t *testing.T) {
 
 	if !declaresTargetedResource(context.Background(), model.FileMetadatas{withTypes("a.tf", "vault_policy")}, nil) {
 		t.Fatal("a nil filter must never skip evaluation")
+	}
+
+	// A cancelled scan stops reading sources; its caller then stops the scan.
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	sourceOnly := model.FileMetadatas{
+		{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+	}
+	if declaresTargetedResource(cancelled, sourceOnly, targets) {
+		t.Fatal("a cancelled context must stop the source fallback")
 	}
 }
