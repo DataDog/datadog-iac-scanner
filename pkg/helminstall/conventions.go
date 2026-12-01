@@ -98,15 +98,9 @@ func (x *Index) conventions(dir string) []Installation {
 	}
 	var out []Installation
 	for _, o := range files.overlays {
-		if len(out) >= maxVariantsPerRelease {
-			break
-		}
 		out = append(out, install(o, o))
 	}
 	for _, e := range files.envs {
-		if len(out) >= maxVariantsPerRelease {
-			break
-		}
 		out = append(out, install(e, environmentFilesFor(e, files.envs)...))
 	}
 	if len(out) == 0 {

@@ -210,9 +210,6 @@ func (d *discovery) deployApp(path, dir, target, mainRelease, namespace string, 
 	ext = MergeValues(ext, mapOf(app, "extensions"))
 	filesSrc := str(ext, "valuesFilesJs")
 	mapSrc := str(ext, "valuesMapJs")
-	if d.hasEnoughVariants(chartDir, release, appNamespace) {
-		return
-	}
 	var chartFiles []string
 	var chartFileSet map[string]struct{}
 	if filesSrc != "" || mapSrc != "" {
@@ -221,9 +218,6 @@ func (d *discovery) deployApp(path, dir, target, mainRelease, namespace string, 
 	filesRunner := d.compileValuesJS(filesSrc, chartFiles, chartFileSet, path)
 	mapRunner := d.compileValuesJS(mapSrc, nil, nil, path)
 	for _, c := range clusters {
-		if d.hasEnoughVariants(chartDir, release, appNamespace) {
-			break
-		}
 		d.deployAppCluster(path, chartDir, release, appNamespace, target, c, chartFiles, filesRunner, mapRunner)
 	}
 }

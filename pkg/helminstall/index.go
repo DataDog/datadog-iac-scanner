@@ -307,10 +307,8 @@ type discovery struct {
 	// envFiles caches the filenames under <chartDir>/values/environments.
 	envFiles map[string][]string
 	// declaredKeys tracks unique installation keys added per chart to bound
-	// repetitive cluster/environment work early.
+	// declaredKeys deduplicates identical installations as they are recorded.
 	declaredKeys map[string]map[string]struct{}
-	// declaredRelCounts tracks unique variants added per (chartDir, release, ns).
-	declaredRelCounts map[string]map[releaseKey]int
 }
 
 func (d *discovery) fsys() vfs.FS { return d.idx.fsys }
@@ -424,7 +422,7 @@ func (d *discovery) run(files []string) {
 	d.resolveManifests()
 }
 
-// recordInstallation adds inst to the index and tracks per-chart variant counts.
+// recordInstallation adds inst to the index, deduplicating identical keys.
 func (d *discovery) recordInstallation(dir string, inst *Installation) {
 	chartDir, ok := d.idx.chartDir(dir)
 	if !ok {
@@ -437,7 +435,6 @@ func (d *discovery) recordInstallation(dir string, inst *Installation) {
 	}
 	if d.declaredKeys == nil {
 		d.declaredKeys = map[string]map[string]struct{}{}
-		d.declaredRelCounts = map[string]map[releaseKey]int{}
 	}
 	keys := d.declaredKeys[chartDir]
 	if keys == nil {
@@ -449,23 +446,7 @@ func (d *discovery) recordInstallation(dir string, inst *Installation) {
 		return
 	}
 	keys[k] = struct{}{}
-	relCounts := d.declaredRelCounts[chartDir]
-	if relCounts == nil {
-		relCounts = map[releaseKey]int{}
-		d.declaredRelCounts[chartDir] = relCounts
-	}
-	relCounts[releaseKey{release: recorded.Release, namespace: recorded.Namespace}]++
 	d.idx.declared[chartDir] = append(d.idx.declared[chartDir], recorded)
-}
-
-// hasEnoughVariants reports whether chartDir already holds enough distinct
-// installations for (release, namespace) to satisfy selectInstallations.
-func (d *discovery) hasEnoughVariants(chartDir, release, namespace string) bool {
-	relCounts := d.declaredRelCounts[chartDir]
-	if relCounts == nil {
-		return false
-	}
-	return relCounts[releaseKey{release: release, namespace: namespace}] >= maxVariantsPerRelease
 }
 
 // bazelEvaluator returns the evaluator of the Bazel files of the scan,

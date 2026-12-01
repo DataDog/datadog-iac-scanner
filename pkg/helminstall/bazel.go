@@ -894,9 +894,6 @@ func (ev *bazelEval) installation(t *bazelTarget) {
 		return
 	}
 	release, namespace, cnab := installationNames(t)
-	if ev.d.hasEnoughVariants(chartDir, release, namespace) {
-		return
-	}
 	inst := Installation{
 		Release:   release,
 		Namespace: namespace,

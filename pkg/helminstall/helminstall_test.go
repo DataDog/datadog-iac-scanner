@@ -83,39 +83,23 @@ func TestDiscoverSkipsWorkWithoutChartRoots(t *testing.T) {
 	require.Nil(t, idx.configs)
 }
 
-func TestSelectInstallationsBoundsAndPrioritizesReleases(t *testing.T) {
+func TestSelectInstallationsDeduplicatesIdentical(t *testing.T) {
 	var installs []Installation
-	// Many variants for one release followed by distinct releases.
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 4; i++ {
 		installs = append(installs, Installation{
 			Release:   "svc",
 			Namespace: "ns",
 			Layers:    []Layer{{File: fmt.Sprintf("values/c%02d.yaml", i)}},
 		})
 	}
-	for i := 0; i < 4; i++ {
-		installs = append(installs, Installation{
-			Release:   fmt.Sprintf("other-%d", i),
-			Namespace: "ns",
-			Layers:    []Layer{{File: fmt.Sprintf("values/o%d.yaml", i)}},
-		})
-	}
 	// Exact duplicate of the first entry.
 	installs = append(installs, installs[0])
 
 	selected := selectInstallations(installs)
-	require.LessOrEqual(t, len(selected), maxInstallationsPerChart)
-
-	counts := map[releaseKey]int{}
-	for _, inst := range selected {
-		counts[releaseKey{inst.Release, inst.Namespace}]++
-	}
-	// Every distinct release is represented before adding variants.
+	require.Len(t, selected, 4)
 	for i := 0; i < 4; i++ {
-		require.Equal(t, 1, counts[releaseKey{fmt.Sprintf("other-%d", i), "ns"}])
+		require.Equal(t, fmt.Sprintf("values/c%02d.yaml", i), selected[i].Layers[0].File)
 	}
-	// Same-release variants are bounded by maxVariantsPerRelease.
-	require.Equal(t, maxVariantsPerRelease, counts[releaseKey{"svc", "ns"}])
 }
 
 func TestFromParentsOrderIsDeterministic(t *testing.T) {
@@ -179,9 +163,9 @@ func TestDeployConfigPrioritizesDistinctDatacenters(t *testing.T) {
 		ChartRoots: []string{"repo/svc"},
 	})
 	got := idx.For("repo/svc")
-	require.Len(t, got, maxVariantsPerRelease)
+	require.Len(t, got, 5)
 	var dcs []string
-	for _, inst := range got {
+	for _, inst := range got[:3] {
 		vals, _ := inst.Resolve(fsys, func(error) {})
 		dcs = append(dcs, fmt.Sprint(vals["dc"]))
 	}

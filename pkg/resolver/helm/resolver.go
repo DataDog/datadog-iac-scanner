@@ -209,28 +209,24 @@ type renderedInstallations struct {
 }
 
 type installationAccumulator struct {
-	multiInstall     bool
-	out              renderedInstallations
-	rendered         int
-	missing          []string
-	seenSplits       map[string]struct{}
-	seenResources    map[splitResourceIdentity]struct{}
-	seenLoaded       map[loadedTemplate]struct{}
-	relRenderedCount map[relNSKey]int
+	multiInstall bool
+	out          renderedInstallations
+	rendered     int
+	missing      []string
+	seenSplits   map[string]struct{}
+	seenLoaded   map[loadedTemplate]struct{}
 }
 
 func newInstallationAccumulator(multiInstall bool) *installationAccumulator {
 	return &installationAccumulator{
-		multiInstall:     multiInstall,
-		seenSplits:       make(map[string]struct{}),
-		seenResources:    make(map[splitResourceIdentity]struct{}),
-		seenLoaded:       make(map[loadedTemplate]struct{}),
-		relRenderedCount: make(map[relNSKey]int),
+		multiInstall: multiInstall,
+		seenSplits:   make(map[string]struct{}),
+		seenLoaded:   make(map[loadedTemplate]struct{}),
 	}
 }
 
 func (a *installationAccumulator) add(
-	inst *helminstall.Installation, splits *[]splitManifest, loaded []loadedTemplate, excluded, instMissing []string,
+	splits *[]splitManifest, loaded []loadedTemplate, excluded, instMissing []string,
 ) {
 	a.rendered++
 	for _, m := range instMissing {
@@ -238,11 +234,8 @@ func (a *installationAccumulator) add(
 			a.missing = append(a.missing, m)
 		}
 	}
-	rk := relNSKey{release: inst.Release, namespace: inst.Namespace}
-	isRepeatVariant := a.relRenderedCount[rk] > 0
-	a.relRenderedCount[rk]++
 	if splits != nil {
-		a.addSplits(rk, isRepeatVariant, *splits)
+		a.addSplits(*splits)
 	}
 	for _, lt := range loaded {
 		if _, dup := a.seenLoaded[lt]; !dup {
@@ -255,8 +248,7 @@ func (a *installationAccumulator) add(
 	}
 }
 
-func (a *installationAccumulator) addSplits(rk relNSKey, isRepeatVariant bool, splits []splitManifest) {
-	var instResources []splitResourceIdentity
+func (a *installationAccumulator) addSplits(splits []splitManifest) {
 	for i := range splits {
 		sp := splits[i]
 		if a.multiInstall {
@@ -264,20 +256,9 @@ func (a *installationAccumulator) addSplits(rk relNSKey, isRepeatVariant bool, s
 			if _, dup := a.seenSplits[key]; dup {
 				continue
 			}
-			if resKey, ok := splitResourceKey(rk, &sp); ok {
-				if isRepeatVariant {
-					if _, dup := a.seenResources[resKey]; dup {
-						continue
-					}
-				}
-				instResources = append(instResources, resKey)
-			}
 			a.seenSplits[key] = struct{}{}
 		}
 		a.out.splits = append(a.out.splits, sp)
-	}
-	for _, resKey := range instResources {
-		a.seenResources[resKey] = struct{}{}
 	}
 }
 
@@ -331,7 +312,7 @@ func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePat
 			if helmRelease, err := executeInstall(ctx, client, cloned, vals, inst); err == nil {
 				contextLogger.Debug().Msgf("Rendered chart '%s' as %s", filePath, inst.String())
 				splits, loaded := splitManifestYAMLWithCache(helmRelease, cloned, prep.sources, prep.locator, prep.idMaps)
-				acc.add(inst, splits, loaded, prep.excluded, prep.rewrote.missing)
+				acc.add(splits, loaded, prep.excluded, prep.rewrote.missing)
 				continue
 			}
 		}
@@ -344,7 +325,7 @@ func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePat
 			continue
 		}
 		contextLogger.Debug().Msgf("Rendered chart '%s' as %s", filePath, inst.String())
-		acc.add(inst, splits, loaded, excluded, instMissing)
+		acc.add(splits, loaded, excluded, instMissing)
 	}
 	if acc.rendered == 0 {
 		if firstErr == nil {
@@ -391,35 +372,6 @@ func applyResolvedValues(
 		coalesced = helminstall.MergeValues(coalesced, missing)
 	}
 	return helminstall.MergeValues(vals, requiredBySchema(ch, coalesced))
-}
-
-type relNSKey struct{ release, namespace string }
-
-type splitResourceIdentity struct {
-	relNS      relNSKey
-	sourcePath string
-	apiVersion string
-	kind       string
-	namespace  string
-	name       string
-}
-
-func splitResourceKey(relNS relNSKey, sp *splitManifest) (splitResourceIdentity, bool) {
-	if sp.isCRD {
-		return splitResourceIdentity{}, false
-	}
-	var id manifestIdentity
-	if err := yaml.Unmarshal(sp.content, &id); err != nil || id.APIVersion == "" || id.Kind == "" || id.Metadata.Name == "" {
-		return splitResourceIdentity{}, false
-	}
-	return splitResourceIdentity{
-		relNS:      relNS,
-		sourcePath: sp.path,
-		apiVersion: id.APIVersion,
-		kind:       id.Kind,
-		namespace:  id.Metadata.Namespace,
-		name:       id.Metadata.Name,
-	}, true
 }
 
 func splitDedupKey(sp *splitManifest) string {
