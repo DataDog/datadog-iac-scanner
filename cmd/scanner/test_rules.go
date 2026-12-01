@@ -236,24 +236,7 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 
 	query := source.ConvertRule(rule)
 	_, preserveRelativeFindingPaths := fixtureFiles["test_cases.json"]
-	hasDeclaredGroups := slices.ContainsFunc(groups, func(group datadog.TestFileGroup) bool {
-		return group.Declared
-	})
-	sharedFixtures := fixtureFiles
-	if hasDeclaredGroups {
-		sharedFixtures = make(map[string][]byte, len(fixtureFiles))
-		for name, content := range fixtureFiles {
-			sharedFixtures[name] = content
-		}
-		for _, group := range groups {
-			if !group.Declared {
-				continue
-			}
-			for _, name := range group.Files {
-				delete(sharedFixtures, name)
-			}
-		}
-	}
+	sharedFixtures := legacySharedFixtureFiles(groups, fixtureFiles)
 
 	var mismatches []string
 	var positiveGot, negativeGot []ruleFinding
@@ -282,6 +265,28 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
 	return mismatches, nil
+}
+
+func legacySharedFixtureFiles(groups []datadog.TestFileGroup, fixtures map[string][]byte) map[string][]byte {
+	hasDeclaredGroups := slices.ContainsFunc(groups, func(group datadog.TestFileGroup) bool {
+		return group.Declared
+	})
+	if !hasDeclaredGroups {
+		return fixtures
+	}
+	shared := make(map[string][]byte, len(fixtures))
+	for name, content := range fixtures {
+		shared[name] = content
+	}
+	for _, group := range groups {
+		if !group.Declared {
+			continue
+		}
+		for _, name := range group.Files {
+			delete(shared, name)
+		}
+	}
+	return shared
 }
 
 // materializeRuleTestGroup gives explicit scenarios distinct filesystem and
