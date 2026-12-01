@@ -590,7 +590,7 @@ func (f *FileMetadata) SetLazyLines() {
 
 // SetReleaseOriginalDataAfterLineInfo instructs EnsureLineInfoDocument to
 // release OriginalData after populating LineInfoDocument and
-// LinesOriginalData (for non-Terraform kinds).
+// LinesOriginalData, except for Terraform and CI/CD source consumers.
 func (f *FileMetadata) SetReleaseOriginalDataAfterLineInfo(release bool) {
 	f.releaseOriginalDataAfterLineInfo = release
 }
@@ -1000,10 +1000,10 @@ func (f *FileMetadata) ensureLineInfoDocumentLocked(ctx context.Context) error {
 	// Lines() so the write shares linesLazy.once with concurrent Lines()
 	// callers instead of racing on the LinesOriginalData field.
 	f.Lines()
-	// Non-Terraform detectors never read OriginalData directly, so it can be
-	// released here.
+	// Terraform and CI/CD source lookup require original bytes. Display lines
+	// cannot reconstruct YAML syntax after carriage returns have been stripped.
 	if f.releaseOriginalDataAfterLineInfo &&
-		f.Kind != KindTerraform && f.Kind != KindTerraformPlan {
+		f.Kind != KindTerraform && f.Kind != KindTerraformPlan && f.Platform != platforms.CICD {
 		f.OriginalData = ""
 	}
 	return nil
