@@ -433,10 +433,7 @@ func (c *Client) createService(
 	}
 
 	services := make([]*runner.Service, 0, len(combinedParser))
-	sizeExemption, err := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
-	if err != nil {
-		return nil, err
-	}
+	sizeExemption := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
 
 	for _, p := range combinedParser {
 		services = append(

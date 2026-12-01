@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
+	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
@@ -23,7 +24,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	git "github.com/go-git/go-git/v5"
 	cli "github.com/urfave/cli/v3"
 )
@@ -760,7 +760,7 @@ func getAbsolutePaths(paths []string) ([]string, error) {
 func getSizeLimitExemptions(repoDir string, patterns []string) ([]string, error) {
 	var literals, globs []string
 	for _, p := range patterns {
-		if !utils.IsGlob(p) {
+		if !pathutil.HasGlobMeta(filepath.ToSlash(p)) {
 			literals = append(literals, p)
 			continue
 		}
@@ -782,27 +782,12 @@ func getSizeLimitExemptions(repoDir string, patterns []string) ([]string, error)
 // getRepoFilePaths is getRepoRelativePaths for regular files whose symlinks stay in the repository.
 func getRepoFilePaths(repoDir string, paths []string) ([]string, error) {
 	out, err := getRepoRelativePaths(repoDir, paths)
-	if err != nil || len(out) == 0 {
-		return out, err
-	}
-	realRepo, err := filepath.EvalSymlinks(repoDir)
 	if err != nil {
 		return nil, err
 	}
 	for _, p := range out {
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil {
+		if err := pathutil.RegularFileWithin(repoDir, p); err != nil {
 			return nil, err
-		}
-		if rel, err := filepath.Rel(realRepo, resolved); err != nil || !filepath.IsLocal(rel) {
-			return nil, fmt.Errorf("path %q resolves outside the repository", p)
-		}
-		info, err := os.Stat(resolved)
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("path %q is not a regular file", p)
 		}
 	}
 	return out, nil

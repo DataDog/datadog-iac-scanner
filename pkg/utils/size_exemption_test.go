@@ -32,8 +32,7 @@ func TestSizeExemption(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(inside), 0o755))
 	require.NoError(t, os.Symlink(nested, inside))
 
-	e, err := NewSizeExemption(root, []string{exact, filepath.Join(root, "**", "tfplan.json")})
-	require.NoError(t, err)
+	e := NewSizeExemption(root, []string{exact, filepath.Join(root, "**", "tfplan.json")})
 	for path, want := range map[string]int{
 		exact:   -1,
 		nested:  -1,

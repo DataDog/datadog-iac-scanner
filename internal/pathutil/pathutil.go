@@ -26,7 +26,7 @@ func matchCleanPattern(pattern, filePath string) bool {
 	if hasDirPrefix(filePath, pattern) {
 		return true
 	}
-	if !hasGlobMeta(pattern) {
+	if !HasGlobMeta(pattern) {
 		return false
 	}
 	// Double-star glob (**): segment-aware recursive match.
@@ -53,7 +53,8 @@ func hasDirPrefix(filePath, dir string) bool {
 	return strings.HasPrefix(filePath, dir)
 }
 
-func hasGlobMeta(pattern string) bool {
+// HasGlobMeta reports whether pattern has glob syntax, as Matcher sees it.
+func HasGlobMeta(pattern string) bool {
 	return strings.ContainsAny(pattern, "*?[\\")
 }
 
@@ -89,7 +90,7 @@ func (m *Matcher) Add(pattern string) {
 	if clean == "" {
 		return
 	}
-	if !hasGlobMeta(clean) {
+	if !HasGlobMeta(clean) {
 		m.AddLiteral(clean)
 		return
 	}

@@ -2,6 +2,7 @@ package pathutil
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,4 +50,27 @@ func EvalSymlinksCached(ctx context.Context, path string) (string, error) {
 
 func PathEscapesDir(rel string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// RegularFileWithin returns an error unless path resolves to a regular file under root's real path.
+func RegularFileWithin(root, path string) error {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(resolvedRoot, resolved); err != nil || PathEscapesDir(rel) {
+		return fmt.Errorf("path %q resolves outside %q", path, root)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("path %q is not a regular file", path)
+	}
+	return nil
 }

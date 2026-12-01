@@ -53,10 +53,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, nil
 	}
 
-	sizeExemption, err := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
-	if err != nil {
-		return provider.ExtractedPath{}, nil, err
-	}
+	sizeExemption := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
 
 	a := &analyzer.Analyzer{
 		RepoPath:          c.ScanParams.RepoPath,
