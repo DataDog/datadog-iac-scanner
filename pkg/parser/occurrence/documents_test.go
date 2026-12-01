@@ -17,8 +17,10 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
+	parseryaml "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -715,5 +717,29 @@ func TestCIUnicodeIgnoreLineDoesNotCoverPreviousTextLine(t *testing.T) {
 				require.Equal(t, 2, markers["_dd_"+tc.first].Line)
 			}
 		}
+	}
+}
+
+// TestYAMLDocumentIndexMatchesParser compares the inventory's document list
+// with the runtime parser's, with empty mappings and sequences before, between
+// and after real documents.
+func TestYAMLDocumentIndexMatchesParser(t *testing.T) {
+	doc := func(n string) string { return "apiVersion: v1\nkind: Service\nmetadata:\n  name: " + n + "\n" }
+	for name, content := range map[string]string{
+		"empty mapping first":   "{}\n---\n" + doc("a") + "---\n" + doc("b"),
+		"empty mapping between": doc("a") + "---\n{}\n---\n" + doc("b"),
+		"empty mapping last":    doc("a") + "---\n" + doc("b") + "---\n{}\n",
+		"empty sequence first":  "[]\n---\n" + doc("a") + "---\n" + doc("b"),
+		"empty sequence mid":    doc("a") + "---\n[]\n---\n" + doc("b"),
+		"empty sequence last":   doc("a") + "---\n" + doc("b") + "---\n[]\n",
+		"null and scalar":       "null\n---\n" + doc("a") + "---\nplain\n---\n" + doc("b"),
+		"all together":          "{}\n---\n[]\n---\n" + doc("a") + "---\n{}\n---\n[]\n---\n" + doc("b") + "---\n{}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, docs, _, _, err := parseryaml.Parse(model.WithLazyLineInfo(context.Background()), vfs.NewMemFS(nil),
+				[]byte(content), "f.yaml", false, 0)
+			require.NoError(t, err)
+			require.Len(t, parseYAMLFile(content, false).ranges, len(docs))
+		})
 	}
 }

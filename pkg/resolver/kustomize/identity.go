@@ -6,9 +6,8 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/api/resource"
-	"sigs.k8s.io/kustomize/api/types"
 )
 
 // hashSuffix is the content hash Kustomize appends to generated objects.
@@ -20,15 +19,11 @@ const (
 )
 
 // assignResourceIDs uses the rendered Kubernetes identity for ordinary
-// resources. Generator hashes are removed only when their source entry and
-// hash configuration are proven across the render.
-func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource, g *loadGraph, expired func() bool) error {
-	mode := r.renameMode(res.Reads)
-	components := hasComponentKustomizations(r, res.Reads)
-	hashKnown := map[string]bool{
-		configMapGeneratorID: uniformGeneratorHashing(r, res.Reads, configMapGeneratorID),
-		secretGeneratorID:    uniformGeneratorHashing(r, res.Reads, secretGeneratorID),
-	}
+// resources. The content hash of a generated object is removed when it is
+// proven to be one, so the identity does not change when a literal does; see
+// contentHashRemoved.
+func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource, expired func() bool) error {
+	hashing := r.generatorHashing(res.Reads)
 	counts := make(map[string]int, len(resources))
 	for i, rs := range resources {
 		if expired() {
@@ -37,9 +32,7 @@ func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource
 		d := &res.Documents[i]
 		name := rs.GetName()
 		if d.Kustomize.Generator != nil {
-			if normalized, ok := r.generatorIdentityName(d, rs, g, mode, components, hashKnown[d.Kustomize.Generator.Kind]); ok {
-				name = normalized
-			}
+			name = contentHashRemoved(rs, hashing[d.Kustomize.Generator.Kind])
 		}
 		if name == "" {
 			d.Kustomize.ResourceID = sourceResourceID(res.Root, d.FileName, d.SourceDocumentIndex)
@@ -80,59 +73,69 @@ func renderedResourceID(rs *resource.Resource, name string) string {
 		url.PathEscape(rs.GetNamespace()) + "|" + url.PathEscape(name)
 }
 
-func (r *Renderer) generatorIdentityName(
-	d *model.ResolvedHelm, rs *resource.Resource, g *loadGraph, mode renameMode, components, hashKnown bool,
-) (string, bool) {
-	if mode == renameAny || components || !hashKnown {
-		return "", false
+// contentHashRemoved returns the name of a generated object without the
+// content hash Kustomize appended to it, or its name as rendered when it
+// carries none.
+//
+// Kustomize adds the hash last, to the finished object, as ten characters of the
+// SHA-256 of its kind, its data (and, for a secret, its type). Recomputing it
+// from the rendered object therefore proves that a suffix is a content hash,
+// whatever the generator options, patches, replacements, components or merges
+// did, and without looking at any other object of the render. A hash-disabled
+// name that merely looks like a hash does not match, and is kept as written.
+//
+// Whether Kustomize appended a hash at all is known from the entries: if none of
+// the kind hashes, no object of the kind carries one, whatever its name looks
+// like or was patched to. Only a render that mixes hashed and hash-disabled
+// entries of one kind cannot tell, for a name that equals the hash of its own
+// data, a hash-disabled entry from a hashed one.
+func contentHashRemoved(rs *resource.Resource, use hashUse) string {
+	name := rs.GetName()
+	if !use.on {
+		return name
 	}
-	k, ok := r.Kustomization(d.FileName)
-	if !ok {
-		return "", false
+	stripped := hashSuffix.ReplaceAllString(name, "")
+	if stripped == "" || stripped == name {
+		return name
 	}
-	kind := d.Kustomize.Generator.Kind
-	prefix, suffix, ok := r.affixes(g.chains[d.FileName], renameAffix, g.count(d.FileName))
-	if !ok {
-		return "", false
+	probe := rs.DeepCopy()
+	if err := probe.SetName(stripped); err != nil {
+		return name
 	}
-	entry := r.generatorName(d.FileName, kind, rs.GetName(), prefix, suffix)
-	if entry == nil || generatorHashDisabled(k, entry) {
-		return "", false
+	hash, err := (&hasher.Hasher{}).Hash(&probe.RNode)
+	if err != nil || name != stripped+"-"+hash {
+		return name
 	}
-	return prefix + entry.Name + suffix, true
+	return stripped
 }
 
-// The global read set is used so an overlapping hash-disabled entry cannot
-// make a rendered hash look like that entry's literal name. Configuration,
-// rather than rendered-name coincidence, determines whether normalization is
-// enabled.
-func uniformGeneratorHashing(r *Renderer, reads []string, kind string) bool {
+// hashUse says whether the generator entries of a kind in a render hash their
+// objects' names (on) and whether any disables it (off).
+type hashUse struct{ on, off bool }
+
+// generatorHashing reads, per generator kind, how the entries of every
+// kustomization of the render hash their objects' names.
+func (r *Renderer) generatorHashing(reads []string) map[string]hashUse {
+	out := map[string]hashUse{}
 	for _, path := range reads {
 		k, ok := r.Kustomization(path)
 		if !ok {
 			continue
 		}
-		if k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash {
-			return false
-		}
-		args := generatorArgs(k, kind)
-		for i := range args {
-			if args[i].Options != nil && args[i].Options.DisableNameSuffixHash {
-				return false
+		for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
+			args := generatorArgs(k, kind)
+			use := out[kind]
+			for i := range args {
+				if generatorHashDisabled(k, &args[i]) {
+					use.off = true
+				} else {
+					use.on = true
+				}
 			}
+			out[kind] = use
 		}
 	}
-	return true
-}
-
-func hasComponentKustomizations(r *Renderer, reads []string) bool {
-	for _, path := range reads {
-		k, ok := r.Kustomization(path)
-		if ok && (k.Kind == types.ComponentKind || len(k.Components) > 0) {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 func sourceResourceID(root, file string, document int) string {

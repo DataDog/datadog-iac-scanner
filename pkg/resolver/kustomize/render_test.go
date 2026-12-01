@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -141,7 +142,8 @@ func checkUniqueResourceIDs(t *testing.T, res *Result) {
 }
 
 // checkDocumentCounts checks that the mapping indexes the documents of every
-// source manifest a render read as the YAML parser does.
+// source manifest a render read as the runtime YAML parser does, with lazy
+// line info.
 func checkDocumentCounts(t *testing.T, r *Renderer, res *Result) {
 	t.Helper()
 	for _, p := range res.Reads {
@@ -149,7 +151,7 @@ func checkDocumentCounts(t *testing.T, r *Renderer, res *Result) {
 		if !ok || IsKustomizationFile(filepath.Base(p)) {
 			continue
 		}
-		parsed, _, _ := yamlparser.ParseWithNodeTransformNoResolve(context.Background(), content, p, nil)
+		parsed, _, _ := yamlparser.ParseWithNodeTransformNoResolve(model.WithLazyLineInfo(context.Background()), content, p, nil)
 		if got := len(r.sourceDocuments(p)); got != len(parsed) {
 			t.Errorf("%s: mapping counts %d documents, the parser %d", p, got, len(parsed))
 		}
@@ -175,6 +177,48 @@ func TestRenderEmptyDocumentIndex(t *testing.T) {
 	}
 	if got["a1"] != 0 || got["a2"] != 1 || got["b1"] != 0 || got["b2"] != 1 || res.MappingFailures != 0 {
 		t.Fatalf("got %v, %d failures", got, res.MappingFailures)
+	}
+}
+
+// TestRenderSourceIndexMatchesParser indexes source documents as the runtime
+// parser does: empty mappings have no index, empty sequences keep one although
+// Kustomize drops them.
+func TestRenderSourceIndexMatchesParser(t *testing.T) {
+	svc := func(n string) string { return "apiVersion: v1\nkind: Service\nmetadata:\n  name: " + n + "\n" }
+	for name, content := range map[string]string{
+		"empty mapping first":   "{}\n---\n" + svc("a1") + "---\n" + svc("a2"),
+		"empty mapping between": svc("a1") + "---\n{}\n---\n" + svc("a2"),
+		"empty mapping last":    svc("a1") + "---\n" + svc("a2") + "---\n{}\n",
+		"empty sequence first":  "[]\n---\n" + svc("a1") + "---\n" + svc("a2"),
+		"empty sequence mid":    svc("a1") + "---\n[]\n---\n" + svc("a2"),
+		"empty sequence last":   svc("a1") + "---\n" + svc("a2") + "---\n[]\n",
+		"null between":          svc("a1") + "---\nnull\n---\n" + svc("a2"),
+		"all together":          "{}\n---\n[]\n---\n" + svc("a1") + "---\n{}\n---\n[]\n---\n" + svc("a2") + "---\n{}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"o/kustomization.yaml": "resources:\n  - a.yaml\n",
+				"o/a.yaml":             content,
+			})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			require.Zero(t, res.MappingFailures)
+
+			_, parsed, _, _, err := yamlparser.Parse(model.WithLazyLineInfo(context.Background()), vfs.NewMemFS(nil),
+				[]byte(content), "a.yaml", false, 0)
+			require.NoError(t, err)
+			want := map[string]int{}
+			for i, d := range parsed {
+				if meta, ok := d["metadata"].(map[string]interface{}); ok {
+					want[meta["name"].(string)] = i
+				}
+			}
+			got := map[string]int{}
+			for _, d := range res.Documents {
+				got[d.Kustomize.RenderedName] = d.SourceDocumentIndex
+			}
+			require.Equal(t, want, got)
+		})
 	}
 }
 
@@ -1677,8 +1721,9 @@ func TestRenderIdentityNameHashDisabled(t *testing.T) {
 	}
 }
 
-// TestRenderIdentityMixedGeneratorSettings retains rendered names when sibling
-// generators use different hash settings, since the origin is ambiguous.
+// TestRenderIdentityMixedGeneratorSettings keys each sibling by its own hash
+// setting: the hashed entry loses its content hash, the hash-disabled one keeps
+// its literal name.
 func TestRenderIdentityMixedGeneratorSettings(t *testing.T) {
 	for _, names := range []struct{ hashed, literal string }{
 		{"app-config", "app"}, {"settings", "settings-d252m8c876"},
@@ -1692,15 +1737,21 @@ func TestRenderIdentityMixedGeneratorSettings(t *testing.T) {
 				ids := make(map[string]string, len(res.Documents))
 				for _, doc := range res.Documents {
 					ids[doc.Kustomize.RenderedNamespace] = doc.Kustomize.ResourceID
-					require.Equal(t, "/ConfigMap|"+doc.Kustomize.RenderedNamespace+"|"+doc.Kustomize.RenderedName, doc.Kustomize.ResourceID)
 				}
 				return ids
 			}
 			first, second := get("one"), get("two")
 			require.Equal(t, "/ConfigMap|b|"+names.literal, first["b"])
 			require.Equal(t, first["b"], second["b"])
-			require.True(t, strings.HasPrefix(first["a"], "/ConfigMap|a|"+names.hashed+"-"))
-			require.NotEqual(t, first["a"], second["a"], "mixed settings consistently retain the rendered content hash")
+			for _, id := range []string{first["a"], second["a"]} {
+				require.NotRegexp(t, hashSuffix, id, "the content hash must not reach the identity")
+			}
+			if names.hashed == "app-config" {
+				require.Equal(t, "/ConfigMap|a|app-config", first["a"])
+				require.Equal(t, first["a"], second["a"], "a matched hashed entry must not change identity with its literals")
+			}
+			// With "settings" the rendered name for value one equals the other entry's
+			// literal, so that render cannot match its entry and uses the source key.
 		})
 	}
 }
@@ -2206,7 +2257,7 @@ func TestAssignResourceIDsCollisionFallbacks(t *testing.T) {
 		})
 	}
 	r := NewRenderer(vfs.Default(), root, 5<<20)
-	err := r.assignResourceIDs(result, []*resource.Resource{newResource(), newResource()}, nil, func() bool { return false })
+	err := r.assignResourceIDs(result, []*resource.Resource{newResource(), newResource()}, func() bool { return false })
 	require.NoError(t, err)
 	require.Equal(t, "source:base%2Fdeployment.yaml#2~0", result.Documents[0].Kustomize.ResourceID)
 	require.Equal(t, "source:base%2Fdeployment.yaml#2~1", result.Documents[1].Kustomize.ResourceID)
@@ -2227,11 +2278,11 @@ func TestAssignResourceIDsUnnamedFallbackAndTimeout(t *testing.T) {
 		Kustomize: &model.KustomizeAttribution{RenderRoot: "/repo", Kind: "ConfigMap"},
 	}}}
 	r := NewRenderer(vfs.Default(), result.Root, 5<<20)
-	err := r.assignResourceIDs(result, []*resource.Resource{newResource()}, nil, func() bool { return false })
+	err := r.assignResourceIDs(result, []*resource.Resource{newResource()}, func() bool { return false })
 	require.NoError(t, err)
 	require.Equal(t, "source:base%2Funnamed.yaml#4", result.Documents[0].Kustomize.ResourceID)
 
-	err = r.assignResourceIDs(result, []*resource.Resource{newResource()}, nil, func() bool { return true })
+	err = r.assignResourceIDs(result, []*resource.Resource{newResource()}, func() bool { return true })
 	var renderErr *RenderError
 	require.ErrorAs(t, err, &renderErr)
 	require.Equal(t, ReasonTimeout, renderErr.Reason)
@@ -2288,4 +2339,347 @@ func TestRenderIdentityDistinctRenderedObjects(t *testing.T) {
 	ids := identities(t, files, "o")
 	require.Len(t, ids, 2)
 	require.NotEqual(t, ids[0], ids[1], "namespace is part of the rendered Kubernetes identity")
+}
+
+const identityDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
+
+// generatedID renders files with literal substituted for the placeholder
+// LITERAL and returns the IDs of the generated ConfigMaps, by rendered name
+// with the hash removed so two renders pair up.
+func generatedIDs(t *testing.T, files map[string]string, literal string) map[string]string {
+	t.Helper()
+	edited := make(map[string]string, len(files))
+	for p, c := range files {
+		edited[p] = strings.ReplaceAll(c, "LITERAL", literal)
+	}
+	res, err := render(t, writeTree(t, edited), "o")
+	require.NoError(t, err)
+	ids := map[string]string{}
+	for _, d := range res.Documents {
+		if d.Kustomize.Generator != nil {
+			ids[d.Kustomize.RenderedNamespace+"|"+d.Kustomize.Kind] = d.Kustomize.ResourceID
+		}
+	}
+	require.NotEmpty(t, ids)
+	return ids
+}
+
+// TestRenderGeneratedIdentityIgnoresContent: the hash of a generated
+// object comes from its content, so identity strips it whenever hashing is on,
+// including when patches, replacements, components or merges rename or rewrite
+// objects.
+func TestRenderGeneratedIdentityIgnoresContent(t *testing.T) {
+	patch := "patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"plain": {
+			files: map[string]string{
+				"o/kustomization.yaml": "configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+			},
+			want: "/ConfigMap||cfg",
+		},
+		"patches": {
+			files: map[string]string{
+				"o/kustomization.yaml": "resources: [deploy.yaml]\n" + patch +
+					"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+				"o/deploy.yaml": identityDeployment,
+			},
+			want: "/ConfigMap||cfg",
+		},
+		"replacements": {
+			files: map[string]string{
+				"o/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n" +
+					"replacements:\n- source: {kind: ConfigMap, name: cfg, fieldPath: data.A}\n" +
+					"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n",
+				"o/deploy.yaml": identityDeployment,
+			},
+			want: "/ConfigMap||cfg",
+		},
+		"component": {
+			files: map[string]string{
+				"o/kustomization.yaml":      "resources: [deploy.yaml]\ncomponents: [comp]\nconfigMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+				"o/deploy.yaml":             identityDeployment,
+				"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonLabels: {tier: web}\n",
+			},
+			want: "/ConfigMap||cfg",
+		},
+		"behavior merge": {
+			files: map[string]string{
+				"base/kustomization.yaml": "configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+				"o/kustomization.yaml":    "resources: [../base]\nconfigMapGenerator:\n- name: cfg\n  behavior: merge\n  literals: [B=two]\n",
+			},
+			want: "/ConfigMap||cfg",
+		},
+		"secret with patches": {
+			files: map[string]string{
+				"o/kustomization.yaml": "resources: [deploy.yaml]\n" + patch +
+					"secretGenerator:\n- name: sec\n  literals: [A=LITERAL]\n",
+				"o/deploy.yaml": identityDeployment,
+			},
+			want: "/Secret||sec",
+		},
+		"name suffix and patches": {
+			files: map[string]string{
+				"o/kustomization.yaml": "resources: [deploy.yaml]\nnameSuffix: -dev\n" + patch +
+					"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+				"o/deploy.yaml": identityDeployment,
+			},
+			want: "/ConfigMap||cfg-dev",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := generatedIDs(t, tc.files, "one")
+			second := generatedIDs(t, tc.files, "two")
+			require.Equal(t, first, second, "editing a literal must not change the identity")
+			for _, id := range first {
+				require.Equal(t, tc.want, id)
+			}
+		})
+	}
+}
+
+// TestRenderGeneratedIdentityKeepsDisabledHashNames never strips a suffix the
+// user wrote: with the hash disabled, a hash-shaped name is the literal name.
+func TestRenderGeneratedIdentityKeepsDisabledHashNames(t *testing.T) {
+	patch := "patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n"
+	for name, files := range map[string]map[string]string{
+		"entry option": {
+			"o/kustomization.yaml": "resources: [deploy.yaml]\n" + patch +
+				"configMapGenerator:\n- name: cfg-bcdfgh2m4k\n  options: {disableNameSuffixHash: true}\n  literals: [A=LITERAL]\n",
+			"o/deploy.yaml": identityDeployment,
+		},
+		"generator options": {
+			"o/kustomization.yaml": "resources: [deploy.yaml]\n" + patch +
+				"generatorOptions: {disableNameSuffixHash: true}\n" +
+				"configMapGenerator:\n- name: cfg-bcdfgh2m4k\n  literals: [A=LITERAL]\n",
+			"o/deploy.yaml": identityDeployment,
+		},
+		"merge with hash disabled": {
+			"base/kustomization.yaml": "configMapGenerator:\n- name: cfg-bcdfgh2m4k\n  options: {disableNameSuffixHash: true}\n  literals: [A=LITERAL]\n",
+			"o/kustomization.yaml": "resources: [../base]\nconfigMapGenerator:\n- name: cfg-bcdfgh2m4k\n  behavior: merge\n" +
+				"  options: {disableNameSuffixHash: true}\n  literals: [B=two]\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, id := range generatedIDs(t, files, "one") {
+				require.Equal(t, "/ConfigMap||cfg-bcdfgh2m4k", id)
+			}
+			require.Equal(t, generatedIDs(t, files, "one"), generatedIDs(t, files, "two"))
+		})
+	}
+}
+
+// TestRenderGeneratedIdentityMixedHashSettings: with hashing on for one entry
+// and off for another, a patch hiding which entry produced an object changes
+// nothing: the hash is removed from the object that carries one and a
+// hash-disabled name is kept as written.
+func TestRenderGeneratedIdentityMixedHashSettings(t *testing.T) {
+	ids := namedGeneratedIDs(t, map[string]string{
+		"o/kustomization.yaml": "resources: [deploy.yaml]\n" +
+			"patches:\n- target: {kind: ConfigMap}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n" +
+			"configMapGenerator:\n- name: hashed\n  literals: [A=one]\n" +
+			"- name: plain\n  options: {disableNameSuffixHash: true}\n  literals: [A=one]\n",
+		"o/deploy.yaml": identityDeployment,
+	}, "plain")
+	require.Equal(t, "/ConfigMap||hashed", ids["ConfigMap:/hashed"])
+	require.Equal(t, "/ConfigMap||plain", ids["ConfigMap:/plain"])
+}
+
+// TestRenderGeneratedIdentityTwoOverlaysStayDistinct: the same generator
+// entry in two overlays keeps one identity per rendered namespace.
+func TestRenderGeneratedIdentityTwoOverlaysStayDistinct(t *testing.T) {
+	files := map[string]string{
+		"o/kustomization.yaml": "resources: [../a, ../b]\n",
+		"a/kustomization.yaml": "namespace: a\nresources: [deploy.yaml]\n" +
+			"patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n" +
+			"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+		"a/deploy.yaml": identityDeployment,
+		"b/kustomization.yaml": "namespace: b\nresources: [deploy.yaml]\n" +
+			"patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n" +
+			"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n",
+		"b/deploy.yaml": identityDeployment,
+	}
+	first := generatedIDs(t, files, "one")
+	require.Equal(t, map[string]string{"a|ConfigMap": "/ConfigMap|a|cfg", "b|ConfigMap": "/ConfigMap|b|cfg"}, first)
+	require.Equal(t, first, generatedIDs(t, files, "two"))
+}
+
+// namedGeneratedIDs renders files and returns the identity of each generated
+// object, keyed by its kind, namespace and rendered name without its hash,
+// except for the names in literal, which are hash-disabled and keep theirs.
+func namedGeneratedIDs(t *testing.T, files map[string]string, literal ...string) map[string]string {
+	t.Helper()
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	ids := map[string]string{}
+	for _, d := range res.Documents {
+		if d.Kustomize.Generator == nil {
+			continue
+		}
+		name := d.Kustomize.RenderedName
+		if !slices.Contains(literal, name) {
+			name = hashSuffix.ReplaceAllString(name, "")
+		}
+		ids[d.Kustomize.Kind+":"+d.Kustomize.RenderedNamespace+"/"+name] = d.Kustomize.ResourceID
+	}
+	return ids
+}
+
+// TestRenderGeneratedIdentityIsStable: whether a generated name carries a
+// content hash is proven from the object alone, so editing one generator, adding
+// or renaming an unrelated entry, or adding another kind never changes the
+// identity of an untouched generated object, and names that look hashed but
+// are literal keep their own identity.
+func TestRenderGeneratedIdentityIsStable(t *testing.T) {
+	patch := "patches:\n- target: {kind: ConfigMap}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n"
+	with := func(files map[string]string, from, to string) map[string]string {
+		out := map[string]string{}
+		for p, c := range files {
+			out[p] = strings.ReplaceAll(c, from, to)
+		}
+		return out
+	}
+	legacy := map[string]string{
+		"o/kustomization.yaml": "sortOptions: {order: legacy}\n" + patch +
+			"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n- name: cfg-d\n  literals: [A=fixed]\n" +
+			"- name: plain\n  options: {disableNameSuffixHash: true}\n  literals: [A=x]\n",
+	}
+	prefixed := map[string]string{
+		"o/kustomization.yaml": "namePrefix: dev-\nsortOptions: {order: legacy}\n" + patch +
+			"configMapGenerator:\n- name: cfg\n  literals: [A=LITERAL]\n" +
+			"- name: cfg-fbcdfgh2m4\n  options: {disableNameSuffixHash: true}\n  literals: [A=fixed]\n",
+	}
+	siblings := func(sibling string, patch string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml": "resources: [../a, ../b]\n",
+			"a/kustomization.yaml": "namespace: a\n" + patch + "configMapGenerator:\n- name: settings\n  literals: [A=one]\n" +
+				"- name: other\n  options: {disableNameSuffixHash: true}\n  literals: [A=x]\n",
+			"b/kustomization.yaml": "namespace: b\nnamePrefix: unrelated-\nconfigMapGenerator:\n- name: " + sibling +
+				"\n  options: {disableNameSuffixHash: true}\n  literals: [A=y]\n",
+		}
+	}
+	single := map[string]string{
+		"o/kustomization.yaml": "resources: [deploy.yaml]\n" + patch + "configMapGenerator:\n- name: cfg\n  literals: [A=one]\n",
+		"o/deploy.yaml":        identityDeployment,
+	}
+	withEntries := func(base map[string]string, extra string) map[string]string {
+		out := map[string]string{}
+		for p, c := range base {
+			out[p] = c
+		}
+		out["o/kustomization.yaml"] += extra
+		return out
+	}
+	const plainEntry = "- name: plain\n  options: {disableNameSuffixHash: true}\n  literals: [A=x]\n"
+	mixed := withEntries(single, plainEntry)
+	lookalikes := func(literal string) map[string]string {
+		off := "  options: {disableNameSuffixHash: true}\n"
+		return map[string]string{
+			"o/kustomization.yaml": "resources: [deploy.yaml]\ncomponents: [comp]\n" +
+				"configMapGenerator:\n- name: cfg-bcdfgh2m4k\n" + off + "  literals: [A=" + literal + "]\n- name: cfg-2456789bcd\n" + off + "  literals: [A=two]\n",
+			"o/deploy.yaml":             identityDeployment,
+			"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nnamePrefix: dev-\n",
+		}
+	}
+	// A hash-disabled name copied from an earlier hashed build equals the hash of
+	// its own data until the data changes: hashing was never on for it.
+	literalHash := map[string]string{
+		"o/kustomization.yaml": "configMapGenerator:\n- name: settings-d252m8c876\n  options: {disableNameSuffixHash: true}\n  literals: [A=LITERAL]\n",
+	}
+	// The same hash-disabled entry reached through two overlays has no single
+	// chain, yet its name must stay as written in each.
+	shared := func(literal string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml": "resources: [../a, ../b]\n",
+			"a/kustomization.yaml": "namespace: a\nresources: [../base]\n",
+			"b/kustomization.yaml": "namespace: b\nresources: [../base]\n",
+			"base/kustomization.yaml": "configMapGenerator:\n- name: settings-d252m8c876\n  options: {disableNameSuffixHash: true}\n" +
+				"  literals: [A=" + literal + "]\n",
+		}
+	}
+	// A name only looks like a hash after the affixes of the kustomization apply;
+	// a component can set the namespace of an object without being in its chain.
+	suffixed := func(literal string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml": "nameSuffix: -d252m8c876\nconfigMapGenerator:\n- name: settings\n  options: {disableNameSuffixHash: true}\n  literals: [A=" + literal + "]\n",
+		}
+	}
+	underComponent := func(setting, literal string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml":      "components: [comp]\nconfigMapGenerator:\n- name: settings-d252m8c876\n  options: {disableNameSuffixHash: true}\n  literals: [A=" + literal + "]\n",
+			"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\n" + setting + "\n",
+		}
+	}
+	// A hash-disabled object a patch renames to a name that looks hashed.
+	patchedName := func(literal string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml": "configMapGenerator:\n- name: settings\n  options: {disableNameSuffixHash: true}\n  literals: [A=" + literal + "]\n" +
+				"patches:\n- target: {kind: ConfigMap, name: settings}\n  patch: |-\n    - op: replace\n      path: /metadata/name\n      value: settings-d252m8c876\n",
+		}
+	}
+	// The hashed name of settings in namespace a is a function of its content
+	// alone: render once to learn it, then name a sibling after it.
+	hashed := ""
+	res, err := render(t, writeTree(t, siblings("filler", patch)), "o")
+	require.NoError(t, err)
+	for _, d := range res.Documents {
+		if d.Kustomize.Generator != nil && strings.HasPrefix(d.Kustomize.RenderedName, "settings-") {
+			hashed = d.Kustomize.RenderedName
+		}
+	}
+	require.NotEmpty(t, hashed)
+
+	for name, tc := range map[string]struct {
+		before, after map[string]string
+		literal       []string
+		kept          []string
+		want          map[string]string
+	}{
+		"render order of generators": {with(legacy, "LITERAL", "one"), with(legacy, "LITERAL", "two"), nil,
+			[]string{"ConfigMap:/cfg", "ConfigMap:/cfg-d", "ConfigMap:/plain"},
+			map[string]string{"ConfigMap:/cfg": "/ConfigMap||cfg", "ConfigMap:/cfg-d": "/ConfigMap||cfg-d", "ConfigMap:/plain": "/ConfigMap||plain"}},
+		"prefixed hash-disabled sibling": {with(prefixed, "LITERAL", "one"), with(prefixed, "LITERAL", "three"), []string{"dev-cfg-fbcdfgh2m4"}, []string{"ConfigMap:/dev-cfg", "ConfigMap:/dev-cfg-fbcdfgh2m4"},
+			map[string]string{"ConfigMap:/dev-cfg": "/ConfigMap||dev-cfg", "ConfigMap:/dev-cfg-fbcdfgh2m4": "/ConfigMap||dev-cfg-fbcdfgh2m4"}},
+		"unrelated sibling in another context": {siblings("filler", patch), siblings(hashed, patch), nil, []string{"ConfigMap:a/settings", "ConfigMap:a/other"}, nil},
+		"unrelated sibling in another namespace, without patches": {siblings("filler", ""), siblings(hashed, ""), nil,
+			[]string{"ConfigMap:a/settings"}, map[string]string{"ConfigMap:a/settings": "/ConfigMap|a|settings"}},
+		"unrelated hash-disabled generator added": {single, mixed, nil, []string{"ConfigMap:/cfg"}, map[string]string{"ConfigMap:/cfg": "/ConfigMap||cfg"}},
+		"secret of the same name added": {mixed, withEntries(mixed, "secretGenerator:\n- name: cfg\n  literals: [A=x]\n"), nil,
+			[]string{"ConfigMap:/cfg", "ConfigMap:/plain"}, map[string]string{"ConfigMap:/cfg": "/ConfigMap||cfg", "ConfigMap:/plain": "/ConfigMap||plain"}},
+		"hash-disabled literal equal to a content hash": {with(literalHash, "LITERAL", "one"), with(literalHash, "LITERAL", "two"),
+			[]string{"settings-d252m8c876"}, []string{"ConfigMap:/settings-d252m8c876"},
+			map[string]string{"ConfigMap:/settings-d252m8c876": "/ConfigMap||settings-d252m8c876"}},
+		"hash-disabled name made hash-shaped by a suffix": {suffixed("one"), suffixed("two"), []string{"settings-d252m8c876"},
+			[]string{"ConfigMap:/settings-d252m8c876"}, map[string]string{"ConfigMap:/settings-d252m8c876": "/ConfigMap||settings-d252m8c876"}},
+		"hash-disabled literal under a component that sets the namespace": {underComponent("namespace: dev", "one"), underComponent("namespace: dev", "two"),
+			[]string{"settings-d252m8c876"}, []string{"ConfigMap:dev/settings-d252m8c876"},
+			map[string]string{"ConfigMap:dev/settings-d252m8c876": "/ConfigMap|dev|settings-d252m8c876"}},
+		"hash-disabled literal under a component that adds a prefix": {underComponent("namePrefix: dev-", "one"), underComponent("namePrefix: dev-", "two"),
+			[]string{"dev-settings-d252m8c876"}, []string{"ConfigMap:/dev-settings-d252m8c876"},
+			map[string]string{"ConfigMap:/dev-settings-d252m8c876": "/ConfigMap||dev-settings-d252m8c876"}},
+		"hash-disabled object patched to a hash-shaped name": {patchedName("one"), patchedName("two"), []string{"settings-d252m8c876"},
+			[]string{"ConfigMap:/settings-d252m8c876"}, map[string]string{"ConfigMap:/settings-d252m8c876": "/ConfigMap||settings-d252m8c876"}},
+		"hash-disabled literal shared by two overlays": {shared("one"), shared("two"), []string{"settings-d252m8c876"},
+			[]string{"ConfigMap:a/settings-d252m8c876", "ConfigMap:b/settings-d252m8c876"},
+			map[string]string{"ConfigMap:a/settings-d252m8c876": "/ConfigMap|a|settings-d252m8c876", "ConfigMap:b/settings-d252m8c876": "/ConfigMap|b|settings-d252m8c876"}},
+		"literal names that look hashed": {lookalikes("one"), lookalikes("three"),
+			[]string{"dev-cfg-bcdfgh2m4k", "dev-cfg-2456789bcd"}, []string{"ConfigMap:/dev-cfg-bcdfgh2m4k", "ConfigMap:/dev-cfg-2456789bcd"},
+			map[string]string{"ConfigMap:/dev-cfg-bcdfgh2m4k": "/ConfigMap||dev-cfg-bcdfgh2m4k", "ConfigMap:/dev-cfg-2456789bcd": "/ConfigMap||dev-cfg-2456789bcd"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, after := namedGeneratedIDs(t, tc.before, tc.literal...), namedGeneratedIDs(t, tc.after, tc.literal...)
+			seen := map[string]string{}
+			for _, key := range tc.kept {
+				require.NotEmpty(t, before[key], "%s is rendered", key)
+				require.Equal(t, before[key], after[key], "the identity of %s must not change", key)
+				require.NotContains(t, seen, before[key], "%s and %s share an identity", key, seen[before[key]])
+				seen[before[key]] = key
+				if tc.want != nil {
+					require.Equal(t, tc.want[key], before[key], "the identity of %s", key)
+				}
+			}
+		})
+	}
 }
