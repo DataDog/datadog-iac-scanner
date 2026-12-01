@@ -7,7 +7,6 @@ package scan
 
 import (
 	"context"
-	_ "embed" // Embed scanner CLI img and scan-flags
 	"os"
 	"path/filepath"
 	"sort"

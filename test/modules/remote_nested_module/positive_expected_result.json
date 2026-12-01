@@ -1,8 +1,0 @@
-[
-  {
-    "queryName": "Automatic Minor Upgrades Disabled",
-    "severity": "LOW",
-    "line": 3,
-    "fileName": "positive.tf"
-  }
-]

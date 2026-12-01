@@ -47,18 +47,6 @@ type moduleCache struct {
 	sf     singleflight.Group
 }
 
-func NewModuleCache() (*moduleCache, error) {
-	root, err := DefaultModuleCacheRoot()
-	if err != nil {
-		return nil, err
-	}
-	budget, err := NewModuleCacheBudget(root, DefaultMaxCacheBytes)
-	if err != nil {
-		return nil, err
-	}
-	return NewModuleCacheWithDir("", budget)
-}
-
 func NewModuleCacheWithDir(dir string, budget *ModuleCacheBudget) (*moduleCache, error) {
 	if dir == "" {
 		if budget != nil && budget.Root() != "" {

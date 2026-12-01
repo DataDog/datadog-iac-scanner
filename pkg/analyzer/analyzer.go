@@ -129,12 +129,6 @@ const (
 	sizeMb        = 1048576
 )
 
-type Parameters struct {
-	Results     string
-	Path        []string
-	MaxFileSize int
-}
-
 // regexSlice is a struct to contain a slice of regex
 type regexSlice struct {
 	regex []*regexp.Regexp

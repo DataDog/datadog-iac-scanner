@@ -67,7 +67,7 @@ generate: mod-tidy ## go generate
 generate-antlr: ## generate parser with ANTLRv4, needs JRE (Java Runtime Environment) on the system
 	@cd pkg/parser/jsonfilter/ && java -jar $(LIB)/antlr-4.13.1-complete.jar -Dlanguage=Go -visitor -no-listener -o parser JSONFilter.g4
 
-.PHONY: test
+.PHONY: test-short
 test-short: # Run sanity unit tests
 test-short: generate
 	$(call print-target)
@@ -120,7 +120,7 @@ docker: ## build docker image
 	$(call print-target)
 	@docker build --build-arg VERSION=${VERSION} --build-arg COMMIT=${COMMIT} -t "kics:${IMAGE_TAG}" .
 
-.PHONY: docker-compose
+.PHONY: dkr-compose
 dkr-compose: ## build docker image and runs docker-compose up
 	$(call print-target)
 	VERSION=${VERSION} COMMIT=${COMMIT} IMAGE_TAG=${IMAGE_TAG} docker-compose up --build
@@ -136,34 +136,6 @@ release: install
 	$(call print-target)
 	@goreleaser --rm-dist
 
-.PHONY: run-local
-run-local: ## run agains local kics.config
-run-local: build
-	$(call print-target)
-	@./bin/kics scan --config kics.config
-
-.PHONY: generate-queries-docs
-generate-queries-docs: ## generate queries catalog md files
-	$(call print-target)
-	@pip3 install -r .github/scripts/docs-generator/requirements.txt
-	@python3 -u .github/scripts/docs-generator/docs-generator.py \
-		-p ./assets/queries/ \
-		-o ./docs/queries/ \
-		-f md \
-		-t .github/scripts/docs-generator/templates
-	@python3 -u -B .github/scripts/docs-generator/query-page-generator/query-page-generator.py \
-    	-p ./assets/queries/ \
-        -o ./docs/queries/ \
-        -f md \
-        --t .github/scripts/docs-generator/query-page-generator/templates/query-page-template.md \
-		--df
-	@echo "\033[36mQueries catalog updated\033[0m"
-
-.PHONY: integration
-integration: ## run kics against all its samples
-	$(call print-target)
-	@go run cmd/console/main.go scan -p assets/queries --log-level DEBUG --log-file
-
 .PHONY: help
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
@@ -171,7 +143,5 @@ help:
 define print-target
 	@printf "Executing target: \033[36m$@\033[0m\n"
 endef
-
-.PHONY: lint-docker-image
 lint-docker-image:
 	docker run -t --rm -v ./:/app -w /app golangci/golangci-lint:v1.57.2 golangci-lint run -v -c /app/.golangci.yml --timeout 20m

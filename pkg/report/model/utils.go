@@ -6,8 +6,6 @@
 package model
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -81,12 +79,4 @@ func GetProviderTag(provider string) string {
 
 func GetSeverityTag(severity model.Severity) string {
 	return fmt.Sprintf(severityTag, severity)
-}
-
-// stringToHash returns a SHA256 hash of the input string.
-func StringToHash(str string) string {
-	hash := sha256.New()
-	hash.Write([]byte(str))
-	hashed := hash.Sum(nil)
-	return hex.EncodeToString(hashed)
 }
