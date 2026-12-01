@@ -112,9 +112,89 @@ func TestDeclaresTargetedResource(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "a block the document drops for a zero count is read off the source",
+			files: model.FileMetadatas{
+				withTypes("a.tf", "vault_policy"),
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a commented block header is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource /* c */ \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a data block is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "data \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON block is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"resource": {"aws_s3_bucket": {"this": {"count": 0}}}}`},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON data block in arrays is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"data": [{"aws_s3_bucket": [{"this": {"count": 0}}]}]}`},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON block with escaped keys is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"\u0072esource": {"aws_s3_bucket": {"this": {"\u0063ount": 0}}}}`},
+			},
+			want: true,
+		},
+		{
+			name: "a JSON source naming no targeted block type",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf.json", Document: model.Document{}, OriginalData: `{"resource": {"vault_policy": {"aws_s3_bucket": {"count": 0}}}, "locals": {"resource": "aws_s3_bucket"}}`},
+			},
+			want: false,
+		},
+		{
+			name: "a block type named only in a comment or a string",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "# resource \"aws_s3_bucket\" \"x\" { count = 0 }\nlocals {\n  s = <<EOT\nresource \"aws_s3_bucket\" \"y\" { count = 0 }\nEOT\n}\n"},
+			},
+			want: false,
+		},
+		{
+			name: "a source naming no targeted block type",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"vault_policy\" \"this\" {\n  count = 0\n  name  = \"aws_s3_bucket\"\n}\n"},
+			},
+			want: false,
+		},
+		{
+			// The parser drops a block only for its count, so a native source
+			// without one holds no block its document lacks.
+			name: "a native source without count is not read",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  acl = \"private\"\n}\n"},
+			},
+			want: false,
+		},
+		{
 			name:  "non-terraform files are ignored",
 			files: model.FileMetadatas{withTypes("main.yaml", "aws_s3_bucket")},
 			want:  false,
+		},
+		{
+			name: "non-terraform sources are ignored",
+			files: model.FileMetadatas{
+				{FilePath: "main.yaml", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count = 0\n}\n"},
+			},
+			want: false,
 		},
 	}
 	for _, tc := range cases {

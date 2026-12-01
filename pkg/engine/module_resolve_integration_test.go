@@ -1012,6 +1012,185 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 	require.NotEmpty(t, vulns, "rule should fire on resolved module resource")
 }
 
+// A resource whose count is off by the module's own default is dropped from
+// the module file's document, so the scan may hold no other resource a rule
+// can match. The module call that turns it on must still be evaluated, with
+// count read from the call's inputs, whatever syntax the module is written in.
+func TestInspect_ModuleCallEnablesResourceOffByDefault(t *testing.T) {
+	native := func(header, count string) string {
+		return `
+variable "enable" {
+  type    = bool
+  default = false
+}
+
+` + header + ` {
+  count = ` + count + `
+  acl   = "public-read"
+}
+`
+	}
+	const jsonVariables = `"variable": {"enable": {"type": "bool", "default": false}},`
+	const callerBody = `
+  source = "../modules/bucket"
+  enable = true
+`
+	type caller struct{ file, src, label string }
+	nativeCaller := func(label string) caller {
+		return caller{"main.tf", "\nmodule \"" + label + "\" {" + callerBody + "}\n", label}
+	}
+	jsonCaller := func(label string) caller {
+		return caller{"main.tf.json", `{"module": {"` + label + `": {"source": "../modules/bucket", "enable": true}}}`, label}
+	}
+	// A module label starting with an underscore is still a call.
+	callers := map[string]caller{
+		"native caller named _bucket": nativeCaller("_bucket"),
+		"JSON caller named _bucket":   jsonCaller("_bucket"),
+	}
+	cases := []struct{ name, file, module string }{
+		{"directly", "main.tf", native(`resource "aws_s3_bucket" "this"`, "var.enable ? 1 : 0")},
+		{
+			"comments between the header tokens", "main.tf",
+			native(`resource /* bucket */ "aws_s3_bucket" /* name */ "this"`, "var.enable ? 1 : 0"),
+		},
+		{"JSON", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": {"aws_s3_bucket": {"this": {"count": "${var.enable ? 1 : 0}", "acl": "public-read"}}}
+}`},
+		{"JSON with an escaped block key", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": {"aws_s3_bucket": {"this": {"count": "${var.enable ? 1 : 0}", "acl": "public-read"}}}
+}`},
+		{"JSON blocks in arrays", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": [{"aws_s3_bucket": [{"this": {"count": "${var.enable ? 1 : 0}", "acl": "public-read"}}]}]
+}`},
+		{"native caller named _bucket", "main.tf", native(`resource "aws_s3_bucket" "this"`, "var.enable ? 1 : 0")},
+		{
+			"JSON caller named _bucket", "main.tf.json", `{
+  ` + jsonVariables + `
+  "resource": {"aws_s3_bucket": {"this": {"count": "${var.enable ? 1 : 0}", "acl": "public-read"}}}
+}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rootDir := filepath.Join(root, "stack")
+			modDir := filepath.Join(root, "modules", "bucket")
+			require.NoError(t, os.MkdirAll(rootDir, 0o755))
+			require.NoError(t, os.MkdirAll(modDir, 0o755))
+			caller, ok := callers[tc.name]
+			if !ok {
+				caller = nativeCaller("bucket")
+			}
+			rootPath := filepath.Join(rootDir, caller.file)
+			modPath := filepath.Join(modDir, tc.file)
+			require.NoError(t, os.WriteFile(rootPath, []byte(caller.src), 0o644))
+			require.NoError(t, os.WriteFile(modPath, []byte(tc.module), 0o644))
+
+			var files model.FileMetadatas
+			files = append(files, parseTerraform(t, rootPath)...)
+			modFiles := parseTerraform(t, modPath)
+			for _, f := range modFiles {
+				require.NotContains(t, f.Document, "resource", "the module's default drops the resource")
+			}
+			files = append(files, modFiles...)
+			ins := newTestInspector(t, inspectorOpts{
+				queries: []model.QueryMetadata{{
+					Query:       "acl_rule",
+					Content:     aclRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "acl-rule"},
+					Aggregation: 1,
+				}},
+				repoPath:      root,
+				vb:            DefaultVulnerabilityBuilder,
+				flagEvaluator: featureflags.NewLocalEvaluator(),
+			})
+
+			vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+			require.NoError(t, err)
+			require.Empty(t, ins.GetFailedQueries())
+			require.Len(t, vulns, 1, "the call turns the resource on")
+			require.Equal(t, "stack/"+caller.file+"|module."+caller.label, vulns[0].ModuleCallChain)
+		})
+	}
+}
+
+// A root that calls no module can also hold a targeted block only its source
+// shows: the parser drops a block whose count it computes as zero, while
+// Terraform converts a variable's default to its declared type first. The root
+// is still evaluated, so the instance Terraform creates is scanned, and a block
+// Terraform does not create stays without a finding.
+func TestInspect_RootResourceDroppedFromDocument(t *testing.T) {
+	cases := []struct {
+		name, src string
+		findings  int
+	}{
+		{
+			name: "created once the default takes its declared type",
+			src: `
+variable "n" {
+  type    = string
+  default = 1
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.n == "1" ? 1 : 0
+  acl   = "public-read"
+}
+`,
+			findings: 1,
+		},
+		{
+			name: "not created by Terraform either",
+			src: `
+variable "enable" {
+  type    = bool
+  default = false
+}
+
+resource "aws_s3_bucket" "this" {
+  count = var.enable ? 1 : 0
+  acl   = "public-read"
+}
+`,
+			findings: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "main.tf")
+			require.NoError(t, os.WriteFile(path, []byte(tc.src), 0o644))
+			files := parseTerraform(t, path)
+			for _, f := range files {
+				require.NotContains(t, f.Document, "resource", "the parser drops the resource")
+			}
+			ins := newTestInspector(t, inspectorOpts{
+				queries: []model.QueryMetadata{{
+					Query:       "acl_rule",
+					Content:     aclRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "acl-rule"},
+					Aggregation: 1,
+				}},
+				repoPath:      root,
+				vb:            DefaultVulnerabilityBuilder,
+				flagEvaluator: featureflags.NewLocalEvaluator(),
+			})
+
+			vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+			require.NoError(t, err)
+			require.Empty(t, ins.GetFailedQueries())
+			require.Len(t, vulns, tc.findings)
+		})
+	}
+}
+
 // Exercise the existing rule interface against evaluated root instances. Each
 // positive expansion has a private first instance so a finding proves later
 // instances were projected, rather than just the declaration scanned once.
