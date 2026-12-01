@@ -6,6 +6,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -185,6 +186,27 @@ func TestDeclaresTargetedResource(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "a native source naming count only inside another identifier is not read",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  account_id = 1\n}\n"},
+			},
+			want: false,
+		},
+		{
+			name: "a count followed by a comment is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count /*c*/ = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
+			name: "a count followed by a newline is read off the source",
+			files: model.FileMetadatas{
+				{FilePath: "b.tf", Document: model.Document{}, OriginalData: "resource \"aws_s3_bucket\" \"this\" {\n  count\n  = 0\n}\n"},
+			},
+			want: true,
+		},
+		{
 			name:  "non-terraform files are ignored",
 			files: model.FileMetadatas{withTypes("main.yaml", "aws_s3_bucket")},
 			want:  false,
@@ -199,13 +221,13 @@ func TestDeclaresTargetedResource(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := declaresTargetedResource(tc.files, targets); got != tc.want {
+			if got := declaresTargetedResource(context.Background(), tc.files, targets); got != tc.want {
 				t.Fatalf("declaresTargetedResource() = %v, want %v", got, tc.want)
 			}
 		})
 	}
 
-	if !declaresTargetedResource(model.FileMetadatas{withTypes("a.tf", "vault_policy")}, nil) {
+	if !declaresTargetedResource(context.Background(), model.FileMetadatas{withTypes("a.tf", "vault_policy")}, nil) {
 		t.Fatal("a nil filter must never skip evaluation")
 	}
 }

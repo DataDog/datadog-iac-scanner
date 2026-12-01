@@ -1059,7 +1059,7 @@ variable "enable" {
 }`},
 		{"JSON with an escaped block key", "main.tf.json", `{
   ` + jsonVariables + `
-  "resource": {"aws_s3_bucket": {"this": {"count": "${var.enable ? 1 : 0}", "acl": "public-read"}}}
+  "\u0072esource": {"aws_s3_bucket": {"this": {"\u0063ount": "${var.enable ? 1 : 0}", "acl": "public-read"}}}
 }`},
 		{"JSON blocks in arrays", "main.tf.json", `{
   ` + jsonVariables + `
