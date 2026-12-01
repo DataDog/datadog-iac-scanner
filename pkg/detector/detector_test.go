@@ -14,8 +14,11 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"gopkg.in/yaml.v3"
 )
 
 type mockkindDetectLine struct {
@@ -187,4 +190,74 @@ func TestStructuredSourceMappingIndex(t *testing.T) {
 	_, err := d.DetectPath(ctx, file, model.SourcePath{{Key: "property_0"}})
 	require.NoError(t, err)
 	require.Same(t, cached, d.source.mappings[root], "all property lookups reuse one index of borrowed source nodes")
+}
+
+func TestCISourceSnapshotCacheIdentity(t *testing.T) {
+	const withCR = "# comment\rhidden: true\nvisible: true\n"
+	const withoutCR = "# commenthidden: true\nvisible: true\n"
+	require.Equal(t, *utils.SplitLines(withCR), *utils.SplitLines(withoutCR), "display equality cannot establish source identity")
+	d := NewDetectLine(1)
+	for _, tc := range []struct {
+		name, source, platform string
+		want                   int
+	}{
+		{"initial CI", withCR, platforms.CICD, 1}, {"same CI bytes", withCR, platforms.CICD, 1},
+		{"different original bytes", withoutCR, platforms.CICD, 2}, {"return to original bytes", withCR, platforms.CICD, 1},
+		// Non-CI CR handling is a known limitation preserved by this CI-only fix.
+		{"current non-CI limitation", withCR, platforms.Kubernetes, 2}, {"return to CI mode", withCR, platforms.CICD, 1},
+	} {
+		var raw yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(tc.source), &raw))
+		f := &model.FileMetadata{Kind: model.KindYAML, FilePath: "same.yml", Platform: tc.platform, OriginalData: tc.source, YAMLSourceLine: raw.Content[0].Line}
+		f.SetLazyLines()
+		got, err := d.DetectPath(t.Context(), f, model.SourcePath{})
+		require.NoError(t, err)
+		require.Equalf(t, tc.want, got.Line, "step %s", tc.name)
+	}
+	// Switching source kind must not retain a stale YAML snapshot.
+	jsonFile := &model.FileMetadata{Kind: model.KindJSON, OriginalData: "{\"visible\":true}\n"}
+	got, err := d.DetectPath(t.Context(), jsonFile, model.SourcePath{{Key: "visible"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, got.Line)
+	require.Empty(t, d.source.originalSource, "the cache retains only the active source snapshot")
+	// Display-only CI callers cannot prove the original source coordinates.
+	lines := *utils.SplitLines(withoutCR)
+	for _, platform := range []string{platforms.CICD, platforms.Kubernetes} {
+		file := &model.FileMetadata{Kind: model.KindYAML, Platform: platform, LinesOriginalData: &lines, YAMLSourceLine: 2}
+		got, err = d.DetectPath(t.Context(), file, model.SourcePath{{Key: "visible"}})
+		if platform == platforms.CICD {
+			require.ErrorContains(t, err, "original CI source unavailable")
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, 2, got.Line)
+		}
+	}
+
+}
+
+func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
+	const source = "# header\rfirst: true\n---\nsecond: true\n"
+	d := NewDetectLine(1)
+	decoder := yaml.NewDecoder(strings.NewReader(source))
+	for i, want := range []int{1, 3} {
+		var raw yaml.Node
+		require.NoError(t, decoder.Decode(&raw))
+		f := &model.FileMetadata{Kind: model.KindYAML, Platform: platforms.CICD, FilePath: "same.yml", OriginalData: source, SourceDocumentIndex: i, YAMLSourceLine: raw.Content[0].Line}
+		f.SetLazyLines()
+		f.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+			return map[string]interface{}{}, nil
+		})
+		f.SetReleaseOriginalDataAfterLineInfo(true)
+		require.NoError(t, f.EnsureLineInfoDocument(t.Context()))
+		var cached *yaml.Node
+		for range 2 {
+			got, err := d.DetectPath(t.Context(), f.ShallowCopy(), model.SourcePath{})
+			require.NoError(t, err)
+			require.Equal(t, want, got.Line)
+			if cached == nil {
+				cached = d.source.documents[i]
+			}
+			require.Same(t, cached, d.source.documents[i], "repeated lookup reuses the parsed tree")
+		}
+	}
 }

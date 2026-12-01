@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/stretchr/testify/require"
 )
 
@@ -564,4 +565,34 @@ func TestLinesContainingIndexConcurrent(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+}
+
+func TestLineInfoReleasePreservesRequiredSource(t *testing.T) {
+	const source = "# comment\rjob:\n  script: run\n"
+	for _, tc := range []struct {
+		kind     FileKind
+		platform string
+		retain   bool
+	}{
+		{KindYAML, platforms.CICD, true}, {KindTerraform, platforms.Terraform, true},
+		{KindTerraformPlan, platforms.Terraform, true}, {KindYAML, platforms.Kubernetes, false},
+	} {
+		t.Run(fmt.Sprint(tc.kind, tc.platform), func(t *testing.T) {
+			f := &FileMetadata{Kind: tc.kind, Platform: tc.platform, OriginalData: source}
+			f.SetLazyLines()
+			f.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) {
+				return map[string]interface{}{}, nil
+			})
+			f.SetReleaseOriginalDataAfterLineInfo(true)
+			require.NoError(t, f.EnsureLineInfoDocument(t.Context()))
+			if tc.retain {
+				require.Equal(t, source, f.OriginalData)
+			} else {
+				require.Empty(t, f.OriginalData)
+			}
+			require.Equal(t, []string{"# commentjob:", "  script: run", ""}, f.Lines())
+			f.ReleasePostEvalData()
+			require.Empty(t, f.OriginalData, "original source can be released after detection")
+		})
+	}
 }

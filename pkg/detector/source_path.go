@@ -91,22 +91,30 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 	return sourceLines(file, line, d.outputLines)
 }
 
+func (cache *sourceDocumentCache) matchesYAMLSource(file *model.FileMetadata, lines []string) bool {
+	nativeCI := file.Platform == platforms.CICD
+	return cache.documents != nil && cache.kind == file.Kind &&
+		cache.textCoordinates == nativeCI && (!nativeCI || cache.originalSource == file.OriginalData) &&
+		sameSourceLines(lines, cache.lines)
+}
+
 func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMetadata) ([]*yaml.Node, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	lines := file.Lines()
 	nativeCI := file.Platform == platforms.CICD
+	if nativeCI && file.OriginalData == "" {
+		return nil, fmt.Errorf("original CI source unavailable for structured location lookup")
+	}
+	lines := file.Lines()
 	// Native CI provenance refers to the original YAML coordinates. Display
 	// lines strip CR and cannot identify or reconstruct that source snapshot.
-	if cache.documents != nil && cache.kind == file.Kind &&
-		cache.textCoordinates == nativeCI && (!nativeCI || cache.originalSource == file.OriginalData) &&
-		sameSourceLines(lines, cache.lines) {
+	if cache.matchesYAMLSource(file, lines) {
 		cache.lines = lines
 		return cache.documents, nil
 	}
 	source := file.OriginalData
-	if !nativeCI || source == "" {
+	if !nativeCI {
 		source = strings.Join(lines, "\n")
 	}
 	documents, err := decodeWrittenYAML(ctx, source)

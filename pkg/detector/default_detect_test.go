@@ -8,12 +8,10 @@ package detector
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
-	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
@@ -991,58 +989,6 @@ func TestYAMLMergeFindingLocations(t *testing.T) {
 		file := &model.FileMetadata{FilePath: "items.yaml", Kind: model.KindYAML, OriginalData: source, LineInfoDocument: doc}
 		for key, line := range map[string]int{"items.0": 3, "items.0.own": tc.ownLine, "items.0.inherited": tc.mergeLine} {
 			require.Equal(t, line, NewDetectLine(2).DetectLine(context.Background(), file, key).Line, key)
-		}
-	}
-}
-
-func TestCISourceSnapshotCacheIdentity(t *testing.T) {
-	const withCR = "# comment\rhidden: true\nvisible: true\n"
-	const withoutCR = "# commenthidden: true\nvisible: true\n"
-	require.Equal(t, *utils.SplitLines(withCR), *utils.SplitLines(withoutCR), "display equality cannot establish source identity")
-	d := NewDetectLine(1)
-	for _, tc := range []struct {
-		source, platform string
-		want             int
-	}{
-		{withCR, platforms.CICD, 1}, {withCR, platforms.CICD, 1},
-		{withoutCR, platforms.CICD, 2}, {withCR, platforms.CICD, 1},
-		{withCR, platforms.Kubernetes, 2}, {withCR, platforms.CICD, 1},
-	} {
-		var raw yaml.Node
-		require.NoError(t, yaml.Unmarshal([]byte(tc.source), &raw))
-		f := &model.FileMetadata{Kind: model.KindYAML, FilePath: "same.yml", Platform: tc.platform, OriginalData: tc.source, YAMLSourceLine: raw.Content[0].Line}
-		f.SetLazyLines()
-		got, err := d.DetectPath(t.Context(), f, model.SourcePath{})
-		require.NoError(t, err)
-		require.Equal(t, tc.want, got.Line)
-	}
-	// Switching source kind must not retain a stale YAML snapshot.
-	jsonFile := &model.FileMetadata{Kind: model.KindJSON, OriginalData: "{\"visible\":true}\n"}
-	got, err := d.DetectPath(t.Context(), jsonFile, model.SourcePath{{Key: "visible"}})
-	require.NoError(t, err)
-	require.Equal(t, 1, got.Line)
-	require.Empty(t, d.source.originalSource, "the cache retains only the active source snapshot")
-	// Existing callers with only LF display snapshots retain their behavior.
-	lines := *utils.SplitLines(withoutCR)
-	lineOnly := &model.FileMetadata{Kind: model.KindYAML, Platform: platforms.CICD, LinesOriginalData: &lines, YAMLSourceLine: 2}
-	got, err = d.DetectPath(t.Context(), lineOnly, model.SourcePath{{Key: "visible"}})
-	require.NoError(t, err)
-	require.Equal(t, 2, got.Line)
-}
-
-func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
-	const source = "# header\rfirst: true\n---\nsecond: true\n"
-	d := NewDetectLine(1)
-	decoder := yaml.NewDecoder(strings.NewReader(source))
-	for i, want := range []int{1, 3} {
-		var raw yaml.Node
-		require.NoError(t, decoder.Decode(&raw))
-		f := &model.FileMetadata{Kind: model.KindYAML, Platform: platforms.CICD, FilePath: "same.yml", OriginalData: source, SourceDocumentIndex: i, YAMLSourceLine: raw.Content[0].Line}
-		f.SetLazyLines()
-		for range 2 {
-			got, err := d.DetectPath(t.Context(), f.ShallowCopy(), model.SourcePath{})
-			require.NoError(t, err)
-			require.Equal(t, want, got.Line)
 		}
 	}
 }
