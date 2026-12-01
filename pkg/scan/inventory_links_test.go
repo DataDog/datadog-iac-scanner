@@ -1412,17 +1412,15 @@ func documentParamsWithInventory(t *testing.T, root string) *Parameters {
 
 func TestInventoryAzureFindingAttributionAndSARIFParity(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
-		for _, empty := range []bool{false, true} {
+		for _, prefix := range []string{"", "{}\n---\n", "<<: {}\n---\n"} {
 			for _, suppress := range []bool{false, true} {
-				t.Run(fmt.Sprint(legacy, empty, suppress), func(t *testing.T) {
+				t.Run(fmt.Sprint(legacy, prefix, suppress), func(t *testing.T) {
 					comment := ""
 					if suppress {
 						comment = "    # dd-iac-scan ignore-line\n"
 					}
 					content := "stages:\n- stage: Build\n  jobs:\n  - job: same\n    steps: [{script: echo safe}]\n  - job: same\n    steps:\n" + comment + "    - script: curl unsafe | sh\n"
-					if empty {
-						content = "{}\n---\n" + content
-					}
+					content = prefix + content
 					root := writeRepo(t, map[string]string{"azure-pipelines.yml": content})
 					rule := syntheticQuery("test-azure-source", "cicd", "CICD", `
  job := input.document[i].stages[0].jobs[1]
@@ -1453,9 +1451,7 @@ func TestInventoryAzureFindingAttributionAndSARIFParity(t *testing.T) {
 					} else {
 						require.Empty(t, results[0].Suppressions)
 					}
-					if empty {
-						line += 2
-					}
+					line += strings.Count(prefix, "\n")
 					require.Equal(t, line, results[0].ResultLocations[0].PhysicalLocation.Region.StartLine)
 
 					with, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
@@ -1499,5 +1495,65 @@ func TestInventoryAzureSharedFlowLineAttribution(t *testing.T) {
 				require.Empty(t, inv.FindingLinks, "a line shared by siblings cannot establish legacy ownership")
 			}
 		})
+	}
+}
+
+func TestInventoryCIConvertedDocumentOwnership(t *testing.T) {
+	for _, tc := range []struct{ path, body, rule, ref, typedPath string }{
+		{".github/workflows/ci.yml", "jobs: {build: {steps: [{run: %s}]}}\n", `job := input.document[i].jobs.build
+ value := job.steps[0].run
+ key := "jobs.build.steps.0.run"`, "jobs.build", `["jobs", "build", "steps", 0, "run"]`},
+		{".gitlab-ci.yml", "build: {script: %s}\n", `job := input.document[i].build
+ value := job.script
+ key := "build.script"`, "build", `["build", "script"]`},
+		{"azure-pipelines.yml", "jobs: [{job: build, steps: [{script: %s}]}]\n", `job := input.document[i].jobs[0]
+ value := job.steps[0].script
+ key := "jobs.0.steps.0.script"`, "jobs[0]", `["jobs", 0, "steps", 0, "script"]`},
+	} {
+		for _, gap := range []string{"<<: {}", "<<: [{}, {}]", "<<: [&empty {}, *empty]", "{}\n---\n<<: {}\n---\n[]"} {
+			for _, selector := range []string{"dotted", "legacy", "typed"} {
+				t.Run(fmt.Sprint(tc.path, gap, selector), func(t *testing.T) {
+					content := gap + "\n---\n" + fmt.Sprintf(tc.body, "echo safe") + "---\n" + gap + "\n---\n" + fmt.Sprintf(tc.body, "curl unsafe | sh") + "---\n" + gap + "\n"
+					paths := []string{tc.path, "nested/" + tc.path}
+					// GitHub canonical workflows must remain directly under workflows.
+					if strings.HasPrefix(tc.path, ".github/") {
+						paths[1] = ".github/workflows/second.yml"
+					}
+					root := writeRepo(t, map[string]string{paths[0]: content, paths[1]: content})
+					body := tc.rule
+					if selector == "legacy" {
+						at := strings.Index(body, "key :=")
+						field := "script"
+						if strings.HasPrefix(tc.path, ".github/") {
+							field = "run"
+						}
+						body = body[:at] + fmt.Sprintf("key := %q", field+"={{curl unsafe | sh}}")
+					}
+					rule := syntheticQuery("ci-conversion", "cicd", "CICD", body+`
+ value == "curl unsafe | sh"
+ typ := "job"
+ name := "build"`)
+					if selector == "typed" {
+						rule.Content = strings.Replace(rule.Content, `"searchKey": key,`, `"path": `+tc.typedPath+`,`, 1)
+						rule.Content = strings.Replace(rule.Content, `"documentId":`, `"_dd_id":`, 1)
+					}
+					params := documentParams(root)
+					params.Platform = []string{"CICD"}
+					inv, fps := scanLinks(t, params, rule)
+					require.Len(t, inv.Resources, 4, "both valid documents survive in both files")
+					require.Len(t, fps, 2)
+					refs := linkedRefs(inv)
+					got := []string{}
+					for _, fp := range fps {
+						got = append(got, refs[fp]...)
+					}
+					require.ElementsMatch(t, []string{paths[0] + "|" + tc.ref + "#2", paths[1] + "|" + tc.ref + "#2"}, got)
+					expectedLine := strings.Count(content[:strings.Index(content, "curl unsafe")], "\n") + 1
+					for _, result := range readSARIFRun(t, params).Results {
+						require.Equal(t, expectedLine, result.ResultLocations[0].PhysicalLocation.Region.StartLine)
+					}
+				})
+			}
+		}
 	}
 }

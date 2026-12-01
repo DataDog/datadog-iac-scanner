@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,6 +31,7 @@ type sourceDocumentCache struct {
 	kind          model.FileKind
 	lines         []string
 	documents     []*yaml.Node
+	byLine        map[int]int
 	jsonDocuments []*jsonSourceNode
 	mappings      map[*yaml.Node]*sourceMapping
 }
@@ -69,6 +71,13 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 		return model.VulnerabilityLines{}, err
 	}
 	index := file.SourceDocumentIndex
+	if file.Platform == platforms.CICD && file.YAMLSourceLine > 0 {
+		var found bool
+		index, found = d.source.byLine[file.YAMLSourceLine]
+		if !found {
+			return model.VulnerabilityLines{}, fmt.Errorf("source document line unavailable")
+		}
+	}
 	if index < 0 || index >= len(documents) {
 		return model.VulnerabilityLines{}, fmt.Errorf("source document index unavailable")
 	}
@@ -98,6 +107,10 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 	}
 	cache.kind, cache.lines, cache.documents, cache.mappings = file.Kind, lines, documents, nil
 	cache.jsonDocuments = nil
+	cache.byLine = make(map[int]int, len(documents))
+	for i, node := range documents {
+		cache.byLine[node.Line] = i
+	}
 	return documents, nil
 }
 

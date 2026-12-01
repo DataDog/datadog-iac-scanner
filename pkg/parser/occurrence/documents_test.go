@@ -472,7 +472,8 @@ func TestAzureDoesNotEmitGitHubJobOccurrences(t *testing.T) {
 
 func azureResources(t testing.TB, source string, lazy bool) []model.ResourceOccurrence {
 	t.Helper()
-	ctx := context.Background()
+	metadata := &model.YAMLParseMetadata{}
+	ctx := model.WithYAMLParseMetadata(context.Background(), metadata)
 	if lazy {
 		ctx = model.WithLazyLineInfo(ctx)
 	}
@@ -482,7 +483,7 @@ func azureResources(t testing.TB, source string, lazy bool) []model.ResourceOccu
 	require.NoError(t, err)
 	var files model.FileMetadatas
 	for i, doc := range docs {
-		files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: "azure-pipelines.yml", OriginalData: source, Kind: model.KindYAML, Platform: platforms.CICD, Document: doc})
+		files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: "azure-pipelines.yml", OriginalData: source, Kind: model.KindYAML, Platform: platforms.CICD, Document: doc, YAMLSourceLine: metadata.DocumentSourceLine(doc)})
 	}
 	rows := collectDocumentResources(files)
 	after, err := json.Marshal(docs)
@@ -564,6 +565,12 @@ func TestAzureDocumentAlignment(t *testing.T) {
 		require.Equal(t, 9, rows[2].Source.Start.Line)
 		require.Equal(t, rows[1].DocumentIndex, rows[2].DocumentIndex)
 		require.Less(t, rows[0].DocumentIndex, rows[1].DocumentIndex)
+		for _, dropped := range []string{"<<: {}", "<<: [{}, {}]", "<<: [&empty {}, *empty]"} {
+			kept := azureResources(t, "jobs: [{job: visible}]\n---\n"+dropped+"\n", lazy)
+			require.Len(t, kept, 1, "a trailing converted-empty document cannot remove a valid declaration")
+			require.Equal(t, "visible", kept[0].ResourceName)
+			require.Equal(t, 1, kept[0].Source.Start.Line)
+		}
 	}
 }
 
@@ -608,38 +615,44 @@ func TestAzureFlowDeclarationRanges(t *testing.T) {
 func TestCIProvidersDocumentOwnershipModes(t *testing.T) {
 	for _, path := range []string{".github/workflows/build.yml", ".gitlab-ci.yml", "azure-pipelines.yml"} {
 		for _, lazy := range []bool{false, true} {
-			t.Run(fmt.Sprint(path, lazy), func(t *testing.T) {
-				body := "jobs: {first: {runs-on: ubuntu-latest}}\n"
-				if path == ".gitlab-ci.yml" {
-					body = "first: {script: echo safe}\n"
-				}
-				if path == "azure-pipelines.yml" {
-					body = "jobs: [{job: first}]\n"
-				}
-				source := "{}\n---\n" + body + "---\n{}\n---\n[]\n---\n" + body
-				ctx := context.Background()
-				if lazy {
-					ctx = model.WithLazyLineInfo(ctx)
-				}
-				_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, false, 0)
-				require.NoError(t, err)
-				var files model.FileMetadatas
-				for i, doc := range docs {
-					files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: path, OriginalData: source, Platform: platforms.CICD, Kind: model.KindYAML, Document: doc})
-				}
-				// Enumeration does not need to inherit the parser's context options.
-				rows := collectDocumentResources(files)
-				require.Len(t, rows, 2)
-				indices := []int{0, 2}
-				if !lazy {
-					indices = []int{1, 4}
-				}
-				for i, row := range rows {
-					require.Equal(t, indices[i], row.DocumentIndex)
-					require.Equal(t, fmt.Sprint(indices[i]), row.DocumentID)
-					require.Equal(t, 3+i*6, row.Source.Start.Line)
-				}
-			})
+			for _, gap := range []string{"{}", "<<: {}", "<<: [{}, {}]", "<<: [&empty {}, *empty]", "scalar", "null", "[]"} {
+				t.Run(fmt.Sprint(path, lazy, gap), func(t *testing.T) {
+					body := "jobs: {first: {runs-on: ubuntu-latest}}\n"
+					if path == ".gitlab-ci.yml" {
+						body = "first: {script: echo safe}\n"
+					}
+					if path == "azure-pipelines.yml" {
+						body = "jobs: [{job: first}]\n"
+					}
+					source := gap + "\n---\n" + body + "---\n" + gap + "\n---\n" + body + "---\n" + gap + "\n"
+					metadata := &model.YAMLParseMetadata{}
+					ctx := model.WithYAMLParseMetadata(context.Background(), metadata)
+					if lazy {
+						ctx = model.WithLazyLineInfo(ctx)
+					}
+					_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+					require.NoError(t, err)
+					var files model.FileMetadatas
+					expectedIDs := []string{}
+					for i, doc := range docs {
+						line := metadata.DocumentSourceLine(doc)
+						require.Positive(t, line)
+						files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: path, OriginalData: source, Platform: platforms.CICD, Kind: model.KindYAML, Document: doc, YAMLSourceLine: line})
+						if line == 3 || line == 7 {
+							expectedIDs = append(expectedIDs, fmt.Sprint(i))
+						}
+					}
+					// Native provenance remains valid independently of caller context.
+					rows := collectDocumentResources(files)
+					require.Len(t, rows, 2)
+					for i, row := range rows {
+						require.Equal(t, expectedIDs[i], row.DocumentID)
+						require.Equal(t, fmt.Sprint(row.DocumentIndex), row.DocumentID)
+						require.Equal(t, 3+i*4, row.Source.Start.Line)
+						require.Equal(t, 3+i*4, row.Source.End.Line)
+					}
+				})
+			}
 		}
 	}
 }

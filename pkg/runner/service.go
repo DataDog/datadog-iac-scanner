@@ -24,6 +24,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/minified"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -171,6 +172,7 @@ type parseCacheKey struct {
 // top-level maps, which Combine augments with per-file id/file entries.
 type sharedParse struct {
 	yamlAliasDocuments []bool
+	yamlSourceLines    []int
 	parseDiagnostics   []model.ParseDiagnostic
 
 	// content is the interned content, the files' OriginalData.
@@ -257,6 +259,7 @@ func (s *Service) storeSharedParse(contract, key string, documents *parser.Parse
 	s.parsedShares[parseCacheKey{contract: contract, content: key}] = &sharedParse{
 		content:            key,
 		yamlAliasDocuments: documents.YAMLAliasDocuments,
+		yamlSourceLines:    documents.YAMLSourceLines,
 		parseDiagnostics:   documents.ParseDiagnostics,
 		docs:               cached,
 		kind:               documents.Kind,
@@ -570,6 +573,14 @@ func newLineInfoLoaderWithReparser(
 		reparsed, err := reparse(ctx, f)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to reparse %s for line info", filename)
+		}
+		if f.Platform == platforms.CICD && f.YAMLSourceLine > 0 {
+			for i, line := range reparsed.YAMLSourceLines {
+				if line == f.YAMLSourceLine {
+					return reparsed.Docs[i], nil
+				}
+			}
+			return nil, errors.Errorf("reparse of %s has no document at source line %d", filename, f.YAMLSourceLine)
 		}
 		if docIdx >= len(reparsed.Docs) {
 			return nil, errors.Errorf(

@@ -45,10 +45,6 @@ func Documents(ctx context.Context, files model.FileMetadatas, add func(*model.F
 			index++
 		} else {
 			index = 0
-			e.documentCount = 1
-			for j := i + 1; j < len(byPath) && byPath[j].FilePath == f.FilePath; j++ {
-				e.documentCount++
-			}
 		}
 		rows := e.documentOccurrences(f, index)
 		for j := range rows {
@@ -60,8 +56,7 @@ func Documents(ctx context.Context, files model.FileMetadatas, add func(*model.F
 }
 
 type documentEnumerator struct {
-	ctx           context.Context
-	documentCount int
+	ctx context.Context
 	// yaml is the file at yamlPath, decoded once for all its documents.
 	yamlPath string
 	yaml     *yamlFile
@@ -76,6 +71,7 @@ type yamlFile struct {
 	nodes  []*yaml.Node
 	ranges []lineRange
 	lines  []string
+	byLine map[int]int
 }
 
 type chartInfo struct{ name, version string }
@@ -344,6 +340,13 @@ func flowValue(lines []string, row, col int) string {
 // and the document's line range.
 func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*yaml.Node, lineRange, bool) {
 	file := e.yamlFile(f)
+	if f.Platform == platforms.CICD && f.YAMLSourceLine > 0 {
+		at, ok := file.byLine[f.YAMLSourceLine]
+		if !ok {
+			return nil, lineRange{}, false
+		}
+		return file.nodes[at], file.ranges[at], true
+	}
 	if index >= len(file.nodes) {
 		return nil, lineRange{}, false
 	}
@@ -352,23 +355,7 @@ func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*ya
 
 func (e *documentEnumerator) yamlFile(f *model.FileMetadata) *yamlFile {
 	if e.yaml == nil || e.yamlPath != f.FilePath {
-		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData, true)
-		// Eager conversion retains empty maps via line metadata; lazy conversion
-		// drops them. Align against the actual parsed list, not the caller context.
-		if len(e.yaml.nodes) != e.documentCount {
-			kept := 0
-			for i, node := range e.yaml.nodes {
-				if node.Kind == yaml.MappingNode && len(node.Content) == 0 {
-					continue
-				}
-				e.yaml.nodes[kept], e.yaml.ranges[kept] = node, e.yaml.ranges[i]
-				kept++
-			}
-			e.yaml.nodes, e.yaml.ranges = e.yaml.nodes[:kept], e.yaml.ranges[:kept]
-			if kept != e.documentCount {
-				e.yaml.nodes, e.yaml.ranges = nil, nil
-			}
-		}
+		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData, f.Platform == platforms.CICD && f.YAMLSourceLine > 0)
 	}
 	return e.yaml
 }
@@ -414,7 +401,11 @@ func parseYAMLFile(content string, keepEmptyMappings bool) *yamlFile {
 		}
 		ranges[i] = lineRange{start: start, end: end}
 	}
-	return &yamlFile{nodes: nodes, ranges: ranges, lines: lines}
+	byLine := make(map[int]int, len(nodes))
+	for i, node := range nodes {
+		byLine[node.Line] = i
+	}
+	return &yamlFile{nodes: nodes, ranges: ranges, lines: lines, byLine: byLine}
 }
 
 func isDocumentMarker(line string) bool {

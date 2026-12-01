@@ -28,8 +28,9 @@ type YAMLParseMetadata struct {
 	Diagnostics []ParseDiagnostic
 }
 type yamlDocumentMetadata struct {
-	document Document // retain the map while its identity is used as a key
-	aliases  bool
+	document   Document // retain the map while its identity is used as a key
+	aliases    bool
+	sourceLine int
 }
 
 // DocumentHasAliases returns the node-derived fact for this document. Platform
@@ -39,6 +40,12 @@ func (m *YAMLParseMetadata) DocumentHasAliases(document Document) bool {
 		return metadata.aliases
 	}
 	return m.HasAliases
+}
+
+// DocumentSourceLine identifies the written root that produced this document.
+// Zero means the parser did not retain source provenance for this root.
+func (m *YAMLParseMetadata) DocumentSourceLine(document Document) int {
+	return m.documents[reflect.ValueOf(document).Pointer()].sourceLine
 }
 
 type yamlParseMetadataKey struct{}
@@ -226,6 +233,10 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 	if ignore != nil {
 		walkIgnoreCommentsYAML(value, ignore, make(map[*yaml.Node]bool), true)
 	}
+	sourceLine := 0
+	if value != nil {
+		sourceLine = value.Line
+	}
 	value = prepareYAMLAliases(value, shared)
 	ignore = nil // comments belong to the source graph, not expanded uses
 	ctx = withCloudFormation(ctx, isCloudFormationDocument(value))
@@ -250,7 +261,9 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 			if metadata.documents == nil {
 				metadata.documents = make(map[uintptr]yamlDocumentMetadata)
 			}
-			metadata.documents[reflect.ValueOf(mapDcp).Pointer()] = yamlDocumentMetadata{document: Document(mapDcp), aliases: aliases}
+			metadata.documents[reflect.ValueOf(mapDcp).Pointer()] = yamlDocumentMetadata{
+				document: Document(mapDcp), aliases: aliases, sourceLine: sourceLine,
+			}
 			sourcePath, _ := ctx.Value(yamlFilePathContextKey{}).(string)
 			for _, line := range shared.omittedAliases {
 				metadata.Diagnostics = append(metadata.Diagnostics, ParseDiagnostic{

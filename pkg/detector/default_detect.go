@@ -13,6 +13,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 )
 
 const (
@@ -40,6 +41,11 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 		File:            file,
 	}
 
+	// A native CI document can follow documents that conversion omitted.
+	// Text fallback must begin at its recorded written root, not a prior job.
+	if file.Platform == platforms.CICD && file.YAMLSourceLine > 0 {
+		detector.CurrentLine = file.YAMLSourceLine - 1
+	}
 	lines := file.Lines()
 
 	if result, ok := detectCloudFormationLoopLine(file, searchKey, outputLines); ok {
