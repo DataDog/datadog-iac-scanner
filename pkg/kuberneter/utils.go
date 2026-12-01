@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 	appsv1 "k8s.io/api/apps/v1"
 	appsv1beta1 "k8s.io/api/apps/v1beta1"
@@ -79,13 +79,13 @@ func extractK8sAPIOptions(path string, supportedKinds *supportedKinds) (*K8sAPIO
 	supAPIVersions, supKinds := getSupportedOptions(supportedKinds)
 
 	for i := range k8sAPIOptions.APIVersions {
-		if !utils.Contains(k8sAPIOptions.APIVersions[i], *supAPIVersions) {
+		if !slices.Contains(*supAPIVersions, k8sAPIOptions.APIVersions[i]) {
 			return &K8sAPIOptions{}, errors.New("wrong apiVersion: " + k8sAPIOptions.APIVersions[i])
 		}
 	}
 
 	for i := range k8sAPIOptions.Kinds {
-		if !utils.Contains(k8sAPIOptions.Kinds[i], *supKinds) {
+		if !slices.Contains(*supKinds, k8sAPIOptions.Kinds[i]) {
 			return &K8sAPIOptions{}, errors.New("wrong kind: " + k8sAPIOptions.Kinds[i])
 		}
 	}
@@ -172,7 +172,7 @@ func buildSupportedKinds() *supportedKinds {
 }
 
 func isTarget(target string, targetOptions []string) bool {
-	if targetOptions[0] == "*" || utils.Contains(target, targetOptions) {
+	if targetOptions[0] == "*" || slices.Contains(targetOptions, target) {
 		return true
 	}
 	return false
