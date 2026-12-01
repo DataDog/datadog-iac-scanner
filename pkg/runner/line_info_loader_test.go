@@ -137,6 +137,7 @@ func TestYAMLAliasMetadataSurvivesSharedParse(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []bool{false, false, true}, parsed.YAMLAliasDocuments)
 			require.Equal(t, []int{1, 5, 8}, parsed.YAMLSourceLines)
+			require.Equal(t, parsed.YAMLSourceLines, parsed.YAMLTextLines)
 			require.Equal(t, excessive, len(parsed.ParseDiagnostics) > 0)
 			require.Equal(t, true, parsed.Docs[2]["copy"], "ordinary aliases remain expanded beside excessive aliases")
 			svc := &Service{Parser: p, Tracker: noopTracker{}, Storage: nopLineInfoStorage{}}
@@ -149,9 +150,12 @@ func TestYAMLAliasMetadataSurvivesSharedParse(t *testing.T) {
 			for i, file := range svc.files {
 				require.Equal(t, i%3 == 2, file.HasYAMLAliases)
 				require.Equal(t, []int{1, 5, 8}[i%3], file.YAMLSourceLine)
+				require.Equal(t, []int{1, 5, 8}[i%3], file.YAMLTextLine)
 				require.Equal(t, file.YAMLSourceLine, file.WithoutLineInfoView().YAMLSourceLine)
 				require.Equal(t, file.Platform, file.WithoutLineInfoView().Platform)
 				require.Equal(t, file.YAMLSourceLine, file.ShallowCopy().YAMLSourceLine)
+				require.Equal(t, file.YAMLTextLine, file.ShallowCopy().YAMLTextLine)
+				require.Equal(t, file.YAMLTextLine, file.WithoutLineInfoView().YAMLTextLine)
 				require.Equal(t, file.HasYAMLAliases, file.ShallowCopy().HasYAMLAliases)
 				require.Equal(t, file.HasYAMLAliases, file.WithoutLineInfoView().HasYAMLAliases)
 				require.Equal(t, excessive, len(file.ParseDiagnostics) > 0)

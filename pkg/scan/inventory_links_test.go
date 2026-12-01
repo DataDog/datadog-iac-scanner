@@ -1557,3 +1557,89 @@ func TestInventoryCIConvertedDocumentOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryCIUnicodeLocationsAndSuppressions(t *testing.T) {
+	for _, tc := range []struct{ path, body, selectJob, key, typed, ref string }{
+		{".github/workflows/a.yml", "jobs:\n  safe:\n    steps: [{run: echo safe}]\n  unsafe:\n    steps:\n%s    - run: curl unsafe | sh\n", "job := input.document[i].jobs.unsafe\n value := job.steps[0].run", "jobs.unsafe.steps.0.run", `["jobs","unsafe","steps",0,"run"]`, "jobs.unsafe"},
+		{"a/.gitlab-ci.yml", "safe: {script: echo safe}\nunsafe:\n%s  script: curl unsafe | sh\n", "job := input.document[i].unsafe\n value := job.script", "unsafe.script", `["unsafe","script"]`, "unsafe"},
+		{"a/azure-pipelines.yml", "jobs:\n- job: safe\n  steps: [{script: echo safe}]\n- job: unsafe\n  steps:\n%s  - script: curl unsafe | sh\n", "job := input.document[i].jobs[1]\n value := job.steps[0].script", "jobs.1.steps.0.script", `["jobs",1,"steps",0,"script"]`, "jobs[1]"},
+	} {
+		for _, sep := range []string{"\n", "\r\n", "\u0085", "\u2028", "\u2029", "\u2028\u0085\n\u2029"} {
+			for _, count := range []int{3, 20} {
+				for _, selector := range []string{"dotted", "legacy", "typed"} {
+					for _, suppress := range []bool{false, true} {
+						t.Run(fmt.Sprint(tc.path, sep, count, selector, suppress), func(t *testing.T) {
+							comment := ""
+							if suppress {
+								comment = "  # dd-iac-scan ignore-line\n"
+								if strings.HasPrefix(tc.path, ".github/") {
+									comment = "    # dd-iac-scan ignore-line\n"
+								}
+							}
+							plain := fmt.Sprintf(tc.body, "")
+							source := "# header" + strings.Repeat(sep, count) + "\n<<: {}\n---\n" + fmt.Sprintf(tc.body, comment)
+							control := "b/" + filepath.Base(tc.path)
+							if strings.HasPrefix(tc.path, ".github/") {
+								control = ".github/workflows/b.yml"
+							}
+							root := writeRepo(t, map[string]string{tc.path: source, control: plain})
+							key := tc.key
+							if selector == "legacy" {
+								field := "script"
+								if strings.HasPrefix(tc.path, ".github/") {
+									field = "run"
+								}
+								key = field + "={{curl unsafe | sh}}"
+							}
+							rule := syntheticQuery("ci-unicode", "cicd", "CICD", tc.selectJob+fmt.Sprintf("\n value == %q\n typ := %q\n name := %q\n key := %q", "curl unsafe | sh", "job", "unsafe", key))
+							if selector == "typed" {
+								rule.Content = strings.Replace(rule.Content, `"documentId":`, `"_dd_id":`, 1)
+								rule.Content = strings.Replace(rule.Content, `"searchKey": key,`, `"path": `+tc.typed+`,`, 1)
+							}
+							params := documentParams(root)
+							params.Platform = []string{"CICD"}
+							inv, fps := scanLinks(t, params, rule)
+							require.Len(t, fps, 2, "one unusual file cannot drop another file's result")
+							require.Len(t, inv.Resources, 4, "safe and unsafe declarations survive")
+							for _, row := range inv.Resources {
+								if row.ResourceName != "unsafe" {
+									continue
+								}
+								text := plain
+								if row.File == tc.path {
+									text = source
+								}
+								marker := "unsafe:"
+								if strings.Contains(tc.path, "azure-pipelines") {
+									marker = "job: unsafe"
+								}
+								start := strings.Count(text[:strings.Index(text, marker)], "\n") + 1
+								require.Equal(t, start, row.LineStart)
+								require.LessOrEqual(t, row.LineStart, row.LineEnd)
+							}
+							require.Len(t, inv.FindingLinks, 2)
+							refs := linkedRefs(inv)
+							require.ElementsMatch(t, []string{tc.path + "|" + tc.ref, control + "|" + tc.ref}, append(refs[fps[0]], refs[fps[1]]...))
+							for _, result := range readSARIFRun(t, params).Results {
+								uri := result.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI
+								text := plain
+								isUnusual := strings.HasSuffix(uri, tc.path)
+								if isUnusual {
+									text = source
+								}
+								expected := strings.Count(text[:strings.Index(text, "curl unsafe")], "\n") + 1
+								require.Equal(t, expected, result.ResultLocations[0].PhysicalLocation.Region.StartLine)
+								if suppress && isUnusual {
+									require.Len(t, result.Suppressions, 1)
+									require.Equal(t, "accepted", result.Suppressions[0].Status)
+								} else {
+									require.Empty(t, result.Suppressions)
+								}
+							}
+						})
+					}
+				}
+			}
+		}
+	}
+}

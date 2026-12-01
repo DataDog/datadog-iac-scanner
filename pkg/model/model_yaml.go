@@ -31,6 +31,7 @@ type yamlDocumentMetadata struct {
 	document   Document // retain the map while its identity is used as a key
 	aliases    bool
 	sourceLine int
+	textLine   int
 }
 
 // DocumentHasAliases returns the node-derived fact for this document. Platform
@@ -47,6 +48,18 @@ func (m *YAMLParseMetadata) DocumentHasAliases(document Document) bool {
 func (m *YAMLParseMetadata) DocumentSourceLine(document Document) int {
 	return m.documents[reflect.ValueOf(document).Pointer()].sourceLine
 }
+
+// DocumentTextLine is the converted root's line in scanner text coordinates.
+func (m *YAMLParseMetadata) DocumentTextLine(document Document) int {
+	return m.documents[reflect.ValueOf(document).Pointer()].textLine
+}
+
+// WithYAMLTextLines translates emitted locations without changing source syntax.
+func WithYAMLTextLines(ctx context.Context, lines utils.YAMLTextLines) context.Context {
+	return context.WithValue(ctx, yamlTextLinesKey{}, lines)
+}
+
+type yamlTextLinesKey struct{}
 
 type yamlParseMetadataKey struct{}
 
@@ -230,6 +243,7 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 	if shared == nil {
 		shared = &sharedNodes{fields: make(map[*yaml.Node][]yamlField)}
 	}
+	shared.textLines, _ = ctx.Value(yamlTextLinesKey{}).(utils.YAMLTextLines)
 	if ignore != nil {
 		walkIgnoreCommentsYAML(value, ignore, make(map[*yaml.Node]bool), true)
 	}
@@ -237,6 +251,7 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 	if value != nil {
 		sourceLine = value.Line
 	}
+	textLine := shared.textLine(sourceLine)
 	value = prepareYAMLAliases(value, shared)
 	ignore = nil // comments belong to the source graph, not expanded uses
 	ctx = withCloudFormation(ctx, isCloudFormationDocument(value))
@@ -262,12 +277,12 @@ func (m *Document) unmarshalYAML(ctx context.Context, value *yaml.Node, shared *
 				metadata.documents = make(map[uintptr]yamlDocumentMetadata)
 			}
 			metadata.documents[reflect.ValueOf(mapDcp).Pointer()] = yamlDocumentMetadata{
-				document: Document(mapDcp), aliases: aliases, sourceLine: sourceLine,
+				document: Document(mapDcp), aliases: aliases, sourceLine: sourceLine, textLine: textLine,
 			}
 			sourcePath, _ := ctx.Value(yamlFilePathContextKey{}).(string)
 			for _, line := range shared.omittedAliases {
 				metadata.Diagnostics = append(metadata.Diagnostics, ParseDiagnostic{
-					FilePath: sourcePath, Line: line,
+					FilePath: sourcePath, Line: shared.textLine(line),
 					Message: "YAML alias expansion exceeds yaml.v3's alias ratio; this alias was left unexpanded and analysis is incomplete",
 				})
 			}
@@ -428,7 +443,9 @@ func getYAMLLines(val *yaml.Node, def int, shared *sharedNodes, visited map[*yam
 	if origin > 0 {
 		def = origin
 	}
-	lineMap := map[string]*LineObject{"_dd__default": {Line: def, Arr: []map[string]*LineObject{}, Alias: origin > 0}}
+	lineMap := map[string]*LineObject{
+		"_dd__default": {Line: shared.textLine(def), Arr: []map[string]*LineObject{}, Alias: origin > 0},
+	}
 	if val == nil || visited[val] {
 		return lineMap
 	}
@@ -706,6 +723,7 @@ func yamlFieldLines(ctx context.Context, node *yaml.Node, def int, shared *share
 // depth of the references. Ordinary documents memoize only effective fields;
 // their converted values and location maps remain independently owned.
 type sharedNodes struct {
+	textLines         utils.YAMLTextLines
 	values            map[*yaml.Node]interface{}
 	fieldValues       map[*yaml.Node]interface{}
 	intrinsicValues   map[*yaml.Node]interface{}
@@ -762,7 +780,9 @@ func (s *sharedNodes) forAlias() *sharedNodes {
 	if s == nil {
 		return nil
 	}
-	out := &sharedNodes{fields: s.fields, sourceNormalized: s.sourceNormalized, omittedMergeLines: s.omittedMergeLines}
+	out := &sharedNodes{
+		fields: s.fields, sourceNormalized: s.sourceNormalized, omittedMergeLines: s.omittedMergeLines, textLines: s.textLines,
+	}
 	if s.values != nil {
 		out.values = make(map[*yaml.Node]interface{})
 	}
@@ -821,7 +841,7 @@ func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*y
 	lineMap map[string]*LineObject, origin int) {
 	if shared != nil && origin == 0 {
 		if line := shared.omittedMergeLines[val]; line > 0 {
-			lineMap["_dd__default"].Line = line
+			lineMap["_dd__default"].Line = shared.textLine(line)
 			lineMap["_dd__default"].Alias = true
 		}
 	}
@@ -850,7 +870,7 @@ func yamlMappingLines(val *yaml.Node, _ int, shared *sharedNodes, visited map[*y
 			delete(visited, target)
 		}
 		line, alias := yamlAliasFieldLine(field, origin)
-		lineMap["_dd_"+field.name] = &LineObject{Line: line, Arr: array, Alias: alias}
+		lineMap["_dd_"+field.name] = &LineObject{Line: shared.textLine(line), Arr: array, Alias: alias}
 		if field.alias != nil {
 			lineMap["_dd__default"].Alias = true
 		}
@@ -868,4 +888,11 @@ func yamlAliasFieldLine(field yamlField, origin int) (int, bool) {
 		return field.value.Line, true
 	}
 	return field.line, false
+}
+
+func (s *sharedNodes) textLine(line int) int {
+	if s == nil {
+		return line
+	}
+	return s.textLines.Line(line)
 }

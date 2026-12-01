@@ -173,6 +173,7 @@ type parseCacheKey struct {
 type sharedParse struct {
 	yamlAliasDocuments []bool
 	yamlSourceLines    []int
+	yamlTextLines      []int
 	parseDiagnostics   []model.ParseDiagnostic
 
 	// content is the interned content, the files' OriginalData.
@@ -260,6 +261,7 @@ func (s *Service) storeSharedParse(contract, key string, documents *parser.Parse
 		content:            key,
 		yamlAliasDocuments: documents.YAMLAliasDocuments,
 		yamlSourceLines:    documents.YAMLSourceLines,
+		yamlTextLines:      documents.YAMLTextLines,
 		parseDiagnostics:   documents.ParseDiagnostics,
 		docs:               cached,
 		kind:               documents.Kind,

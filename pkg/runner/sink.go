@@ -240,6 +240,9 @@ func (s *Service) sinkDocument(
 		IsMinified:    documents.IsMinified,
 		Platform:      s.classifyPlatform(ctx, documents.Kind, filename, content),
 	}
+	if docIdx < len(documents.YAMLTextLines) {
+		file.YAMLTextLine = documents.YAMLTextLines[docIdx]
+	}
 	file.SetLineInfoLoader(newLineInfoLoader(
 		s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
 	file.SetLineInfoOptional()
@@ -294,6 +297,9 @@ func (s *Service) sinkSharedParse(
 			LinesIgnore:  shared.ignoreLines,
 			IsMinified:   shared.isMinified,
 			Platform:     s.classifyPlatform(ctx, shared.kind, filename, content),
+		}
+		if docIdx < len(shared.yamlTextLines) {
+			file.YAMLTextLine = shared.yamlTextLines[docIdx]
 		}
 		file.SetLineInfoLoader(newLineInfoLoader(
 			s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))

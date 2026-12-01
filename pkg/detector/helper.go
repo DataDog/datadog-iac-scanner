@@ -315,7 +315,7 @@ func (d *DefaultDetectLineResponse) DetectCurrentLine(str1, str2 string, recurse
 	if best < 0 {
 		d.IsBreak = true
 		return d, model.ResourceLine{Line: d.CurrentLine + 1, Col: 0},
-			model.ResourceLine{Line: d.CurrentLine + 1, Col: len(lines[d.CurrentLine])},
+			model.ResourceLine{Line: d.CurrentLine + 1, Col: currentLineLength(lines, d.CurrentLine)},
 			lines
 	}
 
@@ -446,4 +446,11 @@ func checkLine(str1, str2 string, lines []string, startLine int, kind model.File
 	}
 
 	return distance, start, end, ok
+}
+
+func currentLineLength(lines []string, index int) int {
+	if index < 0 || index >= len(lines) {
+		return 0
+	}
+	return len(lines[index])
 }

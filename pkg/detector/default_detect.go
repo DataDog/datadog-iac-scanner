@@ -43,10 +43,10 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 
 	// A native CI document can follow documents that conversion omitted.
 	// Text fallback must begin at its recorded written root, not a prior job.
-	if file.Platform == platforms.CICD && file.YAMLSourceLine > 0 {
-		detector.CurrentLine = file.YAMLSourceLine - 1
-	}
 	lines := file.Lines()
+	if file.Platform == platforms.CICD && file.YAMLTextLine > 0 && file.YAMLTextLine <= len(lines) {
+		detector.CurrentLine = file.YAMLTextLine - 1
+	}
 
 	if result, ok := detectCloudFormationLoopLine(file, searchKey, outputLines); ok {
 		return result

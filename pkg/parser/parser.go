@@ -184,6 +184,7 @@ func (c *Parser) FS() vfs.FS {
 type ParsedDocument struct {
 	YAMLAliasDocuments []bool
 	YAMLSourceLines    []int
+	YAMLTextLines      []int
 	ParseDiagnostics   []model.ParseDiagnostic
 
 	Docs          []model.Document
@@ -340,14 +341,17 @@ func (c *Parser) parseContent(
 
 	aliasDocuments := make([]bool, len(out.Documents))
 	sourceLines := make([]int, len(out.Documents))
+	textLines := make([]int, len(out.Documents))
 	for index, doc := range out.Documents {
 		aliasDocuments[index] = metadata.DocumentHasAliases(doc)
 		sourceLines[index] = metadata.DocumentSourceLine(doc)
+		textLines[index] = metadata.DocumentTextLine(doc)
 	}
 
 	return ParsedDocument{
 		YAMLAliasDocuments: aliasDocuments,
 		YAMLSourceLines:    sourceLines,
+		YAMLTextLines:      textLines,
 		ParseDiagnostics:   metadata.Diagnostics,
 		Docs:               out.Documents,
 		Kind:               kind,

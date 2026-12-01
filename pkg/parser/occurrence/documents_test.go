@@ -552,6 +552,16 @@ func TestAzureUnsupportedAndAmbiguousSourceBoundaries(t *testing.T) {
 func TestAzureDocumentAlignment(t *testing.T) {
 	const source = "{}\n---\nscalar\n---\njobs: [{job: first}]\n---\n[]\n---\nstages: [{stage: second, jobs: [{job: child}]}]\n"
 	for _, lazy := range []bool{false, true} {
+		collapsed := azureResources(t, "# header\u2028jobs: [{job: first}]\u2028---\u2028jobs:\n- job: second\n", lazy)
+		require.Len(t, collapsed, 2)
+		require.Equal(t, "first", collapsed[0].ResourceName)
+		require.Equal(t, "second", collapsed[1].ResourceName)
+		require.Equal(t, "0", collapsed[0].DocumentID)
+		require.Equal(t, "1", collapsed[1].DocumentID)
+		require.Equal(t, 1, collapsed[0].Source.Start.Line)
+		require.Equal(t, 1, collapsed[0].Source.End.Line)
+		require.Equal(t, 2, collapsed[1].Source.Start.Line)
+		require.Equal(t, 2, collapsed[1].Source.End.Line)
 		rows := azureResources(t, source, lazy)
 		require.Len(t, rows, 3)
 		require.Equal(t, 5, rows[0].Source.Start.Line)
@@ -652,6 +662,36 @@ func TestCIProvidersDocumentOwnershipModes(t *testing.T) {
 						require.Equal(t, 3+i*4, row.Source.End.Line)
 					}
 				})
+			}
+		}
+	}
+}
+
+func TestCIUnicodeIgnoreLineDoesNotCoverPreviousTextLine(t *testing.T) {
+	for _, tc := range []struct{ path, body, first string }{
+		{".github/workflows/a.yml", "jobs:\n  first: {steps: [{run: curl unsafe | sh}]}\n  # dd-iac-scan ignore-line\u2028  second: {steps: [{run: echo safe}]}\n", "jobs"},
+		{".gitlab-ci.yml", "first: {script: curl unsafe | sh}\n# dd-iac-scan ignore-line\u2028second: {script: echo safe}\n", "first"},
+		{"azure-pipelines.yml", "jobs:\n- job: first\n  steps: [{script: curl unsafe | sh}]\n# dd-iac-scan ignore-line\u2028- job: second\n  steps: [{script: echo safe}]\n", "jobs"},
+	} {
+		for _, lazy := range []bool{false, true} {
+			metadata := &model.YAMLParseMetadata{}
+			ctx := model.WithYAMLParseMetadata(t.Context(), metadata)
+			if lazy {
+				ctx = model.WithLazyLineInfo(ctx)
+			}
+			source := "# header" + strings.Repeat("\u2028", 20) + "\n" + tc.body
+			_, docs, ignore, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), tc.path, false, 0)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			require.Equal(t, 22, metadata.DocumentSourceLine(docs[0]))
+			require.Equal(t, 2, metadata.DocumentTextLine(docs[0]))
+			unsafe := strings.Count(source[:strings.Index(source, "curl unsafe")], "\n") + 1
+			suppressed := strings.Count(source[:strings.Index(source, "second")], "\n") + 1
+			require.NotContains(t, ignore, unsafe, "a Unicode break does not make the directive own a previous text line")
+			require.Contains(t, ignore, suppressed)
+			if !lazy {
+				markers := docs[0]["_dd_lines"].(map[string]*model.LineObject)
+				require.Equal(t, 2, markers["_dd_"+tc.first].Line)
 			}
 		}
 	}
