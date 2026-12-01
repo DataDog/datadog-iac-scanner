@@ -11,22 +11,23 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 )
 
 func (e *Evaluator) newModuleScope(
-	ctx context.Context, dir, rootDir string, parsed *dirParse, inputs map[string]cty.Value,
+	ctx context.Context, dir, rootDir string, parsed *dirParse, inputs map[string]cty.Value, fsys vfs.FS,
 ) *ModuleScope {
 	vars := objectOrEmpty(e.resolveVariables(parsed.varDecls, inputs))
-	shared := e.moduleContext(dir, rootDir)
+	shared := e.moduleContext(dir, rootDir, fsys)
 	evalCtx := &hcl.EvalContext{Variables: map[string]cty.Value{"var": vars}, Functions: shared.functions}
 	for name, value := range shared.variables {
 		evalCtx.Variables[name] = value
 	}
 	scope := &ModuleScope{
-		Locals: parsed.localExprs, Bodies: parsed.bodies, Var: vars, evalCtx: evalCtx, sources: parsed.sources, fsys: e.fsys,
+		Locals: parsed.localExprs, Bodies: parsed.bodies, Var: vars, evalCtx: evalCtx, sources: parsed.sources, fsys: fsys,
 		localGraph: parsed.locals, static: parsed.static, renderedData: &sync.Map{},
 	}
 	e.noteCycles(ctx, dir, parsed.locals)
@@ -34,7 +35,7 @@ func (e *Evaluator) newModuleScope(
 	return scope
 }
 
-type moduleContextKey struct{ dir, root string }
+type moduleContextKey struct{ dir, root, view string }
 
 // moduleContext contains only values fixed by the module and root directories.
 // The maps are read-only; each evaluation keeps its own variable map.
@@ -43,13 +44,13 @@ type moduleContext struct {
 	variables map[string]cty.Value
 }
 
-func (e *Evaluator) moduleContext(dir, root string) moduleContext {
-	key := moduleContextKey{dir: dir, root: root}
+func (e *Evaluator) moduleContext(dir, root string, fsys vfs.FS) moduleContext {
+	key := moduleContextKey{dir: dir, root: root, view: vfs.ViewID(fsys)}
 	if cached, ok := e.contexts[key]; ok {
 		return cached
 	}
 	shared := moduleContext{
-		functions: functions.EvalFuncsWithRoot(dir, root, e.funcFS),
+		functions: functions.EvalFuncsWithRoot(dir, root, e.viewScanFS(fsys)),
 		variables: functions.ContextVariables(dir, root),
 	}
 	if e.contexts == nil {

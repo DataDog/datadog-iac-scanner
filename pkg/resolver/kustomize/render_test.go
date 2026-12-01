@@ -1857,3 +1857,85 @@ func BenchmarkPlan(b *testing.B) {
 		Plan(abs, nil, content, canonical)
 	}
 }
+
+func TestAdapterStatDirectoryThroughOverlay(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("MemFS keys are forward-slash paths")
+	}
+	mem := vfs.NewMemFS(map[string][]byte{"/ws/app/kustomization.yaml": []byte("x")})
+	a := &adapter{
+		fsys:  overlayOf(t, mem, map[string][]byte{"/ws/gen/a.yaml": []byte("y")}),
+		root:  "/ws",
+		cache: &sourceCache{resolved: map[string]string{}},
+	}
+	for _, dir := range []string{"/ws/app", "/ws/gen"} {
+		if _, info, ok := a.stat(dir); !ok || !info.IsDir() {
+			t.Errorf("stat(%s) = ok %v, want a directory", dir, ok)
+		}
+	}
+	if _, _, ok := a.stat("/ws/nope"); ok {
+		t.Error("stat of a missing directory succeeded")
+	}
+}
+
+func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay {
+	t.Helper()
+	o, err := vfs.NewOverlay(base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+
+// symlinkedOverlay is a repository whose link directory points at real, with
+// overlay entries under the link spelling.
+func symlinkedOverlay(t *testing.T) (repo string, fsys vfs.FS) {
+	t.Helper()
+	repo = writeTree(t, map[string]string{
+		"real/kustomization.yaml": "resources:\n  - cm.yaml\n",
+		"real/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n",
+	})
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "real"), filepath.Join(repo, "link")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	return repo, overlayOf(t, vfs.DiskFS{}, map[string][]byte{
+		filepath.Join(repo, "link/cm.yaml"):  []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: overlay\n"),
+		filepath.Join(repo, "link/new.yaml"): []byte("extra"),
+	})
+}
+
+func TestAdapterKeepsOverlaySpellingBehindASymlinkedDirectory(t *testing.T) {
+	repo, fsys := symlinkedOverlay(t)
+	r := NewRenderer(fsys, repo, 5<<20)
+	read := r.BoundedRead()
+	got, err := read(filepath.Join(repo, "link/cm.yaml"))
+	if err != nil || !strings.Contains(string(got), "overlay") {
+		t.Fatalf("overlay entry under the link: %q, %v", got, err)
+	}
+	if got, err = read(filepath.Join(repo, "link/new.yaml")); err != nil || string(got) != "extra" {
+		t.Fatalf("overlay-only sibling under the link: %q, %v", got, err)
+	}
+	a := &adapter{fsys: fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	names, err := a.ReadDir(filepath.Join(repo, "link"))
+	if err != nil || !reflect.DeepEqual(names, []string{"cm.yaml", "kustomization.yaml", "new.yaml"}) {
+		t.Fatalf("listing the link: %v, %v", names, err)
+	}
+	if !a.Exists(filepath.Join(repo, "link/new.yaml")) {
+		t.Fatal("overlay-only sibling not found")
+	}
+}
+
+func TestRenderThroughASymlinkedDirectoryUsesOverlayEntries(t *testing.T) {
+	repo, fsys := symlinkedOverlay(t)
+	res, err := NewRenderer(fsys, repo, 5<<20).Render(context.Background(), filepath.Join(repo, "link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Documents) != 1 || res.Documents[0].Kustomize.RenderedName != "overlay" {
+		t.Fatalf("documents: %+v", res.Documents)
+	}
+}

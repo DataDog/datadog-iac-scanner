@@ -54,6 +54,14 @@ func normalize(p string) string {
 	return filepath.ToSlash(filepath.Clean(p))
 }
 
+// AbsOrClean returns fsys.Abs(p), or filepath.Clean(p) when fsys cannot resolve it.
+func AbsOrClean(fsys FS, p string) string {
+	if abs, err := fsys.Abs(p); err == nil {
+		return abs
+	}
+	return filepath.Clean(p)
+}
+
 func notExist(op, name string) error {
 	return &fs.PathError{Op: op, Path: name, Err: syscall.ENOENT}
 }
@@ -106,6 +114,15 @@ func (m *MemFS) DirInfo(name string) (fs.FileInfo, bool) {
 // absent directory is the primary escalation signal (a Terraform module whose
 // source directory was not pushed).
 func (m *MemFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return m.readDir(name, true)
+}
+
+// ReadDirUnrecorded is ReadDir without recording a miss.
+func (m *MemFS) ReadDirUnrecorded(name string) ([]fs.DirEntry, error) {
+	return m.readDir(name, false)
+}
+
+func (m *MemFS) readDir(name string, record bool) ([]fs.DirEntry, error) {
 	dir := normalize(name)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -116,35 +133,23 @@ func (m *MemFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 	children := make(map[string]childInfo)
 	for p, content := range m.files {
-		var rel string
-		if dir == "." {
-			rel = p
-		} else if r, ok := underDir(p, dir); ok {
-			rel = r
-		} else {
+		name, isDir, ok := childOf(p, dir)
+		if !ok {
 			continue
 		}
-		if rel == "" {
-			continue
-		}
-		if seg, _, found := strings.Cut(rel, "/"); found {
-			// A descendant: its first path segment is an immediate subdirectory.
-			// An absolute key under dir "." has an empty first segment ("" for
-			// "/ws/main.tf"), which names no directory — skip it rather than
-			// synthesizing an entry called "".
-			if seg == "" {
-				continue
-			}
-			if _, ok := children[seg]; !ok {
-				children[seg] = childInfo{isDir: true}
+		if isDir {
+			if _, seen := children[name]; !seen {
+				children[name] = childInfo{isDir: true}
 			}
 			continue
 		}
-		children[rel] = childInfo{size: int64(len(content))}
+		children[name] = childInfo{size: int64(len(content))}
 	}
 
 	if len(children) == 0 {
-		m.missing[dir] = struct{}{}
+		if record {
+			m.missing[dir] = struct{}{}
+		}
 		return nil, notExist("readdir", name)
 	}
 	names := make([]string, 0, len(children))
@@ -210,19 +215,14 @@ func (m *MemFS) Paths() []string {
 	return out
 }
 
-// MissingRecorder is an FS that collects escalation requests for paths the scan
-// needed but was not given. MemFS is one; the real disk is not.
-type MissingRecorder interface {
-	RecordMissing(name string)
-}
-
 // RecordMissing adds path to the missing set. Read misses record themselves;
 // this is for escalation signals that cannot be expressed as a plain read miss
 // (a Helm chart that failed to render from pushed content).
-func (m *MemFS) RecordMissing(name string) {
+func (m *MemFS) RecordMissing(name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.missing[normalize(name)] = struct{}{}
+	return true
 }
 
 // MissingFiles returns the sorted set of paths the scan referenced but that were
@@ -251,6 +251,26 @@ func underDir(p, dir string) (string, bool) {
 		return after, true
 	}
 	return "", false
+}
+
+// childOf returns the immediate child of dir that the normalized path p lives
+// under, and whether it is a subdirectory. dir "." matches every relative path.
+func childOf(p, dir string) (name string, isDir, ok bool) {
+	rel := p
+	if dir != "." {
+		if rel, ok = underDir(p, dir); !ok {
+			return "", false, false
+		}
+	}
+	if rel == "" {
+		return "", false, false
+	}
+	seg, _, nested := strings.Cut(rel, "/")
+	// An empty first segment (an absolute key under ".") names no entry.
+	if seg == "" {
+		return "", false, false
+	}
+	return seg, nested, true
 }
 
 // memFileInfo is a minimal fs.FileInfo for in-memory entries.
@@ -291,4 +311,19 @@ func (de memDirEntry) Info() (fs.FileInfo, error) {
 	return memFileInfo(de), nil
 }
 
-var _ FS = (*MemFS)(nil)
+// RealPathWith is the cleaned path: in-memory files have no symlinks.
+func (*MemFS) RealPathWith(name string, _ func(string) (string, error)) (string, error) {
+	return filepath.Clean(name), nil
+}
+
+// InMemory is true: a MemFS never reads the host disk.
+func (*MemFS) InMemory() bool { return true }
+
+var (
+	_ FS                  = (*MemFS)(nil)
+	_ RealPather          = (*MemFS)(nil)
+	_ InMemoryFS          = (*MemFS)(nil)
+	_ UnrecordedReadDirer = (*MemFS)(nil)
+	_ MissingRecorder     = (*MemFS)(nil)
+	_ DirInfoer           = (*MemFS)(nil)
+)

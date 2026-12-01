@@ -181,17 +181,18 @@ func joinUnderRoots(base, root, rel string) string {
 }
 
 func verifyResolvedConfined(fsys vfs.FS, root, joined string) error {
-	if isMemFS(fsys) {
+	if vfs.IsInMemory(fsys) || vfs.Source(fsys, joined) != filepath.Clean(joined) {
+		// A view serving the path from another file has confined that file (vfs.Source).
 		return nil
 	}
 	realRoot := root
-	if resolved, err := evalSymlinks(fsys, root); err == nil {
+	if resolved, err := vfs.RealPath(fsys, root); err == nil {
 		realRoot = resolved
 	}
 	candidate := filepath.Clean(joined)
 	rootClean := filepath.Clean(root)
 	for {
-		if resolved, err := evalSymlinks(fsys, candidate); err == nil {
+		if resolved, err := vfs.RealPath(fsys, candidate); err == nil {
 			rel, err := filepath.Rel(realRoot, resolved)
 			if err != nil || !confinedRel(rel) {
 				return fmt.Errorf("path %q is outside the configuration directory", joined)

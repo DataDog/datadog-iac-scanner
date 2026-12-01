@@ -288,7 +288,7 @@ func ResolveConfigContent(ctx context.Context, fsys vfs.FS, path, packageRoot st
 func resolveConfigContent(
 	ctx context.Context, fsys vfs.FS, path, packageRoot string, data []byte, materialize func(context.Context, string) error,
 ) ([]byte, error) {
-	if !vfs.IsDisk(fsys) {
+	if vfs.IsInMemory(fsys) {
 		return data, nil
 	}
 	if _, ok := placeholderTarget(data, false); !ok {
@@ -339,7 +339,7 @@ func ResolveModuleDir(ctx context.Context, fsys vfs.FS, callerDir, path, package
 func ResolveModuleDirWithMaterializer(
 	ctx context.Context, fsys vfs.FS, callerDir, path, packageRoot string, materialize func(context.Context, string) error,
 ) (string, error) {
-	if !vfs.IsDisk(fsys) || isDir(fsys, path) {
+	if vfs.IsInMemory(fsys) || isDir(fsys, path) {
 		return path, nil
 	}
 	root := placeholderRoot(ctx, fsys, callerDir, packageRoot)

@@ -334,3 +334,162 @@ func setHas(v cty.Value, s string) bool {
 	}
 	return false
 }
+
+// Not parallel: it changes the working directory.
+func TestFileReadsOverlayOnlyFileUnderRelativeRoot(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	overlay, err := vfs.NewOverlay(vfs.DiskFS{}, map[string][]byte{"generated.txt": []byte("g")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := EvalFuncs(".", overlay)["file"].Call([]cty.Value{cty.StringVal("generated.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.RawEquals(cty.StringVal("g")) {
+		t.Fatalf("file = %#v", got)
+	}
+}
+
+type copyAll struct{}
+
+func (copyAll) Copies(string) bool    { return true }
+func (copyAll) Traverses(string) bool { return true }
+
+func TestConfinePathAcceptsFilesAViewServesFromElsewhere(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mod, unit, secret := filepath.Join(root, "mod"), filepath.Join(root, "unit"), filepath.Join(root, "secret.txt")
+	for _, d := range []string{mod, unit} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(unit, "acl.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(mod, "link.txt")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	fsys := NewScanFS(vfs.NewWorkingCopy(nil, mod, unit, copyAll{}, "unit"))
+
+	got, err := confinePath(mod, mod, fsys, "acl.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(mod, "acl.txt") {
+		t.Fatalf("confinePath = %q", got)
+	}
+	if _, err = confinePath(mod, mod, fsys, "link.txt"); err == nil {
+		t.Fatal("a module's own symlink still may not leave it")
+	}
+}
+
+func TestFileReadsACopiedFileThroughAWorkingCopy(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mod, unit := filepath.Join(root, "mod"), filepath.Join(root, "unit")
+	for _, d := range []string{mod, unit} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(unit, "acl.txt"), []byte("copied"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	funcs := EvalFuncs(mod, vfs.NewWorkingCopy(nil, mod, unit, copyAll{}, "unit"))
+	got, err := funcs["file"].Call([]cty.Value{cty.StringVal("acl.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.RawEquals(cty.StringVal("copied")) {
+		t.Fatalf("file = %#v", got)
+	}
+}
+
+func TestFileRefusesACopiedSymlinkLeavingTheExtraDir(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mod, unit := filepath.Join(root, "mod"), filepath.Join(root, "unit")
+	for _, d := range []string{mod, unit} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(secret, []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(unit, "leak.txt")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	funcs := EvalFuncs(mod, vfs.NewWorkingCopy(nil, mod, unit, copyAll{}, "unit"))
+	if _, err := funcs["file"].Call([]cty.Value{cty.StringVal("leak.txt")}); err == nil {
+		t.Fatal("file on an escaping copied symlink: expected error")
+	}
+}
+
+func TestFileRefusesACopiedDirectoryShadowingAnEscapingSymlink(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mod, unit := filepath.Join(root, "mod"), filepath.Join(root, "unit")
+	for _, d := range []string{mod, filepath.Join(unit, "x")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret := filepath.Join(root, "secret.txt")
+	if err := os.WriteFile(secret, []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unit, "x", "y.txt"), []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(mod, "x")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	funcs := EvalFuncs(mod, vfs.NewWorkingCopy(nil, mod, unit, copyAll{}, "unit"))
+	if got, err := funcs["file"].Call([]cty.Value{cty.StringVal("x")}); err == nil {
+		t.Fatalf("file read the shadowed symlink: %#v", got)
+	}
+}
+
+func TestFileSetListsACopiedDirectoryReplacingABaseFile(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	mod, unit := filepath.Join(root, "mod"), filepath.Join(root, "unit")
+	for _, d := range []string{mod, filepath.Join(unit, "config")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(mod, "config"), []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unit, "config", "settings.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	funcs := EvalFuncs(mod, vfs.NewWorkingCopy(nil, mod, unit, copyAll{}, "unit"))
+	got, err := funcs["fileset"].Call([]cty.Value{cty.StringVal("."), cty.StringVal("config/*.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !setHas(got, "config/settings.json") {
+		t.Fatalf("fileset = %#v", got)
+	}
+}

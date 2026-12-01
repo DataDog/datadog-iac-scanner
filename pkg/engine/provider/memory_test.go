@@ -179,3 +179,21 @@ func TestMemoryWalkInventoryRendersNoChartWithoutYAMLPlatform(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []InventoryFile{{Path: "infra/main.tf", Ext: ".tf"}}, files)
 }
+
+func TestMemorySourceProvider_RecordMissingThroughOverlay(t *testing.T) {
+	mem := vfs.NewMemFS(map[string][]byte{"/ws/a.tf": []byte("a")})
+	NewMemorySourceProvider(overlayOf(t, mem, nil), nil, nil, nil).RecordMissing("/ws/chart")
+	require.Equal(t, []string{"/ws/chart"}, mem.MissingFiles())
+
+	// Over the real disk it stays a no-op.
+	NewMemorySourceProvider(overlayOf(t, vfs.DiskFS{}, nil), nil, nil, nil).RecordMissing("/ws/chart")
+}
+
+func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay {
+	t.Helper()
+	o, err := vfs.NewOverlay(base, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}

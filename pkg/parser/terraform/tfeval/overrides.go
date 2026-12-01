@@ -61,7 +61,7 @@ func (e *Evaluator) StandaloneOverrideScope(ctx context.Context, dir string) *Mo
 		return nil
 	}
 	inputs := e.LoadRootVarsWithContext(ctx, dir)
-	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs)
+	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs, e.fsys)
 	e.loadRootFileInputs(ctx, &parsed, inputs, scope)
 	e.populateStandaloneData(ctx, &parsed, scope)
 	return scope

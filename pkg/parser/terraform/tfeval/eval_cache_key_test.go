@@ -382,7 +382,7 @@ module "leaf" {source="../leaf"}`})
 				evalCtx: evalCtx, sources: parsed.sources,
 			}
 			data := newModuleData(evaluator, &parsed, "", nil, nil)
-			identity, err := evaluator.moduleDirectoryIdentity(t.Context(), stack)
+			identity, err := evaluator.moduleDirectoryIdentity(t.Context(), evaluator.fsys, stack)
 			require.NoError(t, err)
 			visiting := map[string]bool{identity: true}
 			evaluator.evaluation = &evaluationRun{}
@@ -536,7 +536,7 @@ func TestEvalCache_DoesNotReuseCycleStoppedResult(t *testing.T) {
 	target := writeModule(t, root, "target", map[string]string{"main.tf": `resource "terraform_data" "target" {input="target"}
 module "leaf" {source="../leaf"}`})
 	evaluator := New()
-	leafIdentity, err := evaluator.moduleDirectoryIdentity(t.Context(), leaf)
+	leafIdentity, err := evaluator.moduleDirectoryIdentity(t.Context(), evaluator.fsys, leaf)
 	require.NoError(t, err)
 	stopped, _, err := evaluator.evaluate(t.Context(), target, target, "", nil, "module.first", nil, map[string]bool{leafIdentity: true}, map[string]bool{})
 	require.NoError(t, err)
@@ -596,7 +596,7 @@ output "v" {value=module.a.v}`, "../"+filepath.Base(source.dir))})
 				for _, contextName := range []string{"empty", "unrelated", "active descendant", "previously visited active descendant"} {
 					t.Run(fmt.Sprintf("depth%d/%s", callDepth, contextName), func(t *testing.T) {
 						cached := New()
-						activeIdentity, err := cached.moduleDirectoryIdentity(t.Context(), a)
+						activeIdentity, err := cached.moduleDirectoryIdentity(t.Context(), cached.fsys, a)
 						require.NoError(t, err)
 						primingVisited := map[string]bool{}
 						if contextName == "previously visited active descendant" {
@@ -619,7 +619,7 @@ output "v" {value=module.a.v}`, "../"+filepath.Base(source.dir))})
 							readers.Go(func() { identities[i] = entry.enteredIdentities.values(t.Context()) })
 						}
 						readers.Wait()
-						moduleIdentity, err := cached.moduleDirectoryIdentity(t.Context(), m)
+						moduleIdentity, err := cached.moduleDirectoryIdentity(t.Context(), cached.fsys, m)
 						require.NoError(t, err)
 						for _, ids := range identities {
 							require.ElementsMatch(t, []string{moduleIdentity, activeIdentity}, ids)
@@ -747,7 +747,7 @@ module "self" {source="./"}`})
 		t.Run(changed, func(t *testing.T) {
 			e := New()
 			e.evaluation = &evaluationRun{}
-			leafID, err := e.moduleDirectoryIdentity(t.Context(), leaf)
+			leafID, err := e.moduleDirectoryIdentity(t.Context(), e.fsys, leaf)
 			require.NoError(t, err)
 			firstVisiting := map[string]bool{}
 			if changed != "entered directory now active" {
@@ -796,7 +796,7 @@ func TestEvalCache_SpeculativeCycleDependencies(t *testing.T) {
 			e.evaluation = &evaluationRun{}
 			outer := e.evaluation.beginEffects()
 			speculative := e.evaluation.beginEffects()
-			identity, err := e.moduleDirectoryIdentity(t.Context(), leaf)
+			identity, err := e.moduleDirectoryIdentity(t.Context(), e.fsys, leaf)
 			require.NoError(t, err)
 			visiting := map[string]bool{identity: blocked}
 			_, _, err = e.evaluate(t.Context(), leaf, root, "", nil, "module.speculative", nil, visiting, map[string]bool{})
@@ -816,10 +816,10 @@ func TestEvalCache_SpeculativeCycleDependencies(t *testing.T) {
 				visiting[identity] = true
 				require.NotNil(t, e.evaluation.partialResult(t.Context(), &key, nil, visiting))
 			} else {
-				_, _, hit := e.reuseCachedEvaluation(t.Context(), key, true, "", nil, visiting, &directorySet{})
+				_, _, hit := e.reuseCachedEvaluation(t.Context(), &key, true, "", nil, visiting, &directorySet{})
 				require.False(t, hit, "a speculative child would now stop")
 				visiting[identity] = false
-				_, _, hit = e.reuseCachedEvaluation(t.Context(), key, true, "", nil, visiting, &directorySet{})
+				_, _, hit = e.reuseCachedEvaluation(t.Context(), &key, true, "", nil, visiting, &directorySet{})
 				require.True(t, hit)
 			}
 		})
@@ -850,7 +850,7 @@ output "value" {value=try(module.next.value,var.value)}
 	ids := make([]string, nodes)
 	for i := range nodes {
 		var err error
-		ids[i], err = cached.moduleDirectoryIdentity(t.Context(), filepath.Join(root, fmt.Sprintf("n%d", i)))
+		ids[i], err = cached.moduleDirectoryIdentity(t.Context(), cached.fsys, filepath.Join(root, fmt.Sprintf("n%d", i)))
 		require.NoError(t, err)
 	}
 	for _, reverse := range []bool{false, true} {

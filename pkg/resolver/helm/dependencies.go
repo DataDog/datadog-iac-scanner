@@ -254,8 +254,7 @@ func newAttacher(ctx context.Context, fsys vfs.FS, idx *chartIndex, root string,
 // inMemory reports an in-memory FS, which cannot reach the host and turns a
 // missing dependency into a request for the client to push it.
 func inMemory(fsys vfs.FS) bool {
-	_, ok := fsys.(vfs.MissingRecorder)
-	return ok
+	return vfs.IsInMemory(fsys)
 }
 
 // pushedPath normalizes a path the client pushed, the one place it is done

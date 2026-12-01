@@ -705,6 +705,57 @@ module "self" {
 
 }
 
+func TestEvaluateModule_OverlaySynthesizedDirectory(t *testing.T) {
+	root := t.TempDir()
+	overlay, err := vfs.NewOverlay(vfs.DiskFS{}, map[string][]byte{
+		filepath.Join(root, "virtual", "main.tf"):        []byte(`resource "terraform_data" "gen" { input = path.module }`),
+		filepath.Join(root, "virtual", "sub", "main.tf"): []byte(`resource "terraform_data" "nested" { input = "n" }`),
+	})
+	require.NoError(t, err)
+
+	t.Run("evaluated as a root", func(t *testing.T) {
+		resources, _, _, err := NewWithFS(overlay).EvaluateModule(t.Context(), filepath.Join(root, "virtual"), nil)
+		require.NoError(t, err)
+		require.Len(t, resources, 1)
+		findResource(t, resources, "terraform_data", "gen")
+	})
+
+	t.Run("called from a real module", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(filepath.Join(root, "main.tf"), []byte(`
+module "v" { source = "./virtual" }
+module "n" { source = "./virtual/sub" }
+`), 0o600))
+		resources, _, _, err := NewWithFS(overlay).EvaluateModule(t.Context(), root, nil)
+		require.NoError(t, err)
+		require.Len(t, resources, 2)
+		findResource(t, resources, "terraform_data", "gen")
+		findResource(t, resources, "terraform_data", "nested")
+	})
+
+	t.Run("physical symlink cycles are still detected", func(t *testing.T) {
+		cyc := t.TempDir()
+		if err := os.Symlink(".", filepath.Join(cyc, "self")); err != nil {
+			t.Skipf("directory symlinks unavailable: %v", err)
+		}
+		require.NoError(t, os.WriteFile(filepath.Join(cyc, "main.tf"), []byte(`
+resource "terraform_data" "root" { input = "r" }
+module "self" {
+  source = "./self"
+  count  = 2
+}
+`), 0o600))
+		over, err := vfs.NewOverlay(vfs.DiskFS{}, map[string][]byte{
+			filepath.Join(cyc, "extra.tf"): []byte(`resource "terraform_data" "extra" { input = "e" }`),
+		})
+		require.NoError(t, err)
+		e := NewWithFS(over)
+		resources, _, _, err := e.EvaluateModule(t.Context(), cyc, nil)
+		require.NoError(t, err)
+		require.Len(t, resources, 2, "the root's resources, once")
+		require.Contains(t, e.NotEvaluatedDirs(), filepath.Join(cyc, "self"))
+	})
+}
+
 func TestEvaluateModule_UnresolvedReferenceIsUnknown(t *testing.T) {
 	root := t.TempDir()
 	dir := writeModule(t, root, "mod", map[string]string{

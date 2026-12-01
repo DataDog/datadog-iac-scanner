@@ -45,6 +45,9 @@ type sourceCache struct {
 	// resolved caches symlink evaluation: paths do not grow symlinks during
 	// a read-only scan, and EvalSymlinks' syscalls dominate small renders.
 	resolved map[string]string
+	// spelled maps a canonical path first reached through a symlinked
+	// spelling to that spelling, so reads keep seeing what the view serves there.
+	spelled map[string]string
 }
 
 // adapter exposes a vfs.FS to Kustomize as a read-only filesystem confined to
@@ -68,54 +71,95 @@ func (a *adapter) refuse(reason string) {
 // resolve returns the absolute, symlink-free form of p when it lies inside the
 // confinement root. Results are cached on the scan's shared cache.
 func (a *adapter) resolve(p string) (string, bool) {
+	_, abs, ok := a.resolveBoth(p)
+	return abs, ok
+}
+
+// resolveBoth returns, with resolve's answer, the path to read p through: the
+// view may serve entries under a spelling that crosses a symlink, so reads
+// keep it and only confinement uses the canonical form.
+func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 	abs, err := a.fsys.Abs(p)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	abs = filepath.Clean(abs)
-	if vfs.IsDisk(a.fsys) {
-		orig := abs
-		a.cache.mu.Lock()
-		resolved, ok := a.cache.resolved[orig]
-		a.cache.mu.Unlock()
-		if !ok {
-			if resolved, err := filepath.EvalSymlinks(orig); err == nil {
-				abs = resolved
-			} else if resolved, err := filepath.EvalSymlinks(filepath.Dir(orig)); err == nil {
-				abs = filepath.Join(resolved, filepath.Base(orig))
-			}
-			a.cache.mu.Lock()
-			a.cache.resolved[orig] = abs
-			a.cache.mu.Unlock()
-		} else {
+	orig := abs
+	a.cache.mu.Lock()
+	resolved, cached := a.cache.resolved[orig]
+	a.cache.mu.Unlock()
+	if !cached {
+		if resolved, err := vfs.RealPath(a.fsys, orig); err == nil {
 			abs = resolved
+		} else if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(orig)); err == nil {
+			abs = filepath.Join(resolved, filepath.Base(orig))
 		}
+		a.cache.mu.Lock()
+		a.cache.resolved[orig] = abs
+		a.cache.mu.Unlock()
+	} else {
+		abs = resolved
 	}
-	return abs, abs == a.root || strings.HasPrefix(abs, a.root+string(filepath.Separator))
+	if abs != a.root && !strings.HasPrefix(abs, a.root+string(filepath.Separator)) {
+		return "", abs, false
+	}
+	return a.spell(orig, abs), abs, true
+}
+
+// spell returns the spelling to read orig through, given its canonical form.
+func (a *adapter) spell(orig, canon string) string {
+	c := a.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.spelled == nil {
+		c.spelled = map[string]string{}
+	}
+	if orig != canon {
+		if _, seen := c.spelled[canon]; !seen {
+			c.spelled[canon] = orig
+		}
+		return orig
+	}
+	for p := orig; ; {
+		if s, ok := c.spelled[p]; ok {
+			rel, err := filepath.Rel(p, orig)
+			if err != nil {
+				return orig
+			}
+			return filepath.Join(s, rel)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return orig
+		}
+		p = parent
+	}
 }
 
 func (a *adapter) stat(p string) (string, fs.FileInfo, bool) {
-	abs, ok := a.resolve(p)
+	_, abs, info, ok := a.statAt(p)
+	return abs, info, ok
+}
+
+// statAt is stat that also returns the path to read p through.
+func (a *adapter) statAt(p string) (lookup, abs string, info fs.FileInfo, ok bool) {
+	lookup, abs, ok = a.resolveBoth(p)
 	if !ok {
-		return "", nil, false
+		return "", "", nil, false
 	}
-	info, err := a.fsys.Stat(abs)
+	info, err := a.fsys.Stat(lookup)
 	if err != nil {
 		// MemFS knows only files; its directories are synthesized from them.
-		if d, ok := a.fsys.(interface {
-			DirInfo(string) (fs.FileInfo, bool)
-		}); ok {
-			if info, ok := d.DirInfo(abs); ok {
-				return abs, info, true
-			}
+		if info, ok := vfs.DirInfo(a.fsys, lookup); ok {
+			return lookup, abs, info, true
 		}
-		return "", nil, false
+		return "", "", nil, false
 	}
-	return abs, info, true
+	return lookup, abs, info, true
 }
 
 func (a *adapter) ReadFile(p string) ([]byte, error) {
-	abs, ok := a.resolve(p)
+	lookup, abs, ok := a.resolveBoth(p)
 	if !ok {
 		a.refuse(ReasonValidation)
 		return nil, fs.ErrNotExist
@@ -128,7 +172,7 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 		a.reads[abs] = struct{}{}
 		return a.rootCopy, nil
 	}
-	content, err := a.load(abs, kust)
+	content, err := a.load(abs, lookup, kust)
 	if err != nil {
 		return nil, err
 	}
@@ -136,9 +180,9 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	return content, nil
 }
 
-// load returns the original bytes of abs, validated as a kustomization when
-// the requested role is one, from the cache or the filesystem.
-func (a *adapter) load(abs string, kustomization bool) ([]byte, error) {
+// load returns the original bytes of abs, read through lookup, validated as a
+// kustomization when the requested role is one, from the cache or the filesystem.
+func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 	c := a.cache
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -154,7 +198,7 @@ func (a *adapter) load(abs string, kustomization bool) ([]byte, error) {
 		}
 		return content, nil
 	}
-	info, err := a.fsys.Stat(abs)
+	info, err := a.fsys.Stat(lookup)
 	if err != nil || !info.Mode().IsRegular() {
 		// A miss is never recorded: Kustomize probes names that do not exist.
 		// Only regular files are served: a device or FIFO could block forever.
@@ -168,7 +212,7 @@ func (a *adapter) load(abs string, kustomization bool) ([]byte, error) {
 		a.refuse(ReasonBudget)
 		return nil, errRefused
 	}
-	content, err := a.fsys.ReadFile(abs)
+	content, err := a.fsys.ReadFile(lookup)
 	if err != nil {
 		return nil, fs.ErrNotExist
 	}
@@ -190,8 +234,8 @@ func (a *adapter) Open(p string) (filesys.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	abs, _ := a.resolve(p)
-	info, err := a.fsys.Stat(abs)
+	lookup, _, _ := a.resolveBoth(p)
+	info, err := a.fsys.Stat(lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -209,11 +253,11 @@ func (a *adapter) Exists(p string) bool {
 }
 
 func (a *adapter) ReadDir(p string) ([]string, error) {
-	abs, info, ok := a.stat(p)
+	lookup, _, info, ok := a.statAt(p)
 	if !ok || !info.IsDir() {
 		return nil, fs.ErrNotExist
 	}
-	entries, err := a.fsys.ReadDir(abs)
+	entries, err := a.fsys.ReadDir(lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -236,18 +280,18 @@ func (a *adapter) CleanedAbs(p string) (filesys.ConfirmedDir, string, error) {
 }
 
 func (a *adapter) Glob(pattern string) ([]string, error) {
-	abs, ok := a.resolve(filepath.Dir(pattern))
+	lookup, abs, ok := a.resolveBoth(filepath.Dir(pattern))
 	if !ok {
 		return nil, nil
 	}
-	matches, err := a.fsys.Glob(filepath.Join(abs, filepath.Base(pattern)))
+	matches, err := a.fsys.Glob(filepath.Join(lookup, filepath.Base(pattern)))
 	if err != nil {
 		return nil, err
 	}
 	out := matches[:0]
 	for _, m := range matches {
 		if _, ok := a.resolve(m); ok {
-			out = append(out, m)
+			out = append(out, filepath.Join(abs, filepath.Base(m)))
 		}
 	}
 	sort.Strings(out)

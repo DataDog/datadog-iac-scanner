@@ -13,6 +13,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	tfinstances "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/instances"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -26,7 +27,7 @@ type moduleCall struct {
 }
 
 func (e *Evaluator) resolveModuleCall(
-	ctx context.Context, mb *hclsyntax.Block, evalCtx *hcl.EvalContext, callerDir, packageRoot string,
+	ctx context.Context, fsys vfs.FS, mb *hclsyntax.Block, evalCtx *hcl.EvalContext, callerDir, packageRoot string,
 ) (moduleCall, bool) {
 	label := blockLabel(mb)
 	if label == "" {
@@ -38,7 +39,7 @@ func (e *Evaluator) resolveModuleCall(
 	}
 	version := ctyutil.StringFromAttribute(mb.Body.Attributes["version"], evalCtx)
 	dir, childPackageRoot, ok := e.resolveModuleDir(
-		ctx, callerDir, packageRoot, source, version, mb.TypeRange.Filename, label,
+		ctx, fsys, callerDir, packageRoot, source, version, mb.TypeRange.Filename, label,
 	)
 	if !ok {
 		return moduleCall{}, false
