@@ -16,7 +16,6 @@ import (
 	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/cli/values"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 )
@@ -76,7 +75,7 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		}
 	}()
 	fsys := r.filesystem()
-	splits, loaded, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
+	splits, loaded, excluded, filled, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
 	if err != nil {
 		return model.ResolvedFiles{}, errors.Wrap(err, "failed to render helm chart")
 	}
@@ -96,7 +95,8 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		return resolvedChartFilePath(filePath, chartRelative, slashPaths)
 	}
 	var rfiles = model.ResolvedFiles{
-		Excluded: excluded,
+		Excluded:               excluded,
+		DeployTimeValuesFilled: filled,
 	}
 	for _, t := range loaded {
 		if _, ok := chartRelativeFromSource(t.key); ok {
@@ -187,21 +187,55 @@ func yamlParseErrorTemplate(err error) (template string, ok bool) {
 // renderHelm will use helm library to render helm charts. A chart that fails
 // to render with the dependencies attached from elsewhere in the scan is
 // rendered again without them, as it was before they were attached.
+//
+// nolint:gocritic
 func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string) (
-	*[]splitManifest, []loadedTemplate, []string, error,
+	*[]splitManifest, []loadedTemplate, []string, bool, error,
 ) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("Running helm install")
-	manifest, loadedChart, stamped, excluded, locator, err := renderWithMarkers(ctx, fsys, index, true, path)
-	if err != nil && locator.attachedAny() {
-		contextLogger.Debug().Msgf("Rendering chart '%s' again without the dependencies attached from the scan: %v", path, err)
-		manifest, loadedChart, stamped, excluded, locator, err = renderWithMarkers(ctx, fsys, index, false, path)
+	manifest, loadedChart, stamped, excluded, locator, err := renderAttached(ctx, fsys, index, false, path)
+	filled := false
+	if err != nil && isTemplateExecutionError(err) {
+		contextLogger.Debug().Msgf("Rendering chart '%s' again with the values a deployment would supply: %v", path, err)
+		m, c, st, ex, loc, lenientErr := renderAttached(ctx, fsys, index, true, path)
+		if lenientErr == nil {
+			manifest, loadedChart, stamped, excluded, locator, err = m, c, st, ex, loc, nil
+			filled = true
+		} else {
+			contextLogger.Debug().Msgf("Chart '%s' still fails with those values: %v", path, lenientErr)
+		}
 	}
 	if err != nil {
-		return nil, nil, []string{}, err
+		return nil, nil, []string{}, false, err
 	}
 	splits, loaded := splitManifestYAML(manifest, loadedChart, stamped, locator)
-	return splits, loaded, excluded, nil
+	return splits, loaded, excluded, filled, nil
+}
+
+// renderAttached renders the chart with the dependencies the scan provides, and
+// without them when that does not settle it.
+//
+// nolint:gocritic
+func renderAttached(ctx context.Context, fsys vfs.FS, index *chartIndex, lenient bool, path string) (
+	*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error,
+) {
+	manifest, loadedChart, stamped, excluded, locator, err := renderWithMarkers(ctx, fsys, index, true, lenient, path)
+	if err != nil && locator.attachedAny() {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf(
+			"Rendering chart '%s' again without the dependencies attached from the scan: %v", path, err)
+		return renderWithMarkers(ctx, fsys, index, false, lenient, path)
+	}
+	return manifest, loadedChart, stamped, excluded, locator, err
+}
+
+// isTemplateExecutionError reports a failure of a template while it runs, which
+// a value the chart does not have can cause, as opposed to a chart that does
+// not load or whose output is not YAML.
+func isTemplateExecutionError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "executing \"") || strings.Contains(msg, "execution error at (")
 }
 
 // loadedTemplate is a template file the render loaded, whether or not it
@@ -221,7 +255,7 @@ type loadedTemplate struct {
 // broken by itself, and its error is returned at once.
 //
 // nolint:gocritic
-func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, attach bool, path string) (
+func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, attach, lenient bool, path string) (
 	*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error,
 ) {
 	contextLogger := logger.FromContext(ctx)
@@ -230,7 +264,7 @@ func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, atta
 		marks := newInvocationMarks()
 		marks.unmarked, marks.cautious = unmarked, cautious
 		manifest, loadedChart, stamped, excluded, locator, err := runInstall(
-			ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, marks)
+			ctx, path, fsys, index, attach, newClient(ctx), lenient, marks)
 		template, parseErr := yamlParseErrorTemplate(err)
 		if !parseErr || (marks.seen[template] && !marks.marked[template]) {
 			return manifest, loadedChart, stamped, excluded, locator, err
@@ -250,7 +284,7 @@ func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, atta
 		contextLogger.Debug().Msgf("Rendering chart '%s' again without invocation markers in template '%s'", path, template)
 	}
 	contextLogger.Debug().Msgf("Rendering chart '%s' again without any invocation marker", path)
-	return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, &invocationMarks{none: true})
+	return runInstall(ctx, path, fsys, index, attach, newClient(ctx), lenient, &invocationMarks{none: true})
 }
 
 // splitManifestYAML will split the rendered file and return its content by template as well as the template path.

@@ -306,6 +306,7 @@ func resolveChart(
 		}
 		return resolvedChart{}, false
 	}
+	unrendered.recordRendered(&resFiles)
 	return resolvedChart{path: chartPath, kind: kind, files: resFiles}, true
 }
 
