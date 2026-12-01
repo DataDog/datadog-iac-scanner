@@ -3,7 +3,6 @@ package helmaction
 import (
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
@@ -61,18 +60,32 @@ func ResolveName(name string, chart *model.UnrenderedChart) string {
 		if a.Start < last {
 			continue
 		}
+		action := name[a.Start:a.End]
+		trimLeft, trimRight := trimMarkers(action)
+		if a.Unterminated {
+			trimLeft, trimRight = false, false
+		}
+		literal := name[last:a.Start]
+		if trimLeft {
+			literal = strings.TrimRight(literal, trimChars)
+		}
 		value := ""
 		if !a.Comment {
-			value = resolveAction(actionCode(name[a.Start:a.End]), chart)
+			value = resolveAction(actionCode(action), chart)
 		}
 		// The output is bounded like the input: a long chart name must not be
 		// copied into every action of a name.
-		if b.Len()+len(name[last:a.Start])+len(value) > maxNameBytes {
+		if b.Len()+len(literal)+len(value) > maxNameBytes {
 			return unknownTemplate
 		}
-		b.WriteString(name[last:a.Start])
+		b.WriteString(literal)
 		b.WriteString(value)
 		last = a.End
+		if trimRight {
+			for last < len(name) && strings.IndexByte(trimChars, name[last]) >= 0 {
+				last++
+			}
+		}
 	}
 	if b.Len()+len(name[last:]) > maxNameBytes {
 		return unknownTemplate
@@ -81,13 +94,30 @@ func ResolveName(name string, chart *model.UnrenderedChart) string {
 	return b.String()
 }
 
+// trimChars is the whitespace a trim marker removes from the text around an
+// action.
+const trimChars = " \t\r\n"
+
+// trimMarkers reports whether action carries a left ("{{- ") and a right
+// (" -}}") trim marker. Helm removes the whitespace of the surrounding text
+// there, so a name written around such an action has none of it once rendered.
+func trimMarkers(action string) (left, right bool) {
+	if len(action) < 6 {
+		return false, false
+	}
+	left = strings.HasPrefix(action, "{{-") && strings.IndexByte(trimChars, action[3]) >= 0
+	right = strings.HasSuffix(action, "-}}") && strings.IndexByte(trimChars, action[len(action)-4]) >= 0
+	return left, right
+}
+
 // actionCode strips the delimiters and trim markers of an action.
 func actionCode(action string) string {
 	code := strings.TrimSuffix(strings.TrimPrefix(action, "{{"), "}}")
-	if len(code) >= 2 && code[0] == '-' && unicode.IsSpace(rune(code[1])) {
+	left, right := trimMarkers(action)
+	if left {
 		code = code[1:]
 	}
-	if len(code) >= 2 && code[len(code)-1] == '-' && unicode.IsSpace(rune(code[len(code)-2])) {
+	if right {
 		code = code[:len(code)-1]
 	}
 	return strings.TrimSpace(code)
