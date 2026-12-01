@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -115,4 +116,34 @@ func TestRunRuleKeepsDeclaredScenariosSeparateAndJoinsFilesWithinCase(t *testing
 	mismatches, err := runRule(t.Context(), rule, emptyRuleTestSource{})
 	require.NoError(t, err)
 	require.Empty(t, mismatches)
+
+	for _, binding := range []string{"variable", "local"} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/reverse=%t", binding, reverse), func(t *testing.T) {
+				declaration, expression := "variable \"peer\" { default = %q }", "var.peer"
+				if binding == "local" {
+					declaration, expression = "locals { peer = %q }", "local.peer"
+				}
+				fixture := func(value string) []byte {
+					return []byte(fmt.Sprintf(declaration+"\nresource \"aws_s3_bucket\" \"source\" { peer = %s }\nresource \"aws_s3_bucket\" \"target\" { bucket = \"shared\" }\n", value, expression))
+				}
+				manifest := `[["positive.tf"],["negative.tf"]]`
+				if reverse {
+					manifest = `[["negative.tf"],["positive.tf"]]`
+				}
+				scenarioRule := *rule
+				scenarioRule.Tests = &datadog.RuleTests{
+					Files: []datadog.TestFile{
+						{FileName: "test_cases.json", Content: []byte(manifest)},
+						{FileName: "positive.tf", Content: fixture("shared")},
+						{FileName: "negative.tf", Content: fixture("different")},
+					},
+					Expected: []datadog.TestFinding{{ShortDescription: "Related resources", FileName: "positive.tf", Line: 2, Severity: "HIGH"}},
+				}
+				mismatches, err := runRule(t.Context(), &scenarioRule, emptyRuleTestSource{})
+				require.NoError(t, err)
+				require.Empty(t, mismatches)
+			})
+		}
+	}
 }

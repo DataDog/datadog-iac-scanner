@@ -224,16 +224,6 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		return nil, nil
 	}
 
-	for _, tf := range rule.Tests.Files {
-		dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
-		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(dest, tf.Content, fixtureFilePerm); err != nil {
-			return nil, err
-		}
-	}
-
 	expected := make([]ruleFinding, len(rule.Tests.Expected))
 	for i, ef := range rule.Tests.Expected {
 		expected[i] = ruleFinding{
@@ -250,11 +240,11 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	var mismatches []string
 	var positiveGot, negativeGot []ruleFinding
 	for _, group := range groups {
-		groupFiles := make([]string, 0, len(group.Files))
-		for _, name := range group.Files {
-			groupFiles = append(groupFiles, filepath.Join(tmpDir, filepath.FromSlash(name)))
+		groupRoot, groupFiles, err := materializeRuleTestGroup(tmpDir, group, fixtureFiles, preserveRelativeFindingPaths)
+		if err != nil {
+			return nil, err
 		}
-		got, shape, err := runFiles(ctx, tmpDir, rule.ID, &query, groupFiles, libSource, preserveRelativeFindingPaths)
+		got, shape, err := runFiles(ctx, groupRoot, rule.ID, &query, groupFiles, libSource, preserveRelativeFindingPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -270,6 +260,42 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
 	return mismatches, nil
+}
+
+// materializeRuleTestGroup gives explicit scenarios distinct filesystem and
+// directory-cache identities while preserving the legacy shared fixture view.
+func materializeRuleTestGroup(
+	parent string,
+	group datadog.TestFileGroup,
+	fixtures map[string][]byte,
+	isolated bool,
+) (root string, files []string, err error) {
+	root = parent
+	contents := fixtures
+	if isolated {
+		root, err = os.MkdirTemp(parent, "scenario-")
+		if err != nil {
+			return "", nil, err
+		}
+		contents = make(map[string][]byte, len(group.Files))
+		for _, name := range group.Files {
+			contents[name] = fixtures[name]
+		}
+	}
+	for name, content := range contents {
+		dest := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
+			return "", nil, err
+		}
+		if err := os.WriteFile(dest, content, fixtureFilePerm); err != nil {
+			return "", nil, err
+		}
+	}
+	files = make([]string, 0, len(group.Files))
+	for _, name := range group.Files {
+		files = append(files, filepath.Join(root, filepath.FromSlash(name)))
+	}
+	return root, files, nil
 }
 
 // runFiles evaluates the rule against the given files and returns findings
