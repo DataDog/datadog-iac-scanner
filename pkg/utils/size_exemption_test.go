@@ -32,7 +32,7 @@ func TestSizeExemption(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(inside), 0o755))
 	require.NoError(t, os.Symlink(nested, inside))
 
-	e := NewSizeExemption(root, []string{exact, filepath.Join(root, "**", "tfplan.json")})
+	e := NewSizeExemption(root, []string{"exact.json", filepath.Join("**", "tfplan.json")})
 	for path, want := range map[string]int{
 		exact:   -1,
 		nested:  -1,
@@ -46,4 +46,20 @@ func TestSizeExemption(t *testing.T) {
 
 	var none *SizeExemption
 	require.Equal(t, 5, none.MaxFileSize(exact, 5))
+}
+
+func TestSizeExemptionRootWithGlobSyntax(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "repo[1]")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	plan := filepath.Join(root, "tfplan.json")
+	require.NoError(t, os.WriteFile(plan, []byte("{}"), 0o600))
+
+	require.Equal(t, -1, NewSizeExemption(root, []string{"*.json"}).MaxFileSize(plan, 5))
+	require.Equal(t, -1, NewSizeExemption(root, []string{"tfplan.json"}).MaxFileSize(plan, 5))
+}
+
+func TestSizeExemptionContext(t *testing.T) {
+	e := NewSizeExemption("/repo", []string{"plan.json"})
+	require.Same(t, e, SizeExemptionFromContext(WithSizeExemption(t.Context(), e)))
+	require.Nil(t, SizeExemptionFromContext(t.Context()))
 }

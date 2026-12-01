@@ -1397,7 +1397,7 @@ func LoadTFFilesFromDir(ctx context.Context, fsys vfs.FS, dir string, options Lo
 		if !ok {
 			continue
 		}
-		if ConfigFileTooLarge(fsys, path, options.MaxBytes) {
+		if !utils.SizeExemptionFromContext(ctx).Exempt(path) && ConfigFileTooLarge(fsys, path, options.MaxBytes) {
 			contextLogger := logger.FromContext(ctx)
 			contextLogger.Debug().Msgf("Skipping module calls in %q: larger than %d bytes", path, options.MaxBytes)
 			continue

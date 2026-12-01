@@ -280,3 +280,54 @@ func cleanSlash(p string) string {
 	}
 	return path.Clean(filepath.ToSlash(p))
 }
+
+// ValidateGlob returns path.ErrBadPattern if pattern is malformed for path.Match.
+// path.Match itself can return early without checking the whole pattern.
+func ValidateGlob(pattern string) error {
+	for i := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case '\\':
+			i++
+			if i >= len(pattern) {
+				return path.ErrBadPattern
+			}
+		case '[':
+			i++
+			if i < len(pattern) && pattern[i] == '^' {
+				i++
+			}
+			for n := 0; ; n++ {
+				if i >= len(pattern) {
+					return path.ErrBadPattern
+				}
+				if pattern[i] == ']' && n > 0 {
+					break
+				}
+				var err error
+				if i, err = globClassChar(pattern, i); err != nil {
+					return err
+				}
+				if i < len(pattern) && pattern[i] == '-' {
+					if i, err = globClassChar(pattern, i+1); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// globClassChar returns the index after the character class item at i.
+func globClassChar(pattern string, i int) (int, error) {
+	if i >= len(pattern) || pattern[i] == '-' || pattern[i] == ']' {
+		return 0, path.ErrBadPattern
+	}
+	if pattern[i] == '\\' {
+		i++
+		if i >= len(pattern) {
+			return 0, path.ErrBadPattern
+		}
+	}
+	return i + 1, nil
+}

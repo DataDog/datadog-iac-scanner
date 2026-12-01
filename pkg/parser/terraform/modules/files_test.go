@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 )
@@ -335,4 +336,16 @@ func TestLoadTFFilesFromDirSelectionBeforeAdmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadTFFilesFromDirSizeExemption(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "big.tf"), []byte(`resource "x" "big" {}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.tf"), []byte(`resource "x" "other" {}`), 0o600))
+	ctx := utils.WithSizeExemption(t.Context(), utils.NewSizeExemption(dir, []string{"big.tf"}))
+
+	files, err := LoadTFFilesFromDir(ctx, vfs.DiskFS{}, dir, LoadOptions{MaxBytes: 1})
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	require.Equal(t, filepath.Join(dir, "big.tf"), files[0].FilePath)
 }

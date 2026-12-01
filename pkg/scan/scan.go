@@ -241,6 +241,7 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = pathutil.WithResolvedPathCache(ctx)
 	ctx = tfmodules.WithLinkPlaceholderRoot(ctx, c.ScanParams.RepoPath)
 	ctx = tfmodules.WithMaxConfigFileBytes(ctx, tfmodules.MaxConfigFileBytesForScan(c.ScanParams.MaxFileSizeFlag))
+	ctx = utils.WithSizeExemption(ctx, utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths))
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
 
@@ -433,7 +434,7 @@ func (c *Client) createService(
 	}
 
 	services := make([]*runner.Service, 0, len(combinedParser))
-	sizeExemption := utils.NewSizeExemption(c.ScanParams.RepoPath, c.ScanParams.IgnoreSizeLimitPaths)
+	sizeExemption := utils.SizeExemptionFromContext(ctx)
 
 	for _, p := range combinedParser {
 		services = append(

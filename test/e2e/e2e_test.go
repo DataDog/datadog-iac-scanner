@@ -250,8 +250,8 @@ func Test_E2EIgnoreSizeLimit(t *testing.T) {
 		files  int
 	}{
 		"over the limit and not listed": {exempt: nil, files: 0},
-		"over the limit and listed":     {exempt: []string{plan}, files: 1},
-		"over the limit and globbed":    {exempt: []string{filepath.Join(filepath.Dir(plan), "*.json")}, files: 1},
+		"over the limit and listed":     {exempt: []string{"tfplan.json"}, files: 1},
+		"over the limit and globbed":    {exempt: []string{"*.json"}, files: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")

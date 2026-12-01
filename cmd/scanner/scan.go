@@ -756,10 +756,12 @@ func getAbsolutePaths(paths []string) ([]string, error) {
 	return out, nil
 }
 
-// getSizeLimitExemptions anchors --ignore-size-limit paths and globs to the repository root.
+// getSizeLimitExemptions validates --ignore-size-limit values and returns them relative to the repository root.
 func getSizeLimitExemptions(repoDir string, patterns []string) ([]string, error) {
-	var literals, globs []string
+	var literals, out []string
 	for _, p := range patterns {
+		// Classify the cleaned value, which is what the matcher sees.
+		p = filepath.Clean(p)
 		if !pathutil.HasGlobMeta(filepath.ToSlash(p)) {
 			literals = append(literals, p)
 			continue
@@ -767,16 +769,23 @@ func getSizeLimitExemptions(repoDir string, patterns []string) ([]string, error)
 		if !filepath.IsLocal(p) {
 			return nil, fmt.Errorf("glob %q is not relative to the repository root", p)
 		}
-		if _, err := filepath.Match(p, ""); err != nil {
+		if err := pathutil.ValidateGlob(filepath.ToSlash(p)); err != nil {
 			return nil, fmt.Errorf("invalid glob %q: %w", p, err)
 		}
-		globs = append(globs, filepath.Join(repoDir, p))
+		out = append(out, p)
 	}
-	out, err := getRepoFilePaths(repoDir, literals)
+	files, err := getRepoFilePaths(repoDir, literals)
 	if err != nil {
 		return nil, err
 	}
-	return append(out, globs...), nil
+	for _, f := range files {
+		rel, err := filepath.Rel(repoDir, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rel)
+	}
+	return out, nil
 }
 
 // getRepoFilePaths is getRepoRelativePaths for regular files whose symlinks stay in the repository.

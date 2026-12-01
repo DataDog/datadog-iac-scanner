@@ -2,6 +2,7 @@ package pathutil
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"testing"
 
@@ -25,4 +26,13 @@ func TestRegularFileWithin(t *testing.T) {
 	require.Error(t, RegularFileWithin(root, outside))
 	require.Error(t, RegularFileWithin(root, filepath.Join(root, "a")))
 	require.Error(t, RegularFileWithin(root, filepath.Join(root, "missing.json")))
+}
+
+func TestValidateGlob(t *testing.T) {
+	for _, p := range []string{"*.json", "**/tfplan.json", "plans/[a-z]*.json", "[^a]x", "a\\*b", "[\\]]", "é[é]"} {
+		require.NoError(t, ValidateGlob(p), p)
+	}
+	for _, p := range []string{"plans/*[.json", "[^]x]", "[", "[]", "[^]", "a[b", "[a-]", "[-a]", "[a", "x\\", "*[x", "[a]x[", "[é"} {
+		require.ErrorIs(t, ValidateGlob(p), path.ErrBadPattern, p)
+	}
 }

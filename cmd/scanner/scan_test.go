@@ -314,14 +314,19 @@ func TestGetSizeLimitExemptions(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "plan.json"), []byte("{}"), 0o600))
 
-	got, err := getSizeLimitExemptions(repo, []string{"plan.json", "**/tfplan.json"})
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(repo), "secret.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(filepath.Dir(repo), "secret.json"), filepath.Join(repo, "escape.json")))
+
+	got, err := getSizeLimitExemptions(repo, []string{"plan.json", "**/tfplan.json", filepath.Join(repo, "plan.json")})
 	require.NoError(t, err)
-	assert.Equal(t, []string{filepath.Join(repo, "plan.json"), filepath.Join(repo, "**", "tfplan.json")}, got)
+	assert.Equal(t, []string{filepath.Join("**", "tfplan.json"), "plan.json", "plan.json"}, got)
 
 	for name, pattern := range map[string]string{
-		"dot-dot":     "../*.json",
-		"absolute":    "/etc/*",
-		"bad pattern": "plans/[.json",
+		"dot-dot":                "../*.json",
+		"absolute":               "/etc/*",
+		"bad pattern":            "plans/[.json",
+		"bad pattern after star": "plans/*[.json",
+		"glob cleaned to escape": "*/../escape.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := getSizeLimitExemptions(repo, []string{pattern})

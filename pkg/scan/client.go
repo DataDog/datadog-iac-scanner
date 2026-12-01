@@ -84,7 +84,7 @@ type Parameters struct {
 	OpenAPIResolveReferences    bool
 	ParallelScanFlag            int
 	MaxFileSizeFlag             int
-	// IgnoreSizeLimitPaths are absolute paths or globs under RepoPath exempt from MaxFileSizeFlag.
+	// IgnoreSizeLimitPaths are paths or globs, relative to RepoPath, exempt from MaxFileSizeFlag.
 	IgnoreSizeLimitPaths    []string
 	UseOldSeverities        bool
 	MaxResolverDepth        int
