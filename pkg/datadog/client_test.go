@@ -403,8 +403,8 @@ func TestGroupTestFiles(t *testing.T) {
 			},
 			expected: []string{"positive/main.tf"},
 			wantGroups: []TestFileGroup{
-				{Files: []string{"positive/main.tf", "helper.tf"}, Positive: true},
-				{Files: []string{"negative/main.tf"}},
+				{Files: []string{"positive/main.tf", "helper.tf"}, Positive: true, Declared: true},
+				{Files: []string{"negative/main.tf"}, Declared: true},
 				{Files: []string{"positive_legacy.tf"}, Positive: true},
 				{Files: []string{"negative_legacy.tf"}},
 			},

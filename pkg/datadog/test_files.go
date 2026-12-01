@@ -11,11 +11,12 @@ import (
 
 const testCasesFileName = "test_cases.json"
 
-// TestFileGroup identifies the files from one scenario and whether it expects
-// at least one finding.
+// TestFileGroup identifies files from one scenario, whether it expects at least
+// one finding, and whether the scenario was declared in test_cases.json.
 type TestFileGroup struct {
 	Files    []string
 	Positive bool
+	Declared bool
 }
 
 // GroupTestFiles returns declared scenarios from test_cases.json followed by
@@ -100,7 +101,7 @@ func declaredTestFileGroup(members []string, available, expected, used map[strin
 		return TestFileGroup{}, fmt.Errorf("%s contains an empty scenario", testCasesFileName)
 	}
 
-	group := TestFileGroup{Files: make([]string, 0, len(members))}
+	group := TestFileGroup{Files: make([]string, 0, len(members)), Declared: true}
 	for _, name := range members {
 		if !safeTestFileName(name) || name == testCasesFileName || !available[name] {
 			return TestFileGroup{}, fmt.Errorf("%s references an unsafe or missing fixture %q", testCasesFileName, name)

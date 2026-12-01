@@ -236,11 +236,33 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 
 	query := source.ConvertRule(rule)
 	_, preserveRelativeFindingPaths := fixtureFiles["test_cases.json"]
+	hasDeclaredGroups := slices.ContainsFunc(groups, func(group datadog.TestFileGroup) bool {
+		return group.Declared
+	})
+	sharedFixtures := fixtureFiles
+	if hasDeclaredGroups {
+		sharedFixtures = make(map[string][]byte, len(fixtureFiles))
+		for name, content := range fixtureFiles {
+			sharedFixtures[name] = content
+		}
+		for _, group := range groups {
+			if !group.Declared {
+				continue
+			}
+			for _, name := range group.Files {
+				delete(sharedFixtures, name)
+			}
+		}
+	}
 
 	var mismatches []string
 	var positiveGot, negativeGot []ruleFinding
 	for _, group := range groups {
-		groupRoot, groupFiles, err := materializeRuleTestGroup(tmpDir, group, fixtureFiles, preserveRelativeFindingPaths)
+		groupFixtures := fixtureFiles
+		if !group.Declared {
+			groupFixtures = sharedFixtures
+		}
+		groupRoot, groupFiles, err := materializeRuleTestGroup(tmpDir, group, groupFixtures)
 		if err != nil {
 			return nil, err
 		}
@@ -268,11 +290,10 @@ func materializeRuleTestGroup(
 	parent string,
 	group datadog.TestFileGroup,
 	fixtures map[string][]byte,
-	isolated bool,
 ) (root string, files []string, err error) {
 	root = parent
 	contents := fixtures
-	if isolated {
+	if group.Declared {
 		root, err = os.MkdirTemp(parent, "scenario-")
 		if err != nil {
 			return "", nil, err

@@ -147,3 +147,48 @@ func TestRunRuleKeepsDeclaredScenariosSeparateAndJoinsFilesWithinCase(t *testing
 		}
 	}
 }
+
+func TestRunRuleKeepsAmbientHelpersForUnlistedLegacyGroups(t *testing.T) {
+	rule := &datadog.Rule{
+		ID:               "legacy-group-ambient-helper-test",
+		Name:             "legacy-group-ambient-helper-test",
+		ShortDescription: "Ambient Terraform default",
+		Description:      "A legacy fixture reads a shared Terraform variable default",
+		Platform:         "Terraform",
+		Type:             "rego",
+		RegoQuery: []byte(`package datadog
+
+import rego.v1
+
+DatadogPolicy contains result if {
+	some doc in input.document
+	doc.locals.peer == "shared"
+	result := {
+		"documentId": doc.id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": "source",
+		"searchKey": "locals.peer",
+	}
+}`),
+		Severity: "HIGH",
+		Tests: &datadog.RuleTests{
+			Files: []datadog.TestFile{
+				{FileName: "test_cases.json", Content: []byte(`[["negative_declared.tf"]]`)},
+				{FileName: "negative_declared.tf", Content: []byte("locals { peer = \"other\" }\nresource \"aws_s3_bucket\" \"source\" { bucket = local.peer }\n")},
+				{FileName: "positive_legacy.tf", Content: []byte("locals {\n  peer = var.peer\n}\nresource \"aws_s3_bucket\" \"source\" { bucket = local.peer }\n")},
+				{FileName: "variables.tf", Content: []byte("variable \"peer\" {}\n")},
+				{FileName: "terraform.tfvars", Content: []byte("peer = \"shared\"\n")},
+			},
+			Expected: []datadog.TestFinding{{
+				ShortDescription: "Ambient Terraform default",
+				FileName:         "positive_legacy.tf",
+				Line:             2,
+				Severity:         "HIGH",
+			}},
+		},
+	}
+
+	mismatches, err := runRule(t.Context(), rule, emptyRuleTestSource{})
+	require.NoError(t, err)
+	require.Empty(t, mismatches)
+}
