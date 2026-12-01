@@ -27,7 +27,9 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/rs/zerolog"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -136,8 +138,9 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 }
 
 // declaresTargetedResource reports whether any scanned Terraform file declares
-// a resource or data type some rule can match by name.
-func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) bool {
+// a resource or data type some rule can match by name, in its document or,
+// failing that, in its source (see writesTargetedBlock).
+func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *ruleTargets) bool {
 	if targets == nil {
 		return true
 	}
@@ -157,7 +160,92 @@ func declaresTargetedResource(files model.FileMetadatas, targets *ruleTargets) b
 			}
 		}
 	}
+	return writesTargetedBlock(ctx, files, targets)
+}
+
+// sourceBlockHeaders are the blocks writesTargetedBlock reads off a source:
+// their headers only.
+var sourceBlockHeaders = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+	{Type: "resource", LabelNames: []string{"type", "name"}},
+	{Type: "data", LabelNames: []string{"type", "name"}},
+}}
+
+// writesTargetedBlock reports whether the source of a scanned Terraform file
+// writes a resource or data block of a type some rule can match by name. The
+// parser drops a block whose count is zero with the directory's own variable
+// defaults, while a module call or Terraform's own evaluation may still create
+// it. Sources are parsed as Terraform parses them, so comments, spacing and
+// the JSON forms of a block do not hide one. A native source without the
+// identifier count, or naming neither block type, cannot hold a dropped block
+// and is skipped unparsed; a JSON one is always parsed, as its keys may be
+// escaped ("\u0072esource"). It reports false once ctx is done.
+func writesTargetedBlock(ctx context.Context, files model.FileMetadatas, targets *ruleTargets) bool {
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return false
+		}
+		if f == nil || !tfpath.IsConfig(f.FilePath) {
+			continue
+		}
+		if !tfpath.IsJSONConfig(f.FilePath) && (!containsIdentifier(f.OriginalData, "count") ||
+			!strings.Contains(f.OriginalData, "resource") && !strings.Contains(f.OriginalData, "data")) {
+			continue
+		}
+		for _, typ := range sourceBlockTypes(f.FilePath, []byte(f.OriginalData)) {
+			if targets.matches(typ) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// containsIdentifier reports whether src holds name with no identifier
+// character right before or after it, so "account" does not hold "count".
+func containsIdentifier(src, name string) bool {
+	for from := 0; ; {
+		i := strings.Index(src[from:], name)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(name)
+		if (start == 0 || !isIdentifierByte(src[start-1])) && (end == len(src) || !isIdentifierByte(src[end])) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// isIdentifierByte reports whether b is an ASCII character of a Terraform
+// identifier. Other bytes count as separators, which can only make a source
+// parsed when it need not be.
+func isIdentifierByte(b byte) bool {
+	return b == '_' || b == '-' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
+// sourceBlockTypes returns the types of the resource and data blocks src
+// writes at its top level, as far as it parses.
+func sourceBlockTypes(filename string, src []byte) []string {
+	var file *hcl.File
+	if tfpath.IsJSONConfig(filename) {
+		file, _ = hcljson.Parse(src, filename)
+	} else {
+		file, _ = hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
+	}
+	if file == nil || file.Body == nil {
+		return nil
+	}
+	content, _, _ := file.Body.PartialContent(sourceBlockHeaders)
+	if content == nil {
+		return nil
+	}
+	types := make([]string, 0, len(content.Blocks))
+	for _, block := range content.Blocks {
+		if len(block.Labels) > 0 {
+			types = append(types, block.Labels[0])
+		}
+	}
+	return types
 }
 
 // dataTypePrefix marks a data block's type wherever data and resource blocks
@@ -728,10 +816,12 @@ func resolveModuleDocuments(
 	}
 	// Evaluating a module tree is the expensive part, and it is pure waste when
 	// the repository declares nothing any rule can match by name. The block
-	// labels are already in the parsed documents, so this costs nothing.
+	// labels are read from the parsed documents first, then, only when those
+	// declare nothing targeted, from the block headers of the sources, as a
+	// block whose count is zero by default is missing from its document.
 	// External module files still need their calls, whatever they declare.
 	moduleCalls := newModuleCallIndex(filesByDir, externalModuleFile)
-	declaresResource := declaresTargetedResource(files, targets)
+	declaresResource := declaresTargetedResource(ctx, files, targets)
 	if moduleCalls == nil && !declaresResource {
 		inv.evaluateAllRoots(ctx, fsys, mergeAllow, resolver, filesByDir, dirsWithTf)
 		return moduleResolutionResult{}
