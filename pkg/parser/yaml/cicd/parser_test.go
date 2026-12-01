@@ -832,6 +832,18 @@ func TestParser_ParseContract(t *testing.T) {
 		{"ci/azure-pipelines.yaml", provider.Azure, provider.AzureDeclarations},
 		{`C:\repo\azure-pipelines.yml`, provider.Azure, provider.AzureDeclarations},
 		{".github/workflows/azure-pipelines.yml", provider.GitHub, provider.LegacyEnriched},
+		{".github/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{".github/../ci/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\..\ci\azure-pipelines.yml`, provider.Unknown, provider.LegacyEnriched},
+		{"ci/.github/tools/azure-pipelines.yaml", provider.Unknown, provider.LegacyEnriched},
+		{".github/workflows/sub/azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\azure-pipelines.yml`, provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\workflows\sub\azure-pipelines.yaml`, provider.Unknown, provider.LegacyEnriched},
+		{`C:\repo\.github\workflows\azure-pipelines.yaml`, provider.GitHub, provider.LegacyEnriched},
+		{".github-extra/azure-pipelines.yml", provider.Azure, provider.AzureDeclarations},
+		{"prefix.github/azure-pipelines.yaml", provider.Azure, provider.AzureDeclarations},
+		{".github/.gitlab-ci.yml", provider.GitLab, provider.GitLabDeclarations},
+		{".github/workflows/sub/.gitlab-ci.yaml", provider.GitLab, provider.GitLabDeclarations},
 		{"azure-pipelines.YML", provider.Unknown, provider.LegacyEnriched},
 		{"custom.azure-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
 		{"bitbucket-pipelines.yml", provider.Unknown, provider.LegacyEnriched},
@@ -839,6 +851,7 @@ func TestParser_ParseContract(t *testing.T) {
 	} {
 		t.Run(tt.path, func(t *testing.T) {
 			t.Parallel()
+			require.Equal(t, tt.provider, provider.Entrypoint(tt.path))
 			require.Equal(t, tt.contract, root.Contract(tt.path))
 			parsed, err := root.ParseContent(ctx, tt.path, content, false, false, 1)
 			require.NoError(t, err)

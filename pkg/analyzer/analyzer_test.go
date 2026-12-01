@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
@@ -1187,6 +1188,35 @@ func TestClassifyFile_CIEntrypoints(t *testing.T) {
 	path := filepath.Join(".github", "workflows", ".gitlab-ci.yml")
 	content := []byte("on: push\njobs: {build: {runs-on: ubuntu-latest}}\n")
 	require.Equal(t, "cicd", ClassifyFile(context.Background(), vfs.NewMemFS(map[string][]byte{path: content}), path, content, nil))
+}
+
+func TestClassifyFile_AzureGitHubPathBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		azure string
+	}{
+		{".github/azure-pipelines.yml", ""},
+		{"ci/.github/tools/azure-pipelines.yaml", ""},
+		{".github/workflows/sub/azure-pipelines.yml", ""},
+		{".github/workflows/azure-pipelines.yml", "cicd"},
+		{".github-extra/azure-pipelines.yml", "cicd"},
+		{"prefix.github/azure-pipelines.yaml", "cicd"},
+		{"ci/azure-pipelines.yml", "cicd"},
+	} {
+		for _, content := range []string{
+			"trigger: [main]\npool: {vmImage: ubuntu-latest}\njobs: [{job: build, container: 'node:latest', steps: [{script: echo ok}]}]\n",
+			"on: push\njobs: {build: {steps: [{run: echo ok}]}}\n",
+		} {
+			data := []byte(content)
+			want := tc.azure
+			if strings.HasPrefix(content, "on:") {
+				want = "cicd"
+			}
+			fs := vfs.NewMemFS(map[string][]byte{tc.path: data})
+			require.Equal(t, want, ClassifyFile(t.Context(), fs, tc.path, data, nil), tc.path)
+			require.Empty(t, ClassifyFile(t.Context(), fs, tc.path, data, []string{"Terraform"}), tc.path)
+		}
+	}
 }
 
 func TestClassifyFile_ActionNameDoesNotOverrideContent(t *testing.T) {

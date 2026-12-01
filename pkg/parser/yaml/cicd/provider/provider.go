@@ -38,6 +38,13 @@ func Entrypoint(filename string) string {
 		return GitLab
 	}
 	if base == "azure-pipelines.yml" || base == "azure-pipelines.yaml" {
+		// Existing CI rules infer GitHub from any .github path segment.
+		// Preserve content discovery there rather than introducing Azure files.
+		for _, segment := range strings.Split(filename, "/") {
+			if segment == ".github" {
+				return Unknown
+			}
+		}
 		return Azure
 	}
 	return Unknown

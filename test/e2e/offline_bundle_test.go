@@ -495,3 +495,45 @@ DatadogPolicy contains result if {
 		}
 	}
 }
+
+// Mirror the existing CI rule provider path guard with a self-contained rule.
+func Test_E2EAzureGitHubPathIsolation(t *testing.T) {
+	const query = `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+ some doc in input.document
+ contains(doc._path, "/.github/")
+ some key, job in doc.jobs
+ job.container == "node:latest"
+ result := {"documentId":doc.id,"resourceType":"job","resourceName":sprintf("%v",[key]),
+ "searchKey":sprintf("jobs.%v.container",[key])}
+}`
+	const azure = "trigger: [main]\npool: {vmImage: ubuntu-latest}\njobs:\n  - job: build\n    container: node:latest\n    steps:\n      - script: echo ok\n"
+	const github = "on: push\njobs: {build: {container: 'node:latest', steps: [{run: echo ok}]}}\n"
+	for _, tc := range []struct {
+		path, content   string
+		files, findings int
+	}{
+		{"azure-pipelines.yml", azure, 1, 0},
+		{"ci/azure-pipelines.yaml", azure, 1, 0},
+		{".github/azure-pipelines.yml", azure, 0, 0},
+		{".github/workflows/sub/azure-pipelines.yml", azure, 0, 0},
+		{"nested/.github/tools/azure-pipelines.yaml", azure, 0, 0},
+		{".github-extra/azure-pipelines.yml", azure, 1, 0},
+		{".github/workflows/azure-pipelines.yml", azure, 1, 1},
+		{".github/azure-pipelines.yml", github, 1, 1},
+		{".github/workflows/sub/azure-pipelines.yml", github, 1, 1},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.path, tc.findings), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), filepath.FromSlash(tc.path))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			metadata := scanWithOfflineBundle(t, path, "CICD", "cicd", &datadog.Rule{
+				ID: "ci-provider-path", Name: "CI provider path", ShortDescription: "CI provider path",
+				Platform: "CICD", Type: "rego", RegoQuery: []byte(query), Severity: "LOW", IsPublished: true,
+			})
+			require.Equal(t, tc.files, metadata.Stats.Files)
+			require.Equal(t, tc.findings, metadata.Stats.Violations)
+		})
+	}
+}
