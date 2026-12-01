@@ -14,6 +14,8 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
@@ -26,12 +28,14 @@ type pathDetector interface {
 // sourceDocumentCache retains only the current source snapshot. It is populated
 // exclusively by structured findings; legacy marker trees are not source authority.
 type sourceDocumentCache struct {
-	mu            sync.Mutex
-	kind          model.FileKind
-	lines         []string
-	documents     []*yaml.Node
-	jsonDocuments []*jsonSourceNode
-	mappings      map[*yaml.Node]*sourceMapping
+	mu              sync.Mutex
+	kind            model.FileKind
+	lines           []string
+	documents       []*yaml.Node
+	byLine          map[int]int
+	textCoordinates bool
+	jsonDocuments   []*jsonSourceNode
+	mappings        map[*yaml.Node]*sourceMapping
 }
 
 type sourceMember struct {
@@ -69,6 +73,13 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 		return model.VulnerabilityLines{}, err
 	}
 	index := file.SourceDocumentIndex
+	if file.Platform == platforms.CICD && file.YAMLSourceLine > 0 {
+		var found bool
+		index, found = d.source.byLine[file.YAMLSourceLine]
+		if !found {
+			return model.VulnerabilityLines{}, fmt.Errorf("source document line unavailable")
+		}
+	}
 	if index < 0 || index >= len(documents) {
 		return model.VulnerabilityLines{}, fmt.Errorf("source document index unavailable")
 	}
@@ -87,7 +98,8 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 	// Lines are immutable snapshots and stay available after OriginalData is
 	// released. Most findings reuse the same slice; multi-document files may
 	// have separate slices with the same content.
-	if cache.documents != nil && cache.kind == file.Kind && sameSourceLines(lines, cache.lines) {
+	if cache.documents != nil && cache.kind == file.Kind &&
+		cache.textCoordinates == (file.Platform == platforms.CICD) && sameSourceLines(lines, cache.lines) {
 		cache.lines = lines
 		return cache.documents, nil
 	}
@@ -98,6 +110,17 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 	}
 	cache.kind, cache.lines, cache.documents, cache.mappings = file.Kind, lines, documents, nil
 	cache.jsonDocuments = nil
+	cache.textCoordinates = file.Platform == platforms.CICD
+	cache.byLine = make(map[int]int, len(documents))
+	for i, node := range documents {
+		cache.byLine[node.Line] = i
+	}
+	if file.Platform == platforms.CICD {
+		textLines := utils.NewYAMLTextLines(source)
+		for _, node := range documents {
+			textLines.Apply(node)
+		}
+	}
 	return documents, nil
 }
 

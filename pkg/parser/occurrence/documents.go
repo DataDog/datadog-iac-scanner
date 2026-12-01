@@ -20,6 +20,7 @@ import (
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
@@ -71,6 +72,7 @@ type yamlFile struct {
 	nodes  []*yaml.Node
 	ranges []lineRange
 	lines  []string
+	byLine map[int]int
 }
 
 type chartInfo struct{ name, version string }
@@ -89,8 +91,7 @@ func (e *documentEnumerator) documentOccurrences(f *model.FileMetadata, index in
 	case f.Platform == platforms.CICD && provider.Entrypoint(f.FilePath) == provider.GitLab:
 		return e.gitLabJobOccurrences(f, index)
 	case f.Platform == platforms.CICD && provider.Entrypoint(f.FilePath) == provider.Azure:
-		// Azure source inventory is not implemented; never label it as GitHub jobs.
-		return nil
+		return e.azureOccurrences(f, index)
 	case f.Platform == platforms.CICD:
 		return e.keyedOccurrences(f, index, "jobs", workflowParserKey, workflowJobOccurrence)
 	case f.Platform == platforms.Ansible:
@@ -340,6 +341,13 @@ func flowValue(lines []string, row, col int) string {
 // and the document's line range.
 func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*yaml.Node, lineRange, bool) {
 	file := e.yamlFile(f)
+	if f.Platform == platforms.CICD && f.YAMLSourceLine > 0 {
+		at, ok := file.byLine[f.YAMLSourceLine]
+		if !ok {
+			return nil, lineRange{}, false
+		}
+		return file.nodes[at], file.ranges[at], true
+	}
 	if index >= len(file.nodes) {
 		return nil, lineRange{}, false
 	}
@@ -348,7 +356,7 @@ func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*ya
 
 func (e *documentEnumerator) yamlFile(f *model.FileMetadata) *yamlFile {
 	if e.yaml == nil || e.yamlPath != f.FilePath {
-		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData)
+		e.yamlPath, e.yaml = f.FilePath, parseYAMLFile(f.OriginalData, f.Platform == platforms.CICD && f.YAMLSourceLine > 0)
 	}
 	return e.yaml
 }
@@ -356,10 +364,15 @@ func (e *documentEnumerator) yamlFile(f *model.FileMetadata) *yamlFile {
 // parseYAMLFile decodes the documents of a YAML file. A document ends at its
 // last line that is neither blank, a comment nor a document marker, before
 // the next document.
-func parseYAMLFile(content string) *yamlFile {
+func parseYAMLFile(content string, nativeCI bool) *yamlFile {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	var nodes []*yaml.Node
 	var starts []int
+	var identities []int
+	var textLines utils.YAMLTextLines
+	if nativeCI {
+		textLines = utils.NewYAMLTextLines(content)
+	}
 	for {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
@@ -371,30 +384,52 @@ func parseYAMLFile(content string) *yamlFile {
 		}
 		// Runtime scans use lazy line info: an empty mapping has no payload
 		// and appendDocument drops it. Keep source indexes aligned with that list.
-		if node.Content[0].Kind == yaml.MappingNode && len(node.Content[0].Content) == 0 {
+		if !nativeCI && node.Content[0].Kind == yaml.MappingNode && len(node.Content[0].Content) == 0 {
 			continue
 		}
+		identities = append(identities, node.Content[0].Line)
+		textLines.Apply(&node)
 		nodes = append(nodes, node.Content[0])
 		starts = append(starts, node.Content[0].Line)
 	}
 	lines := strings.Split(content, "\n")
+	rangeLines := lines
+	if nativeCI && len(textLines) > 0 {
+		normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n").Replace(content)
+		rangeLines = strings.Split(normalized, "\n")
+	}
 	ranges := make([]lineRange, len(starts))
 	for i, start := range starts {
 		// A document ends before the next document marker, which starts a
 		// line, or at the end of the file.
-		end := len(lines)
-		for n := start + 1; n <= len(lines); n++ {
-			if isDocumentMarker(lines[n-1]) {
-				end = n - 1
-				break
-			}
+		sourceStart := start
+		if nativeCI && len(textLines) > 0 {
+			sourceStart = identities[i]
 		}
-		for end > start && isYAMLFiller(lines[end-1]) {
-			end--
-		}
-		ranges[i] = lineRange{start: start, end: end}
+		end := yamlDocumentEnd(sourceStart, rangeLines)
+		ranges[i] = lineRange{start: start, end: textLines.Line(end)}
 	}
-	return &yamlFile{nodes: nodes, ranges: ranges, lines: lines}
+	byLine := make(map[int]int, len(nodes))
+	for i, identity := range identities {
+		byLine[identity] = i
+	}
+	return &yamlFile{nodes: nodes, ranges: ranges, lines: lines, byLine: byLine}
+}
+
+// yamlDocumentEnd excludes following documents and trailing filler in the same
+// coordinate system as start. Projection happens after this boundary is known.
+func yamlDocumentEnd(start int, lines []string) int {
+	end := len(lines)
+	for n := start + 1; n <= len(lines); n++ {
+		if isDocumentMarker(lines[n-1]) {
+			end = n - 1
+			break
+		}
+	}
+	for end > start && isYAMLFiller(lines[end-1]) {
+		end--
+	}
+	return end
 }
 
 func isDocumentMarker(line string) bool {

@@ -153,7 +153,7 @@ func childSpan(mapping *yaml.Node, index, bound int, lines []string) lineRange {
 	if index+3 < len(mapping.Content) {
 		next = mapping.Content[index+2].Line
 	}
-	return lineRange{start: start, end: trimEnd(start, next-1, lines)}
+	return lineRange{start: start, end: max(trimEnd(start, next-1, lines), writtenEnd(mapping.Content[index+1]))}
 }
 
 // itemSpans returns the line range of each item of a sequence node: from
@@ -168,7 +168,7 @@ func itemSpans(sequence *yaml.Node, bound int, lines []string) []lineRange {
 		if i+1 < len(sequence.Content) {
 			next = sequence.Content[i+1].Line
 		}
-		spans[i] = lineRange{start: item.Line, end: trimEnd(item.Line, next-1, lines)}
+		spans[i] = lineRange{start: item.Line, end: max(trimEnd(item.Line, next-1, lines), writtenEnd(item))}
 	}
 	return spans
 }
@@ -505,4 +505,17 @@ func (e *documentEnumerator) gitLabJobOccurrences(f *model.FileMetadata, index i
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].ResourceName < rows[j].ResourceName })
 	return rows
+}
+
+// writtenEnd visits written children only; aliases must not borrow target lines.
+// A flow item's last content can share the next sibling's starting line.
+func writtenEnd(node *yaml.Node) int {
+	end := node.Line
+	if node.Style&yaml.FlowStyle == 0 {
+		return end
+	}
+	for _, child := range node.Content {
+		end = max(end, writtenEnd(child))
+	}
+	return end
 }

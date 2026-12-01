@@ -8,6 +8,8 @@ package occurrence
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	"github.com/stretchr/testify/require"
 )
@@ -42,14 +45,14 @@ kind: Service
 metadata:
   name: web
 `
-	require.Equal(t, []lineRange{{2, 5}, {9, 14}, {18, 21}}, parseYAMLFile(content).ranges)
-	require.Empty(t, parseYAMLFile("# only a comment\n").ranges)
+	require.Equal(t, []lineRange{{2, 5}, {9, 14}, {18, 21}}, parseYAMLFile(content, false).ranges)
+	require.Empty(t, parseYAMLFile("# only a comment\n", false).ranges)
 	require.Equal(t, []lineRange{{3, 3}, {7, 7}, {9, 9}},
-		parseYAMLFile("{}\n---\nfirst: {}\n---\n{}\n---\n[]\n---\nlast: {}\n").ranges,
+		parseYAMLFile("{}\n---\nfirst: {}\n---\n{}\n---\n[]\n---\nlast: {}\n", false).ranges,
 		"runtime lazy parsing drops empty mappings but retains empty sequences")
 
-	require.Equal(t, []lineRange{{1, 1}}, parseYAMLFile("a: b\n---\nc: [\n").ranges, "documents before a syntax error are kept, as the parser keeps them")
-	require.Equal(t, []lineRange{{1, 1}, {5, 5}}, parseYAMLFile("a: 1\n---\njust a string\n---\nb: 2\n").ranges,
+	require.Equal(t, []lineRange{{1, 1}}, parseYAMLFile("a: b\n---\nc: [\n", false).ranges, "documents before a syntax error are kept, as the parser keeps them")
+	require.Equal(t, []lineRange{{1, 1}, {5, 5}}, parseYAMLFile("a: 1\n---\njust a string\n---\nb: 2\n", false).ranges,
 		"a scalar document is skipped, as the parser skips it")
 	for _, tt := range []struct {
 		platform, first, second, name1, name2 string
@@ -439,22 +442,256 @@ func TestGitLabDeclaredJobOccurrences(t *testing.T) {
 }
 
 func TestAzureDoesNotEmitGitHubJobOccurrences(t *testing.T) {
-	for _, source := range []string{
-		"jobs: [{job: build, steps: [{script: echo ok}]}]\n",
-		"jobs: {build: {steps: [{run: echo literal}]}}\n",
-		"stages: [{stage: build, jobs: [{job: build}]}]\n",
-		"steps: [{script: echo ok}]\n",
-		"extends: {template: other.yml}\n",
+	for _, tc := range []struct {
+		source string
+		count  int
+	}{
+		{"jobs: [{job: build, steps: [{script: echo ok}]}]\n", 1},
+		{"jobs: {build: {steps: [{run: echo literal}]}}\n", 0},
+		{"stages: [{stage: build, jobs: [{job: build}]}]\n", 2},
+		{"steps: [{script: echo ok}]\n", 0},
+		{"extends: {template: other.yml}\n", 0},
 	} {
 		for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
 			for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context())} {
-				_, docs, _, _, err := (&yamlparser.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+				_, docs, _, _, err := (&yamlparser.Parser{}).Parse(ctx, []byte(tc.source), path, false, 0)
 				require.NoError(t, err)
 				var files model.FileMetadatas
 				for _, doc := range docs {
-					files = append(files, &model.FileMetadata{ID: "doc", FilePath: path, OriginalData: source, Platform: platforms.CICD, Document: doc})
+					files = append(files, &model.FileMetadata{ID: "doc", FilePath: path, OriginalData: tc.source, Platform: platforms.CICD, Document: doc})
 				}
-				require.Empty(t, collectDocumentResources(files), "Azure inventory is deferred, including malformed GitHub-shaped jobs")
+				rows := collectDocumentResources(files)
+				require.Len(t, rows, tc.count)
+				for _, row := range rows {
+					require.NotEqual(t, "github_actions_job", row.ResourceType)
+				}
+			}
+		}
+	}
+}
+
+func azureResources(t testing.TB, source string, lazy bool) []model.ResourceOccurrence {
+	t.Helper()
+	metadata := &model.YAMLParseMetadata{}
+	ctx := model.WithYAMLParseMetadata(context.Background(), metadata)
+	if lazy {
+		ctx = model.WithLazyLineInfo(ctx)
+	}
+	_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), "azure-pipelines.yml", false, 0)
+	require.NoError(t, err)
+	before, err := json.Marshal(docs)
+	require.NoError(t, err)
+	var files model.FileMetadatas
+	for i, doc := range docs {
+		files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: "azure-pipelines.yml", OriginalData: source, Kind: model.KindYAML, Platform: platforms.CICD, Document: doc, YAMLSourceLine: metadata.DocumentSourceLine(doc)})
+	}
+	rows := collectDocumentResources(files)
+	after, err := json.Marshal(docs)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after), "enumeration preserves native rule input")
+	return rows
+}
+
+func TestAzureWrittenDeclarationsAndSpans(t *testing.T) {
+	const source = "stages:\n  - stage: Build\n    jobs:\n      - template: jobs.yml\n      - job: same\n        steps: []\n      # sibling separator\n      - deployment: same\n        environment: prod\n    variables: {jobs: [{job: hidden}]}\n  - stage: Test\n    jobs:\n      - job: same\n        displayName: not-the-id\nvariables: {stage: hidden}\n"
+	for _, lazy := range []bool{false, true} {
+		rows := azureResources(t, source, lazy)
+		require.Len(t, rows, 5)
+		paths := []string{"stages[0].jobs[1]", "stages[0].jobs[2]", "stages[0]", "stages[1].jobs[0]", "stages[1]"}
+		spans := []lineRange{{5, 6}, {8, 9}, {2, 10}, {13, 14}, {11, 14}}
+		kinds := []string{"job", "deployment_job", "stage", "job", "stage"}
+		for i, row := range rows {
+			require.Equal(t, paths[i], row.ResourcePath)
+			require.Equal(t, "azure_pipelines_"+kinds[i], row.ResourceType)
+			require.Equal(t, spans[i], lineRange{row.Source.Start.Line, row.Source.End.Line})
+			require.Equal(t, row.Source, row.LegacySource)
+			require.Empty(t, row.Provider)
+		}
+		require.Equal(t, model.SourcePath{{Key: "stages"}, {Index: 0, IsIndex: true}, {Key: "jobs"}, {Index: 2, IsIndex: true}}, rows[1].StructuralPath)
+		rows[0].StructuralPath[0].Key = "mutated"
+		require.Equal(t, "stages", rows[1].StructuralPath[0].Key)
+	}
+}
+
+func TestAzureUnsupportedAndAmbiguousSourceBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		source       string
+		paths, names []string
+	}{
+		{"jobs: [{job: same}, {job: same}, {deployment: same}, {job: '${{ parameters.name }}'}]", []string{"jobs[0]", "jobs[1]", "jobs[2]", "jobs[3]"}, []string{"same", "same", "same", "${{ parameters.name }}"}},
+		{"jobs: [{template: x}, {'${{ if parameters.run }}': [{job: hidden}]}, {job: visible}]", []string{"jobs[2]"}, []string{"visible"}},
+		{"jobs: [{displayName: wrong, job: hidden}, {job: ''}, {job: null}, {job: 4}, {job: []}, {job: a, deployment: b}, {job: a, job: b}, {job: ok}]", []string{"jobs[7]"}, []string{"ok"}},
+		{".base: &base {job: hidden}\njobs: [*base, &anchored {job: hidden}, !custom {job: hidden}, {<<: *base}, {job: ok}]", []string{"jobs[4]"}, []string{"ok"}},
+		{"jobs: [!!map {job: hidden}, {job: !!str hidden}, {job: ok}]", []string{"jobs[2]"}, []string{"ok"}},
+		{"jobs: &jobs [{job: hidden}]", nil, nil},
+		{"jobs: !custom [{job: hidden}]", nil, nil},
+		{"jobs: [{job: hidden}]\njobs: [{job: duplicate}]", nil, nil},
+		{"jobs: [{job: hidden}]\nsteps: []", nil, nil},
+		{"stages: []\njobs: [{job: hidden}]", nil, nil},
+		{"extends: {template: x}\njobs: [{job: hidden}]", nil, nil},
+		{"steps: [{script: echo ok}]", nil, nil},
+		{"extends: {template: x}", nil, nil},
+		{"variables: {jobs: [{job: hidden}]}\nresources: {jobs: [{job: hidden}]}", nil, nil},
+		{"stages: [{stage: visible, jobs: [{job: hidden}], jobs: [{job: duplicate}]}]", []string{"stages[0]"}, []string{"visible"}},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			for _, lazy := range []bool{false, true} {
+				rows := azureResources(t, tc.source, lazy)
+				var paths, names []string
+				for _, row := range rows {
+					paths = append(paths, row.ResourcePath)
+					names = append(names, row.ResourceName)
+				}
+				require.Equal(t, tc.paths, paths)
+				require.Equal(t, tc.names, names)
+			}
+		})
+	}
+}
+
+func TestAzureDocumentAlignment(t *testing.T) {
+	const source = "{}\n---\nscalar\n---\njobs: [{job: first}]\n---\n[]\n---\nstages: [{stage: second, jobs: [{job: child}]}]\n"
+	for _, lazy := range []bool{false, true} {
+		collapsed := azureResources(t, "# header\u2028jobs: [{job: first}]\u2028---\u2028jobs:\n- job: second\n", lazy)
+		require.Len(t, collapsed, 2)
+		require.Equal(t, "first", collapsed[0].ResourceName)
+		require.Equal(t, "second", collapsed[1].ResourceName)
+		require.Equal(t, "0", collapsed[0].DocumentID)
+		require.Equal(t, "1", collapsed[1].DocumentID)
+		require.Equal(t, 1, collapsed[0].Source.Start.Line)
+		require.Equal(t, 1, collapsed[0].Source.End.Line)
+		require.Equal(t, 2, collapsed[1].Source.Start.Line)
+		require.Equal(t, 2, collapsed[1].Source.End.Line)
+		rows := azureResources(t, source, lazy)
+		require.Len(t, rows, 3)
+		require.Equal(t, 5, rows[0].Source.Start.Line)
+		expectedIndex := 0
+		if !lazy {
+			expectedIndex = 1
+		}
+		require.Equal(t, expectedIndex, rows[0].DocumentIndex)
+		require.Equal(t, fmt.Sprint(expectedIndex), rows[0].DocumentID)
+		require.Equal(t, 9, rows[1].Source.Start.Line)
+		require.Equal(t, 9, rows[2].Source.Start.Line)
+		require.Equal(t, rows[1].DocumentIndex, rows[2].DocumentIndex)
+		require.Less(t, rows[0].DocumentIndex, rows[1].DocumentIndex)
+		for _, dropped := range []string{"<<: {}", "<<: [{}, {}]", "<<: [&empty {}, *empty]"} {
+			kept := azureResources(t, "jobs: [{job: visible}]\n---\n"+dropped+"\n", lazy)
+			require.Len(t, kept, 1, "a trailing converted-empty document cannot remove a valid declaration")
+			require.Equal(t, "visible", kept[0].ResourceName)
+			require.Equal(t, 1, kept[0].Source.Start.Line)
+		}
+	}
+}
+
+func BenchmarkAzureWrittenInventory(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			var s strings.Builder
+			s.WriteString("stages:\n")
+			for i := 0; i < n; i++ {
+				fmt.Fprintf(&s, "- stage: S%d\n  jobs: [{template: ignored.yml}, {job: J%d}, {deployment: D%d}]\n", i, i, i)
+			}
+			source := s.String()
+			_, docs, _, _, err := (&cicd.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(source), "azure-pipelines.yml", false, 0)
+			require.NoError(b, err)
+			files := model.FileMetadatas{&model.FileMetadata{ID: "bench", FilePath: "azure-pipelines.yml", OriginalData: source, Kind: model.KindYAML, Platform: platforms.CICD, Document: docs[0]}}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				rows := collectDocumentResources(files)
+				if len(rows) != 3*n {
+					b.Fatal(len(rows))
+				}
+			}
+
+		})
+	}
+}
+
+func TestAzureFlowDeclarationRanges(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		for _, prefix := range []string{"", "{}\n---\n"} {
+			source := prefix + "jobs: [{job: first,\n steps: [{script: echo safe}],\n condition: true}, {job: second, steps: [{script: echo unsafe}]}]\n"
+			rows := azureResources(t, source, lazy)
+			require.Len(t, rows, 2)
+			offset := strings.Count(prefix, "\n")
+			require.Equal(t, lineRange{1 + offset, 3 + offset}, lineRange{rows[0].Source.Start.Line, rows[0].Source.End.Line})
+			require.Equal(t, lineRange{3 + offset, 3 + offset}, lineRange{rows[1].Source.Start.Line, rows[1].Source.End.Line})
+		}
+	}
+}
+
+func TestCIProvidersDocumentOwnershipModes(t *testing.T) {
+	for _, path := range []string{".github/workflows/build.yml", ".gitlab-ci.yml", "azure-pipelines.yml"} {
+		for _, lazy := range []bool{false, true} {
+			for _, gap := range []string{"{}", "<<: {}", "<<: [{}, {}]", "<<: [&empty {}, *empty]", "scalar", "null", "[]"} {
+				t.Run(fmt.Sprint(path, lazy, gap), func(t *testing.T) {
+					body := "jobs: {first: {runs-on: ubuntu-latest}}\n"
+					if path == ".gitlab-ci.yml" {
+						body = "first: {script: echo safe}\n"
+					}
+					if path == "azure-pipelines.yml" {
+						body = "jobs: [{job: first}]\n"
+					}
+					source := gap + "\n---\n" + body + "---\n" + gap + "\n---\n" + body + "---\n" + gap + "\n"
+					metadata := &model.YAMLParseMetadata{}
+					ctx := model.WithYAMLParseMetadata(context.Background(), metadata)
+					if lazy {
+						ctx = model.WithLazyLineInfo(ctx)
+					}
+					_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+					require.NoError(t, err)
+					var files model.FileMetadatas
+					expectedIDs := []string{}
+					for i, doc := range docs {
+						line := metadata.DocumentSourceLine(doc)
+						require.Positive(t, line)
+						files = append(files, &model.FileMetadata{ID: fmt.Sprint(i), FilePath: path, OriginalData: source, Platform: platforms.CICD, Kind: model.KindYAML, Document: doc, YAMLSourceLine: line})
+						if line == 3 || line == 7 {
+							expectedIDs = append(expectedIDs, fmt.Sprint(i))
+						}
+					}
+					// Native provenance remains valid independently of caller context.
+					rows := collectDocumentResources(files)
+					require.Len(t, rows, 2)
+					for i, row := range rows {
+						require.Equal(t, expectedIDs[i], row.DocumentID)
+						require.Equal(t, fmt.Sprint(row.DocumentIndex), row.DocumentID)
+						require.Equal(t, 3+i*4, row.Source.Start.Line)
+						require.Equal(t, 3+i*4, row.Source.End.Line)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCIUnicodeIgnoreLineDoesNotCoverPreviousTextLine(t *testing.T) {
+	for _, tc := range []struct{ path, body, first string }{
+		{".github/workflows/a.yml", "jobs:\n  first: {steps: [{run: curl unsafe | sh}]}\n  # dd-iac-scan ignore-line\u2028  second: {steps: [{run: echo safe}]}\n", "jobs"},
+		{".gitlab-ci.yml", "first: {script: curl unsafe | sh}\n# dd-iac-scan ignore-line\u2028second: {script: echo safe}\n", "first"},
+		{"azure-pipelines.yml", "jobs:\n- job: first\n  steps: [{script: curl unsafe | sh}]\n# dd-iac-scan ignore-line\u2028- job: second\n  steps: [{script: echo safe}]\n", "jobs"},
+	} {
+		for _, lazy := range []bool{false, true} {
+			metadata := &model.YAMLParseMetadata{}
+			ctx := model.WithYAMLParseMetadata(t.Context(), metadata)
+			if lazy {
+				ctx = model.WithLazyLineInfo(ctx)
+			}
+			source := "# header" + strings.Repeat("\u2028", 20) + "\n" + tc.body
+			_, docs, ignore, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), tc.path, false, 0)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			require.Equal(t, 22, metadata.DocumentSourceLine(docs[0]))
+			require.Equal(t, 2, metadata.DocumentTextLine(docs[0]))
+			unsafe := strings.Count(source[:strings.Index(source, "curl unsafe")], "\n") + 1
+			suppressed := strings.Count(source[:strings.Index(source, "second")], "\n") + 1
+			require.NotContains(t, ignore, unsafe, "a Unicode break does not make the directive own a previous text line")
+			require.Contains(t, ignore, suppressed)
+			if !lazy {
+				markers := docs[0]["_dd_lines"].(map[string]*model.LineObject)
+				require.Equal(t, 2, markers["_dd_"+tc.first].Line)
 			}
 		}
 	}

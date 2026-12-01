@@ -322,6 +322,10 @@ type FileMetadata struct {
 	// SourceDocumentIndex selects the written document within a source snapshot.
 	// It is location metadata only and never participates in finding identity.
 	SourceDocumentIndex int `json:"-"`
+	// YAMLSourceLine is scanner-only provenance recorded during native conversion.
+	YAMLSourceLine int `json:"-"`
+	// YAMLTextLine is the root line in LF-based display coordinates.
+	YAMLTextLine int `json:"-"`
 
 	ID               string `db:"id"`
 	ScanID           string `db:"scan_id"`
@@ -481,6 +485,8 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		IDInfo:              f.IDInfo,
 		HelmAttribution:     f.HelmAttribution,
 		SourceDocumentIndex: f.SourceDocumentIndex,
+		YAMLSourceLine:      f.YAMLSourceLine,
+		YAMLTextLine:        f.YAMLTextLine,
 		HasYAMLAliases:      f.HasYAMLAliases,
 		ParseDiagnostics:    f.ParseDiagnostics,
 		Reported:            f.Reported,

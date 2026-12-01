@@ -114,6 +114,11 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 	ignore := &model.Ignore{}
 
 	dec := yaml.NewDecoder(bytes.NewReader(resolved))
+	var textLines fixtureutils.YAMLTextLines
+	if strict {
+		textLines = fixtureutils.NewYAMLTextLines(string(resolved))
+		ctx = model.WithYAMLTextLines(ctx, textLines)
+	}
 	var decodeErr error
 	for {
 		var node yaml.Node
@@ -135,6 +140,12 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 	}
 
 	linesToIgnore := ignore.GetLines()
+	if len(textLines) > 0 {
+		for i, line := range linesToIgnore {
+			linesToIgnore[i] = textLines.Line(line)
+		}
+		linesToIgnore = model.RemoveDuplicates(linesToIgnore)
+	}
 
 	return documents, linesToIgnore, nil
 }

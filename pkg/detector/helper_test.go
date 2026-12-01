@@ -561,3 +561,16 @@ func TestDetectCurrentLineMatchesFullScanRandomized(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectCurrentLineOutsideSource(t *testing.T) {
+	for _, lines := range [][]string{nil, {"one"}} {
+		for _, index := range []int{len(lines), len(lines) + 20} {
+			d := &DefaultDetectLineResponse{CurrentLine: index}
+			require.NotPanics(t, func() {
+				got, _, _, _ := d.DetectCurrentLine("missing", "missing", 0, lines, model.KindYAML)
+				require.True(t, got.IsBreak)
+				require.False(t, got.FoundAtLeastOne)
+			})
+		}
+	}
+}

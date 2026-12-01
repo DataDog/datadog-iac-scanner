@@ -70,45 +70,6 @@ datadog-iac-scanner scan -p REPODIR -o OUTPUTDIR -q QUERYDIR1 -q QUERYDIR2
 
 Run `datadog-iac-scanner scan --help` to see all available flags.
 
-### CI/CD source parsing
-
-Canonical GitHub workflow files under `.github/workflows/` and GitLab entrypoints
-are routed to CI/CD, honoring platform exclusions. Action manifests are detected
-by their content: naming a Kubernetes, Ansible or Helm file `action.yml` or
-`action.yaml` does not change its platform. Content-based workflow discovery also
-accepts quoted keys and whitespace before colons. CI scalar values remain literal;
-naming a sibling YAML file does not inline its contents.
-
-GitHub job and step conditions support implicit expressions, multiline values
-and quoted delimiters. Shell settings follow step, job and workflow defaults,
-then container or recognized runner labels. PowerShell remains unsupported by the
-shell parser, whether selected explicitly or by a Windows runner; existing rules
-may use their text fallbacks. Unresolved runners retain a Bash analysis candidate,
-which does not establish their actual OS or shell. Composite run steps require an
-explicit shell. Expressions are never executed. Pipelines writing GitHub
-environment/path files are analyzed conservatively and may be reported even
-when their arguments appear literal.
-
-
-### GitLab CI declaration inventory
-
-The CI/CD platform discovers canonical `.gitlab-ci.yml` and
-`.gitlab-ci.yaml` files and inventories their directly declared, non-hidden
-mapping entries as `gitlab_ci_job` resources with source ranges. Reserved
-pipeline sections and hidden templates are excluded. Inventory describes
-declarations in each file, not the jobs GitLab will execute or their validity.
-Canonical filenames are discovered in nested directories too, including templates
-and fixtures. If YAML parsing fails for a discovered file, inventory records a
-failed file and a partial status even when the root entrypoint parses successfully.
-Exclude fixture/template paths with the existing scan path exclusions when they
-should not be analyzed.
-
-This support uses the existing YAML parser. It does not compile includes,
-`extends`, `!reference`, inputs or defaults, evaluate job conditions, add shell
-analysis, or introduce GitLab security rules. Custom entrypoints and fragments
-are not discovered as GitLab CI. GitHub workflow paths retain their existing
-behavior.
-
 ### Configuring the scan
 
 Create a file named `code-security.datadog.yaml` at the root of your repository to customize scanner behavior. Use this file to choose which rules run, restrict scanning to specific paths, or filter findings by severity and category.

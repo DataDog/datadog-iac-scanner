@@ -224,6 +224,7 @@ func (s *Service) sinkDocument(
 	file := model.FileMetadata{
 		SourceDocumentIndex: docIdx,
 		HasYAMLAliases:      documents.HasYAMLAliases(docIdx),
+		YAMLSourceLine:      documents.YAMLSourceLine(docIdx),
 		ParseDiagnostics:    documents.ParseDiagnostics,
 
 		DocumentKey:   key,
@@ -238,6 +239,9 @@ func (s *Service) sinkDocument(
 		ResolvedFiles: documents.ResolvedFiles,
 		IsMinified:    documents.IsMinified,
 		Platform:      s.classifyPlatform(ctx, documents.Kind, filename, content),
+	}
+	if docIdx < len(documents.YAMLTextLines) {
+		file.YAMLTextLine = documents.YAMLTextLines[docIdx]
 	}
 	file.SetLineInfoLoader(newLineInfoLoader(
 		s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
@@ -272,9 +276,14 @@ func (s *Service) sinkSharedParse(
 	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
 	for docIdx, sharedDoc := range shared.docs {
 		docKey := s.documentKey(filename, shared.kind, docIdx)
+		sourceLine := 0
+		if docIdx < len(shared.yamlSourceLines) {
+			sourceLine = shared.yamlSourceLines[docIdx]
+		}
 		file := model.FileMetadata{
 			SourceDocumentIndex: docIdx,
 			HasYAMLAliases:      docIdx < len(shared.yamlAliasDocuments) && shared.yamlAliasDocuments[docIdx],
+			YAMLSourceLine:      sourceLine,
 			ParseDiagnostics:    diagnostics,
 
 			DocumentKey:  docKey,
@@ -288,6 +297,9 @@ func (s *Service) sinkSharedParse(
 			LinesIgnore:  shared.ignoreLines,
 			IsMinified:   shared.isMinified,
 			Platform:     s.classifyPlatform(ctx, shared.kind, filename, content),
+		}
+		if docIdx < len(shared.yamlTextLines) {
+			file.YAMLTextLine = shared.yamlTextLines[docIdx]
 		}
 		file.SetLineInfoLoader(newLineInfoLoader(
 			s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))

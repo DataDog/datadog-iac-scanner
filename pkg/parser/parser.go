@@ -183,6 +183,8 @@ func (c *Parser) FS() vfs.FS {
 // ParsedDocument is a struct containing data retrieved from parsing
 type ParsedDocument struct {
 	YAMLAliasDocuments []bool
+	YAMLSourceLines    []int
+	YAMLTextLines      []int
 	ParseDiagnostics   []model.ParseDiagnostic
 
 	Docs          []model.Document
@@ -205,6 +207,14 @@ type ParsedDocument struct {
 // HasYAMLAliases reports whether this source document contained actual aliases.
 func (d *ParsedDocument) HasYAMLAliases(index int) bool {
 	return index >= 0 && index < len(d.YAMLAliasDocuments) && d.YAMLAliasDocuments[index]
+}
+
+// YAMLSourceLine returns native conversion provenance when available.
+func (d *ParsedDocument) YAMLSourceLine(index int) int {
+	if index >= 0 && index < len(d.YAMLSourceLines) {
+		return d.YAMLSourceLines[index]
+	}
+	return 0
 }
 
 // CommentsCommands gets commands on comments in the file beginning, before the code starts
@@ -330,12 +340,18 @@ func (c *Parser) parseContent(
 	}
 
 	aliasDocuments := make([]bool, len(out.Documents))
+	sourceLines := make([]int, len(out.Documents))
+	textLines := make([]int, len(out.Documents))
 	for index, doc := range out.Documents {
 		aliasDocuments[index] = metadata.DocumentHasAliases(doc)
+		sourceLines[index] = metadata.DocumentSourceLine(doc)
+		textLines[index] = metadata.DocumentTextLine(doc)
 	}
 
 	return ParsedDocument{
 		YAMLAliasDocuments: aliasDocuments,
+		YAMLSourceLines:    sourceLines,
+		YAMLTextLines:      textLines,
 		ParseDiagnostics:   metadata.Diagnostics,
 		Docs:               out.Documents,
 		Kind:               kind,

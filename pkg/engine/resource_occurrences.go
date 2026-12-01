@@ -145,12 +145,26 @@ func legacySourceOccurrence(occurrences []*model.ResourceOccurrence, line int) *
 		if !legacySpanContains(o, line) {
 			continue
 		}
-		if match != nil {
+		if match == nil || strictOccurrenceChild(o, match) {
+			match = o
+		}
+	}
+	// A child is unambiguous only when every other containing declaration is
+	// its structural ancestor. Overlapping siblings remain ambiguous.
+	for _, o := range occurrences {
+		if o != match && legacySpanContains(o, line) && !strictOccurrenceChild(match, o) {
 			return nil
 		}
-		match = o
 	}
+
 	return match
+}
+
+func strictOccurrenceChild(child, parent *model.ResourceOccurrence) bool {
+	return len(child.StructuralPath) > len(parent.StructuralPath) &&
+		slices.Equal(child.StructuralPath[:len(parent.StructuralPath)], parent.StructuralPath) &&
+		child.LegacySource.Start.Line >= parent.LegacySource.Start.Line &&
+		child.LegacySource.End.Line <= parent.LegacySource.End.Line
 }
 
 func legacySpanContains(o *model.ResourceOccurrence, line int) bool {

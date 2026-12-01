@@ -7,7 +7,9 @@
 package scan
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/xeipuuv/gojsonschema"
 	"path/filepath"
 	"testing"
 
@@ -411,4 +413,41 @@ func TestInventoryActionNamesPreservePlatforms(t *testing.T) {
 			require.ElementsMatch(t, []string{"k8s/action.yaml", "k8s/pod.yaml", "roles/web/tasks/action.yml", "charts/app/templates/action.yaml"}, files)
 		})
 	}
+}
+
+func TestInventoryAzureDeclarations(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"azure-pipelines.yml":                   "stages: [{stage: Build, jobs: [{job: same}, {deployment: same}]}]\n---\njobs: [{job: same}]\n---\njobs: [{job: same}]\n",
+		"ci/azure-pipelines.yaml":               "jobs: [{job: same}, {job: same}, {job: '${{ parameters.name }}'}]\n",
+		".github/azure-pipelines.yml":           "jobs: [{job: excluded}]\n",
+		".github/workflows/azure-pipelines.yml": "on: push\njobs: {github: {runs-on: ubuntu-latest}}\n",
+		".gitlab-ci.yml":                        "gitlab: {script: echo ok}\n",
+	})
+	params := documentParams(root)
+	params.Platform = []string{"CICD"}
+	inv := scanInventory(t, params)
+	require.Equal(t, inventory.StatusComplete, inv.Status)
+	require.Len(t, inv.Resources, 10)
+	data, err := json.Marshal(inv)
+	require.NoError(t, err)
+	validation, err := gojsonschema.Validate(gojsonschema.NewBytesLoader(inventory.Schema), gojsonschema.NewBytesLoader(data))
+	require.NoError(t, err)
+	require.Truef(t, validation.Valid(), "schema errors: %v", validation.Errors())
+	refs := map[string]bool{}
+	for _, row := range inv.Resources {
+		require.False(t, refs[row.ResourceRef])
+		refs[row.ResourceRef] = true
+		require.Equal(t, inventory.CompletenessComplete, row.Completeness)
+	}
+	for _, ref := range []string{
+		"azure-pipelines.yml|stages[0]", "azure-pipelines.yml|stages[0].jobs[0]", "azure-pipelines.yml|stages[0].jobs[1]", "azure-pipelines.yml|jobs[0]", "azure-pipelines.yml|jobs[0]#2",
+		"ci/azure-pipelines.yaml|jobs[0]", "ci/azure-pipelines.yaml|jobs[1]", "ci/azure-pipelines.yaml|jobs[2]",
+		".github/workflows/azure-pipelines.yml|jobs.github", ".gitlab-ci.yml|gitlab",
+	} {
+		require.True(t, refs[ref], ref)
+	}
+	againParams := documentParams(root)
+	againParams.Platform = []string{"CICD"}
+	again := scanInventory(t, againParams)
+	require.Equal(t, inv.Resources, again.Resources)
 }
