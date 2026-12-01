@@ -201,8 +201,16 @@ func (s *renderCoverage) withoutRaw(files []provider.InventoryFile) []provider.I
 // service.
 func reportRenderFailure(ctx context.Context, services []*Service, kind model.FileKind, chartPath string, err error) {
 	if kind == model.KindHELM {
+		// Always record a non-nil UnrenderedChart so raw templates under this
+		// failed chart carry explicit provenance even when Chart.yaml is
+		// unreadable or unnamed.
+		chart := &model.UnrenderedChart{}
+		var rendering *model.ChartRenderError
+		if errors.As(err, &rendering) {
+			chart = &rendering.Chart
+		}
 		for _, s := range services {
-			s.recordFailedHelmChart(chartPath)
+			s.recordFailedHelmChart(chartPath, chart)
 		}
 		// The render failed even if the chart's files parse elsewhere, such
 		// as a dependency rendered on its own.

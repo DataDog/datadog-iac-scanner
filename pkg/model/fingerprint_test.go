@@ -207,3 +207,36 @@ func TestFingerprintLegacyPlatforms(t *testing.T) {
 		}
 	}
 }
+
+func TestFindingIdentity_PreservesDistinctIdentityWhenDisplayNameCollides(t *testing.T) {
+	a := Vulnerability{
+		FileName:             "charts/app/templates/deploy.yaml",
+		Platform:             "Kubernetes",
+		ResourceType:         "Deployment",
+		ResourceName:         "<template>",
+		IdentityResourceName: "{{ .Values.primary ( }}",
+		QueryID:              "q",
+		Line:                 10,
+	}
+	b := a
+	b.IdentityResourceName = "{{ .Values.secondary ( }}"
+	b.Line = 30
+
+	require.NotEqual(t, FindingIdentity(&a), FindingIdentity(&b))
+	idA, okA := IdentityBeforeLine(&a)
+	idB, okB := IdentityBeforeLine(&b)
+	require.True(t, okA && okB)
+	require.NotEqual(t, idA, idB)
+
+	summary := CreateSummary(context.Background(), Counters{}, []Vulnerability{a, b}, "scan", nil, "/repo", SCIInfo{})
+	require.Len(t, summary.Queries, 1)
+	files := summary.Queries[0].Files
+	require.Len(t, files, 2)
+	require.Equal(t, "<template>", files[0].ResourceName)
+	require.Equal(t, "<template>", files[1].ResourceName)
+	require.NotEqual(t, files[0].Fingerprint, files[1].Fingerprint)
+
+	// Every consumer of the identity tells them apart, ordering included.
+	b.Line = a.Line
+	require.NotZero(t, CompareFindings(&a, &b))
+}

@@ -104,6 +104,11 @@ func ParseStrictNoResolve(ctx context.Context, content []byte, filename string) 
 // syntax error.
 var ErrNoDocuments = errors.New("no documents found in yaml file")
 
+// ErrNoConvertibleDocuments is returned for a YAML file whose documents all
+// failed conversion to a scan document (for example a scalar-only file). Unlike
+// an empty file, it holds content the scan could not use, so it stays visible.
+var ErrNoConvertibleDocuments = errors.New("no yaml document could be converted")
+
 // parseNodes decodes the (already resolved) YAML bytes into documents,
 // applying fn to each document's root node before conversion.
 func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(node *yaml.Node), strict bool) (
@@ -120,6 +125,7 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 		ctx = model.WithYAMLTextLines(ctx, textLines)
 	}
 	var decodeErr error
+	unconvertible := false
 	for {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
@@ -128,7 +134,9 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 			}
 			break
 		}
-		documents = appendDocument(ctx, documents, &node, filePath, fn, ignore)
+		var skipped bool
+		documents, skipped = appendDocument(ctx, documents, &node, filePath, fn, ignore)
+		unconvertible = unconvertible || skipped
 	}
 
 	if decodeErr != nil && (strict || len(documents) == 0) {
@@ -136,7 +144,7 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 		return nil, []int{}, errors.Wrap(decodeErr, "invalid yaml document")
 	}
 	if len(documents) == 0 {
-		return nil, []int{}, ErrNoDocuments
+		return nil, []int{}, noDocumentsError(unconvertible)
 	}
 
 	linesToIgnore := ignore.GetLines()
@@ -156,22 +164,32 @@ func convertResolvedNodes(ctx context.Context, nodes []*yaml.Node, filePath stri
 	documents []model.Document,
 	err error) {
 	ctx = model.WithYAMLFilePath(ctx, filePath)
+	unconvertible := false
 	for _, node := range nodes {
-		documents = appendDocument(ctx, documents, node, filePath, fn, nil)
+		var skipped bool
+		documents, skipped = appendDocument(ctx, documents, node, filePath, fn, nil)
+		unconvertible = unconvertible || skipped
 	}
 	if len(documents) == 0 {
-		return nil, ErrNoDocuments
+		return nil, noDocumentsError(unconvertible)
 	}
 	return documents, nil
+}
+
+func noDocumentsError(unconvertible bool) error {
+	if unconvertible {
+		return ErrNoConvertibleDocuments
+	}
+	return ErrNoDocuments
 }
 
 // appendDocument converts one decoded document and appends it to documents,
 // skipping empty and unparseable ones. A nil ignore marks a resolved document,
 // whose nodes can be shared (see model.Document.UnmarshalSharedYAML).
 func appendDocument(ctx context.Context, documents []model.Document, node *yaml.Node, filePath string,
-	fn func(node *yaml.Node), ignore *model.Ignore) []model.Document {
+	fn func(node *yaml.Node), ignore *model.Ignore) (docs []model.Document, unconvertible bool) {
 	if IsEmptyDocument(node) {
-		return documents
+		return documents, false
 	}
 	contentNode := node.Content[0]
 	if fn != nil {
@@ -186,13 +204,13 @@ func appendDocument(ctx context.Context, documents []model.Document, node *yaml.
 	}
 	if err != nil {
 		fixtureutils.WarnUnlessFixture(ctx, filePath).Err(err).Msgf("skipping unparseable yaml document in %s", filePath)
-		return documents
+		return documents, true
 	}
 	if len(doc) > 0 {
 		doc["_path"] = filePath
 		documents = append(documents, doc)
 	}
-	return documents
+	return documents, false
 }
 
 // IsEmptyDocument reports whether a decoded YAML document holds nothing, an

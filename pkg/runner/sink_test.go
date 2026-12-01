@@ -398,12 +398,27 @@ func TestSink_ParseFailureLogLevel(t *testing.T) {
 		name        string
 		filename    string
 		failedChart string // if non-empty, register before calling sink
+		content     string
 		wantLevel   string
+		notLevel    string
 	}{
 		{
 			name:      "not under failed chart logs at error",
 			filename:  "/repo/other/deploy.yaml",
 			wantLevel: `"level":"error"`,
+		},
+		{
+			name:      "scalar-only file has content the scan could not use and stays visible",
+			filename:  "/repo/.gitlab-ci.yml",
+			content:   "just a string\n",
+			wantLevel: `"level":"error"`,
+		},
+		{
+			name:      "comment-only file holds no document and is not an error",
+			filename:  "/repo/charts/app/values.yaml",
+			content:   "# nothing to set\n",
+			wantLevel: `"level":"debug"`,
+			notLevel:  `"level":"error"`,
 		},
 		{
 			name:        "under failed chart logs at debug",
@@ -424,15 +439,22 @@ func TestSink_ParseFailureLogLevel(t *testing.T) {
 				MaxFileSize: 1,
 			}
 			if tt.failedChart != "" {
-				svc.recordFailedHelmChart(tt.failedChart)
+				svc.recordFailedHelmChart(tt.failedChart, nil)
 			}
 
 			// "{" is an unclosed YAML flow mapping — guaranteed parse error.
-			rc := bytes.NewReader([]byte("{"))
+			body := "{"
+			if tt.content != "" {
+				body = tt.content
+			}
+			rc := bytes.NewReader([]byte(body))
 			buf := make([]byte, 64)
 			_ = sinkReader(svc, testCtx, tt.filename, "scan1", rc, buf, false, 1)
 
 			require.Contains(t, logBuf.String(), tt.wantLevel)
+			if tt.notLevel != "" {
+				require.NotContains(t, logBuf.String(), tt.notLevel)
+			}
 		})
 	}
 }

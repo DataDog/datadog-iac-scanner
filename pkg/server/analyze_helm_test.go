@@ -11,12 +11,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/stretchr/testify/require"
 )
 
 const syntheticK8sRuleID = "test-k8s-deployment-missing-owner"
@@ -304,8 +307,10 @@ func TestAnalyze_ContentPush_PackagedSubchartIgnoresIncompatibleArchive(t *testi
 // wiring of cross-chart dependency resolution: the chart roots derived from the
 // pushed paths reach the Helm resolver, so an app chart whose dependency has
 // no repository is completed from the sibling lib chart pushed with it. The
-// app template uses a lib helper, so its finding proves lib was attached, and
-// lib's own manifest is rendered once, not once per chart.
+// app template uses a lib helper, so its finding proves lib was attached. A lib
+// manifest that does not depend on the release is rendered once, not once per
+// chart; one named after the release is a resource of each release that
+// deploys lib (lib's own and app's), so it is reported once for each.
 func TestAnalyze_ContentPush_ChartDependencyFromPushedCharts(t *testing.T) {
 	s := newParallelTestServer(t)
 
@@ -315,6 +320,13 @@ func TestAnalyze_ContentPush_ChartDependencyFromPushedCharts(t *testing.T) {
 			{Path: "lib/templates/_labels.tpl",
 				Content: "{{- define \"lib.labels\" -}}\napp: {{ .Chart.Name }}\n{{- end -}}\n"},
 			{Path: "lib/templates/deployment.yaml", Content: `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}
+  labels:
+    app: lib
+`},
+			{Path: "lib/templates/release.yaml", Content: `apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}
@@ -338,14 +350,26 @@ metadata:
 	out, _ := postAnalyzeK8s(t, s, req)
 
 	counts := map[string]int{}
+	var releaseNamed []string
 	for _, f := range out.Findings {
-		if f.QueryID == syntheticK8sRuleID {
-			counts[f.FileName]++
+		if f.QueryID != syntheticK8sRuleID {
+			continue
+		}
+		counts[f.FileName]++
+		if f.FileName == "lib/templates/release.yaml" {
+			releaseNamed = append(releaseNamed, f.ResourceName)
 		}
 	}
-	if want := map[string]int{"lib/templates/deployment.yaml": 1, "app/templates/deployment.yaml": 1}; !maps.Equal(counts, want) {
+	want := map[string]int{
+		"lib/templates/deployment.yaml": 1, "app/templates/deployment.yaml": 1, "lib/templates/release.yaml": 2,
+	}
+	if !maps.Equal(counts, want) {
 		t.Errorf("finding counts = %v, want %v; findings = %+v; failed queries: %v",
 			counts, want, out.Findings, out.FailedQueries)
+	}
+	slices.Sort(releaseNamed)
+	if !slices.Equal(releaseNamed, []string{"app", "lib"}) {
+		t.Errorf("release-named lib resource = %v, want one per release (app and lib)", releaseNamed)
 	}
 	if len(out.MissingFiles) != 0 {
 		t.Errorf("expected no missing files: the app chart renders with the sibling lib chart, got %v", out.MissingFiles)
@@ -508,5 +532,47 @@ func TestAnalyze_HelmChartMissingValueDoesNotEscalate(t *testing.T) {
 		if p == "chart" || p == "." {
 			t.Errorf("missing files = %v, a missing value must not escalate the chart", out.MissingFiles)
 		}
+	}
+}
+
+func TestAnalyze_HelmFindingResourceNames(t *testing.T) {
+	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n"
+	tests := []struct {
+		name  string
+		files []analyzeFile
+		want  []string
+	}{
+		{
+			name: "chart name as default release name",
+			files: []analyzeFile{
+				{Path: "chart/Chart.yaml", Content: "apiVersion: v2\nname: payments\nversion: 0.1.0\n"},
+				{Path: "chart/templates/deployment.yaml", Content: fmt.Sprintf(deployment, "{{ .Release.Name }}-api")},
+			},
+			want: []string{"payments-api"},
+		},
+		{
+			name: "unrendered chart resolves release name and placeholders",
+			files: []analyzeFile{
+				{Path: "chart/Chart.yaml", Content: "apiVersion: v2\nname: payments\nversion: 0.1.0\n"},
+				{Path: "chart/templates/_broken.tpl", Content: "{{ define \"x\" }}{{ .Values.a ( }}{{ end }}\n"},
+				{Path: "chart/templates/deployment.yaml", Content: fmt.Sprintf(deployment, `"{{ .Release.Name }}-{{ .Values.env }}"`)},
+			},
+			want: []string{"payments-<.Values.env>"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newParallelTestServer(t)
+			out, _ := postAnalyzeK8s(t, s, analyzeRequest{
+				Files: tt.files, Ruleset: ruleset(syntheticK8sRule()), Platform: []string{"kubernetes"},
+			})
+			var names []string
+			for i := range out.Findings {
+				if f := out.Findings[i]; f.QueryID == syntheticK8sRuleID {
+					names = append(names, f.ResourceName)
+				}
+			}
+			require.Equal(t, tt.want, names, "failed queries: %v", out.FailedQueries)
+		})
 	}
 }

@@ -136,6 +136,27 @@ func TestDocumentResourcesInterleavedFiles(t *testing.T) {
 	}, lines, "each document gets its own lines")
 }
 
+// A raw template of an unrendered chart is listed under its resolved name, as
+// its findings are; the row's path keeps the name as written. A plain manifest
+// with literal braces is left alone.
+func TestKubernetesNamesOfUnrenderedHelmTemplates(t *testing.T) {
+	const written = "{{ .Release.Name }}-{{ .Values.env }}"
+	source := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + written + "\n"
+	doc := func(chart *model.UnrenderedChart) *model.FileMetadata {
+		return &model.FileMetadata{ID: "d", FilePath: "cm.yaml", OriginalData: source, Platform: platforms.Kubernetes,
+			UnrenderedHelm: chart,
+			Document:       model.Document{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": written}}}
+	}
+	rows := collectDocumentResources(model.FileMetadatas{doc(&model.UnrenderedChart{Chart: "web", Release: "web"})})
+	require.Len(t, rows, 1)
+	require.Equal(t, "web-<.Values.env>", rows[0].ResourceName)
+	require.Contains(t, rows[0].ResourcePath, written)
+
+	rows = collectDocumentResources(model.FileMetadatas{doc(nil)})
+	require.Len(t, rows, 1)
+	require.Equal(t, written, rows[0].ResourceName)
+}
+
 func TestKeyedOccurrencePaths(t *testing.T) {
 	compose := "services:\n  web:\n    image: nginx\n  web.api:\n    image: api\n"
 	stack := "Resources:\n  Queue:\n    Type: AWS::SQS::Queue\n"

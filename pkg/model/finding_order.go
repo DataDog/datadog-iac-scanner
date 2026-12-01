@@ -30,6 +30,7 @@ func CompareFindings(a, b *Vulnerability) int {
 		cmp.Compare(a.QueryID, b.QueryID),
 		cmp.Compare(a.ResourceType, b.ResourceType),
 		cmp.Compare(a.ResourceName, b.ResourceName),
+		cmp.Compare(identityResourceName(a), identityResourceName(b)),
 		cmp.Compare(a.VulnerabilityLocation.Start.Col, b.VulnerabilityLocation.Start.Col),
 		cmp.Compare(a.SearchValue, b.SearchValue),
 		cmp.Compare(derefString(a.Value), derefString(b.Value)),

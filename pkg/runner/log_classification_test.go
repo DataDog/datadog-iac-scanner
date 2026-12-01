@@ -48,7 +48,7 @@ func TestLogParseFailure(t *testing.T) {
 			var logs bytes.Buffer
 			ctx := zerolog.New(&logs).WithContext(context.Background())
 			s := &Service{}
-			s.recordFailedHelmChart(chart)
+			s.recordFailedHelmChart(chart, nil)
 
 			reason := s.parseFailureReason(tt.file, []byte(tt.content))
 			s.logParseFailure(ctx, tt.file, reason, errors.New("bad"))

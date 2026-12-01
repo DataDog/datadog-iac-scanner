@@ -62,19 +62,28 @@ func (idx *chartIndex) contains(dir string) bool {
 func (idx *chartIndex) load() {
 	idx.byName = make(map[string][]indexedChart, len(idx.dirs))
 	for _, dir := range idx.dirs {
-		data, err := idx.fsys.ReadFile(filepath.Join(dir, chartMetadataFile))
-		if err != nil {
-			continue
+		if name, version, ok := readChartMetadata(idx.fsys, dir); ok {
+			idx.byName[name] = append(idx.byName[name], indexedChart{dir: dir, version: version})
 		}
-		var md struct {
-			Name    string `yaml:"name"`
-			Version string `yaml:"version"`
-		}
-		if yaml.Unmarshal(data, &md) != nil || md.Name == "" {
-			continue
-		}
-		idx.byName[md.Name] = append(idx.byName[md.Name], indexedChart{dir: dir, version: md.Version})
 	}
+}
+
+// readChartMetadata returns the name and version a chart declares in its
+// Chart.yaml. It reads that file alone, so it also answers for a chart that
+// cannot be loaded.
+func readChartMetadata(fsys vfs.FS, dir string) (name, version string, ok bool) {
+	data, err := fsys.ReadFile(filepath.Join(dir, chartMetadataFile))
+	if err != nil {
+		return "", "", false
+	}
+	var md struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	}
+	if yaml.Unmarshal(data, &md) != nil || md.Name == "" {
+		return "", "", false
+	}
+	return md.Name, md.Version, true
 }
 
 // lookup returns the chart in the scan named like dep, preferring versions

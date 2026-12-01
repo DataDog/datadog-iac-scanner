@@ -2,9 +2,11 @@ package helm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +42,13 @@ const (
 	extYML       = ".yml"
 	extJSON      = ".json"
 	crdDirName   = "crds"
+	// defaultReleaseName is used only when a chart's Chart.yaml has no valid name.
+	defaultReleaseName = "dd-helm"
+	// releaseNamespace is the namespace every chart is rendered in; fallback
+	// scans use it for .Release.Namespace too.
+	releaseNamespace = "dd-namespace"
+	// maxReleaseNameLen is Helm's maximum DNS-1123 release name length.
+	maxReleaseNameLen = 53
 )
 
 var (
@@ -129,7 +138,10 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	contextLogger.Debug().Msgf("Loading chart from path: '%s'", chartPath)
 	chartRequested, err := loadChart(ctx, fsys, chartPath)
 	if err != nil {
-		return nil, nil, nil, []string{}, nil, err
+		// The chart could not be loaded, but Chart.yaml alone may still say
+		// what it is called.
+		name, _, _ := readChartMetadata(fsys, chartPath)
+		return nil, nil, nil, []string{}, nil, renderFailure(name, err)
 	}
 	var locator *fileLocator
 	if attach {
@@ -150,21 +162,115 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	chartRequested = makeDeterministic(chartRequested)
 	sources := setID(chartRequested, marks)
 
+	client.ReleaseName = defaultReleaseNameFor(chartRequested.Name())
+	client.Namespace = releaseNamespace
+	failed := func(err error) error { return renderFailure(chartRequested.Name(), err) }
+
 	if instErr := checkIfInstallable(chartRequested); instErr != nil {
-		return nil, nil, nil, []string{}, locator, instErr
+		return nil, nil, nil, []string{}, locator, failed(instErr)
 	}
 	contextLogger.Debug().Msg("Chart installability check passed")
 
-	client.Namespace = "dd-namespace"
 	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, client.ReleaseName)
 	helmRelease, err := client.Run(chartRequested, vals)
 	if err != nil {
-		return nil, nil, nil, []string{}, locator, err
+		return nil, nil, nil, []string{}, locator, failed(err)
 	}
+	helmRelease.Manifest = withHooks(helmRelease)
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
 	return helmRelease, chartRequested, sources, excluded, locator, nil
+}
+
+// renderFailure marks err as the failure to render the chart called name, with
+// the release and namespace it is rendered under, so its raw templates are
+// named as the rendered ones would be. An unnamed chart leaves err as it is.
+func renderFailure(name string, err error) error {
+	if name == "" {
+		return err
+	}
+	return &model.ChartRenderError{
+		Chart: model.UnrenderedChart{Chart: name, Release: defaultReleaseNameFor(name), Namespace: releaseNamespace},
+		Err:   err,
+	}
+}
+
+// defaultReleaseNameFor derives a valid Helm/Kubernetes DNS-1123 release name
+// from chartName, falling back to defaultReleaseName when chartName has no
+// usable characters.
+func defaultReleaseNameFor(chartName string) string {
+	if chartName != "" && chartutil.ValidateReleaseName(chartName) == nil {
+		return chartName
+	}
+	var b strings.Builder
+	b.Grow(min(len(chartName), maxReleaseNameLen))
+	lastDash := true
+	for i := 0; i < len(chartName) && b.Len() < maxReleaseNameLen; i++ {
+		c := chartName[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteByte(c)
+			lastDash = false
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+			lastDash = false
+		default:
+			if !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	sanitized := strings.TrimRight(b.String(), "-")
+	if sanitized != "" && chartutil.ValidateReleaseName(sanitized) == nil {
+		return sanitized
+	}
+	return defaultReleaseName
+}
+
+// withHooks appends non-test Helm hook manifests (such as pre-install or
+// post-upgrade Jobs) to rel.Manifest in a deterministic order so hook
+// workloads are scanned alongside regular templates.
+func withHooks(rel *release.Release) string {
+	var hooks []*release.Hook
+	for _, h := range rel.Hooks {
+		if h == nil || onlyTestHook(h) || strings.TrimSpace(h.Manifest) == "" {
+			continue
+		}
+		hooks = append(hooks, h)
+	}
+	if len(hooks) == 0 {
+		return rel.Manifest
+	}
+	if len(hooks) > 1 {
+		slices.SortStableFunc(hooks, func(a, b *release.Hook) int {
+			return cmp.Or(
+				cmp.Compare(a.Path, b.Path),
+				cmp.Compare(a.Name, b.Name),
+				cmp.Compare(a.Manifest, b.Manifest),
+			)
+		})
+	}
+	var b strings.Builder
+	b.Grow(len(rel.Manifest) + len(hooks)*256)
+	b.WriteString(rel.Manifest)
+	if rel.Manifest != "" && !strings.HasSuffix(rel.Manifest, "\n") {
+		b.WriteByte('\n')
+	}
+	for _, h := range hooks {
+		fmt.Fprintf(&b, "---\n# Source: %s\n%s\n", h.Path, h.Manifest)
+	}
+	return b.String()
+}
+
+func onlyTestHook(h *release.Hook) bool {
+	for _, e := range h.Events {
+		if e != release.HookTest {
+			return false
+		}
+	}
+	return len(h.Events) > 0
 }
 
 // Application chart type is only installable
@@ -184,7 +290,7 @@ func newClient(ctx context.Context) *action.Install {
 	cfg := new(action.Configuration)
 	client := action.NewInstall(cfg)
 	client.DryRun = true
-	client.ReleaseName = "dd-helm"
+	client.ReleaseName = defaultReleaseName
 	client.Replace = true // Skip the name check
 	client.ClientOnly = true
 	client.APIVersions = chartutil.VersionSet([]string{})
