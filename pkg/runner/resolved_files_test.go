@@ -862,6 +862,46 @@ func TestHelmOrdinaryMentionDoesNotSuppressTheLineBelowIt(t *testing.T) {
 	require.Empty(t, lines)
 }
 
+func TestStoreResolvedFilesMultiInstallationNoDuplicateIDs(t *testing.T) {
+	ctx := context.Background()
+	store := storage.NewMemoryStorage()
+	trk, err := tracker.NewTracker(1)
+	require.NoError(t, err)
+	service := &Service{
+		Storage: store,
+		Parser:  yamlParserOf(t),
+		Tracker: trk,
+	}
+	res := model.ResolvedFiles{
+		File: []model.ResolvedHelm{
+			{
+				FileName:      "charts/web/templates/cm.yaml",
+				ResolverRoot:  "charts/web",
+				RenderedPath:  "web/templates/cm.yaml",
+				SplitPosition: 1,
+				Content:       []byte("# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-prod\n"),
+				OriginalData:  []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-{{ .Values.env }}\n"),
+			},
+			{
+				FileName:      "charts/web/templates/cm.yaml",
+				ResolverRoot:  "charts/web",
+				RenderedPath:  "web/templates/cm.yaml",
+				SplitPosition: 1,
+				Content:       []byte("# Source: web/templates/cm.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-staging\n"),
+				OriginalData:  []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}-{{ .Values.env }}\n"),
+			},
+		},
+	}
+	service.storeResolvedFiles(ctx, res, model.KindHELM, "multi-install", false, 15)
+	require.Zero(t, store.DuplicateDocumentIDs())
+	files, err := store.GetFiles(ctx, "multi-install")
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.Equal(t, 1, files[0].DocumentKey.SplitPosition)
+	require.Equal(t, 2, files[1].DocumentKey.SplitPosition)
+	require.NotEqual(t, files[0].ID, files[1].ID)
+}
+
 func yamlParserOf(t *testing.T) *parser.Parser {
 	t.Helper()
 	parsers, err := parser.NewBuilder(context.Background()).Add(&yamlParser.Parser{}).Build([]string{""}, []string{""})

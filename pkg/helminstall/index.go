@@ -10,7 +10,9 @@ import (
 	"bytes"
 	"context"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -76,6 +78,9 @@ func Discover(ctx context.Context, fsys vfs.FS, in *Inputs) *Index {
 		declared: map[string][]Installation{},
 		computed: map[string][]Installation{},
 	}
+	if len(in.ChartRoots) == 0 {
+		return idx
+	}
 	idx.root = idx.canonical(in.Root)
 	if in.Root == "" {
 		idx.root = CommonDir(idx.canonicalAll(append(append([]string{}, in.ChartRoots...), in.Files...)))
@@ -89,8 +94,13 @@ func Discover(ctx context.Context, fsys vfs.FS, in *Inputs) *Index {
 			idx.charts[dir] = info
 		}
 	}
+	if len(idx.charts) == 0 {
+		return idx
+	}
 	d := &discovery{ctx: ctx, idx: idx, repoURL: in.RepositoryURL}
-	d.run(idx.canonicalAll(in.Files))
+	d.run(in.Files)
+	// ConfigMaps and Secrets are only read while resolving Flux releases.
+	idx.configs = nil
 	if n := len(idx.declared); n > 0 {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Info().Msgf("Found the installations of %d Helm charts in the deployment descriptors of the scan", n)
@@ -179,8 +189,38 @@ func (x *Index) canonical(p string) string {
 	if cached, ok := x.resolved.Load(clean); ok {
 		return cached.(string)
 	}
+	parent := filepath.Dir(clean)
+	if parent != clean {
+		resolvedParent := x.canonicalDir(parent)
+		candidate := filepath.Join(resolvedParent, filepath.Base(clean))
+		if info, err := os.Lstat(candidate); err == nil && info.Mode()&os.ModeSymlink == 0 {
+			if info.IsDir() {
+				x.resolved.Store(clean, candidate)
+			}
+			return candidate
+		}
+	}
 	resolved := resolveExisting(clean)
 	x.resolved.Store(clean, resolved)
+	return resolved
+}
+
+// canonicalDir resolves and caches a directory path on disk.
+func (x *Index) canonicalDir(dir string) string {
+	if cached, ok := x.resolved.Load(dir); ok {
+		return cached.(string)
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		resolvedParent := x.canonicalDir(parent)
+		candidate := filepath.Join(resolvedParent, filepath.Base(dir))
+		if info, err := os.Lstat(candidate); err == nil && info.Mode()&os.ModeSymlink == 0 {
+			x.resolved.Store(dir, candidate)
+			return candidate
+		}
+	}
+	resolved := resolveExisting(dir)
+	x.resolved.Store(dir, resolved)
 	return resolved
 }
 
@@ -261,8 +301,14 @@ type discovery struct {
 	// tfDirs are the Terraform modules read.
 	tfDirs    map[string]bool
 	bazelEval *bazelEval
-	// chartFiles are the files of the charts values functions select from.
-	chartFiles map[string][]string
+	// chartFiles and chartFileSets cache the files of charts values functions select from.
+	chartFiles    map[string][]string
+	chartFileSets map[string]map[string]struct{}
+	// envFiles caches the filenames under <chartDir>/values/environments.
+	envFiles map[string][]string
+	// declaredKeys tracks unique installation keys added per chart to bound
+	// declaredKeys deduplicates identical installations as they are recorded.
+	declaredKeys map[string]map[string]struct{}
 }
 
 func (d *discovery) fsys() vfs.FS { return d.idx.fsys }
@@ -323,34 +369,49 @@ func descriptorKindOf(path string) descriptorKind {
 	return kindNone
 }
 
-// run reads the descriptors. Those others refer to are read first: the
-// ConfigMaps kustomizations generate, and the Bazel targets deploy.yaml apps
-// name.
+// run reads the descriptors. Manifests are read before kustomizations so
+// kustomizations only read ConfigMap/Secret generators when Flux releases
+// exist; Bazel targets are read before deploy.yaml apps that reference them.
 func (d *discovery) run(files []string) {
 	byKind := map[descriptorKind][]string{}
 	seen := map[string]bool{}
 	for _, f := range files {
-		path := filepath.FromSlash(f)
+		kind := descriptorKindOf(f)
+		if kind == kindNone {
+			continue
+		}
+		if kind == kindBazel {
+			// Only BUILD files are entry points; .bzl/WORKSPACE files are loaded on demand.
+			base := filepath.Base(filepath.FromSlash(f))
+			if base != buildFileName && base != buildBazelFileName {
+				continue
+			}
+		}
+		path := d.idx.canonical(f)
 		if !seen[path] {
 			seen[path] = true
-			kind := descriptorKindOf(path)
 			byKind[kind] = append(byKind[kind], path)
 		}
+	}
+	for kind := range byKind {
+		sort.Strings(byKind[kind])
 	}
 	readers := []struct {
 		kind descriptorKind
 		read func(string)
 	}{
-		{kindKustomization, d.kustomization},
 		{kindManifests, d.manifests},
+		{kindKustomization, d.kustomization},
 		{kindHelmfile, d.helmfile},
 		{kindFleet, d.fleet},
-		{kindTerraform, d.terraform},
 	}
 	for _, r := range readers {
 		for _, p := range byKind[r.kind] {
 			r.read(p)
 		}
+	}
+	if len(byKind[kindTerraform]) > 0 {
+		d.terraformFiles(byKind[kindTerraform])
 	}
 	if len(byKind[kindBazel]) > 0 {
 		d.bazel(byKind[kindBazel])
@@ -359,6 +420,33 @@ func (d *discovery) run(files []string) {
 		d.deployConfig(p)
 	}
 	d.resolveManifests()
+}
+
+// recordInstallation adds inst to the index, deduplicating identical keys.
+func (d *discovery) recordInstallation(dir string, inst *Installation) {
+	chartDir, ok := d.idx.chartDir(dir)
+	if !ok {
+		return
+	}
+	recorded := *inst
+	recorded.Layers = d.idx.confinedLayers(inst.Layers)
+	if recorded.Release == "" {
+		recorded.Release = d.idx.charts[chartDir].name
+	}
+	if d.declaredKeys == nil {
+		d.declaredKeys = map[string]map[string]struct{}{}
+	}
+	keys := d.declaredKeys[chartDir]
+	if keys == nil {
+		keys = map[string]struct{}{}
+		d.declaredKeys[chartDir] = keys
+	}
+	k := recorded.key()
+	if _, dup := keys[k]; dup {
+		return
+	}
+	keys[k] = struct{}{}
+	d.idx.declared[chartDir] = append(d.idx.declared[chartDir], recorded)
 }
 
 // bazelEvaluator returns the evaluator of the Bazel files of the scan,
@@ -397,9 +485,14 @@ func SniffDescriptor(content []byte) bool {
 	return false
 }
 
+const (
+	extYAML = ".yaml"
+	extYML  = ".yml"
+)
+
 func isYAMLFile(base string) bool {
 	ext := strings.ToLower(filepath.Ext(base))
-	return ext == ".yaml" || ext == ".yml"
+	return ext == extYAML || ext == extYML
 }
 
 func isHelmfile(path string) bool {

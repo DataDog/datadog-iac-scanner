@@ -303,21 +303,19 @@ func (i *Installation) key() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// selectInstallations drops the installations identical to another one, the
-// same release, namespace and layers. Installations with other values are all
-// kept: each one can name resources the others do not.
+// selectInstallations drops duplicate installations while preserving order.
 func selectInstallations(installs []Installation) []Installation {
-	seen := map[string]bool{}
-	var out []Installation
+	seen := make(map[string]bool, len(installs))
+	unique := make([]Installation, 0, len(installs))
 	for _, inst := range installs {
 		k := inst.key()
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
-		out = append(out, inst)
+		unique = append(unique, inst)
 	}
-	return out
+	return unique
 }
 
 // sortedKeys returns the keys of m in order.

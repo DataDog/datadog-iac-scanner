@@ -298,10 +298,10 @@ func (d *discovery) renderHelmfile(dir, text string, st *helmfileState, release 
 // the network: those stand for placeholders.
 func (d *discovery) helmfileFuncs(dir string) template.FuncMap {
 	funcs := sprig.TxtFuncMap()
-	for _, name := range []string{"env", "expandenv", "getHostByName"} {
+	for _, name := range disallowedTemplateFuncs {
 		delete(funcs, name)
 	}
-	funcs["env"] = func(string) string { return "" }
+	funcs[templateFuncEnv] = func(string) string { return "" }
 	funcs["requiredEnv"] = func(name string) string { return "<env " + name + ">" }
 	funcs["exec"] = func(...interface{}) string { return "" }
 	funcs["fetchSecretValue"] = func(ref string) string { return "<" + ref + ">" }

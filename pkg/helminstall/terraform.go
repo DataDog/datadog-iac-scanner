@@ -8,11 +8,13 @@ package helminstall
 
 import (
 	"bytes"
+	"context"
 	"math/big"
 	"path/filepath"
 	"strings"
 
 	tffunctions "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -31,13 +33,40 @@ const (
 	setListKind     = "set_list"
 )
 
+var helmReleaseNeedle = []byte(`"` + helmReleaseType + `"`)
+
+func (d *discovery) terraformFiles(files []string) {
+	if len(files) <= parallelPrefilterMin {
+		for _, p := range files {
+			d.terraform(p)
+		}
+		return
+	}
+	matched := make([]bool, len(files))
+	_ = utils.ForEach(d.ctx, files, utils.PoolOptions{MinWorkers: utils.IOMinWorkers, MaxWorkers: utils.IOMaxWorkers},
+		func(_ context.Context, path string, i int) error {
+			if data := d.read(path); bytes.Contains(data, helmReleaseNeedle) {
+				matched[i] = true
+			}
+			return nil
+		})
+	for i, ok := range matched {
+		if ok {
+			d.terraformDir(filepath.Dir(files[i]))
+		}
+	}
+}
+
 func (d *discovery) terraform(path string) {
 	// Only a module declaring a release is evaluated: most Terraform installs
 	// no chart.
-	if data := d.read(path); !bytes.Contains(data, []byte(`"`+helmReleaseType+`"`)) {
+	if data := d.read(path); !bytes.Contains(data, helmReleaseNeedle) {
 		return
 	}
-	dir := filepath.Dir(path)
+	d.terraformDir(filepath.Dir(path))
+}
+
+func (d *discovery) terraformDir(dir string) {
 	if d.tfDirs == nil {
 		d.tfDirs = map[string]bool{}
 	}
@@ -128,14 +157,15 @@ func resolveLocals(ctx *hcl.EvalContext, locals map[string]hclsyntax.Expression)
 	for name := range locals {
 		values[name] = cty.DynamicVal
 	}
+	names := sortedKeys(locals)
 	for pass, changed := 0, true; pass < maxLocalPasses && changed; pass++ {
 		ctx.Variables["local"] = cty.ObjectVal(values)
 		changed = false
-		for name, expr := range locals {
+		for _, name := range names {
 			if values[name].IsWhollyKnown() {
 				continue
 			}
-			if v, diags := expr.Value(ctx); !diags.HasErrors() && v.IsWhollyKnown() {
+			if v, diags := locals[name].Value(ctx); !diags.HasErrors() && v.IsWhollyKnown() {
 				values[name] = v
 				changed = true
 			}

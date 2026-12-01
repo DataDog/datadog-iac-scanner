@@ -118,7 +118,7 @@ func renderRewritten(t *testing.T, level rewriteLevel, values map[string]interfa
 	for _, f := range ch.Templates {
 		before[f.Name] = strings.Count(string(f.Data), "\n")
 	}
-	rewriteChart(ch, level)
+	rewriteChartWithValues(ch, level, nil)
 	for _, f := range ch.Templates {
 		require.Equal(t, before[f.Name], strings.Count(string(f.Data), "\n"), "line count of %s:\n%s", f.Name, f.Data)
 	}
@@ -227,6 +227,8 @@ func TestRewriteNondeterministicFunctions(t *testing.T) {
 		{"function name in a string", `n: {{ printf "set this now" }}`, "n: set this now"},
 		{"comment", "{{/* randAlphaNum 8 */}}n: {{ randAscii 3 }}", "n: <randAscii>"},
 		{"quoted delimiter", `n: {{ printf "}}%s" (randAlphaNum 8) }}`, "n: }}<randAlphaNum>"},
+		{"method call on now", `d: {{ (now).Format "2006" }} u: {{ (now).Unix }}`, "d: <now> u: <now>"},
+		{"chain field on certificate", `c: {{ (genCA "ca" 365).Cert }}`, "c: <genCA>"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -281,7 +283,7 @@ func TestRewriteUnparsableTemplateIsKept(t *testing.T) {
 		Metadata:  &chart.Metadata{APIVersion: chart.APIVersionV2, Name: "app", Version: "1.0.0"},
 		Templates: []*chart.File{{Name: "templates/t.yaml", Data: []byte(src)}},
 	}
-	rewriteChart(ch, rewritePlaceholders)
+	rewriteChartWithValues(ch, rewritePlaceholders, nil)
 	require.Equal(t, src, string(ch.Templates[0].Data))
 }
 

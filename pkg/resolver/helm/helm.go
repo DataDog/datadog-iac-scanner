@@ -2,9 +2,11 @@ package helm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,7 +157,8 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	sources := setID(chartRequested, marks)
 	// The sources findings are located in are the templates as written: they
 	// are rewritten once stamped.
-	rewrote := rewriteChart(chartRequested, req.level)
+	known := knownRootValues(chartRequested.Values, vals, req.install.ReplaceChartValues)
+	rewrote := rewriteChartWithValues(chartRequested, req.level, known)
 	if req.rewrote != nil {
 		*req.rewrote = rewrote
 	}
@@ -165,22 +168,9 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	}
 	contextLogger.Debug().Msg("Chart installability check passed")
 
-	client.Namespace = req.install.Namespace
-	if client.Namespace == "" {
-		client.Namespace = unknownNamespace
-	}
-	client.ReleaseName = req.install.Release
-	if chartutil.ValidateReleaseName(client.ReleaseName) != nil {
-		client.ReleaseName = releaseSentinel
-	}
-	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, req.install.Release)
-	helmRelease, err := client.Run(chartRequested, vals)
+	helmRelease, err := executeInstall(ctx, client, chartRequested, vals, req.install)
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, err
-	}
-	helmRelease.Manifest = withHooks(helmRelease)
-	if client.ReleaseName != req.install.Release {
-		helmRelease.Manifest = strings.ReplaceAll(helmRelease.Manifest, releaseSentinel, req.install.Release)
 	}
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
@@ -188,16 +178,261 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	return helmRelease, chartRequested, sources, excluded, locator, nil
 }
 
+// executeInstall runs Helm's client.Run for inst and attaches non-test hooks
+// and placeholder release names.
+func executeInstall(
+	ctx context.Context, client *action.Install, ch *chart.Chart,
+	vals map[string]interface{}, inst *helminstall.Installation,
+) (*release.Release, error) {
+	contextLogger := logger.FromContext(ctx)
+	client.Namespace = inst.Namespace
+	if client.Namespace == "" {
+		client.Namespace = unknownNamespace
+	}
+	client.ReleaseName = inst.Release
+	if chartutil.ValidateReleaseName(client.ReleaseName) != nil {
+		client.ReleaseName = releaseSentinel
+	}
+	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, inst.Release)
+	helmRelease, err := client.Run(ch, vals)
+	if err != nil {
+		return nil, err
+	}
+	helmRelease.Manifest = withHooks(helmRelease)
+	if client.ReleaseName != inst.Release {
+		helmRelease.Manifest = strings.ReplaceAll(helmRelease.Manifest, releaseSentinel, inst.Release)
+	}
+	return helmRelease, nil
+}
+
+// preparedChart holds a chart loaded, stamped, marked, and rewritten once so
+// multiple installations of the same chart can render from lightweight clones
+// without re-reading disk, re-stamping, or re-parsing templates.
+type preparedChart struct {
+	chart    *chart.Chart
+	sources  stampedSources
+	excluded []string
+	locator  *fileLocator
+	rewrote  rewriteSummary
+	kubeVer  *chartutil.KubeVersion
+	idMaps   map[string]map[int]interface{}
+}
+
+// prepareChart loads, attaches dependencies, stamps, and rewrites chartPath
+// once for rendering installations at rewritePlaceholders.
+func prepareChart(ctx context.Context, fsys vfs.FS, index *chartIndex, chartPath string,
+	instVals []map[string]interface{}, anyReplace bool) (*preparedChart, error) {
+	defer logger.SilenceStdLog()()
+	ch, err := loadChart(ctx, fsys, chartPath, index.loadedFiles())
+	if err != nil {
+		return nil, err
+	}
+	locator := attachMissingDependencies(ctx, fsys, index, ch, chartPath)
+	if err := checkIfInstallable(ch); err != nil {
+		return nil, err
+	}
+	kubeVersion, dropConstraint := resolveChartKubeVersion(chartKubeVersionConstraint(ch))
+	if dropConstraint && ch.Metadata != nil {
+		ch.Metadata.KubeVersion = ""
+	}
+	excluded := getExcluded(ctx, ch, chartPath)
+	marks := newInvocationMarks()
+	sources := setID(ch, marks)
+	known := commonKnownRootValues(ch.Values, instVals, anyReplace)
+	rewrote := rewriteChartWithValues(ch, rewritePlaceholders, known)
+	return &preparedChart{
+		chart:    ch,
+		sources:  sources,
+		excluded: excluded,
+		locator:  locator,
+		rewrote:  rewrote,
+		kubeVer:  kubeVersion,
+		idMaps:   map[string]map[int]interface{}{},
+	}, nil
+}
+
+// cloneChartForRender copies the mutable chart shell (Metadata, Values, and
+// dependency slice) while sharing the immutable Templates, Files, Raw, and
+// Schema slices so stampedSources and fileLocator pointers remain valid.
+func cloneChartForRender(ch *chart.Chart) *chart.Chart {
+	if ch == nil {
+		return nil
+	}
+	cp := *ch
+	if ch.Metadata != nil {
+		md := *ch.Metadata
+		if len(ch.Metadata.Dependencies) > 0 {
+			md.Dependencies = make([]*chart.Dependency, len(ch.Metadata.Dependencies))
+			for i, d := range ch.Metadata.Dependencies {
+				if d != nil {
+					dc := *d
+					md.Dependencies[i] = &dc
+				}
+			}
+		}
+		cp.Metadata = &md
+	}
+	cp.Values = cloneValueMap(ch.Values)
+	deps := ch.Dependencies()
+	if len(deps) > 0 {
+		clonedDeps := make([]*chart.Chart, len(deps))
+		for i, dep := range deps {
+			clonedDeps[i] = cloneChartForRender(dep)
+		}
+		cp.SetDependencies(clonedDeps...)
+	}
+	return &cp
+}
+
+func cloneValueMap(m map[string]interface{}) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v interface{}) interface{} {
+	switch x := v.(type) {
+	case map[string]interface{}:
+		return cloneValueMap(x)
+	case []interface{}:
+		out := make([]interface{}, len(x))
+		for i, e := range x {
+			out[i] = cloneValue(e)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// knownRootValues returns the non-nil root values present for one installation.
+func knownRootValues(chartVals, instVals map[string]interface{}, replace bool) map[string]interface{} {
+	if replace {
+		return instVals
+	}
+	if len(instVals) == 0 {
+		return chartVals
+	}
+	return helminstall.MergeValues(chartVals, instVals)
+}
+
+// commonKnownRootValues returns the subset of root values guaranteed present
+// and non-nil across every installation in instVals.
+func commonKnownRootValues(chartVals map[string]interface{}, instVals []map[string]interface{}, anyReplace bool) map[string]interface{} {
+	if len(instVals) == 0 {
+		if anyReplace {
+			return nil
+		}
+		return chartVals
+	}
+	if len(instVals) == 1 {
+		return knownRootValues(chartVals, instVals[0], anyReplace)
+	}
+	var common map[string]interface{}
+	if !anyReplace {
+		common = cloneNonNilMap(chartVals)
+	}
+	for i, vals := range instVals {
+		merged := vals
+		if !anyReplace {
+			merged = helminstall.MergeValues(chartVals, vals)
+		}
+		if i == 0 && anyReplace {
+			common = cloneNonNilMap(merged)
+			continue
+		}
+		common = intersectNonNilMaps(common, merged)
+		if len(common) == 0 {
+			return nil
+		}
+	}
+	return common
+}
+
+func cloneNonNilMap(m map[string]interface{}) map[string]interface{} {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		if v == nil {
+			continue
+		}
+		if sub, ok := v.(map[string]interface{}); ok {
+			out[k] = cloneNonNilMap(sub)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func intersectNonNilMaps(a, b map[string]interface{}) map[string]interface{} {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]interface{}, min(len(a), len(b)))
+	for k, av := range a {
+		bv, ok := b[k]
+		if !ok || av == nil || bv == nil {
+			continue
+		}
+		am, aMap := av.(map[string]interface{})
+		bm, bMap := bv.(map[string]interface{})
+		if aMap && bMap {
+			if sub := intersectNonNilMaps(am, bm); len(sub) > 0 {
+				out[k] = sub
+			}
+			continue
+		}
+		if aMap != bMap {
+			continue
+		}
+		// Keep empty string if either installation has empty string so required()
+		// still rewrites it.
+		if as, ok := av.(string); ok && as == "" {
+			out[k] = ""
+		} else if bs, ok := bv.(string); ok && bs == "" {
+			out[k] = ""
+		} else {
+			out[k] = av
+		}
+	}
+	return out
+}
+
 // withHooks returns the manifest of rel with its hooks, as helm template
 // prints them: a hook, as a migration job, is deployed like any resource.
 // Test hooks are not: only helm test creates them.
 func withHooks(rel *release.Release) string {
-	var b strings.Builder
-	b.WriteString(rel.Manifest)
+	var hooks []*release.Hook
 	for _, h := range rel.Hooks {
 		if h == nil || onlyTestHook(h) {
 			continue
 		}
+		hooks = append(hooks, h)
+	}
+	if len(hooks) == 0 {
+		return rel.Manifest
+	}
+	if len(hooks) > 1 {
+		slices.SortStableFunc(hooks, func(a, b *release.Hook) int {
+			return cmp.Or(
+				cmp.Compare(a.Path, b.Path),
+				cmp.Compare(a.Name, b.Name),
+				cmp.Compare(a.Manifest, b.Manifest),
+			)
+		})
+	}
+	var b strings.Builder
+	b.Grow(len(rel.Manifest) + len(hooks)*256)
+	b.WriteString(rel.Manifest)
+	for _, h := range hooks {
 		fmt.Fprintf(&b, "---\n# Source: %s\n%s\n", h.Path, h.Manifest)
 	}
 	return b.String()

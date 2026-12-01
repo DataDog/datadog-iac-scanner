@@ -762,10 +762,15 @@ func (f *FileMetadata) ReleasePostEvalData() {
 	f.OriginalData = ""
 	f.LinesOriginalData = nil
 	f.linesLazy = nil
-	if st := f.lineInfo; st != nil && st.retention != nil {
-		// Kept through eval by the retention.
-		st.retention.forget(f)
-		f.dropRetainedLineInfo()
+	f.HelmAttribution = nil
+	f.IDInfo = nil
+	if st := f.lineInfo; st != nil {
+		if st.retention != nil {
+			// Kept through eval by the retention.
+			st.retention.forget(f)
+			f.dropRetainedLineInfo()
+		}
+		f.lineInfo = nil
 	}
 }
 

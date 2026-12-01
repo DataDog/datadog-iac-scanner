@@ -358,7 +358,7 @@ func (a *attacher) attachDeclared(
 		}
 		return false
 	}
-	sub, err := loadChart(a.ctx, a.fsys, depDir, nil)
+	sub, err := loadChart(a.ctx, a.fsys, depDir, a.idx.loadedFiles())
 	if err != nil {
 		contextLogger.Warn().Msgf("helm dependency %q of chart '%s' could not be loaded from %s: %v",
 			dep.Name, dir, depDir, err)

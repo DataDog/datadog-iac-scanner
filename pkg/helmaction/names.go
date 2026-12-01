@@ -2,11 +2,28 @@ package helmaction
 
 import (
 	"strings"
+	"sync"
 	"text/template"
 	"text/template/parse"
 
 	"github.com/Masterminds/sprig/v3"
 )
+
+var (
+	safeNameFuncsOnce sync.Once
+	safeNameFuncsMap  template.FuncMap
+)
+
+func safeNameFuncs() template.FuncMap {
+	safeNameFuncsOnce.Do(func() {
+		funcs := sprig.TxtFuncMap()
+		for f := range unsafeFuncs {
+			delete(funcs, f)
+		}
+		safeNameFuncsMap = funcs
+	})
+	return safeNameFuncsMap
+}
 
 // A resource name read from a template scanned as written holds its actions,
 // "{{ $.Release.Name }}-worker", which is no name of anything deployed.
@@ -85,11 +102,7 @@ func resolveAction(code string, data map[string]interface{}) string {
 		return "<" + templateLabel + ">"
 	}
 	if renderable(action.Pipe, data) {
-		funcs := sprig.TxtFuncMap()
-		for f := range unsafeFuncs {
-			delete(funcs, f)
-		}
-		t, err := template.New("name").Option("missingkey=error").Funcs(funcs).Parse("{{" + code + "}}")
+		t, err := template.New("name").Option("missingkey=error").Funcs(safeNameFuncs()).Parse("{{" + code + "}}")
 		if err == nil {
 			var out strings.Builder
 			if t.Execute(&out, data) == nil && out.Len() > 0 {

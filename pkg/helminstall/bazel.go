@@ -7,6 +7,7 @@
 package helminstall
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"go.starlark.net/lib/json"
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -46,6 +47,9 @@ const (
 	maxLabelDepth = 6
 	// maxBazelFiles bounds the BUILD and .bzl files evaluated.
 	maxBazelFiles = 20_000
+	// parallelPrefilterMin is the file count above which descriptor pre-filtering
+	// fans out over bounded I/O workers.
+	parallelPrefilterMin = 32
 )
 
 const (
@@ -126,19 +130,7 @@ func newBazelEval(d *discovery) *bazelEval {
 
 func (d *discovery) bazel(files []string) {
 	ev := d.bazelEvaluator()
-	var builds []string
-	for _, f := range files {
-		base := filepath.Base(f)
-		if base != buildFileName && base != buildBazelFileName {
-			continue
-		}
-		data := d.read(f)
-		if data == nil || !mentionsHelm(data) {
-			continue
-		}
-		builds = append(builds, filepath.Dir(f))
-	}
-	sort.Strings(builds)
+	builds := d.helmBuildDirs(files)
 	for _, dir := range builds {
 		ev.pkg(dir)
 	}
@@ -151,6 +143,40 @@ func (d *discovery) bazel(files []string) {
 			ev.installation(t)
 		}
 	}
+}
+
+func (d *discovery) helmBuildDirs(files []string) []string {
+	var candidates []string
+	for _, f := range files {
+		base := filepath.Base(f)
+		if base == buildFileName || base == buildBazelFileName {
+			candidates = append(candidates, f)
+		}
+	}
+	var builds []string
+	if len(candidates) > parallelPrefilterMin {
+		matched := make([]bool, len(candidates))
+		_ = utils.ForEach(d.ctx, candidates, utils.PoolOptions{MinWorkers: utils.IOMinWorkers, MaxWorkers: utils.IOMaxWorkers},
+			func(_ context.Context, f string, i int) error {
+				if data := d.read(f); data != nil && mentionsHelm(data) {
+					matched[i] = true
+				}
+				return nil
+			})
+		for i, ok := range matched {
+			if ok {
+				builds = append(builds, filepath.Dir(candidates[i]))
+			}
+		}
+	} else {
+		for _, f := range candidates {
+			if data := d.read(f); data != nil && mentionsHelm(data) {
+				builds = append(builds, filepath.Dir(f))
+			}
+		}
+	}
+	sort.Strings(builds)
+	return builds
 }
 
 // helmMentions are what a BUILD file mentioning a chart or its installation
@@ -306,8 +332,8 @@ const (
 // nameRules gives the rules and macros a .bzl file creates the name they are
 // exported under, the kind of the targets they declare.
 func nameRules(globals starlark.StringDict) {
-	for name, v := range globals {
-		if s, ok := v.(*stub); ok && s.made {
+	for _, name := range globals.Keys() {
+		if s, ok := globals[name].(*stub); ok && s.made {
 			s.name = name
 		}
 	}
@@ -534,30 +560,18 @@ func (ev *bazelEval) glob(thread *starlark.Thread, _ *starlark.Builtin, a args, 
 			exclude = stringsOf(kv[1])
 		}
 	}
-	includes, excludes := globRegexps(include), globRegexps(exclude)
 	var out []starlark.Value
 	for _, f := range ev.packageFiles(p.dir) {
-		if matchesAny(includes, f) && !matchesAny(excludes, f) {
+		if matchesAnyGlob(include, f) && !matchesAnyGlob(exclude, f) {
 			out = append(out, starlark.String(f))
 		}
 	}
 	return starlark.NewList(out), nil
 }
 
-// globRegexps compiles the glob patterns.
-func globRegexps(patterns []string) []*regexp.Regexp {
-	var out []*regexp.Regexp
+func matchesAnyGlob(patterns []string, name string) bool {
 	for _, p := range patterns {
-		if re := globRegexp(p); re != nil {
-			out = append(out, re)
-		}
-	}
-	return out
-}
-
-func matchesAny(res []*regexp.Regexp, name string) bool {
-	for _, re := range res {
-		if re.MatchString(name) {
+		if globMatch(p, name) {
 			return true
 		}
 	}
@@ -645,15 +659,45 @@ func (s *stub) Binary(syntax.Token, starlark.Value, starlark.Side) (starlark.Val
 	return s, nil
 }
 
-func (s *stub) CallInternal(thread *starlark.Thread, _ args, kw kwargs) (starlark.Value, error) {
-	attrs := map[string]interface{}{}
-	for _, kv := range kw {
-		if k, ok := starlark.AsString(kv[0]); ok {
-			attrs[k] = toGo(kv[1])
+//nolint:goconst // Bazel rule attribute name tables
+var (
+	chartTargetAttrs = []string{"chart", "bundle", "actual", "src", "target"}
+	valueFileAttrs   = []string{"value_files", "values_files", "values_file", "values"}
+	extraBazelAttrs  = []string{
+		"name", "release_name", "install_name", "installation_name",
+		"namespace", "parameters", "bundle_dependencies",
+	}
+)
+
+// bazelTrackedAttrs are the rule attributes installation discovery inspects.
+// Dropping unrelated attributes (deps, copts, visibility, tags, ...) avoids
+// converting and retaining large monorepo BUILD metadata in memory.
+var bazelTrackedAttrs = func() map[string]bool {
+	m := make(map[string]bool, len(fileAttrs)+len(chartTargetAttrs)+len(valueFileAttrs)+len(extraBazelAttrs))
+	for _, list := range [][]string{fileAttrs, chartTargetAttrs, valueFileAttrs, extraBazelAttrs} {
+		for _, k := range list {
+			m[k] = true
 		}
 	}
-	if name, ok := attrs["name"].(string); ok && name != "" {
-		if p, ok := thread.Local(bazelPackageKey).(*bazelPackage); ok && p != nil {
+	return m
+}()
+
+func (s *stub) CallInternal(thread *starlark.Thread, _ args, kw kwargs) (starlark.Value, error) {
+	if p, ok := thread.Local(bazelPackageKey).(*bazelPackage); ok && p != nil {
+		var name string
+		for _, kv := range kw {
+			if k, ok := starlark.AsString(kv[0]); ok && k == "name" { //nolint:goconst // Starlark rule keyword
+				name, _ = starlark.AsString(kv[1])
+				break
+			}
+		}
+		if name != "" {
+			attrs := make(map[string]interface{})
+			for _, kv := range kw {
+				if k, ok := starlark.AsString(kv[0]); ok && bazelTrackedAttrs[k] {
+					attrs[k] = toGo(kv[1])
+				}
+			}
 			t := &bazelTarget{kind: s.name, name: name, attrs: attrs, pkg: p}
 			if _, dup := p.targets[name]; !dup {
 				p.order = append(p.order, t)
@@ -822,7 +866,7 @@ func (ev *bazelEval) followChart(t *bazelTarget, depth int) (string, bool) {
 		}
 	}
 	// The chart of what it packages or stands for.
-	for _, attr := range []string{"chart", "bundle", "actual", "src", "target"} {
+	for _, attr := range chartTargetAttrs {
 		for _, l := range labelsOf(t.attrs[attr]) {
 			next, _ := ev.target(l, t.pkg)
 			if next == nil || next == t {
@@ -857,7 +901,7 @@ func (ev *bazelEval) installation(t *bazelTarget) {
 		Origin:    OriginDescriptor,
 	}
 	var files []string
-	for _, attr := range []string{"value_files", "values_files", "values_file", "values"} {
+	for _, attr := range valueFileAttrs {
 		for _, l := range labelsOf(t.attrs[attr]) {
 			files = append(files, ev.valueFiles(l, t.pkg, chartDir)...)
 		}
@@ -865,7 +909,7 @@ func (ev *bazelEval) installation(t *bazelTarget) {
 	// CNAB tools apply the environment files unless values files replace
 	// them.
 	if strategy := str(asMap(t.attrs["parameters"]), "valuesStrategies"); cnab && (len(files) == 0 || strategy == valuesStrategyMerge) {
-		files = append(environmentFiles(ev.d.fsys(), chartDir, t.name), files...)
+		files = append(ev.d.environmentFiles(chartDir, t.name), files...)
 	}
 	for _, f := range files {
 		inst.Layers = append(inst.Layers, Layer{File: f})
@@ -873,7 +917,7 @@ func (ev *bazelEval) installation(t *bazelTarget) {
 	if values, ok := helmValues(t.attrs["values"]); ok {
 		inst.Layers = append(inst.Layers, Layer{Values: values})
 	}
-	ev.d.idx.add(chartDir, &inst)
+	ev.d.recordInstallation(chartDir, &inst)
 }
 
 // installationNames returns the release name and namespace an installation
@@ -933,13 +977,25 @@ func parseCNABInstallationName(name string) (cnabInstallationName, bool) {
 // environmentFiles returns the values/environments files of the chart at dir
 // whose name, "_" standing for any characters, matches the installation
 // name, the least specific first, as Datadog CNAB tools apply them.
-func environmentFiles(fsys vfs.FS, chartDir, installation string) []string {
-	var matched []string
-	for _, rel := range walkFiles(fsys, filepath.Join(chartDir, "values", "environments")) {
-		if strings.Contains(rel, "/") || !isYAMLFile(rel) {
-			continue
+func (d *discovery) environmentFiles(chartDir, installation string) []string {
+	entries, ok := d.envFiles[chartDir]
+	if !ok {
+		for _, e := range readDir(d.fsys(), filepath.Join(chartDir, "values", "environments")) {
+			if !e.IsDir() && isYAMLFile(e.Name()) {
+				entries = append(entries, e.Name())
+			}
 		}
-		if environmentPattern(environmentFileName(rel)).MatchString(installation) {
+		if d.envFiles == nil {
+			d.envFiles = map[string][]string{}
+		}
+		d.envFiles[chartDir] = entries
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	var matched []string
+	for _, rel := range entries {
+		if matchUnderscoreWildcard(environmentFileName(rel), installation) {
 			matched = append(matched, rel)
 		}
 	}
