@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"bytes"
 	"fmt"
 	"path"
 	"slices"
@@ -261,6 +262,9 @@ type templateRewriter struct {
 	// defined are the named templates of the chart; an include of any other is
 	// one of a chart outside the scan.
 	defined map[string]bool
+	// known holds root .Values paths guaranteed present and non-nil across all
+	// installations of the chart; nil disables value-aware skipping.
+	known   map[string]interface{}
 	actions []helmaction.Action
 	edits   []tplEdit
 	// needed is the least level making the same edits.
@@ -304,9 +308,12 @@ func (s *rewriteSummary) add(o rewriteSummary) {
 
 // rewriteParsed returns src, the template file name parsed into trees,
 // rewritten to level. defined names the templates an include can call, nil
-// when unknown.
-func rewriteParsed(name, src string, trees map[string]*parse.Tree, level rewriteLevel, defined map[string]bool) (string, rewriteSummary) {
-	r := &templateRewriter{src: src, level: level, defined: defined, actions: helmaction.Code(src)}
+// when unknown. known holds root .Values guaranteed present and non-nil.
+func rewriteParsed(
+	name, src string, trees map[string]*parse.Tree, level rewriteLevel,
+	defined map[string]bool, known map[string]interface{},
+) (string, rewriteSummary) {
+	r := &templateRewriter{src: src, level: level, defined: defined, known: known}
 	names := make([]string, 0, len(trees))
 	for n := range trees {
 		names = append(names, n)
@@ -323,6 +330,9 @@ func rewriteParsed(name, src string, trees map[string]*parse.Tree, level rewrite
 		summary.missing = append(summary.missing, m)
 	}
 	sort.Strings(summary.missing)
+	if len(r.edits) == 0 {
+		return src, summary
+	}
 	return r.apply(), summary
 }
 
@@ -338,31 +348,44 @@ func parseTemplate(name, src string) (map[string]*parse.Tree, error) {
 }
 
 // chartFiles calls fn with each template of ch and its dependencies, named as
-// Helm names it.
-func chartFiles(ch *chart.Chart, fn func(name string, f *chart.File)) {
+// Helm names it. isRoot is true only for templates belonging to ch itself.
+func chartFiles(ch *chart.Chart, isRoot bool, fn func(name string, f *chart.File, root bool)) {
 	for _, f := range ch.Templates {
-		fn(path.Join(ch.ChartFullPath(), f.Name), f)
+		fn(path.Join(ch.ChartFullPath(), f.Name), f, isRoot)
 	}
 	for _, dep := range ch.Dependencies() {
-		chartFiles(dep, fn)
+		chartFiles(dep, false, fn)
 	}
 }
 
-// rewriteChart rewrites the templates of ch and its dependencies to level.
-// Rendering with fewer rewrites than level only renders something else below
-// the level the summary says rewrites them the same.
-func rewriteChart(ch *chart.Chart, level rewriteLevel) rewriteSummary {
+var (
+	tplOpenDelim = []byte("{{")
+	tplUnsetWord = []byte("unset")
+)
+
+// rewriteChartWithValues rewrites the templates of ch and its dependencies to
+// level, using knownValues (root .Values paths guaranteed present and non-nil)
+// to avoid wrapping guaranteed-present value accesses in runtime guards.
+func rewriteChartWithValues(ch *chart.Chart, level rewriteLevel, knownValues map[string]interface{}) rewriteSummary {
 	type parsedFile struct {
 		name  string
 		file  *chart.File
 		trees map[string]*parse.Tree
+		root  bool
 	}
 	var files []parsedFile
 	// The names an include can call: the templates the chart and its
 	// dependencies define, and their template files.
 	defined := map[string]bool{}
-	chartFiles(ch, func(name string, f *chart.File) {
+	mutatesValues := false
+	chartFiles(ch, true, func(name string, f *chart.File, isRoot bool) {
 		defined[name] = true
+		if !bytes.Contains(f.Data, tplOpenDelim) {
+			return
+		}
+		if isRoot && bytes.Contains(f.Data, tplUnsetWord) {
+			mutatesValues = true
+		}
 		trees, err := parseTemplate(name, string(f.Data))
 		if err != nil {
 			// Helm reports it.
@@ -371,15 +394,25 @@ func rewriteChart(ch *chart.Chart, level rewriteLevel) rewriteSummary {
 		for n := range trees {
 			defined[n] = true
 		}
-		files = append(files, parsedFile{name: name, file: f, trees: trees})
+		files = append(files, parsedFile{name: name, file: f, trees: trees, root: isRoot})
 	})
+	if mutatesValues {
+		knownValues = nil
+	}
 	if level < rewriteTolerant {
 		defined = nil
 	}
 	var summary rewriteSummary
 	for _, p := range files {
-		data, s := rewriteParsed(p.name, string(p.file.Data), p.trees, level, defined)
-		p.file.Data = []byte(data)
+		var known map[string]interface{}
+		if p.root {
+			known = knownValues
+		}
+		orig := string(p.file.Data)
+		data, s := rewriteParsed(p.name, orig, p.trees, level, defined, known)
+		if data != orig {
+			p.file.Data = []byte(data)
+		}
 		summary.add(s)
 	}
 	return summary
@@ -469,22 +502,32 @@ func (r *templateRewriter) editAction(level rewriteLevel, a helmaction.Action, t
 }
 
 func (r *templateRewriter) put(start, end int, text string) {
-	for _, e := range r.edits {
-		if start >= e.start && end <= e.end {
-			// Already inside a replaced span.
-			return
-		}
+	n := len(r.edits)
+	if n == 0 || start >= r.edits[n-1].end {
+		r.edits = append(r.edits, tplEdit{start: start, end: end, text: text})
+		return
 	}
-	kept := r.edits[:0]
-	for _, e := range r.edits {
-		if e.start >= start && e.end <= end {
-			continue
-		}
-		kept = append(kept, e)
+	// Binary search the first edit that could overlap or follow start.
+	i := sort.Search(n, func(i int) bool { return r.edits[i].end > start })
+	if i < n && start >= r.edits[i].start && end <= r.edits[i].end {
+		// Already inside a replaced span.
+		return
 	}
-	kept = append(kept, tplEdit{start: start, end: end, text: text})
-	r.edits = kept
-	sort.Slice(r.edits, func(i, j int) bool { return r.edits[i].start < r.edits[j].start })
+	// Remove any existing edits completely contained within [start, end].
+	j := i
+	for j < n && r.edits[j].start >= start && r.edits[j].end <= end {
+		j++
+	}
+	edit := tplEdit{start: start, end: end, text: text}
+	if j > i {
+		r.edits[i] = edit
+		copy(r.edits[i+1:], r.edits[j:])
+		r.edits = r.edits[:n-(j-i-1)]
+		return
+	}
+	r.edits = append(r.edits, tplEdit{})
+	copy(r.edits[i+1:], r.edits[i:])
+	r.edits[i] = edit
 }
 
 // leftTrimmed and rightTrimmed report the trim markers of an action, which
@@ -612,6 +655,35 @@ func (r *templateRewriter) walkAction(n *parse.ActionNode, sc *tplScope) {
 // tested by required and transformed as text, to print its placeholder in
 // place of the whole output when the value is absent, so that no
 // transformation alters the placeholder. It reports whether it applies.
+// isKnownPresent reports whether ch directly reads a root .Values path that is
+// guaranteed present and non-nil in r.known (and non-empty when requireNonEmpty).
+func (r *templateRewriter) isKnownPresent(ch *tplChain, requireNonEmpty bool) bool {
+	if r.inDefine || r.known == nil || !ch.values || len(ch.fields) == 0 {
+		return false
+	}
+	if ch.root != "."+fieldValues && ch.root != "$."+fieldValues {
+		return false
+	}
+	var cur interface{} = r.known
+	for _, k := range ch.fields {
+		m, ok := cur.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		v, exists := m[k]
+		if !exists || v == nil {
+			return false
+		}
+		cur = v
+	}
+	if requireNonEmpty {
+		if s, ok := cur.(string); ok && s == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *templateRewriter) placeholderAction(n *parse.ActionNode, sc *tplScope) bool {
 	operand, required, ok := r.placeholderOperand(n.Pipe.Cmds)
 	if !ok {
@@ -621,9 +693,19 @@ func (r *templateRewriter) placeholderAction(n *parse.ActionNode, sc *tplScope) 
 	if !ok || ch.random || ch.values && len(ch.fields) == 0 {
 		return false
 	}
+	if r.isKnownPresent(&ch, required) {
+		return true
+	}
 	action, ok := r.actionAt(int(n.Pos))
 	if !ok {
 		return false
+	}
+	left, right := delimiters(r.src, action)
+	if !required && len(n.Pipe.Cmds) == 1 {
+		if expr := r.chainExpr(&ch, strconv.Quote(placeholderText(ch.label))); expr != "" {
+			r.editAction(rewritePlaceholders, action, left+" "+expr+" "+right)
+			return true
+		}
 	}
 	safe := r.chainExpr(&ch, "nil")
 	start, end := nodeStart(r.src, operand), nodeEnd(r.src, operand)
@@ -634,7 +716,6 @@ func (r *templateRewriter) placeholderAction(n *parse.ActionNode, sc *tplScope) 
 	}
 	test := absentTest(safe, required)
 	inner := strings.TrimSpace(r.textOf(r.actionCodeBounds(action)))
-	left, right := delimiters(r.src, action)
 	r.editAction(rewritePlaceholders, action, fmt.Sprintf("%s if %s }}%s{{ else }}{{ %s }}{{ end %s",
 		left, test, placeholderText(ch.label), inner, right))
 	return true
@@ -822,11 +903,15 @@ func (r *templateRewriter) command(cmd *parse.CommandNode, sc *tplScope, out flo
 	fn := identName(head)
 	if fn == "" {
 		if len(cmd.Args) > 1 {
-			// A method called with arguments.
+			// A method called with arguments, e.g. (now).Format "2006".
+			res := r.operand(head, sc, flowOther, true)
 			for _, a := range cmd.Args[1:] {
-				r.arg(a, sc, flowOther)
+				ar := r.arg(a, sc, flowOther)
+				if ar.random && !res.random {
+					res = ar
+				}
 			}
-			return pipeResult{}
+			return res
 		}
 		return r.operand(head, sc, out, true)
 	}
@@ -974,12 +1059,7 @@ func (r *templateRewriter) operand(a parse.Node, sc *tplScope, f flow, head bool
 	}
 	ch, ok := r.chainOf(a, sc)
 	if !ok {
-		if c, isChain := a.(*parse.ChainNode); isChain {
-			if p, isPipe := c.Node.(*parse.PipeNode); isPipe {
-				r.pipe(p, sc, flowOther)
-			}
-		}
-		return pipeResult{}
+		return r.operandChainFallback(a, sc, f, head)
 	}
 	if ch.random {
 		// The command is the value of a nondeterministic function, or a field
@@ -994,6 +1074,26 @@ func (r *templateRewriter) operand(a parse.Node, sc *tplScope, f flow, head bool
 		return pipeResult{}
 	}
 	return r.rewriteChain(&ch, a, f)
+}
+
+func (r *templateRewriter) operandChainFallback(a parse.Node, sc *tplScope, f flow, head bool) pipeResult {
+	c, isChain := a.(*parse.ChainNode)
+	if !isChain {
+		return pipeResult{}
+	}
+	p, isPipe := c.Node.(*parse.PipeNode)
+	if !isPipe {
+		return pipeResult{}
+	}
+	res := r.pipe(p, sc, flowOther)
+	if !res.random {
+		return pipeResult{}
+	}
+	if head || f == flowTyped {
+		return res
+	}
+	r.edit(rewriteDeterministic, nodeStart(r.src, a), nodeEnd(r.src, a), randomStandIn(f, res.shape, res.label))
+	return pipeResult{}
 }
 
 // tplChain is a value read through fields: root, then fields.
@@ -1149,6 +1249,9 @@ func (r *templateRewriter) rewriteChain(ch *tplChain, node parse.Node, f flow) p
 	if r.level < rewriteTolerant || (ch.values && len(ch.fields) == 0) {
 		return res
 	}
+	if r.isKnownPresent(ch, f == flowRequired) {
+		return res
+	}
 	start, end := nodeStart(r.src, node), nodeEnd(r.src, node)
 	original := r.src[start:end]
 	if _, isCmd := node.(*parse.CommandNode); isCmd {
@@ -1210,6 +1313,9 @@ func (r *templateRewriter) chainExpr(ch *tplChain, def string) string {
 
 // actionAt returns the action holding pos.
 func (r *templateRewriter) actionAt(pos int) (helmaction.Action, bool) {
+	if r.actions == nil {
+		r.actions = helmaction.Code(r.src)
+	}
 	i := sort.Search(len(r.actions), func(i int) bool { return r.actions[i].Start > pos })
 	if i == 0 || pos >= r.actions[i-1].End {
 		return helmaction.Action{}, false

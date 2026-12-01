@@ -303,18 +303,67 @@ func (i *Installation) key() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// selectInstallations drops the installations identical to another one, the
-// same release, namespace and layers. Installations with other values are all
-// kept: each one can name resources the others do not.
+const (
+	// maxVariantsPerRelease bounds the value-override variants kept for the
+	// same (release, namespace) of a chart, preventing per-cluster overrides
+	// from multiplying rendering, parsing, and Rego evaluation across dozens
+	// of clusters.
+	maxVariantsPerRelease = 3
+	// maxInstallationsPerChart bounds the total installations rendered for one
+	// chart across all releases and environments.
+	maxInstallationsPerChart = 8
+)
+
+type releaseKey struct {
+	release, namespace string
+}
+
+// selectInstallations drops identical installations and bounds per-chart
+// multiplicity while preserving distinct (release, namespace) pairs first.
 func selectInstallations(installs []Installation) []Installation {
-	seen := map[string]bool{}
-	var out []Installation
+	seen := make(map[string]bool, len(installs))
+	unique := make([]Installation, 0, len(installs))
 	for _, inst := range installs {
 		k := inst.key()
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
+		unique = append(unique, inst)
+	}
+	if len(unique) <= 1 {
+		return unique
+	}
+	out := make([]Installation, 0, min(len(unique), maxInstallationsPerChart))
+	picked := make([]bool, len(unique))
+	relCount := make(map[releaseKey]int, len(unique))
+	// Pass 1: represent each distinct (release, namespace) before adding
+	// multiple value variants of the same release.
+	for i, inst := range unique {
+		if len(out) >= maxInstallationsPerChart {
+			return out
+		}
+		rk := releaseKey{release: inst.Release, namespace: inst.Namespace}
+		if relCount[rk] == 0 {
+			relCount[rk] = 1
+			picked[i] = true
+			out = append(out, inst)
+		}
+	}
+	// Pass 2: fill remaining slots with additional value variants up to
+	// maxVariantsPerRelease per (release, namespace).
+	for i, inst := range unique {
+		if len(out) >= maxInstallationsPerChart {
+			break
+		}
+		if picked[i] {
+			continue
+		}
+		rk := releaseKey{release: inst.Release, namespace: inst.Namespace}
+		if relCount[rk] >= maxVariantsPerRelease {
+			continue
+		}
+		relCount[rk]++
 		out = append(out, inst)
 	}
 	return out

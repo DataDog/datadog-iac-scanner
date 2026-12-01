@@ -46,6 +46,16 @@ func (c *loadedCharts) forget(dir string) {
 	delete(c.byDir, dir)
 }
 
+// clear drops every cached chart file set.
+func (c *loadedCharts) clear() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.byDir = nil
+}
+
 // put keeps the files ch was loaded from. A chart's Raw is every file its
 // load read, and rendering only ever replaces the bytes of a chart's files,
 // never writes into them, so the kept bytes stay those the disk held.

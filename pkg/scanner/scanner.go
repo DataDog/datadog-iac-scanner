@@ -103,6 +103,9 @@ func releasePrepareState(services serviceSlice, hclCache *hclcache.Cache) {
 		s.ClearContentInterner()
 		s.ClearParsedShares()
 		s.ClearTreeCons()
+		if s.Resolver != nil {
+			s.Resolver.ReleaseCaches()
+		}
 	}
 	model.ClearYAMLScalarInterner()
 }

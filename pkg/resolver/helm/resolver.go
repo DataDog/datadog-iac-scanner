@@ -3,11 +3,13 @@ package helm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 )
@@ -55,6 +58,19 @@ func (r *Resolver) WithChartRoots(roots []string) *Resolver {
 func (r *Resolver) WithInstallations(idx *helminstall.Index) *Resolver {
 	r.installations = idx
 	return r
+}
+
+// ReleaseCaches drops installation discovery state and loaded chart file
+// caches once the prepare phase finishes rendering charts.
+func (r *Resolver) ReleaseCaches() {
+	if r == nil {
+		return
+	}
+	r.installations = nil
+	if r.chartIndex != nil {
+		r.chartIndex.files.clear()
+		r.chartIndex = nil
+	}
 }
 
 // installationsOf returns the installations of the chart at filePath.
@@ -192,18 +208,133 @@ type renderedInstallations struct {
 	excluded []string
 }
 
+type installationAccumulator struct {
+	multiInstall     bool
+	out              renderedInstallations
+	rendered         int
+	missing          []string
+	seenSplits       map[string]struct{}
+	seenResources    map[splitResourceIdentity]struct{}
+	seenLoaded       map[loadedTemplate]struct{}
+	relRenderedCount map[relNSKey]int
+}
+
+func newInstallationAccumulator(multiInstall bool) *installationAccumulator {
+	return &installationAccumulator{
+		multiInstall:     multiInstall,
+		seenSplits:       make(map[string]struct{}),
+		seenResources:    make(map[splitResourceIdentity]struct{}),
+		seenLoaded:       make(map[loadedTemplate]struct{}),
+		relRenderedCount: make(map[relNSKey]int),
+	}
+}
+
+func (a *installationAccumulator) add(
+	inst *helminstall.Installation, splits *[]splitManifest, loaded []loadedTemplate, excluded, instMissing []string,
+) {
+	a.rendered++
+	for _, m := range instMissing {
+		if !slices.Contains(a.missing, m) {
+			a.missing = append(a.missing, m)
+		}
+	}
+	rk := relNSKey{release: inst.Release, namespace: inst.Namespace}
+	isRepeatVariant := a.relRenderedCount[rk] > 0
+	a.relRenderedCount[rk]++
+	if splits != nil {
+		a.addSplits(rk, isRepeatVariant, *splits)
+	}
+	for _, lt := range loaded {
+		if _, dup := a.seenLoaded[lt]; !dup {
+			a.seenLoaded[lt] = struct{}{}
+			a.out.loaded = append(a.out.loaded, lt)
+		}
+	}
+	if a.out.excluded == nil {
+		a.out.excluded = excluded
+	}
+}
+
+func (a *installationAccumulator) addSplits(rk relNSKey, isRepeatVariant bool, splits []splitManifest) {
+	var instResources []splitResourceIdentity
+	for i := range splits {
+		sp := splits[i]
+		if a.multiInstall {
+			key := splitDedupKey(&sp)
+			if _, dup := a.seenSplits[key]; dup {
+				continue
+			}
+			if resKey, ok := splitResourceKey(rk, &sp); ok {
+				if isRepeatVariant {
+					if _, dup := a.seenResources[resKey]; dup {
+						continue
+					}
+				}
+				instResources = append(instResources, resKey)
+			}
+			a.seenSplits[key] = struct{}{}
+		}
+		a.out.splits = append(a.out.splits, sp)
+	}
+	for _, resKey := range instResources {
+		a.seenResources[resKey] = struct{}{}
+	}
+}
+
+func resolveInstallationLayers(
+	ctx context.Context, fsys vfs.FS, installs []helminstall.Installation,
+) (vals []map[string]interface{}, fills [][]map[string]interface{}, anyReplace bool) {
+	contextLogger := logger.FromContext(ctx)
+	vals = make([]map[string]interface{}, len(installs))
+	fills = make([][]map[string]interface{}, len(installs))
+	for i := range installs {
+		inst := &installs[i]
+		if inst.ReplaceChartValues {
+			anyReplace = true
+		}
+		vals[i], fills[i] = inst.Resolve(fsys, func(err error) {
+			contextLogger.Debug().Msgf("Skipping values of the installation %s: %v", inst.String(), err)
+		})
+	}
+	return vals, fills, anyReplace
+}
+
 // renderInstallations renders the chart at filePath as each of its
 // installations. It fails when none renders.
 func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePath string) (renderedInstallations, error) {
 	contextLogger := logger.FromContext(ctx)
-	var out renderedInstallations
-	var firstErr error
-	var missing []string
-	rendered := 0
 	installs := r.installationsOf(ctx, filePath)
 	defer r.chartIndex.loadedFiles().forget(filePath)
+
+	var (
+		resolvedVals  []map[string]interface{}
+		resolvedFills [][]map[string]interface{}
+		prep          *preparedChart
+	)
+	if len(installs) > 1 {
+		var anyReplace bool
+		resolvedVals, resolvedFills, anyReplace = resolveInstallationLayers(ctx, fsys, installs)
+		if p, err := prepareChart(ctx, fsys, r.chartIndex, filePath, resolvedVals, anyReplace); err == nil {
+			prep = p
+		}
+	}
+
+	acc := newInstallationAccumulator(len(installs) > 1)
+	var firstErr error
 	for i := range installs {
 		inst := &installs[i]
+		if prep != nil {
+			cloned := cloneChartForRender(prep.chart)
+			vals := applyResolvedValues(cloned, resolvedVals[i], resolvedFills[i], inst.ReplaceChartValues)
+			client := newClient(ctx)
+			client.KubeVersion = prep.kubeVer
+			if helmRelease, err := executeInstall(ctx, client, cloned, vals, inst); err == nil {
+				contextLogger.Debug().Msgf("Rendered chart '%s' as %s", filePath, inst.String())
+				splits, loaded := splitManifestYAMLWithCache(helmRelease, cloned, prep.sources, prep.locator, prep.idMaps)
+				acc.add(inst, splits, loaded, prep.excluded, prep.rewrote.missing)
+				continue
+			}
+		}
 		splits, loaded, excluded, instMissing, err := renderHelm(ctx, fsys, r.chartIndex, filePath, inst)
 		if err != nil {
 			contextLogger.Debug().Msgf("Could not render chart '%s' as %s: %v", filePath, inst.String(), err)
@@ -213,34 +344,100 @@ func (r *Resolver) renderInstallations(ctx context.Context, fsys vfs.FS, filePat
 			continue
 		}
 		contextLogger.Debug().Msgf("Rendered chart '%s' as %s", filePath, inst.String())
-		rendered++
-		for _, m := range instMissing {
-			if !slices.Contains(missing, m) {
-				missing = append(missing, m)
-			}
-		}
-		out.splits = append(out.splits, *splits...)
-		out.loaded = append(out.loaded, loaded...)
-		if out.excluded == nil {
-			out.excluded = excluded
-		}
+		acc.add(inst, splits, loaded, excluded, instMissing)
 	}
-	if rendered == 0 {
+	if acc.rendered == 0 {
 		if firstErr == nil {
 			firstErr = errors.New("no installation to render")
 		}
-		return out, errors.Wrap(firstErr, "failed to render helm chart")
+		return acc.out, errors.Wrap(firstErr, "failed to render helm chart")
 	}
-	if len(missing) > 0 {
+	if len(acc.missing) > 0 {
 		contextLogger.Debug().Msgf("Chart '%s' calls named templates no chart of the scan defines, rendered as placeholders: %s",
-			filePath, strings.Join(missing, ", "))
+			filePath, strings.Join(acc.missing, ", "))
 		// They may be in files the scan was not given, which an in-memory FS
 		// requests, as for a chart that fails to render.
 		if recorder, ok := fsys.(vfs.MissingRecorder); ok {
 			recorder.RecordMissing(filePath)
 		}
 	}
-	return out, nil
+	return acc.out, nil
+}
+
+// applyResolvedValues merges pre-resolved installation values with fill layers
+// and JSON schema defaults for ch.
+func applyResolvedValues(
+	ch *chart.Chart, vals map[string]interface{}, fills []map[string]interface{}, replace bool,
+) map[string]interface{} {
+	if replace {
+		ch.Values = map[string]interface{}{}
+	}
+	// Copy top-level/nested map so Helm's CoalesceValues cannot mutate the
+	// pre-resolved map if fallback runs later.
+	vals = cloneValueMap(vals)
+	if vals == nil {
+		vals = map[string]interface{}{}
+	}
+	if len(fills) == 0 && !hasSchema(ch) {
+		return vals
+	}
+	coalesced, err := chartutil.CoalesceValues(ch, vals)
+	if err != nil {
+		return vals
+	}
+	for _, fill := range fills {
+		missing := helminstall.Missing(coalesced, fill)
+		vals = helminstall.MergeValues(vals, missing)
+		coalesced = helminstall.MergeValues(coalesced, missing)
+	}
+	return helminstall.MergeValues(vals, requiredBySchema(ch, coalesced))
+}
+
+type relNSKey struct{ release, namespace string }
+
+type splitResourceIdentity struct {
+	relNS      relNSKey
+	sourcePath string
+	apiVersion string
+	kind       string
+	namespace  string
+	name       string
+}
+
+func splitResourceKey(relNS relNSKey, sp *splitManifest) (splitResourceIdentity, bool) {
+	if sp.isCRD {
+		return splitResourceIdentity{}, false
+	}
+	var id manifestIdentity
+	if err := yaml.Unmarshal(sp.content, &id); err != nil || id.APIVersion == "" || id.Kind == "" || id.Metadata.Name == "" {
+		return splitResourceIdentity{}, false
+	}
+	return splitResourceIdentity{
+		relNS:      relNS,
+		sourcePath: sp.path,
+		apiVersion: id.APIVersion,
+		kind:       id.Kind,
+		namespace:  id.Metadata.Namespace,
+		name:       id.Metadata.Name,
+	}, true
+}
+
+func splitDedupKey(sp *splitManifest) string {
+	trimmed := bytes.TrimLeft(sp.content, "\n")
+	if bytes.HasPrefix(trimmed, []byte("# Source: ")) {
+		if end := bytes.IndexByte(trimmed, '\n'); end >= 0 {
+			trimmed = trimmed[end+1:]
+		} else {
+			trimmed = nil
+		}
+	}
+	sum := sha256.Sum256(helmmarker.RemoveIDLines(trimmed))
+	pos := sp.splitID
+	if id, ok := helmmarker.ParseIDLine(sp.splitID); ok {
+		pos = strconv.Itoa(id.Line)
+	}
+	first := sp.helmInvocations.First()
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d:%d\x00%x", sp.realPath, sp.path, pos, first.Line, first.Col, sum)
 }
 
 // SupportedTypes returns the supported fileKinds for this resolver
@@ -397,13 +594,21 @@ func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, atta
 func splitManifestYAML(
 	template *release.Release, loadedChart *chart.Chart, stamped stampedSources, locator *fileLocator,
 ) (*[]splitManifest, []loadedTemplate) {
+	return splitManifestYAMLWithCache(template, loadedChart, stamped, locator, nil)
+}
+
+func splitManifestYAMLWithCache(
+	template *release.Release, loadedChart *chart.Chart, stamped stampedSources, locator *fileLocator,
+	idMaps map[string]map[int]interface{},
+) (*[]splitManifest, []loadedTemplate) {
 	sourceChart := loadedChart
 	if sourceChart == nil {
 		sourceChart = template.Chart
 	}
 	sources := make([]*chart.File, 0)
 	located := map[string]sourceLocation{}
-	sources = updateName(sources, sourceChart, sourceChart.Name(), locator, stamped, located, nil)
+	namedStamped := stampedSources{}
+	sources = updateName(sources, sourceChart, sourceChart.Name(), locator, stamped, namedStamped, located, nil)
 	loaded := make([]loadedTemplate, 0, len(sources))
 	for _, f := range sources {
 		key := chartSourceKey(f.Name)
@@ -411,7 +616,7 @@ func splitManifestYAML(
 	}
 	var splitedManifest []splitManifest
 	splitedSource := splitHelmManifest(template.Manifest)
-	sourceData := indexSources(sources, stamped)
+	sourceData := indexSources(sources, namedStamped)
 	sourceDocumentIndices := make(map[string]int)
 	var lastSource string
 	for i, splited := range splitedSource {
@@ -448,7 +653,7 @@ func splitManifestYAML(
 			// Markers alone after a separator that ends an include's output.
 			continue
 		}
-		source.ensureIDMap()
+		ensureCachedIDMap(source, sourceKey, idMaps)
 		splitID := helmmarker.FirstID(splited)
 		sourceDocumentIndex := sourceDocumentIndices[sourceKey]
 		if !source.isCRD || splitID != "" || strings.EqualFold(filepath.Ext(sourcePath), ".json") {
@@ -470,6 +675,20 @@ func splitManifestYAML(
 	}
 	orderTemplateDocuments(splitedManifest)
 	return &splitedManifest, loaded
+}
+
+func ensureCachedIDMap(source *sourceMetadata, sourceKey string, idMaps map[string]map[int]interface{}) {
+	if idMaps != nil {
+		if cached, ok := idMaps[sourceKey]; ok {
+			source.idMap = cached
+			source.idMapPrepared = true
+			return
+		}
+	}
+	source.ensureIDMap()
+	if idMaps != nil {
+		idMaps[sourceKey] = source.idMap
+	}
 }
 
 func splitHelmManifest(manifest string) []string {
@@ -693,7 +912,7 @@ type sourceLocation struct {
 // it are reported with it.
 func updateName(
 	template []*chart.File, charts *chart.Chart, name string, locator *fileLocator,
-	stamped stampedSources, located map[string]sourceLocation, archive *packagedDependency,
+	stamped, namedStamped stampedSources, located map[string]sourceLocation, archive *packagedDependency,
 ) []*chart.File {
 	name = helmChartPath(name)
 	if name != charts.Name() {
@@ -715,7 +934,7 @@ func updateName(
 	for _, temp := range charts.Templates {
 		named := &chart.File{Name: helmChartPath(name, temp.Name), Data: temp.Data}
 		if source, ok := stamped[temp]; ok {
-			stamped[named] = source
+			namedStamped[named] = source
 		}
 		locate(temp, named.Name)
 		template = append(template, named)
@@ -730,7 +949,7 @@ func updateName(
 		template = append(template, crd)
 	}
 	for _, dep := range charts.Dependencies() {
-		template = updateName(template, dep, helmChartPath(name, dependenciesDirName), locator, stamped, located, archive)
+		template = updateName(template, dep, helmChartPath(name, dependenciesDirName), locator, stamped, namedStamped, located, archive)
 	}
 	return template
 }

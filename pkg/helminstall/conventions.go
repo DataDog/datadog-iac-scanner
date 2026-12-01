@@ -58,24 +58,55 @@ func (x *Index) conventions(dir string) []Installation {
 		name = info.name
 	}
 	files := x.conventionFiles(dir)
-	fillLayers := x.valuesLayers(dir, files.fills)
+	validValues := make(map[string]bool)
+	checkedValues := make(map[string]bool)
+	isValid := func(file string) bool {
+		if checkedValues[file] {
+			return validValues[file]
+		}
+		checkedValues[file] = true
+		ok := x.confined(file) && x.isValuesFile(file)
+		validValues[file] = ok
+		return ok
+	}
+	valuesLayersCached := func(relFiles []string) []Layer {
+		var layers []Layer
+		for _, f := range relFiles {
+			if file := filepath.Join(dir, filepath.FromSlash(f)); isValid(file) {
+				layers = append(layers, Layer{File: file})
+			}
+		}
+		return layers
+	}
+	baseLayers := valuesLayersCached(files.bases)
+	fillLayers := valuesLayersCached(files.fills)
 	for i := range fillLayers {
 		fillLayers[i].Fill = true
 	}
 	install := func(source string, own ...string) Installation {
-		layers := x.valuesLayers(dir, append(append([]string{}, files.bases...), own...))
+		ownLayers := valuesLayersCached(own)
+		layers := make([]Layer, 0, len(baseLayers)+len(ownLayers)+len(fillLayers))
+		layers = append(layers, baseLayers...)
+		layers = append(layers, ownLayers...)
+		layers = append(layers, fillLayers...)
 		return Installation{
 			Release: name,
-			Layers:  append(layers, fillLayers...),
+			Layers:  layers,
 			Source:  source,
 			Origin:  OriginConvention,
 		}
 	}
 	var out []Installation
 	for _, o := range files.overlays {
+		if len(out) >= maxVariantsPerRelease {
+			break
+		}
 		out = append(out, install(o, o))
 	}
 	for _, e := range files.envs {
+		if len(out) >= maxVariantsPerRelease {
+			break
+		}
 		out = append(out, install(e, environmentFilesFor(e, files.envs)...))
 	}
 	if len(out) == 0 {
@@ -109,6 +140,7 @@ func (x *Index) conventionFiles(dir string) conventionFiles {
 	sort.Strings(files.bases)
 	sort.Strings(files.fills)
 	sort.Strings(files.overlays)
+	sort.Strings(files.envs)
 	return files
 }
 
@@ -142,17 +174,6 @@ func (f *conventionFiles) addValues(rel string) {
 	}
 }
 
-// valuesLayers returns the layers of the values files of the chart at dir.
-func (x *Index) valuesLayers(dir string, files []string) []Layer {
-	var layers []Layer
-	for _, f := range files {
-		if file := filepath.Join(dir, filepath.FromSlash(f)); x.confined(file) && x.isValuesFile(file) {
-			layers = append(layers, Layer{File: file})
-		}
-	}
-	return layers
-}
-
 // isValuesFile reports whether file holds values: a YAML mapping.
 func (x *Index) isValuesFile(file string) bool {
 	_, err := ReadValuesFile(x.fsys, file)
@@ -168,7 +189,7 @@ func environmentFilesFor(file string, all []string) []string {
 		if other == file {
 			continue
 		}
-		if environmentPattern(environmentFileName(other)).MatchString(name) {
+		if matchUnderscoreWildcard(environmentFileName(other), name) {
 			matched = append(matched, other)
 		}
 	}
@@ -180,15 +201,50 @@ func environmentFileName(file string) string {
 	return strings.TrimSuffix(path.Base(file), path.Ext(file))
 }
 
-// environmentPattern turns an environment file name into the pattern it
-// matches installation names with: "_" stands for any characters, dots
-// included.
-func environmentPattern(name string) *regexp.Regexp {
-	parts := strings.Split(name, "_")
-	for i, p := range parts {
-		parts[i] = regexp.QuoteMeta(p)
+// matchUnderscoreWildcard reports whether s matches pattern where each "_"
+// stands for zero or more characters (equivalent to "^p0.*p1.*...$").
+func matchUnderscoreWildcard(pattern, s string) bool {
+	if !strings.ContainsRune(pattern, '_') {
+		return pattern == s
 	}
-	return regexp.MustCompile("^" + strings.Join(parts, ".*") + "$")
+	// First segment must be a prefix.
+	first := strings.IndexByte(pattern, '_')
+	if !strings.HasPrefix(s, pattern[:first]) {
+		return false
+	}
+	s = s[first:]
+	pattern = pattern[first+1:]
+	// Last segment must be a suffix.
+	last := strings.LastIndexByte(pattern, '_')
+	if last < 0 {
+		return strings.HasSuffix(s, pattern)
+	}
+	tail := pattern[last+1:]
+	if !strings.HasSuffix(s, tail) {
+		return false
+	}
+	s = s[:len(s)-len(tail)]
+	pattern = pattern[:last]
+	// Match remaining middle segments left-to-right.
+	for pattern != "" {
+		next := strings.IndexByte(pattern, '_')
+		seg := pattern
+		if next >= 0 {
+			seg = pattern[:next]
+			pattern = pattern[next+1:]
+		} else {
+			pattern = ""
+		}
+		if seg == "" {
+			continue
+		}
+		idx := strings.Index(s, seg)
+		if idx < 0 {
+			return false
+		}
+		s = s[idx+len(seg):]
+	}
+	return true
 }
 
 // sortBySpecificity orders environment files from the least specific, the one

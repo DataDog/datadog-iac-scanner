@@ -428,8 +428,12 @@ func (c *Client) createService(
 	// server-mode requests handle pushed chart content without disk access.
 	builder := resolver.NewBuilder()
 	if flagEvaluator.EvaluateWithOrg(featureflags.IacEnableKicsHelmResolver) {
-		builder = builder.Add(ctx, helm.NewResolver(c.fsys).WithChartRoots(c.chartRoots).
-			WithInstallations(c.helmInstallations(ctx, paths)))
+		helmResolver := helm.NewResolver(c.fsys).WithChartRoots(c.chartRoots)
+		if len(c.chartRoots) > 0 {
+			helmResolver = helmResolver.WithInstallations(c.helmInstallations(ctx, paths))
+		}
+		c.helmDescriptors = nil
+		builder = builder.Add(ctx, helmResolver)
 	}
 	combinedResolver, err := builder.
 		Build(ctx)

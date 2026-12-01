@@ -89,11 +89,14 @@ func chartValues(fsys vfs.FS, dir string) map[string]interface{} {
 func (x *Index) dependentsOf() map[string][]dependent {
 	x.parentsOnce.Do(func() {
 		x.parents = map[string][]dependent{}
+		dirs := sortedKeys(x.charts)
 		byName := map[string][]string{}
-		for dir, info := range x.charts {
+		for _, dir := range dirs {
+			info := x.charts[dir]
 			byName[info.name] = append(byName[info.name], dir)
 		}
-		for dir, info := range x.charts {
+		for _, dir := range dirs {
+			info := x.charts[dir]
 			declared := map[string]bool{}
 			for i := range info.dependencies {
 				dep := &info.dependencies[i]
@@ -165,11 +168,15 @@ func sharedDepth(a, b string) int {
 // umbrella charts depending on it: the release of the parent, and the values
 // the parent gives it, its section of the parent's values and the global ones.
 func (x *Index) fromParents(dir string, visiting map[string]bool) []Installation {
+	deps := x.dependentsOf()[dir]
+	if len(deps) == 0 {
+		return nil
+	}
 	var out []Installation
 	// The dependency's own defaults, under the parent's values, which Helm
 	// evaluates its condition on.
 	ownDefaults := chartValues(x.fsys, dir)
-	for _, p := range x.dependentsOf()[dir] {
+	for _, p := range deps {
 		chartDefaults := chartValues(x.fsys, p.dir)
 		for _, parent := range x.forChart(p.dir, visiting) {
 			values, fills := parent.Resolve(x.fsys, func(error) {})

@@ -392,11 +392,13 @@ func argoPathParams(dir string, goTemplate bool) map[string]interface{} {
 	return params
 }
 
+var argoSanitizeRE = regexp.MustCompile(`[^-a-z0-9.]`)
+
 // argoSanitizeName is a name as Argo CD sanitizes it for basenameNormalized:
 // lowercased, with every character a DNS name cannot hold as "-".
 func argoSanitizeName(name string) string {
 	const maxDNSNameLength = 253
-	name = regexp.MustCompile(`[^-a-z0-9.]`).ReplaceAllString(strings.ToLower(name), "-")
+	name = argoSanitizeRE.ReplaceAllString(strings.ToLower(name), "-")
 	if len(name) > maxDNSNameLength {
 		name = name[:maxDNSNameLength]
 	}
@@ -504,51 +506,83 @@ func (d *discovery) matchRepoPaths(patterns []interface{}, candidates []string) 
 }
 
 // globMatch matches a slash path against a pattern where "**" spans
-// directories, none included: "**/x" also matches "x".
+// directories, none included: "**/x" also matches "x", and "a/**" matches "a".
+// It runs directly on strings with no regexp compilation or global cache.
 func globMatch(pattern, name string) bool {
-	re := globRegexp(pattern)
-	return re != nil && re.MatchString(name)
+	if pattern == "" {
+		return false
+	}
+	if !strings.ContainsAny(pattern, "*?") {
+		return pattern == name
+	}
+	return matchGlobAt(pattern, name, 0, 0)
 }
 
-// globs caches the expressions of the glob patterns matched.
-var globs sync.Map
-
-// globRegexp returns the expression a glob pattern stands for, nil for none.
-func globRegexp(pattern string) *regexp.Regexp {
-	if pattern == "" {
-		return nil
-	}
-	if cached, ok := globs.Load(pattern); ok {
-		return cached.(*regexp.Regexp)
-	}
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case strings.HasPrefix(pattern[i:], "**/"):
-			b.WriteString("(?:.*/)?")
-			i += 2
-		case strings.HasPrefix(pattern[i:], "/**") && i+3 == len(pattern):
-			b.WriteString("(?:/.*)?")
-			i += 2
-		case strings.HasPrefix(pattern[i:], "**"):
-			b.WriteString(".*")
-			i++
-		case c == '*':
-			b.WriteString("[^/]*")
-		case c == '?':
-			b.WriteString("[^/]")
+func matchGlobAt(pattern, name string, pi, ni int) bool {
+	for pi < len(pattern) {
+		switch {
+		case strings.HasPrefix(pattern[pi:], "**/"):
+			return matchGlobDoubleStarSlash(pattern, name, pi+3, ni)
+		case strings.HasPrefix(pattern[pi:], "/**") && pi+3 == len(pattern):
+			return ni == len(name) || name[ni] == '/'
+		case strings.HasPrefix(pattern[pi:], "**"):
+			return matchGlobDoubleStar(pattern, name, pi+2, ni)
+		case pattern[pi] == '*':
+			return matchGlobStar(pattern, name, pi+1, ni)
+		case pattern[pi] == '?':
+			if ni >= len(name) || name[ni] == '/' {
+				return false
+			}
+			pi++
+			ni++
 		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
+			if ni >= len(name) || name[ni] != pattern[pi] {
+				return false
+			}
+			pi++
+			ni++
 		}
 	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		return nil
+	return ni == len(name)
+}
+
+func matchGlobDoubleStarSlash(pattern, name string, pi, ni int) bool {
+	if matchGlobAt(pattern, name, pi, ni) {
+		return true
 	}
-	globs.Store(pattern, re)
-	return re
+	for k := ni; k < len(name); k++ {
+		if name[k] == '/' && matchGlobAt(pattern, name, pi, k+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchGlobDoubleStar(pattern, name string, pi, ni int) bool {
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	if pi == len(pattern) {
+		return true
+	}
+	for k := ni; k <= len(name); k++ {
+		if matchGlobAt(pattern, name, pi, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchGlobStar(pattern, name string, pi, ni int) bool {
+	for k := ni; k <= len(name); k++ {
+		if matchGlobAt(pattern, name, pi, k) {
+			return true
+		}
+		if k < len(name) && name[k] == '/' {
+			break
+		}
+	}
+	return false
 }
 
 // fastTemplateTag matches a parameter of an Argo CD template without Go
@@ -589,12 +623,30 @@ func renderArgoTemplate(v interface{}, params map[string]interface{}, goTemplate
 	return v
 }
 
+const templateFuncEnv = "env"
+
+// disallowedTemplateFuncs are Sprig functions that touch host state or the
+// network and are removed from descriptor template evaluation.
+var disallowedTemplateFuncs = []string{templateFuncEnv, "expandenv", "getHostByName"}
+
+var (
+	argoTemplateFuncsOnce sync.Once
+	argoTemplateFuncsMap  template.FuncMap
+)
+
+func argoTemplateFuncs() template.FuncMap {
+	argoTemplateFuncsOnce.Do(func() {
+		funcs := sprig.TxtFuncMap()
+		for _, name := range disallowedTemplateFuncs {
+			delete(funcs, name)
+		}
+		argoTemplateFuncsMap = funcs
+	})
+	return argoTemplateFuncsMap
+}
+
 func renderGoParams(text string, params map[string]interface{}) string {
-	funcs := sprig.TxtFuncMap()
-	for _, name := range []string{"env", "expandenv", "getHostByName"} {
-		delete(funcs, name)
-	}
-	t, err := template.New("appset").Option("missingkey=zero").Funcs(funcs).Parse(text)
+	t, err := template.New("appset").Option("missingkey=zero").Funcs(argoTemplateFuncs()).Parse(text)
 	if err != nil {
 		return text
 	}

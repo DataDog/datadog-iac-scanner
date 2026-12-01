@@ -1324,3 +1324,36 @@ func TestHelm_Resolve_InstallationsInParallel(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Multiple value variants of the same (release, namespace) deduplicate
+// unchanged resource identities while keeping distinct resource names and
+// conditionally-enabled resources.
+func TestHelm_Resolve_SameReleaseDeduplicatesIdenticalResources(t *testing.T) {
+	files := map[string]string{
+		"charts/web/Chart.yaml":  installedChartYAML,
+		"charts/web/values.yaml": "replicas: 1\n",
+		"charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n" +
+			"  name: {{ .Release.Name }}-app\n  namespace: {{ .Release.Namespace }}\n" +
+			"spec:\n  replicas: {{ .Values.replicas }}\n",
+		"charts/web/templates/extra.yaml": "{{- if .Values.extra }}\napiVersion: v1\nkind: ConfigMap\nmetadata:\n" +
+			"  name: {{ .Release.Name }}-extra\n  namespace: {{ .Release.Namespace }}\n{{- end }}\n",
+		"charts/web/values-a.yaml": "replicas: 2\n",
+		"charts/web/values-b.yaml": "replicas: 3\nextra: true\n",
+		"charts/web/values-c.yaml": "replicas: 4\n",
+	}
+	root := filepath.Join(t.TempDir(), "repo")
+	writeTree(t, root, files)
+	chartDir := filepath.Join(root, "charts/web")
+	idx := helminstall.Discover(context.Background(), nil, &helminstall.Inputs{
+		Root: root, ChartRoots: []string{chartDir},
+	})
+	res := NewResolver(nil).WithChartRoots([]string{chartDir}).WithInstallations(idx)
+	got, err := res.Resolve(context.Background(), chartDir)
+	require.NoError(t, err)
+	require.Len(t, findAllResolvedBySuffix(t, got.File, "templates/deploy.yaml"), 1)
+	require.Len(t, findAllResolvedBySuffix(t, got.File, "templates/extra.yaml"), 1)
+
+	res.ReleaseCaches()
+	require.Nil(t, res.installations)
+	require.Nil(t, res.chartIndex)
+}

@@ -98,6 +98,24 @@ func (r *Resolver) Unrendered(ctx context.Context, filePath string, kind model.F
 	return model.UnrenderedChart{}, false
 }
 
+// cacheReleaser drops caches only needed during source preparation.
+type cacheReleaser interface {
+	ReleaseCaches()
+}
+
+// ReleaseCaches releases per-scan caches held by registered resolvers once the
+// prepare phase has finished rendering sources.
+func (r *Resolver) ReleaseCaches() {
+	if r == nil {
+		return
+	}
+	for _, sub := range r.ordered {
+		if c, ok := sub.(cacheReleaser); ok {
+			c.ReleaseCaches()
+		}
+	}
+}
+
 // GetType returns the kind of the first registered resolver that claims
 // filePath, or KindCOMMON when none does (including when no resolver for that
 // kind is registered, e.g. the Helm resolver behind its feature flag).

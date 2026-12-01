@@ -24,7 +24,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/minified"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/rs/zerolog"
 )
 
@@ -55,6 +54,7 @@ func (s *Service) storeResolvedFiles(
 	maxResolverDepth int) []string {
 	contextLogger := logger.FromContext(ctx)
 	sourceCache := make(map[string]*resolvedSourceData)
+	usedSplitPos := make(map[splitPosKey]struct{}, len(resFiles.File))
 	var storedPaths []string
 	for i := range resFiles.File {
 		rfile := &resFiles.File[i]
@@ -95,51 +95,11 @@ func (s *Service) storeResolvedFiles(
 		key := s.documentKey(rfile.FileName, kind, 0)
 		key.ResolverRoot = s.documentPath(rfile.ResolverRoot)
 		key.RenderedPath = rfile.RenderedPath
-		key.SplitPosition = cmp.Or(rfile.SplitPosition, i+1)
+		key.SplitPosition = claimSplitPosition(usedSplitPos, rfile.FileName, rfile.ResolverRoot, rfile.RenderedPath,
+			cmp.Or(rfile.SplitPosition, i+1))
 
-		for docIdx, document := range documents.Docs {
-			preparedDocument, prepareErr := prepareResolvedScanDocument(document, kind)
-			if prepareErr != nil {
-				contextLogger.Error().Str(zerolog.ErrorFieldName, redactErrorForLog(prepareErr)).
-					Msgf("failed to prepare scan document '%s' with fileType '%s'", rfile.FileName, kind)
-				continue
-			}
-
-			lineInfoDocument := document
-			if kind == model.KindHELM {
-				lineInfoDocument = nil
-			}
-			key.DocumentIndex = docIdx
-			file := model.FileMetadata{
-				DocumentKey:       key,
-				ID:                key.ID(),
-				ScanID:            scanID,
-				Document:          preparedDocument,
-				OriginalData:      cached.originalData,
-				LineInfoDocument:  lineInfoDocument,
-				Kind:              kind,
-				HasYAMLAliases:    documents.HasYAMLAliases(docIdx),
-				ParseDiagnostics:  documents.ParseDiagnostics,
-				FilePath:          rfile.FileName,
-				Reported:          rfile.Reported,
-				Archive:           rfile.Archive,
-				HelmID:            rfile.SplitID,
-				HelmAttribution:   model.NewHelmAttribution(rfile.HelmInvocations, ownedRenderedContent),
-				Commands:          cached.commands,
-				IDInfo:            rfile.IDInfo,
-				LinesIgnore:       documents.IgnoreLines,
-				ResolvedFiles:     documents.ResolvedFiles,
-				LinesOriginalData: cached.linesOriginalData,
-				IsMinified:        documents.IsMinified,
-				Platform:          platform,
-			}
-			if kind == model.KindHELM {
-				file.SetLineInfoLoader(newHelmLineInfoLoader(
-					s.Parser, rfile, ownedRenderedContent, docIdx,
-					openAPIResolveReferences, isMinified, maxResolverDepth))
-				file.SetLineInfoOptional()
-			}
-			s.saveToFile(ctx, &file)
+		if s.storeResolvedDocs(ctx, rfile, &documents, cached, &key, kind, scanID, platform,
+			ownedRenderedContent, openAPIResolveReferences, isMinified, maxResolverDepth) {
 			if n := len(storedPaths); n == 0 || storedPaths[n-1] != rfile.FileName {
 				storedPaths = append(storedPaths, rfile.FileName)
 			}
@@ -155,6 +115,85 @@ func (s *Service) storeResolvedFiles(
 		}
 	}
 	return storedPaths
+}
+
+func (s *Service) storeResolvedDocs(
+	ctx context.Context,
+	rfile *model.ResolvedHelm,
+	documents *parser.ParsedDocument,
+	cached *resolvedSourceData,
+	key *model.DocumentKey,
+	kind model.FileKind,
+	scanID string,
+	platform string,
+	ownedRenderedContent string,
+	openAPIResolveReferences bool,
+	isMinified bool,
+	maxResolverDepth int,
+) bool {
+	contextLogger := logger.FromContext(ctx)
+	stored := false
+	for docIdx, document := range documents.Docs {
+		preparedDocument, prepareErr := prepareResolvedScanDocument(document, kind)
+		if prepareErr != nil {
+			contextLogger.Error().Str(zerolog.ErrorFieldName, redactErrorForLog(prepareErr)).
+				Msgf("failed to prepare scan document '%s' with fileType '%s'", rfile.FileName, kind)
+			continue
+		}
+		lineInfoDocument := document
+		if kind == model.KindHELM {
+			preparedDocument = s.consTreeChildren(preparedDocument)
+			lineInfoDocument = nil
+		}
+		key.DocumentIndex = docIdx
+		file := model.FileMetadata{
+			DocumentKey:      *key,
+			ID:               key.ID(),
+			ScanID:           scanID,
+			Document:         preparedDocument,
+			OriginalData:     cached.originalData,
+			LineInfoDocument: lineInfoDocument,
+			Kind:             kind,
+			HasYAMLAliases:   documents.HasYAMLAliases(docIdx),
+			ParseDiagnostics: documents.ParseDiagnostics,
+			FilePath:         rfile.FileName,
+			Reported:         rfile.Reported,
+			Archive:          rfile.Archive,
+			HelmID:           rfile.SplitID,
+			HelmAttribution:  model.NewHelmAttribution(rfile.HelmInvocations, ownedRenderedContent),
+			Commands:         cached.commands,
+			IDInfo:           rfile.IDInfo,
+			LinesIgnore:      documents.IgnoreLines,
+			ResolvedFiles:    documents.ResolvedFiles,
+			IsMinified:       documents.IsMinified,
+			Platform:         platform,
+		}
+		if kind == model.KindHELM {
+			file.SetLineInfoLoader(newHelmLineInfoLoader(
+				s.Parser, rfile, ownedRenderedContent, docIdx,
+				openAPIResolveReferences, isMinified, maxResolverDepth))
+			file.SetLineInfoOptional()
+		}
+		file.SetLazyLines()
+		s.saveToFile(ctx, &file)
+		stored = true
+	}
+	return stored
+}
+
+type splitPosKey struct {
+	fileName, resolverRoot, renderedPath string
+	pos                                  int
+}
+
+func claimSplitPosition(used map[splitPosKey]struct{}, fileName, resolverRoot, renderedPath string, pos int) int {
+	pk := splitPosKey{fileName: fileName, resolverRoot: resolverRoot, renderedPath: renderedPath, pos: pos}
+	for _, exists := used[pk]; exists; _, exists = used[pk] {
+		pos++
+		pk.pos = pos
+	}
+	used[pk] = struct{}{}
+	return pos
 }
 
 func ownedHelmRenderedContent(kind model.FileKind, isCRD bool, content []byte) string {
@@ -178,13 +217,12 @@ func prepareResolvedScanDocument(
 }
 
 type resolvedSourceData struct {
-	originalData      string
-	linesOriginalData *[]string
-	commands          model.CommentsCommands
-	countLines        int
-	ignoreLines       []int
-	ignoreErr         error
-	ignorePrepared    bool
+	originalData   string
+	commands       model.CommentsCommands
+	countLines     int
+	ignoreLines    []int
+	ignoreErr      error
+	ignorePrepared bool
 }
 
 func (s *Service) setResolvedLineMetadata(
@@ -230,12 +268,10 @@ func newResolvedSourceData(
 	s *Service,
 	rfile *model.ResolvedHelm,
 ) *resolvedSourceData {
-	originalData := string(rfile.OriginalData)
 	return &resolvedSourceData{
-		originalData:      originalData,
-		linesOriginalData: utils.SplitLines(originalData),
-		commands:          s.Parser.CommentsCommands(ctx, rfile.FileName, rfile.OriginalData),
-		countLines:        bytes.Count(rfile.OriginalData, []byte{'\n'}),
+		originalData: s.internContentBytes(rfile.OriginalData),
+		commands:     s.Parser.CommentsCommands(ctx, rfile.FileName, rfile.OriginalData),
+		countLines:   bytes.Count(rfile.OriginalData, []byte{'\n'}),
 	}
 }
 

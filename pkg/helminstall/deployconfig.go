@@ -31,8 +31,9 @@ import (
 const (
 	deployConfigName      = "deploy.yaml"
 	serviceDefinitionName = "service.datadog.yaml"
-	// valuesJSTimeout is the time a values function gets, as when deployed.
-	valuesJSTimeout = 100 * time.Millisecond
+	// valuesJSTimeout is the time a values function gets, with headroom for
+	// scheduler jitter while keeping pathological scripts bounded.
+	valuesJSTimeout = 250 * time.Millisecond
 	// maxDeployClusters bounds the clusters one app is evaluated for.
 	maxDeployClusters = 64
 )
@@ -205,31 +206,61 @@ func (d *discovery) deployApp(path, dir, target, mainRelease, namespace string, 
 	if len(clusters) > maxDeployClusters {
 		clusters = clusters[:maxDeployClusters]
 	}
+	clusters = prioritizeDistinctDatacenters(clusters)
 	ext = MergeValues(ext, mapOf(app, "extensions"))
-	chartFiles := d.chartFileList(chartDir)
-	for _, c := range clusters {
-		req := deployRequest(release, appNamespace, target, c, chartFiles)
-		inst := Installation{
-			Release: release, Namespace: appNamespace, Origin: OriginDescriptor,
-			Source: fmt.Sprintf("Datadog deployment %s, target %q, cluster %s", path, target, firstNonEmpty(c.fqdn, c.datacenter, "?")),
-		}
-		for _, f := range environmentFiles(d.fsys(), chartDir, installationName(release, appNamespace, c)) {
-			inst.Layers = append(inst.Layers, Layer{File: f})
-		}
-		if js := str(ext, "valuesFilesJs"); js != "" {
-			for _, f := range d.valuesFilesJS(js, req, chartFiles, path) {
-				if file := filepath.Join(chartDir, filepath.FromSlash(f)); fileExists(d.fsys(), file) {
-					inst.Layers = append(inst.Layers, Layer{File: file})
-				}
-			}
-		}
-		if js := str(ext, "valuesMapJs"); js != "" {
-			if values := d.valuesMapJS(js, req, path); len(values) > 0 {
-				inst.Layers = append(inst.Layers, Layer{Values: values})
-			}
-		}
-		d.idx.add(chartDir, &inst)
+	filesSrc := str(ext, "valuesFilesJs")
+	mapSrc := str(ext, "valuesMapJs")
+	if d.hasEnoughVariants(chartDir, release, appNamespace) {
+		return
 	}
+	var chartFiles []string
+	var chartFileSet map[string]struct{}
+	if filesSrc != "" || mapSrc != "" {
+		chartFiles, chartFileSet = d.chartFileIndex(chartDir)
+	}
+	filesRunner := d.compileValuesJS(filesSrc, chartFiles, chartFileSet, path)
+	mapRunner := d.compileValuesJS(mapSrc, nil, nil, path)
+	for _, c := range clusters {
+		if d.hasEnoughVariants(chartDir, release, appNamespace) {
+			break
+		}
+		d.deployAppCluster(path, chartDir, release, appNamespace, target, c, chartFiles, filesRunner, mapRunner)
+	}
+}
+
+func (d *discovery) compileValuesJS(src string, chartFiles []string, chartFileSet map[string]struct{}, path string) *valuesJSRunner {
+	if src == "" {
+		return nil
+	}
+	return d.newValuesJSRunner(src, chartFiles, chartFileSet, path)
+}
+
+func (d *discovery) deployAppCluster(path, chartDir, release, appNamespace, target string, c deployCluster,
+	chartFiles []string, filesRunner, mapRunner *valuesJSRunner) {
+	var req map[string]interface{}
+	if filesRunner != nil || mapRunner != nil {
+		req = deployRequest(release, appNamespace, target, c, chartFiles)
+	}
+	inst := Installation{
+		Release: release, Namespace: appNamespace, Origin: OriginDescriptor,
+		Source: fmt.Sprintf("Datadog deployment %s, target %q, cluster %s", path, target, firstNonEmpty(c.fqdn, c.datacenter, "?")),
+	}
+	for _, f := range d.environmentFiles(chartDir, installationName(release, appNamespace, c)) {
+		inst.Layers = append(inst.Layers, Layer{File: f})
+	}
+	if filesRunner != nil {
+		for _, f := range d.valuesFilesJSWith(filesRunner, req, path) {
+			if file := filepath.Join(chartDir, filepath.FromSlash(f)); fileExists(d.fsys(), file) {
+				inst.Layers = append(inst.Layers, Layer{File: file})
+			}
+		}
+	}
+	if mapRunner != nil {
+		if values := d.valuesMapJSWith(mapRunner, req, path); len(values) > 0 {
+			inst.Layers = append(inst.Layers, Layer{Values: values})
+		}
+	}
+	d.recordInstallation(chartDir, &inst)
 }
 
 // installationName is the CNAB installation name of an app on a cluster, with
@@ -339,19 +370,48 @@ func uniqueStrings(in []string) []string {
 	return out
 }
 
-// chartFileList lists the files of a chart, relative to it, the files a
-// values function can select.
-func (d *discovery) chartFileList(chartDir string) []string {
-	if files, ok := d.chartFiles[chartDir]; ok {
-		return files
+// prioritizeDistinctDatacenters orders clusters so one cluster per distinct
+// (datacenter, environment) appears first while keeping relative order within
+// each group.
+func prioritizeDistinctDatacenters(clusters []deployCluster) []deployCluster {
+	if len(clusters) <= 1 {
+		return clusters
 	}
-	files := walkFiles(d.fsys(), chartDir)
+	type dcKey struct{ dc, env string }
+	seen := make(map[dcKey]bool, len(clusters))
+	first := make([]deployCluster, 0, len(clusters))
+	rest := make([]deployCluster, 0)
+	for _, c := range clusters {
+		k := dcKey{dc: c.datacenter, env: c.environment}
+		if !seen[k] {
+			seen[k] = true
+			first = append(first, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	return append(first, rest...)
+}
+
+// chartFileIndex lists and indexes the files of a chart, relative to it, for
+// values functions.
+func (d *discovery) chartFileIndex(chartDir string) (files []string, set map[string]struct{}) {
+	if cached, ok := d.chartFiles[chartDir]; ok {
+		return cached, d.chartFileSets[chartDir]
+	}
+	files = walkFiles(d.fsys(), chartDir)
 	sort.Strings(files)
+	set = make(map[string]struct{}, len(files))
+	for _, f := range files {
+		set[f] = struct{}{}
+	}
 	if d.chartFiles == nil {
 		d.chartFiles = map[string][]string{}
+		d.chartFileSets = map[string]map[string]struct{}{}
 	}
 	d.chartFiles[chartDir] = files
-	return files
+	d.chartFileSets[chartDir] = set
+	return files, set
 }
 
 // deployRequest is the object values functions receive for an installation.
@@ -381,10 +441,10 @@ func deployRequest(release, namespace, target string, c deployCluster, chartFile
 	}
 }
 
-// valuesFilesJS runs a valuesFilesJs function and returns the files of the
-// chart it selects.
-func (d *discovery) valuesFilesJS(src string, req map[string]interface{}, chartFiles []string, path string) []string {
-	res, ok := d.runValuesJS(src, req, chartFiles, path)
+// valuesFilesJSWith runs a compiled valuesFilesJs runner and returns the files
+// of the chart it selects.
+func (d *discovery) valuesFilesJSWith(r *valuesJSRunner, req map[string]interface{}, path string) []string {
+	res, ok := r.call(d, req, path)
 	if !ok {
 		return nil
 	}
@@ -409,37 +469,46 @@ func (d *discovery) valuesFilesJS(src string, req map[string]interface{}, chartF
 // each pattern matches, with or without a values file extension, pattern by
 // pattern. It stops at the deadline of the function, which cannot interrupt
 // it.
-func chartGlob(patterns, chartFiles []string, deadline time.Time) []string {
+func chartGlob(patterns, chartFiles []string, chartFileSet map[string]struct{}, deadline time.Time) []string {
 	var out []string
+	exts := [...]string{"", extYAML, extYML, ".json"}
 	for _, p := range patterns {
 		if time.Now().After(deadline) {
 			break
 		}
-		var res []*regexp.Regexp
-		for _, ext := range []string{"", ".yaml", ".yml", ".json"} {
-			if re := globRegexp(p + ext); re != nil {
-				res = append(res, re)
-			}
+		if p == "" {
+			continue
 		}
 		var matched []string
-		for _, f := range chartFiles {
-			for _, re := range res {
-				if re.MatchString(f) {
-					matched = append(matched, f)
-					break
+		if !strings.ContainsAny(p, "*?") && chartFileSet != nil {
+			for _, ext := range exts {
+				cand := p + ext
+				if _, ok := chartFileSet[cand]; ok {
+					matched = append(matched, cand)
+				}
+			}
+		} else {
+			for _, f := range chartFiles {
+				for _, ext := range exts {
+					if globMatch(p+ext, f) {
+						matched = append(matched, f)
+						break
+					}
 				}
 			}
 		}
-		sort.Strings(matched)
+		if len(matched) > 1 {
+			sort.Strings(matched)
+		}
 		out = append(out, matched...)
 	}
 	return out
 }
 
-// valuesMapJS runs a valuesMapJs function and returns the values it makes,
-// where a top-level key may be a dotted path.
-func (d *discovery) valuesMapJS(src string, req map[string]interface{}, path string) map[string]interface{} {
-	res, ok := d.runValuesJS(src, req, nil, path)
+// valuesMapJSWith runs a compiled valuesMapJs runner and returns the values it
+// makes, where a top-level key may be a dotted path.
+func (d *discovery) valuesMapJSWith(r *valuesJSRunner, req map[string]interface{}, path string) map[string]interface{} {
+	res, ok := r.call(d, req, path)
 	if !ok {
 		return nil
 	}
@@ -465,29 +534,57 @@ func (d *discovery) valuesMapJS(src string, req map[string]interface{}, path str
 	return values
 }
 
-// runValuesJS evaluates a values function for req, in a sandbox holding no
-// more than the glob function over the chart's files, and returns its result.
-func (d *discovery) runValuesJS(src string, req map[string]interface{}, chartFiles []string, path string) (interface{}, bool) {
-	vm := goja.New()
-	deadline := time.Now().Add(valuesJSTimeout)
-	if err := vm.Set("glob", func(patterns []string) []string {
-		return chartGlob(patterns, chartFiles, deadline)
-	}); err != nil {
-		return nil, false
-	}
-	timer := time.AfterFunc(valuesJSTimeout, func() { vm.Interrupt("timeout") })
-	defer timer.Stop()
-	fnValue, err := vm.RunString("(" + strings.TrimSpace(src) + "\n)")
+// valuesJSRunner holds a compiled values function and its sandboxed runtime so
+// one app's clusters share a single VM instead of allocating goja.New() per
+// cluster.
+type valuesJSRunner struct {
+	vm       *goja.Runtime
+	fn       goja.Callable
+	deadline time.Time
+	broken   bool
+}
+
+func (d *discovery) newValuesJSRunner(src string, chartFiles []string, chartFileSet map[string]struct{}, path string) *valuesJSRunner {
+	prog, err := goja.Compile("values.js", "("+strings.TrimSpace(src)+"\n)", false)
 	if err != nil {
 		d.debugf("Could not evaluate a values function of %s: %v", path, err)
-		return nil, false
+		return nil
+	}
+	vm := goja.New()
+	r := &valuesJSRunner{vm: vm}
+	if err := vm.Set("glob", func(patterns []string) []string {
+		return chartGlob(patterns, chartFiles, chartFileSet, r.deadline)
+	}); err != nil {
+		return nil
+	}
+	r.deadline = time.Now().Add(valuesJSTimeout)
+	timer := time.AfterFunc(valuesJSTimeout, func() { vm.Interrupt("timeout") })
+	fnValue, err := vm.RunProgram(prog)
+	timer.Stop()
+	if err != nil {
+		d.debugf("Could not evaluate a values function of %s: %v", path, err)
+		return nil
 	}
 	fn, ok := goja.AssertFunction(fnValue)
 	if !ok {
+		return nil
+	}
+	r.fn = fn
+	return r
+}
+
+func (r *valuesJSRunner) call(d *discovery, req map[string]interface{}, path string) (interface{}, bool) {
+	if r == nil || r.broken {
 		return nil, false
 	}
-	res, err := fn(goja.Undefined(), vm.ToValue(req))
+	r.deadline = time.Now().Add(valuesJSTimeout)
+	timer := time.AfterFunc(valuesJSTimeout, func() { r.vm.Interrupt("timeout") })
+	res, err := r.fn(goja.Undefined(), r.vm.ToValue(req))
+	timer.Stop()
 	if err != nil {
+		if _, ok := err.(*goja.InterruptedError); ok {
+			r.broken = true
+		}
 		d.debugf("A values function of %s failed: %v", path, err)
 		return nil, false
 	}

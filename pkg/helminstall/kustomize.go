@@ -7,6 +7,7 @@
 package helminstall
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -31,17 +32,40 @@ func (d *discovery) kustomization(path string) {
 	if data == nil {
 		return
 	}
+	hasCharts, needConfigs := kustomizationSections(data, len(d.pending.fluxReleases) > 0)
+	if !hasCharts && !needConfigs {
+		return
+	}
 	var k types.Kustomization
 	if yaml.Unmarshal(data, &k) != nil {
 		return
 	}
 	dir := filepath.Dir(path)
-	d.recordConfigMapGenerators(dir, &k)
-	chartHome := "charts"
+	if needConfigs {
+		d.recordConfigMapGenerators(dir, &k)
+	}
+	if !hasCharts {
+		return
+	}
+	chartHome, charts := kustomizeHelmCharts(&k)
+	for i := range charts {
+		d.kustomizeChart(path, dir, chartHome, &charts[i], k.Namespace)
+	}
+}
+
+func kustomizationSections(data []byte, wantConfigs bool) (hasCharts, needConfigs bool) {
+	hasCharts = bytes.Contains(data, []byte("helmCharts")) || bytes.Contains(data, []byte("helmChartInflationGenerator"))
+	needConfigs = wantConfigs &&
+		(bytes.Contains(data, []byte("configMapGenerator")) || bytes.Contains(data, []byte("secretGenerator")))
+	return hasCharts, needConfigs
+}
+
+func kustomizeHelmCharts(k *types.Kustomization) (chartHome string, charts []types.HelmChart) {
+	chartHome = "charts"
 	if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" {
 		chartHome = k.HelmGlobals.ChartHome
 	}
-	charts := append([]types.HelmChart{}, k.HelmCharts...)
+	charts = append([]types.HelmChart{}, k.HelmCharts...)
 	if len(k.HelmChartInflationGenerator) > 0 {
 		more, globals := types.SplitHelmParameters(k.HelmChartInflationGenerator)
 		charts = append(charts, more...)
@@ -49,9 +73,7 @@ func (d *discovery) kustomization(path string) {
 			chartHome = globals.ChartHome
 		}
 	}
-	for i := range charts {
-		d.kustomizeChart(path, dir, chartHome, &charts[i], k.Namespace)
-	}
+	return chartHome, charts
 }
 
 func (d *discovery) kustomizeChart(path, dir, chartHome string, hc *types.HelmChart, namespace string) {
