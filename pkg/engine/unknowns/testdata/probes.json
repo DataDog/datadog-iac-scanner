@@ -1443,5 +1443,505 @@
   "want": [
    "r1"
   ]
+ },
+ {
+  "name": "META a1 walk under not over a resource whose only marker is in _dd_meta (kept)",
+  "body": "has_tags(r) if { walk(r, [p, _]); p == [\"tags\"] }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_tags(r) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      },
+      "address": "aws_s3_bucket.a"
+     }
+    },
+    "r2": {
+     "acl": "x",
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      },
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META a2 walk under not binds a metadata marker and reads it (dropped)",
+  "body": "has_secret(r) if { walk(r, [_, v]); is_string(v); regex.match(\"^AKIA\", v) }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_secret(r) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "key": "AKIAXYZ",
+     "_dd_meta": {
+      "exists": true
+     }
+    },
+    "r2": {
+     "key": "plain",
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META b1 count of a resource whose only marker is in _dd_meta (kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count(r) == 3 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": 2,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "a": 1,
+     "_dd_meta": {
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "META b2 object.keys of a resource whose only marker is in _dd_meta (kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; ks := object.keys(r); count(ks) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "META b3 not equal to a known resource that differs outside _dd_meta (kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r == input.ref }",
+  "input": {
+   "ref": {
+    "a": 9,
+    "_dd_meta": {
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "a": 1,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "a": 9,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "META b4 equal to a resource that also holds a metadata marker (must not report: equal only if the metadata matches)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; r == input.ref }",
+  "input": {
+   "ref": {
+    "a": 1,
+    "_dd_meta": {
+     "exists": {
+      "$unknown": true
+     }
+    }
+   },
+   "objs": {
+    "r1": {
+     "a": 1,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META c1 reference address unknown, under not through a helper (dropped; the known reference kept)",
+  "body": "refs_b(r) if { r._dd_meta.references.bucket[_].address == \"aws_s3_bucket.b\" }\n\nDatadogPolicy contains n if { some n, r in input.objs; not refs_b(r) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "_dd_meta": {
+      "references": {
+       "bucket": [
+        {
+         "address": {
+          "$unknown": true
+         },
+         "attr": "bucket"
+        }
+       ]
+      }
+     }
+    },
+    "r2": {
+     "_dd_meta": {
+      "references": {
+       "bucket": [
+        {
+         "address": "aws_s3_bucket.c",
+         "attr": "bucket"
+        }
+       ]
+      }
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META d1 metadata marker compared with != (dropped; the known one kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; r._dd_meta.exists != false }",
+  "input": {
+   "objs": {
+    "r1": {
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "_dd_meta": {
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META d2 metadata marker under not (dropped; the known one kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r._dd_meta.exists == true }",
+  "input": {
+   "objs": {
+    "r1": {
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "_dd_meta": {
+      "exists": false
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META e1 loop over a resource's keys, value compared with a string (kept: the metadata object is not a string)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; some k; v := r[k]; v == \"public-read\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "public-read",
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "META e2 loop over keys reads the metadata object's marker (dropped; the known one kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; some k; v := r[k]; v.exists != false }",
+  "input": {
+   "objs": {
+    "r1": {
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "_dd_meta": {
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META f1 aggregate over documents whose only markers are in _dd_meta (kept)",
+  "body": "DatadogPolicy contains d.id if { some d in input.document; d.kind == \"bucket\"; count({x | x := input.document[_]; x.kind == \"bucket\"}) == 1 }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "kind": "bucket",
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      },
+      "address": "aws_s3_bucket.a"
+     }
+    },
+    {
+     "id": "b",
+     "kind": "table",
+     "_dd_meta": {
+      "exists": true,
+      "address": "aws_dynamodb_table.b"
+     }
+    }
+   ]
+  },
+  "want": [
+   "a"
+  ]
+ },
+ {
+  "name": "META f2 aggregate over documents with a marker in a real attribute (dropped)",
+  "body": "DatadogPolicy contains d.id if { some d in input.document; d.kind == \"bucket\"; count({x | x := input.document[_]; x.kind == \"bucket\"}) == 1 }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "kind": {
+      "$unknown": true
+     },
+     "_dd_meta": {
+      "exists": true,
+      "address": "aws_s3_bucket.a"
+     }
+    },
+    {
+     "id": "c",
+     "kind": "bucket",
+     "_dd_meta": {
+      "exists": true,
+      "address": "aws_s3_bucket.c"
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "META g1 metadata read through a helper, under not (dropped; the document with a known exists kept)",
+  "body": "exists_true(r) if { r._dd_meta.exists == true }\n\nDatadogPolicy contains d.id if { some d in input.document; not exists_true(d) }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    {
+     "id": "b",
+     "_dd_meta": {
+      "exists": false
+     }
+    }
+   ]
+  },
+  "want": [
+   "b"
+  ]
+ },
+ {
+  "name": "META h1 a user key _dd_meta_x is data, not metadata (under not: the marker is read)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r._dd_meta_x.exists == true }",
+  "input": {
+   "objs": {
+    "r1": {
+     "_dd_meta_x": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "_dd_meta_x": {
+      "exists": false
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META h2 a nested user key _dd_meta is metadata by name (assumed: the scanner escapes user keys; count is kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count(r.tags) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "_dd_meta": {
+       "x": {
+        "$unknown": true
+       }
+      },
+      "Team": "a"
+     }
+    },
+    "r2": {
+     "tags": {
+      "Team": "a",
+      "Env": "b"
+     }
+    }
+   }
+  },
+  "want": [
+   "r1",
+   "r2"
+  ]
+ },
+ {
+  "name": "META s1 set of two resources identical outside _dd_meta, count == 2 (dropped: metadata may merge them)",
+  "body": "DatadogPolicy contains \"two\" if { s := {x | some x in input.objs}; count(s) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META s2 set of two resources identical outside _dd_meta, not count == 1 (dropped)",
+  "body": "DatadogPolicy contains \"not-one\" if { s := {x | some x in input.objs}; not count(s) == 1 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META s3 set of two resources that differ outside _dd_meta, count == 2 (kept: the data alone makes two members)",
+  "body": "DatadogPolicy contains \"two\" if { s := {x | some x in input.objs}; count(s) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": [
+   "two"
+  ]
  }
 ]

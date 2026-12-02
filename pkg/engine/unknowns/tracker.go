@@ -30,6 +30,15 @@
 // A rule value that OPA caches (a rule without arguments) remembers whether its
 // evaluation read a marker, so later cached uses count too.
 //
+// Metadata (_dd_meta): a resource object carries the markers of its metadata
+// (see metaKeyName). A collection holding a marker only inside _dd_meta is not
+// "deep" for the deep-collection uses (walk, count, object.keys, equality,
+// membership, sets): those are charged only for markers outside _dd_meta, and
+// the equality, set and count uses that the metadata could still change are
+// decided per operator (metaExempt). A rule that addresses _dd_meta by name, or
+// uses the metadata value whole, reads its markers as before. HasMarker and the
+// single-document shortcut see every marker, _dd_meta included.
+//
 // Usage: track -rule r.rego -lib lib.rego -input in.json [-plain]
 package unknowns
 
@@ -60,6 +69,16 @@ var (
 const UnknownRune = '\uE000'
 
 const unknownText = string(UnknownRune)
+
+// metaKeyName is the object member the scanner gives every Terraform resource
+// and data object: _dd_meta (address, module, provider, exists, references).
+// Markers inside it are metadata, read only when a rule addresses the key by
+// name, or uses the metadata value itself (see containsDataMarker). The scanner
+// escapes user keys with this name at parse time, so a _dd_meta member is always
+// the scanner's own, at any depth.
+const metaKeyName = "_dd_meta"
+
+var metaKey = ast.StringTerm(metaKeyName)
 
 // partial: a partly known string.
 func partial(v ast.Value) (string, bool) {
@@ -396,7 +415,9 @@ type tracker struct {
 	funcAny    map[string]bool           // function call whose evaluation read a marker anywhere
 	funcArity  map[string]int
 	// Soundness additions (adversarial review).
-	deepMemo     map[ast.Value]bool       // collection holds a marker somewhere
+	deepMemo     map[ast.Value]bool       // collection holds a marker outside _dd_meta (containsDataMarker)
+	strictMemo   map[ast.Value]bool       // collection holds a marker anywhere, _dd_meta included (containsMarker)
+	distinctMemo map[ast.Value]bool       // set whose members differ outside _dd_meta (dataKeysDistinct)
 	pathMemo     map[pathKey]bool         // loop over a collection reaches a marker along a path
 	presentation map[*ast.Expr]bool       // expressions that only feed the reported fields
 	presDone     map[*ast.Rule]bool
@@ -820,6 +841,8 @@ func newTracker(input ast.Value) *tracker {
 	t.elseRule = map[*ast.Rule]bool{}
 	t.lookupFn = t.lookupVar
 	t.deepMemo = map[ast.Value]bool{}
+	t.strictMemo = map[ast.Value]bool{}
+	t.distinctMemo = map[ast.Value]bool{}
 	t.pathMemo = map[pathKey]bool{}
 	t.presentation = map[*ast.Expr]bool{}
 	t.presDone = map[*ast.Rule]bool{}
@@ -1150,6 +1173,9 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 		if heads[term] {
 			continue // the head of a reference: the reference itself is checked
 		}
+		if isWildcard(term) {
+			continue // a wildcard is never read: what it is bound to is not used
+		}
 		var val ast.Value
 		switch v := term.Value.(type) {
 		case ast.Ref:
@@ -1177,7 +1203,13 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 			}
 			continue
 		}
+		// Deep-collection uses: only markers outside _dd_meta make the value deep
+		// (deep is data-only); see deepExempt for the uses that cannot change.
 		if t.deep(val) && !t.deepExempt(expr, term, val, op, args, lookup, universal) {
+			return true
+		}
+		// A value holding a marker only inside _dd_meta: charged per operator.
+		if u := (use{expr: expr, term: term, op: op, args: args, lookup: lookup, universal: universal}); t.metaOnly(val) && !t.metaExempt(u, val) {
 			return true
 		}
 	}
@@ -1218,8 +1250,14 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 			continue // only keys or indexes are read, and they are known
 		}
 		// Every member counts here: does any member reach a marker along the
-		// rest of the path (or hold one where the value is used whole)?
+		// rest of the path (or hold one where the value is used whole)? Data
+		// markers first; then the members that hold markers only in _dd_meta,
+		// charged per operator (metaExempt).
 		if t.pathMarked(v, r[at+1:], lookup, bare) {
+			return true
+		}
+		u := use{expr: expr, term: term, op: op, args: args, lookup: lookup, universal: universal}
+		if t.metaPathMarked(v, r[at+1:], u) {
 			return true
 		}
 	}
@@ -1326,7 +1364,8 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 					if _, isVar := a.Value.(ast.Var); isVar || i >= len(vals) {
 						continue
 					}
-					if t.hasUnknown(vals[i]) {
+					// Strict: the pattern may name _dd_meta (a head like {"_dd_meta": ...}).
+					if t.holdsMarker(vals[i]) {
 						if o, ok := t.owner[e.QueryID]; ok {
 							t.markAny(o.q)
 							t.touchSeg(o)
@@ -1690,7 +1729,8 @@ func (t *tracker) argOf(expr *ast.Expr, term *ast.Term) int {
 	return -1
 }
 
-// deep: a collection that holds a marker somewhere (not a marker itself).
+// deep: a collection that holds a marker outside _dd_meta (not a marker itself).
+// Data-only, so a metadata-only holder is not deep (see metaOnly).
 func (t *tracker) deep(v ast.Value) bool {
 	switch v.(type) {
 	case *ast.Array, ast.Object, ast.Set:
@@ -1702,14 +1742,33 @@ func (t *tracker) deep(v ast.Value) bool {
 	}
 	b, ok := t.deepMemo[v]
 	if !ok {
-		b = containsMarker(v)
+		b = containsDataMarker(v)
 		t.deepMemo[v] = b
 	}
 	return b
 }
 
-func (t *tracker) hasUnknown(v ast.Value) bool {
-	return v != nil && (isMarker(v) || t.deep(v))
+// holdsMarker: v holds a marker anywhere, _dd_meta included (strict; memoized
+// per collection). Used where the answer may depend on metadata: a positive
+// equality or membership may then match a marker, and a function head may name
+// _dd_meta.
+func (t *tracker) holdsMarker(v ast.Value) bool {
+	switch v.(type) {
+	case *ast.Array, ast.Object, ast.Set:
+	default:
+		return v != nil && isMarker(v)
+	}
+	if b, ok := t.strictMemo[v]; ok {
+		return b
+	}
+	b := containsMarker(v)
+	t.strictMemo[v] = b
+	return b
+}
+
+// metaOnly: v holds a marker, and only inside _dd_meta (not deep, not itself a marker).
+func (t *tracker) metaOnly(v ast.Value) bool {
+	return v != nil && !isMarker(v) && t.holdsMarker(v) && !t.deep(v)
 }
 
 func (t *tracker) argValue(a *ast.Term, lookup func(ast.Var) ast.Value) ast.Value {
@@ -1770,7 +1829,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		}
 		// Unification of two bound values: a success in a positive context
 		// is sound only if one side is fully known (no marker matched a marker).
-		return !universal && !t.hasUnknown(other(1-i))
+		return !universal && !t.holdsMarker(other(1-i))
 	case "equal", "neq":
 		if len(args) != 2 {
 			return false
@@ -1778,7 +1837,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if shapeDiffers(val, other(1-i)) {
 			return true // a collection never equals null, a scalar, or a collection of another shape
 		}
-		return op == "equal" && !universal && !t.hasUnknown(other(1-i))
+		return op == "equal" && !universal && !t.holdsMarker(other(1-i))
 	case "internal.member_2":
 		if len(args) < 2 {
 			return false
@@ -1787,7 +1846,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 			return true // a loop: each member is checked where it is used
 		}
 		j := 1 - i
-		return !universal && !t.hasUnknown(other(j))
+		return !universal && !t.holdsMarker(other(j))
 	case "internal.member_3":
 		if len(args) < 3 {
 			return false
@@ -1796,9 +1855,9 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 			return true
 		}
 		if i == 2 {
-			return !universal && !t.hasUnknown(other(1))
+			return !universal && !t.holdsMarker(other(1))
 		}
-		return !universal && !t.hasUnknown(other(2))
+		return !universal && !t.holdsMarker(other(2))
 	case "count", "object.keys":
 		return i == 0 && !isSet(val) // the shape is known; members of a set may merge
 	case "print":
@@ -1841,6 +1900,267 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		return true // a user function: its body is traced
 	}
 	return false
+}
+
+// use is the expression that reads a value: the reference term holding it, the
+// operator and arguments of that expression, and whether the expression sits
+// under a not, comprehension, every or total.
+type use struct {
+	expr      *ast.Expr
+	term      *ast.Term
+	op        string
+	args      []*ast.Term
+	lookup    func(ast.Var) ast.Value
+	universal bool
+}
+
+// metaExempt: a value that holds a marker only inside _dd_meta, read by this use,
+// cannot change the answer. Listed per operator; anything else counts.
+//   - a truthiness test: a collection is always true;
+//   - equality (==, !=, =): the other side is known (no marker) and the two
+//     provably differ outside _dd_meta (the answer is fixed whatever the
+//     metadata is); the other side moves into a variable (=); a positive
+//     equality with a known other side (no marker of the value can match it,
+//     so the proof cannot succeed through the value);
+//   - membership, positive only, with a marker-free other side (a negative use
+//     could be made true by a metadata marker matching);
+//   - count and object.keys: the shape (a set: only when its members provably
+//     differ outside _dd_meta, so none of them merge);
+//   - object.get and walk along a path that does not step into a marker; walk
+//     also under a not, since the pairs it binds are checked where they are used;
+//   - type checks, print, and the builtins that only move the value into a
+//     variable; a user function (its body is traced).
+// Anything else (json.marshal, sort, max, regex, sprintf, ...) counts.
+func (t *tracker) metaExempt(u use, val ast.Value) bool {
+	if _, bare := u.expr.Terms.(*ast.Term); bare {
+		return true
+	}
+	i := t.argOf(u.expr, u.term)
+	if i < 0 {
+		return false
+	}
+	args := u.args
+	other := func(j int) ast.Value {
+		if j < 0 || j >= len(args) {
+			return nil
+		}
+		return t.argValue(args[j], u.lookup)
+	}
+	switch u.op {
+	case "eq", "assign", "equal", "neq":
+		if len(args) != 2 {
+			return false
+		}
+		if (u.op == "eq" || u.op == "assign") && unboundVar(args[1-i], u.lookup) {
+			return true
+		}
+		o := other(1 - i)
+		if o == nil {
+			return false
+		}
+		if shapeDiffers(val, o) {
+			return true
+		}
+		if t.holdsMarker(o) {
+			return false // both sides may hold a marker that matches
+		}
+		if provablyUnequal(val, o) {
+			return true
+		}
+		return !u.universal && u.op != "neq"
+	case "internal.member_2":
+		if len(args) < 2 {
+			return false
+		}
+		if i == 1 && unboundVar(args[0], u.lookup) {
+			return true // a loop: each member is checked where it is used
+		}
+		return !u.universal && !t.holdsMarker(other(1-i))
+	case "internal.member_3":
+		if len(args) < 3 {
+			return false
+		}
+		if i == 2 && unboundVar(args[1], u.lookup) {
+			return true
+		}
+		if i == 2 {
+			return !u.universal && !t.holdsMarker(other(1))
+		}
+		return !u.universal && !t.holdsMarker(other(2))
+	case "count", "object.keys":
+		return i == 0 && (!isSet(val) || t.dataKeysDistinct(val))
+	case "print":
+		return true
+	case "object.get":
+		if i != 0 {
+			return true
+		}
+		return !t.getPassesMarker(val, other(1))
+	case "walk":
+		if len(args) != 2 {
+			return false
+		}
+		if i != 0 {
+			return true
+		}
+		pair, ok := args[1].Value.(*ast.Array)
+		if !ok || pair.Len() != 2 {
+			return false
+		}
+		path := t.argValue(pair.Elem(0), u.lookup)
+		if path == nil {
+			return !t.inRecheck
+		}
+		return !t.getPassesMarker(val, path)
+	}
+	if typeChecks[u.op] {
+		return true
+	}
+	if structuralOps[u.op] && len(args) > 0 && unboundVar(args[len(args)-1], u.lookup) {
+		// object.remove / object.filter: an unknown in the keys to drop or keep
+		// changes which keys the result has; only the object argument may hold one.
+		if (u.op == "object.remove" || u.op == "object.filter") && i != 0 {
+			return false
+		}
+		return true
+	}
+	return strings.HasPrefix(u.op, "data.") // a user function: its body is traced
+}
+
+// metaPathMarked is the metadata counterpart of pathMarked: the members that the
+// universal loop reaches hold a marker only inside _dd_meta, and the use of the
+// member (metaExempt) counts it or not. A set holding metadata markers may merge
+// its members, so it counts whole.
+func (t *tracker) metaPathMarked(coll ast.Value, rest []*ast.Term, u use) bool {
+	if !t.holdsMarker(coll) {
+		return false
+	}
+	if isSet(coll) {
+		return true
+	}
+	return members(coll, func(m ast.Value) bool { return t.metaAlong(m, rest, u) })
+}
+
+// metaAlong: follows rest into v, like markedAlong, and charges the value it
+// lands on when it holds a marker only inside _dd_meta and the use does not
+// exempt it. A marker along the way is the data check's (pathMarked).
+func (t *tracker) metaAlong(v ast.Value, steps []*ast.Term, u use) bool {
+	for i, st := range steps {
+		if v == nil || isMarker(v) {
+			return false
+		}
+		k := st.Value
+		if vv, ok := k.(ast.Var); ok {
+			if k = u.lookup(vv); k == nil {
+				return t.metaPathMarked(v, steps[i+1:], u)
+			}
+		}
+		if v = stepInto(v, k); v == nil {
+			return false
+		}
+	}
+	return t.metaOnly(v) && !t.metaExempt(u, v)
+}
+
+// provablyUnequal: a and b differ whatever the markers in a's _dd_meta members
+// turn out to be. b holds no marker, and a holds none outside _dd_meta. Sets are
+// never provably unequal here (false).
+func provablyUnequal(a, b ast.Value) bool {
+	switch x := a.(type) {
+	case ast.Object:
+		y, ok := b.(ast.Object)
+		if !ok {
+			return true
+		}
+		differ, n := false, 0
+		x.Foreach(func(k, v *ast.Term) {
+			if differ || k.Equal(metaKey) {
+				return
+			}
+			n++
+			if w := y.Get(k); w == nil || provablyUnequal(v.Value, w.Value) {
+				differ = true
+			}
+		})
+		if differ {
+			return true
+		}
+		m := 0
+		y.Foreach(func(k, _ *ast.Term) {
+			if !k.Equal(metaKey) {
+				m++
+			}
+		})
+		return n != m // a member of b that a lacks
+	case *ast.Array:
+		y, ok := b.(*ast.Array)
+		if !ok || x.Len() != y.Len() {
+			return true
+		}
+		for i := 0; i < x.Len(); i++ {
+			if provablyUnequal(x.Elem(i).Value, y.Elem(i).Value) {
+				return true
+			}
+		}
+		return false
+	case ast.Set:
+		return false
+	}
+	return ast.Compare(a, b) != 0
+}
+
+// dataKeysDistinct: the members of a set differ outside _dd_meta pairwise, so the
+// set has one member per element and no metadata marker can merge two of them.
+// Memoized per set.
+func (t *tracker) dataKeysDistinct(v ast.Value) bool {
+	s, ok := v.(ast.Set)
+	if !ok {
+		return false
+	}
+	if b, ok := t.distinctMemo[v]; ok {
+		return b
+	}
+	seen := map[string]bool{}
+	distinct := true
+	s.Foreach(func(e *ast.Term) {
+		if !distinct {
+			return
+		}
+		js, err := ast.JSON(e.Value)
+		if err != nil {
+			distinct = false
+			return
+		}
+		b, _ := json.Marshal(stripMeta(js))
+		if seen[string(b)] {
+			distinct = false
+			return
+		}
+		seen[string(b)] = true
+	})
+	t.distinctMemo[v] = distinct
+	return distinct
+}
+
+// stripMeta removes every _dd_meta member from a JSON value (in place).
+func stripMeta(js interface{}) interface{} {
+	switch x := js.(type) {
+	case map[string]interface{}:
+		for k := range x {
+			if k == metaKeyName {
+				delete(x, k)
+			} else {
+				x[k] = stripMeta(x[k])
+			}
+		}
+		return x
+	case []interface{}:
+		for i := range x {
+			x[i] = stripMeta(x[i])
+		}
+		return x
+	}
+	return js
 }
 
 // memberColl: term is the collection of x in S.
@@ -2015,7 +2335,8 @@ func members(v ast.Value, f func(ast.Value) bool) bool {
 
 // pathMarked: some member of coll reaches a marker along rest, or holds an
 // unknown where the expression uses the value whole (bare: a truthiness test,
-// for which a collection or a partly known string is always true).
+// for which a collection or a partly known string is always true). Data markers
+// only: members holding markers only inside _dd_meta are metaPathMarked's.
 func (t *tracker) pathMarked(coll ast.Value, rest []*ast.Term, lookup func(ast.Var) ast.Value, bare bool) bool {
 	cacheable := true
 	for _, st := range rest {
@@ -2208,6 +2529,9 @@ func (t *tracker) presentationOf(r *ast.Rule) {
 	}
 }
 
+// containsMarker: a marker occurs anywhere in v, _dd_meta included. Strict: used
+// by HasMarker (the single-document shortcut and the decision to trace at all)
+// and by the uses that may read metadata (holdsMarker).
 func containsMarker(v ast.Value) bool {
 	found := false
 	ast.WalkTerms(ast.NewTerm(v), func(term *ast.Term) bool {
@@ -2216,6 +2540,61 @@ func containsMarker(v ast.Value) bool {
 		}
 		return found
 	})
+	return found
+}
+
+// containsDataMarker: a marker occurs in v outside every object member named
+// _dd_meta (at any depth). Used by deep only.
+//
+// Audit of the marker family (decision per use; "strict" = containsMarker/holdsMarker):
+//   - HasMarker (api.go): strict. A document whose only marker is in _dd_meta must
+//     still be traced.
+//   - deep: data-only. Its uses are touches (deepExempt), markedAlong's leaf and
+//     pathMarked's set merge. Deep-collection uses see metadata only through
+//     metaOnly/metaExempt, per operator.
+//   - deepExempt's "may the other side hold a marker" (eq, equal, member_2/3):
+//     strict. A positive match can succeed through a metadata marker of the other
+//     side, which the plain run cannot see.
+//   - TraceEvent's function head check: strict. A head may name _dd_meta.
+//   - hasMarkerMember / collectionHit: shallow (direct members only). A _dd_meta
+//     object is not a marker, so metadata is never read there; unchanged.
+//   - pathMarked / markedAlong (data mode): leaves use deep (data-only); a marker
+//     reached along a path that names _dd_meta counts (the path reads it).
+//   - metaPathMarked: enumerated members that hold metadata markers only: charged
+//     per use (metaExempt). This is where `some k; r[k]` reaches _dd_meta: the
+//     value counts when the expression uses it (a comparison with a metadata
+//     marker can match).
+//   - unsureKeys, prefix, prefixAt, getPassesMarker, stepInto: markers on the path
+//     only (isMarker); unchanged. _dd_meta is an ordinary key to them.
+//   - exemptUse (a marker read directly): unchanged.
+func containsDataMarker(v ast.Value) bool {
+	if isMarker(v) {
+		return true
+	}
+	found := false
+	switch x := v.(type) {
+	case *ast.Array:
+		x.Foreach(func(e *ast.Term) {
+			if !found && containsDataMarker(e.Value) {
+				found = true
+			}
+		})
+	case ast.Set:
+		x.Foreach(func(e *ast.Term) {
+			if !found && containsDataMarker(e.Value) {
+				found = true
+			}
+		})
+	case ast.Object:
+		x.Foreach(func(k, e *ast.Term) {
+			if found || k.Equal(metaKey) {
+				return
+			}
+			if containsDataMarker(k.Value) || containsDataMarker(e.Value) {
+				found = true
+			}
+		})
+	}
 	return found
 }
 
