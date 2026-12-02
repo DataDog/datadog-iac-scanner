@@ -1067,6 +1067,17 @@ func TestAnalyze_KustomizeRoots(t *testing.T) {
 		filepath.ToSlash(filepath.Join(dir, "c")),
 	}, analyze(true))
 	require.Empty(t, analyze(false))
+	// only-paths selects the files to scan, not the roots to render: a root
+	// outside it still decides what a selected source looks like. Ignore and
+	// exclude paths still apply.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a", "deploy.yaml"), []byte("kind: Pod\n"), 0o600))
+	onlyA, err := Analyze(context.Background(), &Analyzer{
+		RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: -1,
+		GitIgnoreFileName: ".gitignore", Exc: []string{filepath.Join(dir, "excluded")},
+		Only: []string{filepath.Join(dir, "a", "deploy.yaml")}, CollectKustomizeRoots: true,
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, analyze(true), onlyA.KustomizeRoots)
 	// A single-file target under a git-ignored directory is out of scan
 	// scope, so its directory is not a Kustomize root either; a target that
 	// is not ignored still is.
@@ -1078,6 +1089,11 @@ func TestAnalyze_KustomizeRoots(t *testing.T) {
 		require.NoError(t, err)
 		return got.KustomizeRoots
 	}
+	// A single source file is scanned as its sibling kustomization renders it,
+	// unless that kustomization is itself out of scope.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ignored", "deploy.yaml"), []byte("kind: Pod\n"), 0o600))
+	require.Equal(t, []string{filepath.ToSlash(filepath.Join(dir, "a"))}, analyzeOne(filepath.Join(dir, "a", "deploy.yaml")))
+	require.Empty(t, analyzeOne(filepath.Join(dir, "ignored", "deploy.yaml")))
 	require.Empty(t, analyzeOne(filepath.Join(dir, "ignored", "kustomization.yaml")))
 	require.Equal(t, []string{filepath.ToSlash(filepath.Join(dir, "a"))},
 		analyzeOne(filepath.Join(dir, "a", "kustomization.yaml")))

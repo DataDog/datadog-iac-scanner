@@ -152,6 +152,12 @@ var scanAction = &cli.Command{
 			Value: scan.DefaultRemoteModuleMaxCacheBytes,
 		},
 		&cli.BoolFlag{
+			Name:   "x-kustomize",
+			Hidden: true,
+			Usage:  "(experimental) render Kustomize kustomizations and scan the rendered resources; unrenderable roots are scanned as written",
+			Value:  false,
+		},
+		&cli.BoolFlag{
 			Name:   "x-terraform-plan",
 			Hidden: true,
 			Usage:  "(experimental, will be removed soon) scan terraform plans",
@@ -410,6 +416,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		FlagEvaluator:               featureflags.NewLocalEvaluator(),
 		Config:                      *cfg,
 		ShouldScanTfPlans:           c.Bool("x-terraform-plan"),
+		EnableKustomize:             c.Bool("x-kustomize"),
 		TerraformModules:            modulesSetting,
 		NetworkIsolation:            offlineBundlePath != "",
 		RemoteModulesManifestPath:   c.String("terraform-modules-manifest"),

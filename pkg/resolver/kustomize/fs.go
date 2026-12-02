@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -65,7 +66,10 @@ type adapter struct {
 	rootKust string
 	rootCopy []byte
 	reads    map[string]struct{}
-	reason   string
+	// loaded maps a kustomization to the directories Kustomize loaded it from:
+	// the entries it lists are relative to those, whatever its real location.
+	loaded map[string][]string
+	reason string
 }
 
 func (a *adapter) refuse(reason string) {
@@ -174,6 +178,9 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	// kustomization.yaml symlink to an ordinary file is still validated as a
 	// kustomization, so a remote resource cannot reach Kustomize's loaders.
 	kust := IsKustomizationFile(filepath.Base(p))
+	if kust {
+		a.recordLoadedDir(abs, filepath.Dir(p))
+	}
 	if abs == a.rootKust && a.rootCopy != nil {
 		a.reads[abs] = struct{}{}
 		return a.rootCopy, nil
@@ -184,6 +191,15 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	}
 	a.reads[abs] = struct{}{}
 	return content, nil
+}
+
+func (a *adapter) recordLoadedDir(kustomization, dir string) {
+	if a.loaded == nil {
+		a.loaded = map[string][]string{}
+	}
+	if !slices.Contains(a.loaded[kustomization], dir) {
+		a.loaded[kustomization] = append(a.loaded[kustomization], dir)
+	}
 }
 
 // load returns the original bytes of abs, read through lookup, validated as a

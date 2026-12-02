@@ -69,6 +69,9 @@ func (d *DetectLine) DetectLine(ctx context.Context, file *model.FileMetadata, s
 	if det, ok := d.detectors[file.Kind]; ok {
 		return det.DetectLine(ctx, file, searchKey, d.outputLines)
 	}
+	if file.Kind == model.KindKUSTOMIZE {
+		return sourceFallback(file, 1)
+	}
 	return d.defaultDetector.DetectLine(ctx, file, searchKey, d.outputLines)
 }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -992,4 +993,52 @@ func TestPathFilterGlobMatchesRenderedFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ignored.ExcludesAny(pod), "a glob drops the rendered template it names")
 	require.False(t, ignored.ExcludesAny(other))
+}
+
+func TestPathFilterWithAdditionalIgnore(t *testing.T) {
+	base, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	require.Same(t, base, base.WithAdditionalIgnore(nil), "a nil predicate changes nothing")
+
+	root := t.TempDir()
+	hidden := filepath.Join(root, "hidden", "a.yaml")
+	filter := base.WithAdditionalIgnore(func(p string) bool { return strings.Contains(p, "hidden") })
+	require.True(t, filter.ExcludesAny(hidden))
+	require.False(t, filter.ExcludesAny(filepath.Join(root, "shown", "a.yaml")))
+	require.False(t, base.ExcludesAny(hidden), "the original filter is unchanged")
+
+	var none *PathFilter
+	require.True(t, none.WithAdditionalIgnore(func(string) bool { return true }).ExcludesAny(hidden), "a nil filter takes a predicate too")
+}
+
+// TestPathFilterWithTargets: a scan pointed at files keeps what is known by a
+// path within a target, on top of ignore-paths and only-paths rather than
+// instead of them; the original filter and an unrestricted one are unchanged.
+func TestPathFilterWithTargets(t *testing.T) {
+	root := t.TempDir()
+	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	for name, tc := range map[string]struct {
+		ignore, only, targets []string
+		known                 []string
+		excluded              bool
+	}{
+		"the target file":                        {targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml"), in("app")}, excluded: false},
+		"a sibling the target does not name":     {targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "other.yaml"), in("app")}, excluded: true},
+		"a directory target keeps what is in it": {targets: []string{in("app")}, known: []string{in("app", "other.yaml")}, excluded: false},
+		"known by a path within a target":        {targets: []string{in("app", "deploy.yaml")}, known: []string{in("base", "x.yaml"), in("app", "deploy.yaml")}, excluded: false},
+		"an ignored path still drops":            {ignore: []string{in("app", "deploy.yaml")}, targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml")}, excluded: true},
+		"outside only-paths still drops":         {only: []string{in("b")}, targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml")}, excluded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, err := ExpandPathFilter(tc.ignore, tc.only)
+			require.NoError(t, err)
+			require.Equal(t, tc.excluded, base.WithTargets(tc.targets).ExcludesAny(tc.known...))
+		})
+	}
+	var none *PathFilter
+	require.True(t, none.WithTargets([]string{in("a")}).ExcludesAny(in("b")), "a nil filter takes targets too")
+	unrestricted, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	unrestricted.WithTargets([]string{in("a")})
+	require.False(t, unrestricted.ExcludesAny(in("b")), "the original filter is unchanged")
 }

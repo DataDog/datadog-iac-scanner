@@ -42,6 +42,10 @@ type PlannedRoot struct {
 	// Closure maps each kustomization directory the root reaches to the
 	// affixes applied to resources loaded there.
 	Closure map[string]Affixes
+	// Files holds the local entries the root's kustomizations list that are not
+	// kustomizations themselves: the manifests it loads directly. A root that
+	// cannot be rendered leaves them to the raw scan.
+	Files map[string]struct{}
 	// steps counts the nodes visited and the edges examined while planning
 	// the root's closure.
 	steps int
@@ -143,8 +147,8 @@ func isComponent(node plannedKustomization) bool {
 
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool)) PlannedRoot {
-	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}}
-	if !planClosure(dir, kusts, canonical, root.Closure, &root.steps) {
+	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{}}
+	if !planClosure(dir, kusts, canonical, root.Closure, root.Files, &root.steps) {
 		root.Skip = ReasonPlanSkip
 	}
 	return root
@@ -250,10 +254,10 @@ func canonicalChildren(dir string, node plannedKustomization, canonical func(str
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
 func planClosure(dir string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool), closure map[string]Affixes, steps *int) bool {
+	canonical func(string) (string, bool), closure map[string]Affixes, files map[string]struct{}, steps *int) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
-		closure: closure, steps: steps,
+		closure: closure, files: files, steps: steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
 	if !planner.walk(dir, Affixes{}) {
@@ -267,6 +271,7 @@ type closurePlanner struct {
 	kusts     map[string]plannedKustomization
 	canonical func(string) (string, bool)
 	closure   map[string]Affixes
+	files     map[string]struct{}
 	steps     *int
 	state     map[string]uint8 // 1 visiting, 2 done
 	postorder []string
@@ -293,6 +298,7 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	valid := !node.refused && node.k != nil && node.edgesKnown
 	for _, child := range kids {
 		if _, reachable := p.kusts[child]; !reachable {
+			p.files[child] = struct{}{}
 			continue
 		}
 		p.edges[dir] = append(p.edges[dir], child)

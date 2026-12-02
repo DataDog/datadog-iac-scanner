@@ -234,7 +234,20 @@ func (c *Parser) CommentsCommandsFromString(ctx context.Context, filePath, fileC
 	return c.commentsCommands(filePath, fileContent)
 }
 
+// CommentsCommandsFromContent reads directives from content already selected
+// by a parser, even when the source has no recognized file extension.
+func (c *Parser) CommentsCommandsFromContent(ctx context.Context, fileContent string) model.CommentsCommands {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return c.commentsCommandsForContent(fileContent, c.Parsers.GetKind() == model.KindYAML)
+}
+
 func (c *Parser) commentsCommands(filePath, fileContent string) model.CommentsCommands {
+	return c.commentsCommandsForContent(fileContent, strings.HasSuffix(filePath, ".yaml"))
+}
+
+func (c *Parser) commentsCommandsForContent(fileContent string, yamlContent bool) model.CommentsCommands {
 	commentsCommands := make(model.CommentsCommands)
 	commentToken := c.Parsers.GetCommentToken()
 	if commentToken != "" {
@@ -244,7 +257,7 @@ func (c *Parser) commentsCommands(filePath, fileContent string) model.CommentsCo
 			if line == "" {
 				continue
 			}
-			if strings.HasSuffix(filePath, ".yaml") && strings.HasPrefix(line, "---") {
+			if yamlContent && strings.HasPrefix(line, "---") {
 				continue
 			}
 

@@ -8,6 +8,7 @@ package provider
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
@@ -38,6 +39,14 @@ type PathFilter struct {
 	only []string
 	// onlyGlobs holds absolute glob patterns, matched as text.
 	onlyGlobs []string
+	// additionalIgnores are scan-specific predicates on absolute paths, such as
+	// the sources a gitignore excludes beyond the walked directory.
+	additionalIgnores []func(string) bool
+	// targets holds the cleaned absolute files and directories the scan was
+	// pointed at, when it was pointed at files: a document known by none of
+	// them is out of scope. Unlike only, it is not a user setting, so it
+	// composes with only-paths rather than replacing it.
+	targets []string
 }
 
 // ExpandPathFilter builds a PathFilter from ignore-paths and only-paths
@@ -126,7 +135,30 @@ func (f *PathFilter) ExcludesAny(paths ...string) bool {
 		// Paths that cannot be resolved are not checked, so the file is kept.
 		return false
 	}
-	return pathutil.ExcludedAny(abs, f.ignoredPath, f.withinOnly, f.only != nil)
+	if pathutil.ExcludedAny(abs, f.ignoredPath, f.withinOnly, f.only != nil) {
+		return true
+	}
+	return f.targets != nil && !slices.ContainsFunc(abs, f.withinTargets)
+}
+
+func (f *PathFilter) withinTargets(abs string) bool {
+	return slices.ContainsFunc(f.targets, func(t string) bool { return pathWithinBase(t, abs) })
+}
+
+// WithTargets returns a copy that keeps only what is known by a path within
+// one of targets, the paths the scan was pointed at.
+func (f *PathFilter) WithTargets(targets []string) *PathFilter {
+	var filtered PathFilter
+	if f != nil {
+		filtered = *f
+	}
+	filtered.targets = make([]string, 0, len(targets))
+	for _, t := range targets {
+		if abs, ok := absPath(t); ok {
+			filtered.targets = append(filtered.targets, abs)
+		}
+	}
+	return &filtered
 }
 
 func (f *PathFilter) withinOnly(abs string) bool {
@@ -195,7 +227,26 @@ func (f *PathFilter) ignoredPath(abs string) bool {
 			return true
 		}
 	}
+	for _, ignored := range f.additionalIgnores {
+		if ignored(abs) {
+			return true
+		}
+	}
 	return false
+}
+
+// WithAdditionalIgnore returns a copy that also excludes the paths predicate
+// matches; a nil predicate returns f itself.
+func (f *PathFilter) WithAdditionalIgnore(predicate func(string) bool) *PathFilter {
+	if predicate == nil {
+		return f
+	}
+	var filtered PathFilter
+	if f != nil {
+		filtered = *f
+	}
+	filtered.additionalIgnores = append(append([]func(string) bool(nil), filtered.additionalIgnores...), predicate)
+	return &filtered
 }
 
 func hasGlobSyntax(p string) bool {

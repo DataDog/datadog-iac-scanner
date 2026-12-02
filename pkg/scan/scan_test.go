@@ -8,7 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
+	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
@@ -42,8 +45,46 @@ func (s *stubQuerySource) GetQueryLibrary(_ context.Context, platform string) (s
 	}, nil
 }
 
-// Test_ExecuteScan runs the scan pipeline against a synthetic in-memory rule
-// so the assertions are decoupled from the rule corpus.
+func TestKustomizeSafetyNetMetadataSerialization(t *testing.T) {
+	tracker, err := tracker.NewTracker(3)
+	require.NoError(t, err)
+	client := &Client{ScanParams: &Parameters{}, Tracker: tracker}
+	for _, tt := range []struct {
+		name                 string
+		tripped              bool
+		duplicateDocumentIDs int
+		wantIncomplete       bool
+		wantSafetyNetField   bool
+	}{
+		{name: "tripped", tripped: true, wantSafetyNetField: true},
+		{name: "not tripped", wantSafetyNetField: false},
+		{name: "incomplete without trip", duplicateDocumentIDs: 1, wantIncomplete: true},
+		{name: "both independent conditions", tripped: true, duplicateDocumentIDs: 1, wantIncomplete: true, wantSafetyNetField: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, state := scanstate.WithState(context.Background())
+			if tt.tripped {
+				scanstate.MarkKustomizeSafetyNet(ctx)
+			}
+			results := withKustomizeSafetyNet(&Results{DuplicateDocumentIDs: tt.duplicateDocumentIDs}, state)
+			metadata := client.generateMetadata(results, time.Unix(1, 0), time.Unix(2, 0))
+			require.Equal(t, tt.wantIncomplete, metadata.Incomplete)
+			require.Equal(t, tt.tripped, metadata.KustomizeSafetyNet)
+			encoded, err := json.Marshal(metadata)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(encoded, &fields))
+			value, exists := fields["KustomizeSafetyNet"]
+			require.Equal(t, tt.wantSafetyNetField, exists)
+			if exists {
+				var got bool
+				require.NoError(t, json.Unmarshal(value, &got))
+				require.Equal(t, tt.tripped, got)
+			}
+		})
+	}
+}
+
 func Test_ExecuteScan(t *testing.T) {
 	const ruleID = "test-execute-scan-rule"
 	rego := `package datadog

@@ -64,7 +64,10 @@ func ParseWithNodeTransform(ctx context.Context, fsys vfs.FS, fileContent []byte
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
-	resolvedDocs, resolvedFiles := resolve(ctx, fsys, fileContent, filePath, maxResolverDepth)
+	var resolvedDocs []*yaml.Node
+	if !model.HasNoFileReferences(ctx) {
+		resolvedDocs, resolvedFiles = resolve(ctx, fsys, fileContent, filePath, maxResolverDepth)
+	}
 	if resolvedDocs == nil {
 		documents, ignoreLines, err = parseNodes(ctx, fileContent, filePath, fn, false)
 		return fileContent, documents, ignoreLines, resolvedFiles, err

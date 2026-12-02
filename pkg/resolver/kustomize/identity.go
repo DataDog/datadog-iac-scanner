@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/api/resource"
@@ -133,6 +134,43 @@ func (r *Renderer) generatorHashing(reads []string) map[string]hashUse {
 				}
 			}
 			out[kind] = use
+		}
+	}
+	return out
+}
+
+// GeneratorInputs returns the files the kustomizations among reads hand to a
+// configMapGenerator or secretGenerator: their contents become data of a
+// generated object, whatever the file holds. Entries are relative to the
+// directory a kustomization was loaded from, not to where it really is.
+func (r *Renderer) GeneratorInputs(reads []string, loadedDirs map[string][]string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, path := range reads {
+		k, ok := r.Kustomization(path)
+		if !ok {
+			continue
+		}
+		for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
+			args := generatorArgs(k, kind)
+			for i := range args {
+				for _, source := range args[i].FileSources {
+					// An entry is "path" or "key=path".
+					if _, file, found := strings.Cut(source, "="); found {
+						source = file
+					}
+					dirs := loadedDirs[path]
+					if len(dirs) == 0 {
+						dirs = []string{filepath.Dir(path)}
+					}
+					for _, dir := range dirs {
+						input := filepath.Join(dir, source)
+						if canonical, ok := r.Canonical(input); ok {
+							input = canonical
+						}
+						out[input] = struct{}{}
+					}
+				}
+			}
 		}
 	}
 	return out

@@ -84,6 +84,12 @@ func (e *documentEnumerator) documentOccurrences(f *model.FileMetadata, index in
 	case f.Kind == model.KindDOCKER:
 		return []model.ResourceOccurrence{dockerfileOccurrence(f)}
 	case f.Platform == platforms.Kubernetes:
+		// Rendered Kustomize documents are ordered by the rendered output, while
+		// their source YAML node is selected by the attribution from the renderer.
+		// Keep the output ordinal on ResourceOccurrence.DocumentIndex below.
+		if f.Kind == model.KindKUSTOMIZE {
+			index = f.SourceDocumentIndex
+		}
 		return e.kubernetesOccurrences(f, index)
 	case f.Platform == platforms.CloudFormation:
 		return e.cloudFormationOccurrences(f, index)
@@ -207,6 +213,9 @@ func (e *documentEnumerator) kubernetesOccurrence(
 	case object.node != nil && object.aligned:
 		row.Source = lineSource(object.span.start, object.span.end)
 		row.LegacySource = row.Source
+	case f.Kind == model.KindKUSTOMIZE:
+		// An unattributed rendered object, or one whose source document does not
+		// structurally align, must not borrow a neighboring source range.
 	default:
 		row.Source = lineSource(e.firstKeyLine(f), 0)
 	}
@@ -350,7 +359,7 @@ func (e *documentEnumerator) documentNode(f *model.FileMetadata, index int) (*ya
 		}
 		return file.nodes[at], file.ranges[at], true
 	}
-	if index >= len(file.nodes) {
+	if index < 0 || index >= len(file.nodes) {
 		return nil, lineRange{}, false
 	}
 	return file.nodes[index], file.ranges[index], true

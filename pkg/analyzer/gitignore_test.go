@@ -191,3 +191,19 @@ func TestGitIgnoreMatcher_MissingFile(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, matcher)
 }
+
+func TestNewGitIgnoreSourceFilter(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored/\n*.secret\n"), 0o600))
+
+	filter := NewGitIgnoreSourceFilter(repo, ".gitignore", false)
+	require.NotNil(t, filter)
+	require.True(t, filter(filepath.Join(repo, "ignored", "deployment.yaml")), "below an ignored directory")
+	require.True(t, filter(filepath.Join(repo, "app", "values.secret")), "ignored by a file pattern")
+	require.False(t, filter(filepath.Join(repo, "app", "deployment.yaml")))
+	require.False(t, filter(filepath.Join(t.TempDir(), "ignored", "deployment.yaml")), "outside the repository")
+
+	require.Nil(t, NewGitIgnoreSourceFilter(repo, ".gitignore", true), "gitignore disabled")
+	require.Nil(t, NewGitIgnoreSourceFilter(t.TempDir(), ".gitignore", false), "no gitignore file")
+	require.Nil(t, NewGitIgnoreSourceFilter(repo, "", false), "no gitignore name")
+}

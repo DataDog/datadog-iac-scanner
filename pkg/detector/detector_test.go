@@ -262,6 +262,31 @@ func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
 	}
 }
 
+func TestKustomizeLegacyFindingUsesSourceFreeFallback(t *testing.T) {
+	detector := NewDetectLine(1)
+	cases := []struct {
+		name, source, key string
+		index             int
+	}{
+		{name: "ordinary", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "indexed", source: "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: a\n    - name: b\n", key: "spec.containers.1.securityContext.privileged", index: 0},
+		{name: "flow document", source: "--- {apiVersion: v1, kind: Pod, metadata: {name: pod}}\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "malformed source", source: "kind: Pod\nmetadata: [unterminated\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
+		{name: "unknown source index", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "pod.yaml", OriginalData: tc.source,
+				Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index,
+				Kustomize: &model.KustomizeAttribution{Kind: "Pod", SourceName: "pod", RenderedName: "prod-pod"}}
+			got := detector.DetectLine(context.Background(), file, tc.key)
+			if got.Line != 1 || !got.SkipInlineSuppression || got.LineWithVulnerability != "" || len(got.FileSource) != 0 {
+				t.Errorf("legacy finding fallback: %+v", got)
+			}
+		})
+	}
+}
+
 // TestDecodeWrittenYAMLIndexesLikeTheParser keeps the written-source document
 // list aligned with the parser's document index: empty mappings and scalars
 // have no index, empty sequences keep one.
