@@ -65,7 +65,7 @@ func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {
 			service.ScanRoot = root
 			service.Platforms = []string{"kubernetes"}
 		}
-		fsp, ok := DiskSourceProvider(services)
+		fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 		require.True(t, ok)
 		require.NoError(t, PrepareDiskSources(ctx, fsp, services, "test", false, 15))
 		files, err := store.GetFiles(ctx, "test")
@@ -98,7 +98,7 @@ func TestPrepareOverlappingPathsParsesFileOnce(t *testing.T) {
 	services, store := buildDiskServices(t, ctx, []string{root, filename})
 	services = servicesForPlatformAndParserKind(services, "kubernetes", model.KindYAML)
 	services[0].ScanRoot = root
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareDiskSources(ctx, fsp, services, "overlap", false, 15))
 	files, err := store.GetFiles(ctx, "overlap")
@@ -175,7 +175,7 @@ func TestPrepareDiskSources_RoutesHelmToKubernetesParser(t *testing.T) {
 	chartPath, err := filepath.Abs("../../test/fixtures/test_helm_with_crds")
 	require.NoError(t, err)
 	services, _ := buildDiskServices(t, ctx, []string{chartPath})
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareDiskSources(ctx, fsp, services, "helm-routing", false, 5))
 
@@ -217,7 +217,7 @@ func TestPrepareDiskSources_RoutesKnownYAMLPlatforms(t *testing.T) {
 	for _, service := range services {
 		service.FilePlatform = filePlatforms
 	}
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareDiskSources(ctx, fsp, services, "routing", false, 5))
 
@@ -245,7 +245,7 @@ func TestPrepareMemorySources_RoutesPushedYAMLByContent(t *testing.T) {
 	})
 	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), nil, nil)
 	services, _ := buildServices(t, ctx, memfs, mp)
-	shared, ok := MemorySourceProvider(services)
+	shared, ok := SharedSourceProvider[*provider.MemorySourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "routing", false, 5))
 
@@ -282,7 +282,7 @@ func TestPrepareMemorySources_SkipsFilesExcludedByContent(t *testing.T) {
 	})
 	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), nil, nil)
 	services, _ := buildServices(t, ctx, memfs, mp)
-	shared, ok := MemorySourceProvider(services)
+	shared, ok := SharedSourceProvider[*provider.MemorySourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "excluded", false, 5))
 
@@ -353,7 +353,7 @@ func TestPrepareDiskSources_DanglingChartYamlSymlinkStillScansTerraform(t *testi
 	require.Contains(t, analyzed.Inventory, filepath.ToSlash(mainTF))
 
 	services, store := buildDiskServices(t, ctx, []string{dir})
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	fsp.SetPrebuiltWalk(analyzed.Inventory, analyzed.ChartRoots, analyzed.ContentCache)
 	for _, s := range services {
@@ -392,7 +392,7 @@ func TestPrepareDiskSources_RenderedChartStillScansTerraform(t *testing.T) {
 	require.NoError(t, err)
 
 	services, store := buildDiskServices(t, ctx, []string{dir})
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	fsp.SetPrebuiltWalk(analyzed.Inventory, analyzed.ChartRoots, analyzed.ContentCache)
 	for _, s := range services {
@@ -430,7 +430,7 @@ func TestPrepareDiskSources_PreparesTfvars(t *testing.T) {
 	require.Contains(t, analyzed.Inventory, filepath.ToSlash(tfvars))
 
 	services, store := buildDiskServices(t, ctx, []string{dir})
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	fsp.SetPrebuiltWalk(analyzed.Inventory, analyzed.ChartRoots, analyzed.ContentCache)
 	for _, s := range services {
@@ -500,7 +500,7 @@ func TestPrepareDiskSources_UnexpectedRenderErrorStillSilencesRawTemplates(t *te
 	writeFile(t, filepath.Join(dir, "templates", "cm.yaml"), "kind: [unclosed\n")
 
 	services, _ := buildDiskServices(t, ctx, []string{dir})
-	fsp, ok := DiskSourceProvider(services)
+	fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareDiskSources(ctx, fsp, services, "unexpected-render", false, 5))
 
@@ -575,7 +575,7 @@ func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 			fsp, err := provider.NewFileSystemSourceProvider(ctx, []string{dir}, inDir(tt.ignore), inDir(tt.only))
 			require.NoError(t, err)
 			services, _ := buildServices(t, ctx, vfs.DiskFS{}, fsp, filepath.Join(dir, "app"), filepath.Join(dir, "lib"))
-			shared, ok := DiskSourceProvider(services)
+			shared, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 			require.True(t, ok)
 			require.NoError(t, PrepareDiskSources(ctx, shared, services, "scan", false, 5))
 			require.Equal(t, tt.want, storedFiles(t, services, dir))
@@ -594,7 +594,7 @@ func TestPrepareMemorySources_DependencyInIgnorePathsIsNotReported(t *testing.T)
 	memfs := vfs.NewMemFS(pushed)
 	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), []string{"lib/**"}, nil)
 	services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
-	shared, ok := MemorySourceProvider(services)
+	shared, ok := SharedSourceProvider[*provider.MemorySourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "ignore-paths", false, 5))
 	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
@@ -640,7 +640,7 @@ func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	for _, s := range services {
 		s.FilePlatform = analyzed.FilePlatform
 	}
-	shared, ok := DiskSourceProvider(services)
+	shared, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareDiskSources(ctx, shared, services, "scan", false, 5))
 	require.Equal(t, map[string]int{
@@ -662,7 +662,7 @@ func TestPrepareMemorySources_OnlyPathsTemplateRendersItsChart(t *testing.T) {
 	memfs := vfs.NewMemFS(pushed)
 	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), nil, []string{"app/templates/cm.yaml"})
 	services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
-	shared, ok := MemorySourceProvider(services)
+	shared, ok := SharedSourceProvider[*provider.MemorySourceProvider](services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "only-paths", false, 5))
 	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
@@ -698,7 +698,7 @@ func TestPrepareDiskSources_RenderedDependencyReplacesRawTemplate(t *testing.T) 
 		fsp, err := provider.NewFileSystemSourceProvider(ctx, []string{dir}, nil, nil)
 		require.NoError(t, err)
 		services, _ := buildServices(t, ctx, vfs.DiskFS{}, fsp, filepath.Join(dir, "app"), filepath.Join(dir, "lib"))
-		shared, ok := DiskSourceProvider(services)
+		shared, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 		require.True(t, ok)
 		require.NoError(t, PrepareDiskSources(ctx, shared, services, "scan", false, 5))
 		require.Equal(t, want, templatesStored(t, services, dir))
@@ -714,7 +714,7 @@ func TestPrepareDiskSources_RenderedDependencyReplacesRawTemplate(t *testing.T) 
 		memfs := vfs.NewMemFS(pushed)
 		mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), nil, nil)
 		services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
-		shared, ok := MemorySourceProvider(services)
+		shared, ok := SharedSourceProvider[*provider.MemorySourceProvider](services)
 		require.True(t, ok)
 		require.NoError(t, PrepareMemorySources(ctx, shared, services, "scan", false, 5))
 		require.Equal(t, want, templatesStored(t, services, "."))

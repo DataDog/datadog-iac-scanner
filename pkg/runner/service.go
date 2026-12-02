@@ -610,20 +610,15 @@ func newLineInfoLoaderWithReparser(
 	}
 }
 
-// SanitizeScanDocument removes _dd_lines and resolves JSON filters in place.
-func SanitizeScanDocument(body map[string]interface{}, kind model.FileKind) (map[string]interface{}, error) {
-	return sanitizeScanDocumentInPlace(body, kind)
-}
-
 // errCyclicDocument rejects YAML anchor/alias cycles, as the json.Marshal
 // round-trip path did.
 var errCyclicDocument = errors.New("cyclic document tree")
 
-// sanitizeScanDocumentInPlace strips _dd_lines and resolves JSON filters in
+// SanitizeScanDocument strips _dd_lines and resolves JSON filters in
 // place, avoiding prepareScanDocument's JSON round-trip deep copy (the dominant
 // heap/CPU cost) — the lazy line-info refactor leaves body exclusively owned.
 // Cycles are rejected with errCyclicDocument, as json.Marshal would.
-func sanitizeScanDocumentInPlace(body map[string]interface{}, kind model.FileKind) (map[string]interface{}, error) {
+func SanitizeScanDocument(body map[string]interface{}, kind model.FileKind) (map[string]interface{}, error) {
 	return sanitizeScanDocumentWithMarks(body, kind, sanitizeMarks{state: make(map[uintptr]sanitizeMark)})
 }
 

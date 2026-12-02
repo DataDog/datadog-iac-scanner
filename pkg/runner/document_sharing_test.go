@@ -146,7 +146,7 @@ func TestSanitizeScanDocumentInPlaceNormalizesExoticTypes(t *testing.T) {
 		},
 		"_dd_lines": map[string]int{":0:0": 1},
 	}
-	got, err := sanitizeScanDocumentInPlace(body, model.KindTerraform)
+	got, err := SanitizeScanDocument(body, model.KindTerraform)
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{
 		"resource": map[string]interface{}{
@@ -168,7 +168,7 @@ func TestSanitizeScanDocumentInPlaceNormalizesExoticTypes(t *testing.T) {
 func TestSanitizeScanDocumentInPlaceRejectsCyclicAnchorTree(t *testing.T) {
 	cyclic := map[string]interface{}{"a": "b"}
 	cyclic["self"] = cyclic
-	_, err := sanitizeScanDocumentInPlace(cyclic, model.KindYAML)
+	_, err := SanitizeScanDocument(cyclic, model.KindYAML)
 	require.ErrorIs(t, err, errCyclicDocument)
 	_, err = sanitizeSharedScanDocumentInPlace(cyclic, model.KindYAML)
 	require.ErrorIs(t, err, errCyclicDocument)

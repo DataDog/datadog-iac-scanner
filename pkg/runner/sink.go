@@ -213,7 +213,7 @@ func (s *Service) sinkDocument(
 
 	// Sanitize in place — safe because the tree is exclusively owned (line info is
 	// lazily reparsed) — and reject cycles, as json.Marshal would.
-	sanitize := sanitizeScanDocumentInPlace
+	sanitize := SanitizeScanDocument
 	if len(documents.ResolvedFiles) > 0 {
 		// Documents are only built from shared nodes when files were resolved
 		// (see file.Resolver.ResolveYAML); for the others this is the same

@@ -146,8 +146,3 @@ func TestHelpers_GetDefaultQueryPath(t *testing.T) {
 		})
 	}
 }
-
-func TestHelpers_GetNumCPU(t *testing.T) {
-	cpu := GetNumCPU()
-	require.Positive(t, cpu)
-}

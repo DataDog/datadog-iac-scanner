@@ -46,16 +46,6 @@ func SharedSourceProvider[T comparable](services []*Service) (T, bool) {
 	return first, true
 }
 
-// DiskSourceProvider returns the disk provider when every service shares one.
-func DiskSourceProvider(services []*Service) (*provider.FileSystemSourceProvider, bool) {
-	return SharedSourceProvider[*provider.FileSystemSourceProvider](services)
-}
-
-// MemorySourceProvider returns the memory provider when every service shares one.
-func MemorySourceProvider(services []*Service) (*provider.MemorySourceProvider, bool) {
-	return SharedSourceProvider[*provider.MemorySourceProvider](services)
-}
-
 // preparedSource is what the shared prepare needs from a source provider. The
 // disk walk (the CLI) and the IDE's pushed files differ only here: how files
 // are listed (with charts rendered in batches), how their bytes are

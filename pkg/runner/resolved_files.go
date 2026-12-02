@@ -170,9 +170,9 @@ func prepareResolvedScanDocument(
 	kind model.FileKind,
 ) (map[string]interface{}, error) {
 	if kind == model.KindHELM {
-		return sanitizeScanDocumentInPlace(document, kind)
+		return SanitizeScanDocument(document, kind)
 	}
-	return sanitizeScanDocumentInPlace(cloneDocumentMap(document), kind)
+	return SanitizeScanDocument(cloneDocumentMap(document), kind)
 }
 
 func cloneDocumentMap(m map[string]interface{}) map[string]interface{} {

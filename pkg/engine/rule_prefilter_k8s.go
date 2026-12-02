@@ -56,8 +56,8 @@ func analyzeKubernetesKinds(policyRules []*ast.Rule, constSets map[string][]stri
 			lowerSet[k] = struct{}{}
 		}
 	}
-	exact := sortedMapKeys(exactSet)
-	lower := sortedMapKeys(lowerSet)
+	exact := slices.Sorted(maps.Keys(exactSet))
+	lower := slices.Sorted(maps.Keys(lowerSet))
 	var kb strings.Builder
 	kb.WriteString("e:")
 	kb.WriteString(strings.Join(exact, ","))
@@ -71,10 +71,6 @@ func analyzeKubernetesKinds(policyRules []*ast.Rule, constSets map[string][]stri
 		k8sLower:    lower,
 		cacheKey:    kb.String(),
 	}, true
-}
-
-func sortedMapKeys(m map[string]struct{}) []string {
-	return slices.Sorted(maps.Keys(m))
 }
 
 func findPlatformLibAliases(mod *ast.Module, libName string) map[string]bool {
@@ -186,10 +182,6 @@ func (tr *k8sSubtreeTracker) bindLibCall(v ast.Var, rhs *ast.Term) bool {
 	return changed
 }
 
-func (tr *k8sSubtreeTracker) propagate(body ast.Body) {
-	propagateSubtreeBindings(body, maxSubtreePass, tr.bind)
-}
-
 // extractK8sBodyKeyConjuncts finds object keys (or finite OR-sets of keys) that
 // MUST exist inside `input.document[i]` for a single-body K8s rule to match.
 func extractK8sBodyKeyConjuncts(
@@ -213,7 +205,7 @@ func extractK8sBodyKeyConjuncts(
 		k8sLibAliases:   k8sLibAliases,
 		libSubtreeFuncs: libSubtreeFuncs,
 	}
-	tracker.propagate(body)
+	propagateSubtreeBindings(body, maxSubtreePass, tracker.bind)
 
 	seenGroups := make(map[string]struct{})
 	var conjuncts [][]string

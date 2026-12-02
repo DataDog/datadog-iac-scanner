@@ -6,6 +6,8 @@
 package engine
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -22,7 +24,7 @@ func analyzeCloudFormationRule(policyRules []*ast.Rule, constSets map[string][]s
 			typeSet[t] = struct{}{}
 		}
 	}
-	types := sortedMapKeys(typeSet)
+	types := slices.Sorted(maps.Keys(typeSet))
 	return ruleDocFilter{
 		constrained: true,
 		canSubset:   canSubset,
@@ -98,10 +100,6 @@ func (tr *cfnSubtreeTracker) bind(lhs, rhs *ast.Term) bool {
 	return false
 }
 
-func (tr *cfnSubtreeTracker) propagate(body ast.Body) {
-	propagateSubtreeBindings(body, maxCFNPass, tr.bind)
-}
-
 func extractCFNBodyTypes(body ast.Body, constSets map[string][]string) []string {
 	scopedSets := bodyConstSets(body, constSets)
 	aliases := collectBodyDocAliases(body)
@@ -112,7 +110,7 @@ func extractCFNBodyTypes(body ast.Body, constSets map[string][]string) []string 
 		derived[v] = struct{}{}
 	}
 	tracker := &cfnSubtreeTracker{aliases: aliases, derivedFromDoc: derived}
-	tracker.propagate(body)
+	propagateSubtreeBindings(body, maxCFNPass, tracker.bind)
 
 	var out []string
 	typeVars := make(map[ast.Var]struct{})

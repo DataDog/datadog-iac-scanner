@@ -10,7 +10,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"github.com/BurntSushi/toml"
 	"github.com/hashicorp/hcl"
@@ -78,10 +77,4 @@ func GetFullPath(partialPath string) (string, error) {
 	executableDirPath := GetExecutableDirectory()
 	fullPath := filepath.Join(executableDirPath, partialPath)
 	return fullPath, nil
-}
-
-// GetNumCPU returns the number of CPUs available to the process.
-// Go 1.25+ natively respects Linux cgroup CPU quotas in GOMAXPROCS.
-func GetNumCPU() float32 {
-	return float32(runtime.GOMAXPROCS(0))
 }
