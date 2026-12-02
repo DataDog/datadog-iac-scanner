@@ -46,7 +46,7 @@ func instanceFindings(instances int, line int) []model.Vulnerability {
 func decodeAll(set *findingSet, raised []model.Vulnerability) []model.Vulnerability {
 	for i := range raised {
 		v := raised[i]
-		set.addRouted(context.Background(), &Inspector{}, &v)
+		set.addRouted(context.Background(), nil, &v)
 	}
 	return set.findings()
 }

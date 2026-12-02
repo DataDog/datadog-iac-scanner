@@ -61,7 +61,7 @@ func (c *Inspector) newTerraformInventory(
 	}
 	return &terraformInventory{
 		sink: c.inventory, repoPath: c.repoPath, lookup: lookup, external: external,
-		rootVars: c.terraformRootVars, documents: documents,
+		rootVars: c.terraform.rootVars, documents: documents,
 	}
 }
 

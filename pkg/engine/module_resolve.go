@@ -361,22 +361,7 @@ func deduplicatedCallerCount(res *moduleResolutionResult) int {
 }
 
 func (c *Inspector) buildRemoteResolver() tfeval.RemoteResolver {
-	if len(c.remoteModuleDirs) == 0 {
-		return nil
-	}
-	dirs := c.remoteModuleDirs
-	return func(source, version, callerFile, moduleName string) (string, string, bool) {
-		root := remoteModuleRoot(callerFile, c.repoPath)
-		resolved, ok := lookupRemoteDir(dirs, root, source, version, moduleName)
-		return resolved.Path, resolved.PackageRoot, ok
-	}
-}
-
-func (c *Inspector) buildModuleMetadataResolver() tfmodules.RemoteResolver {
-	if len(c.remoteModuleDirs) == 0 {
-		return nil
-	}
-	return moduleMetadataResolver{dirs: c.remoteModuleDirs, repoPath: c.repoPath}
+	return c.terraform.buildRemoteResolver(c.repoPath)
 }
 
 type moduleMetadataResolver struct {
@@ -461,8 +446,8 @@ func (c *Inspector) resolveModulesSafely(
 	lookup := c.buildModuleProvenanceLookup()
 	inv = c.newTerraformInventory(lookup, externalModuleFile, occurrences)
 	return resolveModuleDocuments(
-		ctx, files, c.repoPath, resolver, targets, lookup, c.mergeAllow, c.fsys,
-		externalModuleFile, inv, c.terraformRootVars,
+		ctx, files, c.repoPath, resolver, targets, lookup, c.terraform.mergeAllow, c.fsys,
+		externalModuleFile, inv, c.terraform.rootVars,
 	)
 }
 

@@ -23,7 +23,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
@@ -36,7 +35,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
-	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
@@ -249,14 +247,10 @@ type Inspector struct {
 	// fsys is the filesystem used for Terraform module resolution. Defaults to
 	// the real disk; the HTTP server injects an in-memory FS built from pushed
 	// content.
-	fsys                   vfs.FS
-	remoteModuleDirs       map[string]RemoteModuleDirectory
-	remoteModuleProvenance map[string]RemoteModuleProvenance
-	externalPathRoots      map[string]bool
-	inventory              InventorySink
-	queriesSource          source.QueriesSource
-	mergeAllow             map[string]struct{}
-	terraformRootVars      map[string]cty.Value
+	fsys          vfs.FS
+	terraform     terraformOrchestrator
+	inventory     InventorySink
+	queriesSource source.QueriesSource
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
 	// afterwards (see SetReleaseDocumentsAfterPayload).
@@ -278,40 +272,15 @@ type Inspector struct {
 }
 
 func (c *Inspector) SetRemoteModuleDirectories(sourceToDir map[string]RemoteModuleDirectory) {
-	c.remoteModuleDirs = sourceToDir
+	c.terraform.setRemoteModuleDirectories(sourceToDir)
 }
 
 func (c *Inspector) SetRemoteModuleProvenance(sourceToProvenance map[string]RemoteModuleProvenance) {
-	c.remoteModuleProvenance = sourceToProvenance
+	c.terraform.setRemoteModuleProvenance(sourceToProvenance)
 }
 
 func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
-	return func(callerRoot, source, version, moduleName string) (RemoteModuleProvenance, bool) {
-		if c.remoteModuleProvenance != nil {
-			for _, key := range []string{
-				RemoteModuleCallKey(callerRoot, source, version, moduleName),
-				RemoteModuleCallKey(callerRoot, source, "", moduleName),
-				RemoteModuleKey(callerRoot, source, version),
-				RemoteModuleKey(callerRoot, source, ""),
-			} {
-				if prov, ok := c.remoteModuleProvenance[key]; ok {
-					return prov, true
-				}
-			}
-		}
-		if c.remoteModuleDirs != nil {
-			if directory, ok := lookupRemoteDir(c.remoteModuleDirs, callerRoot, source, version, moduleName); ok {
-				sourceType, _ := tfmodules.DetectModuleSourceType(source)
-				return RemoteModuleProvenance{
-					Source:      source,
-					SourceType:  sourceType,
-					ModuleRoot:  directory.Path,
-					PackageRoot: directory.PackageRoot,
-				}, true
-			}
-		}
-		return RemoteModuleProvenance{}, false
-	}
+	return c.terraform.buildModuleProvenanceLookup()
 }
 
 // SetReleaseDocumentsAfterPayload: set unless the report later consumes
@@ -357,25 +326,17 @@ func (c *Inspector) SetCompactFindingsAtDecode(compact bool) {
 }
 
 func (c *Inspector) SetExternalModulePaths(paths []string) {
-	if len(paths) == 0 {
-		c.externalPathRoots = nil
-		return
-	}
-	roots := make(map[string]bool, len(paths))
-	for _, p := range paths {
-		roots[filepath.Clean(p)] = true
-	}
-	c.externalPathRoots = roots
+	c.terraform.setExternalModulePaths(paths)
 }
 
 // SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
 func (c *Inspector) SetMergeAllow(paths []string) {
-	c.mergeAllow = tfpath.AllowSet(paths)
+	c.terraform.setMergeAllow(paths)
 }
 
 // SetTerraformRootVars supplies the scan's explicitly selected Terraform inputs.
 func (c *Inspector) SetTerraformRootVars(vars map[string]cty.Value) {
-	c.terraformRootVars = maps.Clone(vars)
+	c.terraform.setRootVars(vars)
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -544,7 +505,7 @@ type QueryResult struct {
 func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads, queries []model.QueryMetadata, queryID int,
 	modules []tfmodules.ParsedModule, baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery, routing *findingRouting, plan *ruleExecPlan) QueryResult {
+	sharedQueries map[int]*rego.PreparedEvalQuery, routing findingRouter, plan *ruleExecPlan) QueryResult {
 	contextLogger := logger.FromContext(ctx)
 
 	if plan != nil && plan.skip {
@@ -618,58 +579,26 @@ func (c *Inspector) Inspect(
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
 
-	var moduleDocs []model.Document
-	var moduleExtras map[string][]extraCallerInfo
-	var moduleFiles map[string]*moduleFileCalls
-	var syntheticFiles []*model.FileMetadata
-	if shouldInstantiateLocalModules(platforms, files) {
-		targets := ruleTargetedResourceTypes(queries, c.terraformRuleLibraries()...)
-		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = c.instantiateLocalModules(ctx, files, targets, occurrences)
-		// A canceled scan must not scan the modules that were evaluated only in
-		// part; instantiateLocalModules mutates nothing in that case.
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		memwatch.Sample(ctx, memwatch.PhaseModuleEval)
+	evalPlan, err := c.terraform.prepareEval(ctx, c, files, platforms, queries, occurrences)
+	if err != nil {
+		return nil, err
 	}
 
 	// Must run after module mutations (which suppress module bodies in place).
 	combinedFiles := files.Combine(ctx, false)
-
-	// Step 1: Parse Terraform modules. A genuine per-file HCL parse failure is
-	// non-fatal (logged, scan continues), but a context cancellation must abort
-	// the scan rather than proceed with partial module data.
-	parsedModules, err := tfmodules.ParseTerraformModules(ctx, c.fsys, files, c.numWorkers)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		contextLogger.Warn().Err(err).Msg("Failed to parse Terraform modules")
-	}
-	contextLogger.Info().Msgf("Found %d modules", len(parsedModules))
-
-	// Step 2: Enrich modules with parsed variables. As with Step 1, a context
-	// cancellation must abort the scan rather than proceed with partial module
-	// data; per-module parse failures are non-fatal and handled internally.
-	rootDir := c.repoPath
-	enrichedModules, err := tfmodules.ParseAllModuleVariables(
-		ctx, c.fsys, parsedModules, rootDir, c.buildModuleMetadataResolver(), c.mergeAllow)
-	if err != nil {
-		return nil, err
-	}
 
 	// Synthetic files stand in for module instantiations of a file that has
 	// already been read; they are only joined once findings need to be
 	// attributed back to a call site. Adding them any earlier would have every
 	// pass over the scan input, module parsing above in particular, redo that
 	// file's work once per instantiation.
-	files = append(files, syntheticFiles...)
+	files = append(files, evalPlan.syntheticFiles...)
 
 	// Compute the file map once and share it (read-only) across all workers and
 	// payload partitioning.
 	filesMap := files.ToMap()
 
-	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, moduleDocs, queries)
+	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, evalPlan.extraDocs, queries)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +624,7 @@ func (c *Inspector) Inspect(
 	// same payload for every PrepareForEval call. The per-platform data hash is
 	// folded into each compiled-query cache key so a compiled query is only
 	// reused by a later scan whose base data is byte-identical.
-	baseInputData := c.QueryLoader.precomputeBaseInputData(enrichedModules)
+	baseInputData := c.QueryLoader.precomputeBaseInputData(evalPlan.enrichedModules)
 	baseStores := precomputeBaseStores(baseInputData)
 	baseDataHashes := hashBaseInputData(baseInputData)
 
@@ -737,29 +666,14 @@ func (c *Inspector) Inspect(
 	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
 		len(sharedQueries)+batchedCount, len(queries))
 
-	routing := newFindingRouting(moduleExtras, moduleFiles, files, c.repoPath, c.isExternalModulePath)
-	routing.occurrences = occurrences
-
 	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches)
+		evalPlan.enrichedModules, baseStores, baseDataHashes, sharedQueries, evalPlan.router, rulePlans, batches)
 	if err != nil {
 		return nil, err
 	}
 
 	c.releasePostEvalFileData(filesMap)
 	return vulnerabilities, nil
-}
-
-// suppressAtCallSite honors the caller file's disable command and ignore
-// comments on the reported line or on the module block's first line.
-func suppressAtCallSite(v *model.Vulnerability, attr *model.ModuleAttribution, caller *model.FileMetadata) {
-	if ShouldSkipVulnerability(caller.Commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) {
-		markSuppressed(v, model.SuppressionJustificationDisableInFile)
-	}
-	if checkComment(attr.CallSite.LineStart, caller.LinesIgnore) ||
-		(len(attr.ModulePath) > 0 && checkComment(attr.ModulePath[0].CodeLocation.LineStart, caller.LinesIgnore)) {
-		markSuppressed(v, model.SuppressionJustificationIgnoreComment)
-	}
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -801,7 +715,7 @@ func (c *Inspector) executeQueries( //nolint:unused // invoked directly by inspe
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing findingRouter,
 ) ([]model.Vulnerability, error) {
 	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
 		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, nil, nil)
@@ -841,7 +755,7 @@ func (c *Inspector) runQueryUnits(
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing findingRouter,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 	results []QueryResult,
@@ -886,7 +800,7 @@ func (c *Inspector) executeQueriesWithPlans(
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing findingRouter,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 ) ([]model.Vulnerability, error) {
@@ -943,19 +857,6 @@ func (c *Inspector) executeQueriesWithPlans(
 
 type moduleVulnCounts struct {
 	raised, unique int
-}
-
-func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas) bool {
-	for _, platform := range platforms {
-		if strings.EqualFold(platform, "Terraform") {
-			for _, file := range files {
-				if file != nil && tfpath.IsConfig(file.FilePath) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // nolint:gocritic
@@ -1639,7 +1540,7 @@ decodeLoop:
 				failedDetectLine = aux
 			}
 			if vulnerability != nil && !aux {
-				findings.addRouted(ctx, c, vulnerability)
+				findings.addRouted(ctx, c.ruleConfigs, vulnerability)
 			}
 		}
 	}
@@ -1842,19 +1743,7 @@ func (c *Inspector) rulePathsExcluded(paths, ignorePaths, onlyPaths []string) bo
 }
 
 func (c *Inspector) isExternalModulePath(filePath string) bool {
-	if len(c.externalPathRoots) == 0 {
-		return false
-	}
-	for path := filepath.Clean(filePath); ; {
-		if c.externalPathRoots[path] {
-			return true
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false
-		}
-		path = parent
-	}
+	return c.terraform.isExternalModulePath(filePath)
 }
 
 // markSuppressed records the first suppression decision; later gates are
