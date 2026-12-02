@@ -35,6 +35,9 @@ func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource
 		if d.Kustomize.Generator != nil {
 			name = contentHashRemoved(rs, hashing[d.Kustomize.Generator.Kind])
 		}
+		if rs.GetName() != "" {
+			d.Kustomize.DeployedID = renderedResourceID(rs, rs.GetName())
+		}
 		if name == "" {
 			d.Kustomize.ResourceID = sourceResourceID(res.Root, d.FileName, d.SourceDocumentIndex)
 		} else {

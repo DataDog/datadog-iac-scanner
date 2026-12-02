@@ -1102,4 +1102,261 @@ func Test_E2EKustomize(t *testing.T) {
 		}, true, nil, "k8s_scoped")
 		require.Equal(t, []kustomizeFinding{{"raw/deployment.yaml", "", 4}}, got)
 	})
+
+	t.Run("a base deployed as-is by an in-repo Argo CD Application becomes a root", func(t *testing.T) {
+		identities := []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"argo/app.yaml":                   "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n",
+		}, true, identities)
+		require.ElementsMatch(t, []kustomizeFinding{
+			{"base/deployment.yaml", "base", 12},
+			{"base/deployment.yaml", "overlays/dev", 12},
+		}, got)
+	})
+
+	t.Run("a declaration outside only-paths still deploys the base it names", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n",
+		}
+		got, _, _ := scanKustomizeTweaked(t, files, true, []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}, func(p *scan.Parameters) {
+			p.Config.OnlyPaths = []string{filepath.Join(p.RepoPath, "base")}
+		})
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base", 12}}, got,
+			"the overlay patches the finding away, but the Application deploys the base as it is")
+	})
+
+	t.Run("a declaration a kustomization loads is not read as it is", func(t *testing.T) {
+		patchAway := "patches:\n  - target: {kind: Deployment, name: web}\n" +
+			"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n"
+		got, _, _ := scanKustomizeTweaked(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + patchAway,
+			"argo/app.yaml":                   "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n",
+			// The overlay that deploys the Application points it at the patched overlay.
+			"argo/kustomization.yaml": "resources:\n  - app.yaml\npatches:\n  - target: {kind: Application}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/source/path\n        value: overlays/dev\n",
+		}, true, []model.KustomizeIdentity{}, nil)
+		require.Empty(t, got, "the rendered Application deploys the patched overlay, never the bare base")
+	})
+
+	t.Run("with several sources the last one's objects are the ones deployed", func(t *testing.T) {
+		files := func(sources string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":    privilegedDeployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + "patches:\n  - target: {kind: Deployment, name: web}\n" +
+					"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+				"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  sources:\n" + sources,
+			}
+		}
+		identities := []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}
+		// Argo CD keeps the last source's Deployment: the base's, privileged.
+		got, _, _ := scanKustomizeTweaked(t, files("  - repoURL: test/url\n    path: overlays/dev\n  - repoURL: test/url\n    path: base\n"),
+			true, identities, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base", 12}}, got)
+		// Reversed, the patched overlay's replaces it and the base's is not deployed.
+		got, _, _ = scanKustomizeTweaked(t, files("  - repoURL: test/url\n    path: base\n  - repoURL: test/url\n    path: overlays/dev\n"),
+			true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}, nil)
+		require.Empty(t, got)
+	})
+
+	t.Run("a JSON declaration with escaped slashes still deploys the base it names", func(t *testing.T) {
+		got, _, _ := scanKustomizeTweaked(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			"argo/app.json": `{"apiVersion":"argoproj.io\/v1alpha1","kind":"Application","metadata":{"name":"a"},` +
+				`"spec":{"source":{"repoURL":"test\/url","path":"base"}}}`,
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}, nil)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base", 12}}, got)
+	})
+
+	t.Run("an Argo CD override file is part of what is deployed", func(t *testing.T) {
+		got, _, _ := scanKustomizeTweaked(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"base/.argocd-source.yaml": "kustomize:\n  patches:\n  - target: {kind: Deployment}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + "patches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n",
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base (deployed by argo/app.yaml)", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}, nil)
+		require.Empty(t, got, "the override patches the problem away for the deployed base, and the overlay does too")
+	})
+
+	t.Run("a customized declaration deploys the base as customized, at the place that defines it", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n" +
+				"    kustomize:\n      namePrefix: dev-\n",
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base (deployed by argo/app.yaml)", ResourceID: "apps/Deployment||dev-web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		})
+		require.ElementsMatch(t, []kustomizeFinding{
+			{"base/deployment.yaml", "base (deployed by argo/app.yaml)", 12},
+			{"base/deployment.yaml", "overlays/dev", 12},
+		}, got, "the prefix renames the object, and the finding is still on the line that defines it")
+	})
+
+	t.Run("a declaration that patches the problem away leaves nothing to report for it", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n" +
+				"    kustomize:\n      patches:\n      - target: {kind: Deployment}\n        patch: |-\n          - op: replace\n" +
+				"            path: /spec/template/spec/containers/0/securityContext/privileged\n            value: false\n",
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "base (deployed by argo/app.yaml)", ResourceID: "apps/Deployment||web"},
+		})
+		// Only the base as a root of the scan reports it: it is not what the
+		// Application deploys.
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base", 12}}, got)
+	})
+
+	t.Run("a declaration can deploy a problem the base does not have", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1),
+			"argo/app.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n" +
+				"    kustomize:\n      patches:\n      - target: {kind: Deployment}\n        patch: |-\n          - op: replace\n" +
+				"            path: /spec/template/spec/containers/0/securityContext/privileged\n            value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "base (deployed by argo/app.yaml)", ResourceID: "apps/Deployment||web"}})
+		// An object a patch changes is reported at the file that defines it, as
+		// for every patched object.
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base (deployed by argo/app.yaml)", 1}}, got)
+	})
+
+	t.Run("a Flux artifact without a file the build reads is not what was rendered", func(t *testing.T) {
+		files := func(sourceignore string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":    privilegedDeployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+					"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+				"flux/source.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\nspec:\n  url: test/url\n",
+				"flux/sync.yaml": "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n  namespace: flux-system\n" +
+					"spec:\n  path: ./base\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+				".sourceignore": sourceignore,
+			}
+		}
+		identities := []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}
+		got, _ := scanKustomize(t, files("docs/\n"), true, identities)
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "base", 12}}, got, "an unrelated exclusion changes nothing")
+		got, _ = scanKustomize(t, files("base/kustomization.yaml\n"), true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		require.Empty(t, got, "Flux would build another kustomization: nothing here says what it deploys")
+	})
+
+	t.Run("a deeper Flux ignore file can include again what a shallower one excludes", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"base/.sourceignore":              "!*.yaml\n",
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"flux/source.yaml":                "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\nspec:\n  url: test/url\n",
+			"flux/sync.yaml": "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n  namespace: flux-system\n" +
+				"spec:\n  path: ./base\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+			".sourceignore": "overlays/\n*.secret\n",
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		})
+		// base is a root only because the Flux Kustomization deploys it: the
+		// root .sourceignore would exclude its files if the deeper one did not
+		// include them again.
+		require.ElementsMatch(t, []kustomizeFinding{
+			{"base/deployment.yaml", "base", 12},
+			{"base/deployment.yaml", "overlays/dev", 12},
+		}, got)
+	})
+
+	t.Run("two declarations that deploy a base differently are both reported", func(t *testing.T) {
+		app := func(name, prefix string) string {
+			return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: " + name + "\nspec:\n  source:\n" +
+				"    repoURL: test/url\n    path: base\n    kustomize:\n      namePrefix: " + prefix + "\n"
+		}
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"argo/apps.yaml":          app("a", "one-") + "---\n" + app("b", "two-"),
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "base (deployed by argo/apps.yaml: Application a)", ResourceID: "apps/Deployment||one-web"},
+			{RenderRoot: "base (deployed by argo/apps.yaml: Application b)", ResourceID: "apps/Deployment||two-web"},
+		})
+		require.ElementsMatch(t, []kustomizeFinding{
+			{"base/deployment.yaml", "base", 12},
+			{"base/deployment.yaml", "base (deployed by argo/apps.yaml: Application a)", 12},
+			{"base/deployment.yaml", "base (deployed by argo/apps.yaml: Application b)", 12},
+		}, got)
+	})
+
+	t.Run("an Application of another repo does not deploy a base", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"argo/app.yaml":                   "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: https://github.com/other/repo.git\n    path: base\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+	})
+
+	t.Run("a Flux Kustomization deploys a base only when its GitRepository is this repository", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			url   string
+			roots []string
+		}{
+			"this repository":    {"test/url", []string{"base", "overlays/dev"}},
+			"another repository": {"https://github.com/other/repo.git", []string{"overlays/dev"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				var identities []model.KustomizeIdentity
+				var want []kustomizeFinding
+				for _, r := range tc.roots {
+					identities = append(identities, model.KustomizeIdentity{RenderRoot: r, ResourceID: "apps/Deployment||web"})
+					want = append(want, kustomizeFinding{"base/deployment.yaml", r, 12})
+				}
+				got, _ := scanKustomize(t, map[string]string{
+					"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+					"base/deployment.yaml":            privilegedDeployment,
+					"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+					"flux/source.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\n" +
+						"spec:\n  url: " + tc.url + "\n",
+					"flux/sync.yaml": "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n  namespace: flux-system\n" +
+						"spec:\n  path: ./base\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+				}, true, identities)
+				require.ElementsMatch(t, want, got)
+			})
+		}
+	})
 }

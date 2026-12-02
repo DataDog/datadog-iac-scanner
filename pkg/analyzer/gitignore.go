@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	gitignore "github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
@@ -30,7 +31,11 @@ func compileGitIgnoreFile(path string) (*gitIgnoreMatcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	return compileGitIgnore(content), nil
+}
 
+// compileGitIgnore parses the content of an ignore file.
+func compileGitIgnore(content []byte) *gitIgnoreMatcher {
 	var patterns []gitIgnorePattern
 	for _, line := range strings.Split(string(content), "\n") {
 		line = strings.TrimSuffix(line, "\r")
@@ -40,9 +45,9 @@ func compileGitIgnoreFile(path string) (*gitIgnoreMatcher, error) {
 		patterns = append(patterns, compileGitIgnorePattern(line))
 	}
 	if len(patterns) == 0 {
-		return nil, nil
+		return nil
 	}
-	return &gitIgnoreMatcher{patterns: patterns}, nil
+	return &gitIgnoreMatcher{patterns: patterns}
 }
 
 func compileGitIgnorePattern(pattern string) gitIgnorePattern {
@@ -127,6 +132,11 @@ func (m *gitIgnoreMatcher) matches(relPath string, isDir bool) bool {
 }
 
 func (m *gitIgnoreMatcher) matchParts(parts []string, isDir bool) bool {
+	return m.verdict(parts, isDir) == gitignore.Exclude
+}
+
+// verdict is the result of the last pattern that matches, NoMatch when none does.
+func (m *gitIgnoreMatcher) verdict(parts []string, isDir bool) gitignore.MatchResult {
 	const pathEnd = "\x00"
 	exactParts := make([]string, len(parts)+1)
 	copy(exactParts, parts)
@@ -143,10 +153,10 @@ func (m *gitIgnoreMatcher) matchParts(parts []string, isDir bool) bool {
 			matchPath = exactParts
 		}
 		if result := pattern.pattern.Match(matchPath, isDir); result > gitignore.NoMatch {
-			return result == gitignore.Exclude
+			return result
 		}
 	}
-	return false
+	return gitignore.NoMatch
 }
 
 // NewGitIgnoreSourceFilter returns a predicate for the absolute paths the
@@ -176,5 +186,56 @@ func NewGitIgnoreSourceFilter(repoRoot, gitIgnoreFileName string, disabled bool)
 			return matcher.MatchesPath(rel) || matcher.MatchesParentDir(rel)
 		}
 		return false
+	}
+}
+
+// NewNestedIgnoreFilter returns a test for the files excluded by the ignore
+// files named name (gitignore syntax) in the repository root and in the
+// directories below it, as Flux reads .sourceignore: the patterns of every
+// file apply to what is below its own directory, in one list ordered from the
+// root down, where the last pattern that matches decides, so a deeper file can
+// include again what a shallower one excludes. Flux skips an excluded
+// directory, so a file below one is excluded whatever else says. The files are
+// read through read, which holds the repository boundary and its limits; a
+// file it cannot read excludes nothing.
+func NewNestedIgnoreFilter(repoRoot, name string, read func(string) ([]byte, error)) func(string) bool {
+	var compiled sync.Map
+	matcher := func(dir string) *gitIgnoreMatcher {
+		if v, ok := compiled.Load(dir); ok {
+			m, _ := v.(*gitIgnoreMatcher)
+			return m
+		}
+		var m *gitIgnoreMatcher
+		if content, err := read(filepath.Join(dir, name)); err == nil {
+			m = compileGitIgnore(content)
+		}
+		compiled.Store(dir, m)
+		return m
+	}
+	return func(path string) bool {
+		rel, err := filepath.Rel(repoRoot, path)
+		if err != nil || rel == parentPath || strings.HasPrefix(rel, parentPath+string(filepath.Separator)) {
+			return false
+		}
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		excludes := func(n int, isDir bool) bool {
+			excluded := false
+			dir := repoRoot
+			for i := 0; i < n; i++ {
+				if m := matcher(dir); m != nil {
+					if v := m.verdict(parts[i:n], isDir); v > gitignore.NoMatch {
+						excluded = v == gitignore.Exclude
+					}
+				}
+				dir = filepath.Join(dir, parts[i])
+			}
+			return excluded
+		}
+		for n := 1; n < len(parts); n++ {
+			if excludes(n, true) {
+				return true
+			}
+		}
+		return excludes(len(parts), false)
 	}
 }

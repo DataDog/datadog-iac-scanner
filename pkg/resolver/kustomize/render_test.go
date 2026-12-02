@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/resid"
 )
 
 func writeTree(t *testing.T, files map[string]string) string {
@@ -1907,7 +1908,17 @@ func TestRenderChainIntermediate(t *testing.T) {
 func mustPlan(t testing.TB, dirs, charts []string, read func(string) ([]byte, error),
 	canonical func(string) (string, bool)) []PlannedRoot {
 	t.Helper()
-	roots, err := Plan(context.Background(), dirs, charts, read, canonical)
+	roots, err := Plan(context.Background(), dirs, charts, nil, read, canonical)
+	require.NoError(t, err)
+	return roots
+}
+
+// mustPlanDeployed plans with the deployed directories a declaration source
+// reports, and fails the test when planning stops.
+func mustPlanDeployed(t testing.TB, dirs, charts []string, deployed DeployedFunc, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) []PlannedRoot {
+	t.Helper()
+	roots, err := Plan(context.Background(), dirs, charts, deployed, read, canonical)
 	require.NoError(t, err)
 	return roots
 }
@@ -2362,7 +2373,7 @@ func BenchmarkPlan(b *testing.B) {
 	canonical := func(p string) (string, bool) { return filepath.Clean(p), true }
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = Plan(context.Background(), abs, nil, content, canonical)
+		_, _ = Plan(context.Background(), abs, nil, nil, content, canonical)
 	}
 }
 
@@ -2708,6 +2719,584 @@ func TestRenderIdentityDistinctRenderedObjects(t *testing.T) {
 	require.NotEqual(t, ids[0], ids[1], "namespace is part of the rendered Kubernetes identity")
 }
 
+// TestDeploymentsApplyArgoOverrideFiles: Argo CD merges .argocd-source.yaml and
+// the file named for the Application into the source before building it, each
+// field replacing the last, so they are part of what is deployed.
+func TestDeploymentsApplyArgoOverrideFiles(t *testing.T) {
+	app := func(name, path, kustomize string) string {
+		return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: " + name +
+			"\nspec:\n  source:\n    repoURL: https://github.com/acme/repo\n    path: " + path + "\n" + kustomize
+	}
+	dir := writeTree(t, map[string]string{
+		"deploy/apps.yaml": app("web", "plain", "") + "---\n" + app("web2", "generic", "") + "---\n" +
+			app("web3", "named", "    kustomize:\n      namePrefix: src-\n      images: [nginx:1.0]\n") + "---\n" + app("web4", "other", "") +
+			"---\n" + app("web5", "broken", ""),
+		"plain/kustomization.yaml":              "resources: []\n",
+		"generic/.argocd-source.yaml":           "kustomize:\n  images: [nginx:1.27]\n",
+		"named/.argocd-source.yaml":             "kustomize:\n  namePrefix: generic-\n",
+		"named/.argocd-source-web3.yaml":        "kustomize:\n  images: [nginx:2.0]\n",
+		"other/.argocd-source-another-app.yaml": "kustomize:\n  images: [nginx:9.9]\n",
+		"broken/.argocd-source.yaml":            "kustomize: [unterminated\n",
+	})
+	deployments := Deployments(dir, []string{filepath.Join(dir, "deploy/apps.yaml")}, "https://github.com/acme/repo", os.ReadFile, allPlain)
+	byDir := map[string]Edits{}
+	for _, d := range deployments {
+		byDir[filepath.Base(d.Dir)] = d.Edits
+	}
+	plain, other := byDir["plain"], byDir["other"]
+	require.True(t, plain.IsZero())
+	require.Equal(t, []types.Image{{Name: "nginx", NewTag: "1.27"}}, byDir["generic"].Images)
+	// The file named for the Application wins over the generic one, which wins
+	// over the Application itself, field by field.
+	require.Equal(t, "generic-", byDir["named"].NamePrefix)
+	require.Equal(t, []types.Image{{Name: "nginx", NewTag: "2.0"}}, byDir["named"].Images)
+	require.True(t, other.IsZero(), "a file named for another Application does not apply")
+	_, built := byDir["broken"]
+	require.False(t, built, "an override that cannot be read leaves the build unknown")
+}
+
+// TestEditsApply: Argo CD (`kustomize edit set`) and Flux (the kustomization
+// kustomize-controller fills) replace a name prefix, suffix and namespace,
+// merge labels and annotations, replace the image or replica count of a name
+// already listed and append patches and components.
+func TestEditsApply(t *testing.T) {
+	base := &types.Kustomization{
+		NamePrefix: "base-", NameSuffix: "-base", Namespace: "base-ns",
+		CommonAnnotations: map[string]string{"keep": "1", "swap": "old"},
+		Images:            []types.Image{{Name: "nginx", NewTag: "1.0"}, {Name: "redis", NewTag: "7"}},
+		Replicas:          []types.Replica{{Name: "web", Count: 1}},
+		Patches:           []types.Patch{{Patch: "own"}},
+		Components:        []string{"own-comp"},
+	}
+	edits := Edits{
+		NamePrefix: "dep-", Namespace: "dep-ns",
+		CommonLabels:          map[string]string{"app": "x"},
+		LabelsWithoutSelector: map[string]string{"team": "y"},
+		CommonAnnotations:     map[string]string{"swap": "new"},
+		Images:                []types.Image{{Name: "nginx", NewTag: "2.0"}, {Name: "alpine", NewTag: "3"}},
+		Replicas:              []types.Replica{{Name: "web", Count: 5}, {Name: "db", Count: 2}},
+		Patches:               []types.Patch{{Patch: "decl"}},
+		Components:            []string{"decl-comp"},
+		TemplateLabels:        map[string]string{"tpl": "z"},
+		ObjectAnnotations:     map[string]string{"obj": "o"},
+	}
+	got := edits.apply(base)
+	require.Equal(t, "dep-", got.NamePrefix)
+	require.Equal(t, "-base", got.NameSuffix, "a field the edits leave unset keeps the kustomization's")
+	require.Equal(t, "dep-ns", got.Namespace)
+	require.Equal(t, map[string]string{"keep": "1", "swap": "new"}, got.CommonAnnotations)
+	require.Equal(t, []types.Label{
+		{Pairs: map[string]string{"app": "x"}, IncludeSelectors: true},
+		{Pairs: map[string]string{"team": "y"}},
+		{Pairs: map[string]string{"tpl": "z"}, IncludeTemplates: true},
+	}, got.Labels)
+	require.Equal(t, []types.Image{{Name: "nginx", NewTag: "2.0"}, {Name: "redis", NewTag: "7"}, {Name: "alpine", NewTag: "3"}}, got.Images)
+	require.Equal(t, []types.Replica{{Name: "web", Count: 5}, {Name: "db", Count: 2}}, got.Replicas)
+	require.Equal(t, []types.Patch{{Patch: "own"}, {Patch: "decl"}}, got.Patches, "the declaration's patches apply after the kustomization's")
+	require.Equal(t, []string{"own-comp", "decl-comp"}, got.Components)
+	// The kustomization the render cached is left as it was.
+	require.Equal(t, "base-", base.NamePrefix)
+	require.Equal(t, map[string]string{"keep": "1", "swap": "old"}, base.CommonAnnotations)
+	require.Len(t, base.Images, 2)
+	require.Len(t, base.Patches, 1)
+}
+
+// TestDeploymentsTranslateWhatEachToolChanges pins the translation of the
+// fields Flux and Argo CD apply to the kustomization they build.
+func TestDeploymentsTranslateWhatEachToolChanges(t *testing.T) {
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\nspec:\n  url: https://github.com/acme/repo\n"
+	edits := func(doc string) Edits {
+		dir := writeTree(t, map[string]string{"d.yaml": doc + "---\n" + gitRepo})
+		got := Deployments(dir, []string{filepath.Join(dir, "d.yaml")}, "https://github.com/acme/repo", os.ReadFile, allPlain)
+		require.Len(t, got, 1)
+		return got[0].Edits
+	}
+	t.Run("flux", func(t *testing.T) {
+		got := edits("apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k\n  namespace: flux-system\nspec:\n" +
+			"  path: ./app\n  sourceRef: {kind: GitRepository, name: repo}\n  interval: 5m\n  prune: true\n" +
+			"  namePrefix: dev-\n  nameSuffix: -x\n  targetNamespace: prod\n  components: [../comp]\n" +
+			"  images:\n  - {name: nginx, newName: mirror/nginx, newTag: \"2\"}\n" +
+			"  commonMetadata:\n    labels: {team: a}\n    annotations: {note: b}\n" +
+			"  patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: remove\n        path: /spec/x\n" +
+			"  patchesStrategicMerge:\n  - |\n    kind: Deployment\n    metadata: {name: web}\n  - {kind: Service, metadata: {name: svc}}\n" +
+			"  patchesJson6902:\n  - target: {kind: Deployment, name: web}\n    patch:\n    - {op: add, path: /spec/y, value: 1}\n")
+		require.Equal(t, "dev-", got.NamePrefix)
+		require.Equal(t, "-x", got.NameSuffix)
+		require.Equal(t, "prod", got.Namespace)
+		require.Equal(t, []string{"../comp"}, got.Components)
+		require.Equal(t, []types.Image{{Name: "nginx", NewName: "mirror/nginx", NewTag: "2"}}, got.Images)
+		require.Equal(t, map[string]string{"team": "a"}, got.LabelsWithoutSelector)
+		require.Equal(t, map[string]string{"note": "b"}, got.ObjectAnnotations, "Flux annotates the objects, not their templates")
+		require.Empty(t, got.CommonAnnotations)
+		require.Len(t, got.Patches, 1)
+		require.Equal(t, "Deployment", got.Patches[0].Target.Kind)
+		require.Equal(t, "web", got.Patches[0].Target.Name)
+		require.Len(t, got.StrategicMergePatches, 2, "the legacy fields stay in their own stages")
+		require.Contains(t, string(got.StrategicMergePatches[1]), "name: svc", "an object patch becomes inline YAML")
+		require.Len(t, got.JSON6902Patches, 1)
+		require.Equal(t, "web", got.JSON6902Patches[0].Target.Name)
+		require.Contains(t, got.JSON6902Patches[0].Patch, "path: /spec/y")
+	})
+	t.Run("argo", func(t *testing.T) {
+		got := edits("apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+			"    repoURL: https://github.com/acme/repo\n    path: app\n    kustomize:\n" +
+			"      namePrefix: dev-\n      namespace: prod\n      commonLabels: {app: x}\n      commonAnnotations: {note: y}\n" +
+			"      images: [\"nginx:1.27\", \"redis=mirror/redis:7\", \"alpine@sha256:abc\"]\n" +
+			"      replicas:\n      - {name: web, count: 4}\n      components: [../comp]\n" +
+			"      patches:\n      - target: {kind: Deployment}\n        patch: |-\n          - op: remove\n            path: /spec/x\n")
+		require.Equal(t, "dev-", got.NamePrefix)
+		require.Equal(t, "prod", got.Namespace)
+		require.Equal(t, map[string]string{"app": "x"}, got.CommonLabels)
+		require.Equal(t, map[string]string{"note": "y"}, got.CommonAnnotations)
+		require.Equal(t, []types.Image{
+			{Name: "nginx", NewTag: "1.27"},
+			{Name: "redis", NewName: "mirror/redis", NewTag: "7"},
+			{Name: "alpine", Digest: "sha256:abc"},
+		}, got.Images)
+		require.Equal(t, []types.Replica{{Name: "web", Count: 4}}, got.Replicas)
+		require.Equal(t, []string{"../comp"}, got.Components)
+		require.Len(t, got.Patches, 1)
+	})
+	t.Run("argo labels without selector", func(t *testing.T) {
+		got := edits("apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+			"    repoURL: https://github.com/acme/repo\n    path: app\n    kustomize:\n      commonLabels: {app: x}\n      labelWithoutSelector: true\n")
+		require.Equal(t, map[string]string{"app": "x"}, got.LabelsWithoutSelector)
+		require.Empty(t, got.CommonLabels)
+	})
+	t.Run("argo labels in templates without selector", func(t *testing.T) {
+		got := edits("apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+			"    repoURL: https://github.com/acme/repo\n    path: app\n    kustomize:\n      commonLabels: {app: x}\n" +
+			"      labelWithoutSelector: true\n      labelIncludeTemplates: true\n")
+		require.Equal(t, map[string]string{"app": "x"}, got.TemplateLabels)
+		require.Empty(t, got.LabelsWithoutSelector)
+	})
+	t.Run("missing components are left out only when the declaration says so", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{"comp/kustomization.yaml": "kind: Component\n"})
+		decl := func(extra string) Edits {
+			doc := "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+				"    repoURL: https://github.com/acme/repo\n    path: app\n    kustomize:\n      components: [../comp, ../gone]\n" + extra
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "d.yaml"), []byte(doc), 0o600))
+			got := Deployments(dir, []string{filepath.Join(dir, "d.yaml")}, "https://github.com/acme/repo", os.ReadFile, allPlain)
+			require.Len(t, got, 1)
+			return got[0].Edits
+		}
+		require.Equal(t, []string{"../comp", "../gone"}, decl("").Components)
+		require.Equal(t, []string{"../comp"}, decl("      ignoreMissingComponents: true\n").Components)
+	})
+}
+
+// TestRenderDeployedBuildsWhatTheDeclarationDeploys: a deployed directory is
+// rendered with its kustomization amended, findings point at the source
+// document, and the amendment never outlives its render.
+func TestRenderDeployedBuildsWhatTheDeclarationDeploys(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml": "namePrefix: base-\nresources: [deploy.yaml]\n",
+		"base/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n  template:\n    spec:\n      containers:\n" +
+			"      - name: web\n        image: nginx\n        securityContext:\n          privileged: true\n",
+		"overlay/kustomization.yaml": "resources: [../base]\n",
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	base := filepath.Join(dir, "base")
+	deployed := func(e Edits) *Result {
+		t.Helper()
+		var closure map[string]Affixes
+		for _, p := range mustPlanDeployed(t, []string{base, filepath.Join(dir, "overlay")}, nil,
+			func(func(string) ([]byte, error), func(string) bool) []Deployment {
+				return []Deployment{{Dir: base, Edits: e}}
+			}, r.BoundedRead(), r.Canonical) {
+			if p.Deployed != nil {
+				closure = p.Closure
+			}
+		}
+		res, err := r.RenderDeployed(context.Background(), base, closure, &e)
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return res
+	}
+	privileged := func(res *Result) string {
+		for _, line := range strings.Split(string(res.Documents[0].Content), "\n") {
+			if strings.Contains(line, "privileged") {
+				return strings.TrimSpace(line)
+			}
+		}
+		return ""
+	}
+
+	t.Run("a prefix replaces the kustomization's and the source document is still found", func(t *testing.T) {
+		res := deployed(Edits{NamePrefix: "dep-", Images: []types.Image{{Name: "nginx", NewTag: "2.0"}}})
+		doc := res.Documents[0]
+		require.Equal(t, "dep-web", doc.Kustomize.RenderedName, "the declaration's prefix replaces the base's, as `kustomize edit set nameprefix` does")
+		require.Equal(t, 0, doc.SourceDocumentIndex, "only the prefix renames, so the source document is proven")
+		require.Equal(t, filepath.Join(dir, "base", "deploy.yaml"), doc.FileName)
+		require.Contains(t, string(doc.Content), "nginx:2.0")
+		require.Equal(t, "privileged: true", privileged(res))
+	})
+	t.Run("a patch the declaration carries changes what is deployed", func(t *testing.T) {
+		res := deployed(Edits{Patches: []types.Patch{{
+			Patch:  "- op: replace\n  path: /spec/template/spec/containers/0/securityContext/privileged\n  value: false\n",
+			Target: &types.Selector{ResId: resid.ResId{Gvk: resid.Gvk{Kind: "Deployment"}}},
+		}}})
+		require.Equal(t, "privileged: false", privileged(res))
+		require.Equal(t, filepath.Join(dir, "base", "deploy.yaml"), res.Documents[0].FileName, "a patched object is still attributed to the file that defines it")
+	})
+	t.Run("the cached kustomization is the file's, and a plain render is unaffected", func(t *testing.T) {
+		deployed(Edits{NamePrefix: "dep-"})
+		k, ok := r.Kustomization(filepath.Join(dir, "base", "kustomization.yaml"))
+		require.True(t, ok)
+		require.Equal(t, "base-", k.NamePrefix)
+		res, err := r.Render(context.Background(), base, nil)
+		require.NoError(t, err)
+		require.Equal(t, "base-web", res.Documents[0].Kustomize.RenderedName)
+		require.Equal(t, 0, res.Documents[0].SourceDocumentIndex)
+	})
+	t.Run("an edit Kustomize cannot read fails the render, not the scan", func(t *testing.T) {
+		_, err := r.RenderDeployed(context.Background(), base, nil, &Edits{Components: []string{"https://example.com/remote"}})
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonValidation, re.Reason)
+	})
+}
+
+// TestPlanDeployedDirectories: a deployed directory is planned as the
+// declaration deploys it, next to its own root when it is one.
+func TestPlanDeployedDirectories(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        "kind: Pod\n",
+		"top/kustomization.yaml":  "resources: [../base]\n",
+		"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nlabels:\n- pairs: {a: b}\n",
+		"solo/kustomization.yaml": "resources: []\n",
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	abs := func(n string) string { return filepath.Join(dir, n) }
+	dirs := []string{abs("base"), abs("top"), abs("comp"), abs("solo")}
+	plan := func(deployments ...Deployment) []PlannedRoot {
+		return mustPlanDeployed(t, dirs, nil, func(func(string) ([]byte, error), func(string) bool) []Deployment {
+			return deployments
+		}, r.BoundedRead(), r.Canonical)
+	}
+	names := func(roots []PlannedRoot) []string {
+		var out []string
+		for _, p := range roots {
+			label := filepath.Base(p.Dir)
+			if p.Deployed != nil {
+				label += "*"
+			}
+			out = append(out, label)
+		}
+		return out
+	}
+	require.Equal(t, []string{"solo", "top"}, names(plan()))
+	require.Equal(t, []string{"base*", "solo", "top"}, names(plan(Deployment{Dir: abs("base")})),
+		"a referenced base deployed as it is renders as a root of its own")
+	require.Equal(t, []string{"solo", "top"}, names(plan(Deployment{Dir: abs("solo")})),
+		"an unchanged deployment of a root is that root")
+	require.Equal(t, []string{"solo", "solo*", "top"}, names(plan(Deployment{Dir: abs("solo"), Edits: Edits{NamePrefix: "dev-"}})),
+		"a changed one renders next to the plain root")
+	require.Equal(t, []string{"solo", "top"}, names(plan(Deployment{Dir: abs("comp")})), "a component does not render on its own")
+	require.Equal(t, []string{"solo", "top"}, names(plan(Deployment{Dir: abs("missing")})))
+
+	t.Run("the edits shape the graph the root is planned with", func(t *testing.T) {
+		roots := plan(Deployment{Dir: abs("base"), Edits: Edits{NamePrefix: "dev-", Components: []string{"../comp"}}})
+		var deployed PlannedRoot
+		for _, p := range roots {
+			if p.Deployed != nil {
+				deployed = p
+			}
+		}
+		require.Equal(t, Affixes{Prefix: "dev-"}, deployed.Closure[abs("base")], "the plan knows the prefix the declaration adds")
+		require.Contains(t, deployed.Closure, abs("comp"), "and the components it adds")
+		require.Empty(t, deployed.Skip)
+		for _, p := range roots {
+			if p.Deployed == nil && filepath.Base(p.Dir) == "top" {
+				require.Equal(t, Affixes{}, p.Closure[abs("base")], "another root keeps the graph on disk")
+			}
+		}
+	})
+}
+
+// allPlain trusts every declaration file; the tests of plainDeclaration say
+// which are.
+func allPlain(string) bool { return true }
+
+// fixedDeployed is the deployed directories a plan is given, whatever is plain.
+func fixedDeployed(dirs []string) DeployedFunc {
+	deployments := make([]Deployment, 0, len(dirs))
+	for _, d := range dirs {
+		deployments = append(deployments, Deployment{Dir: d})
+	}
+	return func(func(string) ([]byte, error), func(string) bool) []Deployment { return deployments }
+}
+
+func TestDeployedDirs(t *testing.T) {
+	const app = "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n"
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n"
+	gitRepo := func(ns, url string) string {
+		return "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: " + ns + "\nspec:\n  url: " + url + "\n"
+	}
+	const ref = "  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	// list wraps documents in a Kubernetes List, as a file may hold them.
+	list := func(docs ...string) string {
+		var b strings.Builder
+		b.WriteString("apiVersion: v1\nkind: List\nitems:\n")
+		for _, d := range docs {
+			b.WriteString("- " + strings.ReplaceAll(strings.TrimSuffix(d, "\n"), "\n", "\n  ") + "\n")
+		}
+		return b.String()
+	}
+	src := "    repoURL: https://github.com/acme/repo\n"
+	// gitRepoWith is a GitRepository of this repository with extra spec fields.
+	gitRepoWith := func(extra string) string {
+		return gitRepo("flux-system", "https://github.com/acme/repo") + extra
+	}
+	cases := []struct {
+		name string
+		docs []string
+		want []string
+	}{
+		{"argo source, revision ignored", []string{app + "  source:\n    repoURL: https://github.com/acme/repo.git\n    targetRevision: other-branch\n    path: a1\n"}, []string{"a1"}},
+		{"argo other repo", []string{app + "  source:\n    repoURL: https://github.com/other/repo.git\n    path: a2\n"}, nil},
+		{"argo sources override source", []string{app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: a3\n  sources:\n    - repoURL: https://github.com/acme/repo\n      path: a4\n"}, []string{"a4"}},
+		{"argo a source of another repo builds too", []string{app + "  sources:\n    - repoURL: https://github.com/acme/repo\n      path: a4b\n    - repoURL: https://github.com/other/repo\n      path: a5\n"}, []string{"a4b"}},
+		{"application of another group", []string{"apiVersion: example.com/v1\nkind: Application\nmetadata:\n  name: x\nspec:\n  source:\n    repoURL: https://github.com/acme/repo\n    path: a6\n", app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: a7\n"}, []string{"a7"}},
+		{"path leaving the repo", []string{app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: ../outside\n"}, nil},
+		{"flux kustomization before its source", []string{fk + "  path: ./f1\n" + ref, gitRepo("flux-system", "ssh://git@github.com/acme/repo")}, []string{"f1"}},
+		{"flux omitted path is the repo root", []string{fk + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"."}},
+		{"flux same name other namespace only", []string{fk + "  path: ./f2\n" + ref, gitRepo("other", "https://github.com/acme/repo")}, nil},
+		{"flux explicit cross-namespace ref", []string{fk + "  path: ./f3\n" + ref + "    namespace: other\n", gitRepo("other", "https://github.com/acme/repo"), gitRepo("flux-system", "https://github.com/evil/repo")}, []string{"f3"}},
+		{"flux source of another repo", []string{fk + "  path: ./f4\n" + ref, gitRepo("flux-system", "https://github.com/evil/repo")}, nil},
+		// A source that adds to or removes from the checkout deploys other content.
+		{"flux source with other fields kept", []string{fk + "  path: ./s1\n" + ref, gitRepoWith("  interval: 1m\n  secretRef: {name: creds}\n  ref: {branch: main}\n")}, []string{"s1"}},
+		{"flux source with include", []string{fk + "  path: ./s2\n" + ref, gitRepoWith("  include:\n  - repository: {name: other}\n")}, nil},
+		{"flux source with ignore", []string{fk + "  path: ./s3\n" + ref, gitRepoWith("  ignore: /*\n")}, nil},
+		{"flux source with sparse checkout", []string{fk + "  path: ./s4\n" + ref, gitRepoWith("  sparseCheckout: [dir]\n")}, nil},
+		// JSON generators escape slashes, which YAML cannot read.
+		{"argo application as JSON with escaped slashes", []string{`{"apiVersion":"argoproj.io\/v1alpha1","kind":"Application","metadata":{"name":"a"},"spec":{"source":{"repoURL":"https:\/\/github.com\/acme\/repo","path":"j1"}}}`}, []string{"j1"}},
+		{"flux objects as JSON in a list", []string{`{"apiVersion":"v1","kind":"List","items":[{"apiVersion":"kustomize.toolkit.fluxcd.io\/v1","kind":"Kustomization","metadata":{"name":"fk","namespace":"flux-system"},"spec":{"path":"./j2","sourceRef":{"kind":"GitRepository","name":"repo"}}},{"apiVersion":"source.toolkit.fluxcd.io\/v1","kind":"GitRepository","metadata":{"name":"repo","namespace":"flux-system"},"spec":{"url":"https:\/\/github.com\/acme\/repo"}}]}`}, []string{"j2"}},
+		// A declaration that customizes the build is deployed with its edits.
+		{"flux inert fields only", []string{fk + "  interval: 10m\n  prune: true\n  path: ./f6\n" + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"f6"}},
+		{"flux patches", []string{fk + "  path: ./f7\n  patches:\n  - patch: |-\n      - op: replace\n        path: /spec/x\n        value: y\n" + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"f7"}},
+		{"flux postBuild substitution", []string{fk + "  path: ./f8\n  postBuild:\n    substitute: {a: b}\n" + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"f8"}},
+		{"flux name prefix", []string{fk + "  path: ./f9\n  namePrefix: dev-\n" + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"f9"}},
+		{"argo kustomize options", []string{app + "  source:\n" + src + "    path: a8\n    kustomize:\n      namePrefix: dev-\n"}, []string{"a8"}},
+		{"argo helm", []string{app + "  source:\n" + src + "    path: a9\n    helm:\n      valueFiles: [v.yaml]\n"}, nil},
+		{"argo directory", []string{app + "  source:\n" + src + "    path: a10\n    directory:\n      recurse: true\n"}, nil},
+		{"argo a customized source beside a plain one", []string{app + "  sources:\n  -\n" + src + "    path: a11\n    kustomize:\n      images: [x]\n  -\n" + src + "    path: a12\n"}, []string{"a11", "a12"}},
+		// Argo CD keeps the last of several sources producing the same object, so
+		// only an Application with one source that builds something qualifies.
+		{"argo two building sources", []string{app + "  sources:\n  -\n" + src + "    path: m1\n  -\n" + src + "    path: m2\n"}, []string{"m1", "m2"}},
+		{"argo a building source and a values source", []string{app + "  sources:\n  -\n" + src + "    path: m3\n  -\n" + src + "    ref: values\n"}, []string{"m3"}},
+		{"argo a building source that is also a ref", []string{app + "  sources:\n  -\n" + src + "    path: m4\n    ref: values\n"}, []string{"m4"}},
+		{"argo a building source and a chart", []string{app + "  sources:\n  -\n" + src + "    path: m5\n  - repoURL: https://charts.example.com\n    chart: web\n"}, []string{"m5"}},
+		// Kustomize flattens a List, so a declaration inside one is deployed.
+		{"argo application in a list", []string{list(app + "  source:\n" + src + "    path: l1\n")}, []string{"l1"}},
+		{"flux objects in a list", []string{list(fk+"  path: ./l2\n"+ref, gitRepo("flux-system", "https://github.com/acme/repo"))}, []string{"l2"}},
+		{"list nested in a list", []string{list(list(app + "  source:\n" + src + "    path: l3\n"))}, []string{"l3"}},
+		{"kind List without items is an ordinary object", []string{"apiVersion: v1\nkind: List\nmetadata:\n  name: x\n"}, nil},
+		{"flux OCIRepository ref", []string{fk + "  path: ./f5\n  sourceRef:\n    kind: OCIRepository\n    name: repo\n", "apiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: repo\n  namespace: flux-system\nspec:\n  url: oci://registry/acme/repo\n"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			var candidates []string
+			for i, d := range tc.docs {
+				files[fmt.Sprintf("deploy/%d.yaml", i)] = d
+			}
+			dir := writeTree(t, files)
+			for i := range tc.docs {
+				candidates = append(candidates, filepath.Join(dir, fmt.Sprintf("deploy/%d.yaml", i)))
+			}
+			got := DeployedDirs(dir, candidates, "git@github.com:acme/repo.git", os.ReadFile, allPlain)
+			var want []string
+			for _, w := range tc.want {
+				want = append(want, filepath.Join(dir, w))
+			}
+			if !reflect.DeepEqual(got, want) && (len(got) != 0 || len(want) != 0) {
+				t.Fatalf("want %v, got %v", want, got)
+			}
+			if got := DeployedDirs(dir, candidates, "", os.ReadFile, allPlain); got != nil {
+				t.Fatalf("empty repo URL must disable the feature, got %v", got)
+			}
+			if got := DeployedDirs(dir, candidates, "git@github.com:acme/repo.git", os.ReadFile, nil); got != nil {
+				t.Fatalf("without a plainness test nothing is trusted, got %v", got)
+			}
+		})
+	}
+}
+
+func TestDeployedDirsBoundLinear(t *testing.T) {
+	const n = 50
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: missing\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/other.git\n"
+	docs := make([]string, 0, 2*n)
+	for i := 0; i < n; i++ {
+		docs = append(docs, fk, gitRepo)
+	}
+	files := map[string]string{"deploy.yaml": strings.Join(docs, "---\n")}
+	dir := writeTree(t, files)
+	deployed := DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile, allPlain)
+	if len(deployed.Dirs) != 0 {
+		t.Fatalf("deployed %v", deployed.Dirs)
+	}
+	// One probe per lookup at most: the index misses without scanning.
+	if deployed.Probes > n {
+		t.Fatalf("deployed resolution probed %d times, want at most %d", deployed.Probes, n)
+	}
+}
+
+func TestDeployedDirsConcurrent(t *testing.T) {
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/repo.git\n"
+	dir := writeTree(t, map[string]string{"deploy.yaml": fk + "---\n" + gitRepo})
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+				"https://github.com/acme/repo.git", os.ReadFile, allPlain)
+		}()
+	}
+	wg.Wait()
+}
+
+func TestDeployedDirsSameIdentityBucket(t *testing.T) {
+	const n = 50
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/other.git\n"
+	docs := make([]string, 0, 2*n)
+	for i := 0; i < n; i++ {
+		docs = append(docs, fk, gitRepo)
+	}
+	dir := writeTree(t, map[string]string{"deploy.yaml": strings.Join(docs, "---\n")})
+	deployed := DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile, allPlain)
+	if len(deployed.Dirs) != 0 {
+		t.Fatalf("deployed %v", deployed.Dirs)
+	}
+	if deployed.Probes > n {
+		t.Fatalf("same-identity resolution probed %d times, want at most %d", deployed.Probes, n)
+	}
+}
+
+func TestPlanRendersDeployedReferencedRoots(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"kustomization.yaml":              "resources:\n  - deployment.yaml\n",
+		"deployment.yaml":                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n",
+		"overlays/dev/kustomization.yaml": "resources:\n  - ../..\n",
+		"flux/ks.yaml":                    "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+		"flux/repo.yaml":                  "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/repo\n",
+	})
+	dirs := []string{dir, filepath.Join(dir, "overlays/dev")}
+	deployed := DeployedDirs(dir, []string{filepath.Join(dir, "flux/ks.yaml"), filepath.Join(dir, "flux/repo.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile, allPlain)
+	rootPlanned := func(deployed []string) bool {
+		for _, r := range mustPlanDeployed(t, dirs, nil, fixedDeployed(deployed), os.ReadFile, func(p string) (string, bool) { return p, true }) {
+			if r.Dir == dir && r.Skip == "" {
+				return true
+			}
+		}
+		return false
+	}
+	if !rootPlanned(deployed) {
+		t.Fatalf("the deployed repo-root kustomization must be a root, deployed=%v", deployed)
+	}
+	if rootPlanned(nil) {
+		t.Fatal("a referenced kustomization must not be a root unless deployed")
+	}
+}
+
+// TestPlanDeployedComponentsAndChartsStayOut: a deployed path overrides only
+// "another kustomization references it". A component or a Helm chart does not
+// render on its own, however it is deployed.
+func TestPlanDeployedComponentsAndChartsStayOut(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nlabels:\n- pairs: {a: b}\n",
+		"o/kustomization.yaml":    "resources: []\ncomponents: [../comp]\n",
+	})
+	comp, o := filepath.Join(dir, "comp"), filepath.Join(dir, "o")
+	r := NewRenderer(nil, dir, 5<<20)
+	roots := func(charts, deployed []string) []string {
+		var got []string
+		for _, p := range mustPlanDeployed(t, []string{comp, o}, charts, fixedDeployed(deployed), r.BoundedRead(), r.Canonical) {
+			got = append(got, filepath.Base(p.Dir))
+		}
+		return got
+	}
+	require.Equal(t, []string{"o"}, roots(nil, []string{comp}), "a component is not a root")
+	require.Empty(t, roots([]string{o}, []string{o}), "a Helm chart is scanned as a chart, not as a root")
+}
+
+// TestPlanDeclarationsAreTrustedOnlyWhenReadAsTheyAre: a kustomization that
+// loads a declaration as a resource can rewrite it, and one in the directory
+// it builds either rewrites or skips it; Argo CD and Flux then deploy
+// something the file does not say.
+func TestPlanDeclarationsAreTrustedOnlyWhenReadAsTheyAre(t *testing.T) {
+	app := "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\n"
+	dir := writeTree(t, map[string]string{
+		"raw/app.yaml":                 app,
+		"listed/kustomization.yaml":    "resources: [app.yaml]\n",
+		"listed/app.yaml":              app,
+		"unlisted/kustomization.yaml":  "resources: []\n",
+		"unlisted/app.yaml":            app,
+		"elsewhere/kustomization.yaml": "resources: [../remote/app.yaml]\n",
+		"remote/app.yaml":              app,
+		// A patch is an input too, though no object of its own.
+		"patching/kustomization.yaml": "patches:\n- path: ../patches/app.yaml\n",
+		"patches/app.yaml":            app,
+		// So is one named by a kustomization Kustomize refuses to render.
+		"refused/kustomization.yaml": "generators: [gen.yaml]\npatchesStrategicMerge: [../patches2/app.yaml]\n",
+		"patches2/app.yaml":          app,
+		// A generator names its files as path or as key=path.
+		"keyed/kustomization.yaml": "configMapGenerator:\n- name: c\n  files: [app=../data/app.yaml]\n",
+		"data/app.yaml":            app,
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "listed"), filepath.Join(dir, "unlisted"), filepath.Join(dir, "elsewhere"),
+		filepath.Join(dir, "patching"), filepath.Join(dir, "refused"), filepath.Join(dir, "keyed")}
+	var plain func(string) bool
+	mustPlanDeployed(t, dirs, nil, func(_ func(string) ([]byte, error), p func(string) bool) []Deployment {
+		plain = p
+		return nil
+	}, r.BoundedRead(), r.Canonical)
+	for file, want := range map[string]bool{
+		"raw/app.yaml":      true,
+		"listed/app.yaml":   false,
+		"unlisted/app.yaml": false,
+		"remote/app.yaml":   false,
+		"patches/app.yaml":  false,
+		"patches2/app.yaml": false,
+		"data/app.yaml":     false,
+		"missing/app.yaml":  true,
+	} {
+		require.Equal(t, want, plain(filepath.Join(dir, file)), file)
+	}
+	require.False(t, plain(filepath.Join(dir, "..", "outside.yaml")), "nothing outside the repository")
+}
+
+// TestPlanDeclarationsProveNothingWhenAKustomizationCannotBeRead: a graph with
+// unknown edges cannot say which files a kustomization loads.
+func TestPlanDeclarationsProveNothingWhenAKustomizationCannotBeRead(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources: [../raw]\n",
+		"raw/app.yaml":         "kind: Application\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	read := func(p string) ([]byte, error) {
+		if filepath.Base(p) == "kustomization.yaml" && filepath.Base(filepath.Dir(p)) == "o" {
+			return nil, &planReadError{err: errors.New("unreadable")}
+		}
+		return r.BoundedRead()(p)
+	}
+	var plain func(string) bool
+	mustPlanDeployed(t, []string{filepath.Join(dir, "o")}, nil, func(_ func(string) ([]byte, error), p func(string) bool) []Deployment {
+		plain = p
+		return nil
+	}, read, r.Canonical)
+	require.False(t, plain(filepath.Join(dir, "raw", "app.yaml")))
+}
+
 // plannedRoot plans the kustomizations under dir and returns the one at root.
 func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	t.Helper()
@@ -2717,7 +3306,7 @@ func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	for _, f := range files {
 		dirs = append(dirs, filepath.Dir(f))
 	}
-	planned, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
+	planned, err := Plan(context.Background(), dirs, nil, nil, r.BoundedRead(), r.Canonical)
 	require.NoError(t, err)
 	for _, p := range planned {
 		if p.Dir == filepath.Join(dir, root) {
@@ -2824,6 +3413,55 @@ func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func argoAppFor(path string) string {
+	return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+		"    repoURL: https://github.com/acme/repo\n    path: " + path + "\n"
+}
+
+// TestDeployedDirsSkipsDocumentsKustomizeSkips: a scalar, null or empty
+// document in a candidate file must not hide the deploy objects after it.
+func TestDeployedDirsSkipsDocumentsKustomizeSkips(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app.yaml": "just text\n---\n---\n{}\n---\n[]\n---\n" + argoAppFor("base"),
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	got := DeployedDirs(dir, []string{filepath.Join(dir, "app.yaml")}, "https://github.com/acme/repo", r.BoundedRead(), allPlain)
+	require.Equal(t, []string{filepath.Join(dir, "base")}, got)
+}
+
+// TestPlanDeployedPathsResolveThroughTheConfinedReader: a deployed path is
+// joined lexically and the planner canonicalizes it through the renderer, so
+// a symlink inside the repository selects its target and one that leaves the
+// repository selects nothing.
+func TestPlanDeployedPathsResolveThroughTheConfinedReader(t *testing.T) {
+	outside := writeTree(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+	dir := writeTree(t, map[string]string{
+		"real/kustomization.yaml": "resources: []\n",
+		"top/kustomization.yaml":  "resources: [../real]\n",
+		"in.yaml":                 argoAppFor("link"),
+		"out.yaml":                argoAppFor("escape"),
+	})
+	if err := os.Symlink("real", filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "escape")))
+
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	defer r.Release()
+	dirs := []string{filepath.Join(dir, "real"), filepath.Join(dir, "top")}
+	roots := func(candidates ...string) []string {
+		deployed := DeployedDirs(dir, candidates, "https://github.com/acme/repo", r.BoundedRead(), allPlain)
+		var out []string
+		for _, p := range mustPlanDeployed(t, dirs, nil, fixedDeployed(deployed), r.BoundedRead(), r.Canonical) {
+			out = append(out, filepath.Base(p.Dir))
+		}
+		return out
+	}
+	require.Equal(t, []string{"top"}, roots(), "the referenced base is no root unless deployed")
+	require.Equal(t, []string{"real", "top"}, roots(filepath.Join(dir, "in.yaml")))
+	require.Equal(t, []string{"top"}, roots(filepath.Join(dir, "out.yaml")), "a link out of the repository deploys nothing")
 }
 
 const identityDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
@@ -3418,11 +4056,11 @@ func TestPlanStopsWhenItsContextEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), r.Canonical)
+	roots, err := Plan(ctx, dirs, nil, nil, r.BoundedRead(), r.Canonical)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, roots, "a partial graph cannot say which directories are top-level, so nothing is rendered")
 
-	roots, err = r.Plan(ctx, dirs, nil)
+	roots, err = r.Plan(ctx, dirs, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, roots)
 	require.False(t, r.SafetyNetTripped(), "caller cancellation does not trip the safety net")
@@ -3433,14 +4071,14 @@ func TestRendererPlanSharesThePhaseBudget(t *testing.T) {
 	dirs := []string{filepath.Join(dir, "app")}
 
 	r := NewRenderer(nil, dir, 5<<20)
-	roots, err := r.Plan(context.Background(), dirs, nil)
+	roots, err := r.Plan(context.Background(), dirs, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, roots, 1)
 	require.False(t, r.SafetyNetTripped())
 
 	r = NewRenderer(nil, dir, 5<<20)
 	r.deadline = time.Now().Add(-time.Second)
-	roots, err = r.Plan(context.Background(), dirs, nil)
+	roots, err = r.Plan(context.Background(), dirs, nil, nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, roots)
 	require.True(t, r.SafetyNetTripped(), "planning past the phase budget is reported like a render that timed out")
@@ -3471,9 +4109,35 @@ func TestPlanDoesNoFilesystemWorkAfterItsContextEnds(t *testing.T) {
 		cancel()
 		return r.BoundedRead()(p)
 	}
-	_, err := Plan(ctx, dirs, nil, read, r.Canonical)
+	_, err := Plan(ctx, dirs, nil, nil, read, r.Canonical)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, after, "no read starts once the context has ended, however many entries remain")
+}
+
+// TestPlanDeclarationReadsStopWithThePlan: the files that declare a deployment
+// are read inside the plan's budget, so a plan that ends mid-way stops reading
+// them and returns no roots.
+func TestPlanDeclarationReadsStopWithThePlan(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n- deploy.yaml\n",
+		"app/deploy.yaml":        "kind: Pod\n",
+		"decl.yaml":              "kind: Application\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var readErr error
+	roots, err := Plan(ctx, dirs, nil, func(read func(string) ([]byte, error), _ func(string) bool) []Deployment {
+		_, err := read(filepath.Join(dir, "decl.yaml"))
+		require.NoError(t, err, "reads work while the plan runs")
+		cancel()
+		_, readErr = read(filepath.Join(dir, "decl.yaml"))
+		return nil
+	}, r.BoundedRead(), r.Canonical)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, roots)
+	require.ErrorIs(t, readErr, context.Canceled, "a declaration is not read once the plan has ended")
 }
 
 func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
@@ -3485,7 +4149,7 @@ func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
 	dirs := []string{filepath.Join(dir, "app")}
 	calls := 0
 	count := func(p string) (string, bool) { calls++; return r.Canonical(p) }
-	_, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), count)
+	_, err := Plan(context.Background(), dirs, nil, nil, r.BoundedRead(), count)
 	require.NoError(t, err)
 	total := calls
 
@@ -3499,7 +4163,149 @@ func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
 		}
 		return r.Canonical(p)
 	}
-	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), endsInLast)
+	roots, err := Plan(ctx, dirs, nil, nil, r.BoundedRead(), endsInLast)
 	require.ErrorIs(t, err, context.Canceled, "the last canonicalization ran while planning the final root")
 	require.Empty(t, roots)
+}
+
+// TestMergeImagesIsFieldWise: an image setting replaces the fields it gives, as
+// `kustomize edit set image` does, and keeps the rest.
+func TestMergeImagesIsFieldWise(t *testing.T) {
+	base := []types.Image{
+		{Name: "nginx", NewName: "mirror/nginx", NewTag: "1"},
+		{Name: "redis", NewTag: "7"},
+	}
+	got := mergeImages(base, []types.Image{
+		{Name: "nginx", NewTag: "2"},
+		{Name: "redis", Digest: "sha256:abc"},
+		{Name: "new", NewName: "other"},
+	})
+	require.Equal(t, []types.Image{
+		{Name: "nginx", NewName: "mirror/nginx", NewTag: "2"},
+		{Name: "redis", Digest: "sha256:abc"},
+		{Name: "new", NewName: "other"},
+	}, got, "a tag keeps the registry; a digest replaces the tag")
+	require.Equal(t, "1", base[0].NewTag, "the kustomization the render cached is left as it was")
+}
+
+// TestRenderDeployedAppliesEditsAsTheToolsDo builds a deployed directory and
+// checks where each kind of edit lands in the objects.
+func TestRenderDeployedAppliesEditsAsTheToolsDo(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml": "resources: [deploy.yaml]\nimages:\n- {name: nginx, newName: mirror/nginx, newTag: \"1\"}\n",
+		"base/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 1\n" +
+			"  selector:\n    matchLabels: {app: web}\n  template:\n    metadata:\n      labels: {app: web}\n" +
+			"    spec:\n      containers:\n      - name: web\n        image: nginx\n",
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	base := filepath.Join(dir, "base")
+	render := func(e Edits) string {
+		t.Helper()
+		res, err := r.RenderDeployed(context.Background(), base, nil, &e)
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return string(res.Documents[0].Content)
+	}
+
+	t.Run("annotations of the objects stay out of the templates", func(t *testing.T) {
+		out := render(Edits{ObjectAnnotations: map[string]string{"note": "obj"}})
+		require.Equal(t, 1, strings.Count(out, "note: obj"), out)
+		out = render(Edits{CommonAnnotations: map[string]string{"note": "all"}})
+		require.Equal(t, 2, strings.Count(out, "note: all"), "Argo CD's annotations reach the templates too")
+	})
+	t.Run("labels of the templates leave the selectors alone", func(t *testing.T) {
+		out := render(Edits{TemplateLabels: map[string]string{"team": "a"}})
+		require.Equal(t, 2, strings.Count(out, "team: a"), "the object and its template: %s", out)
+		require.Equal(t, 1, strings.Count(out, "matchLabels"), out)
+		require.NotContains(t, out[strings.Index(out, "matchLabels"):strings.Index(out, "template")], "team")
+	})
+	t.Run("an image tag keeps the registry the base set", func(t *testing.T) {
+		out := render(Edits{Images: []types.Image{{Name: "nginx", NewTag: "2"}}})
+		require.Contains(t, out, "image: mirror/nginx:2")
+	})
+	t.Run("legacy patches apply in their own stages", func(t *testing.T) {
+		merge := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n"
+		out := render(Edits{StrategicMergePatches: []types.PatchStrategicMerge{types.PatchStrategicMerge(merge)}})
+		require.Contains(t, out, "replicas: 3")
+		out = render(Edits{
+			StrategicMergePatches: []types.PatchStrategicMerge{types.PatchStrategicMerge(merge)},
+			Patches: []types.Patch{{
+				Target: &types.Selector{ResId: resid.ResId{Gvk: resid.Gvk{Kind: "Deployment"}, Name: "web"}},
+				Patch:  "- op: replace\n  path: /spec/replicas\n  value: 9\n",
+			}},
+		})
+		require.Contains(t, out, "replicas: 9", "a patch of the modern field applies after the legacy one")
+		out = render(Edits{JSON6902Patches: []types.Patch{{
+			Target: &types.Selector{ResId: resid.ResId{Gvk: resid.Gvk{Kind: "Deployment"}, Name: "web"}},
+			Patch:  "- op: replace\n  path: /spec/replicas\n  value: 5\n",
+		}}})
+		require.Contains(t, out, "replicas: 5")
+	})
+}
+
+// TestDeploymentsKeepTheArgoDeploymentWhenFluxBuildsTheSame: a Flux
+// Kustomization builds from an artifact that may leave files out, so it does not
+// stand for an Argo CD Application that builds the same directory the same way.
+func TestDeploymentsKeepTheArgoDeploymentWhenFluxBuildsTheSame(t *testing.T) {
+	const argo = "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+		"    repoURL: https://github.com/acme/repo\n    path: app\n    kustomize:\n      namePrefix: p-\n"
+	const flux = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k\n  namespace: flux-system\n" +
+		"spec:\n  path: ./app\n  namePrefix: p-\n  sourceRef: {kind: GitRepository, name: repo}\n"
+	const repo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\n" +
+		"spec:\n  url: https://github.com/acme/repo\n"
+	for name, docs := range map[string]string{"flux first": flux + "---\n" + argo + "---\n" + repo, "argo first": argo + "---\n" + flux + "---\n" + repo} {
+		dir := writeTree(t, map[string]string{"d.yaml": docs})
+		got := Deployments(dir, []string{filepath.Join(dir, "d.yaml")}, "https://github.com/acme/repo", os.ReadFile, allPlain)
+		require.Len(t, got, 2, name)
+		fluxCount := 0
+		for i := range got {
+			if got[i].Flux {
+				fluxCount++
+			}
+		}
+		require.Equal(t, 1, fluxCount, name)
+	}
+}
+
+// TestDeploymentsTellApplicationsApartByNamespace: two Applications of the same
+// name in different namespaces are two Applications.
+func TestDeploymentsTellApplicationsApartByNamespace(t *testing.T) {
+	app := func(ns, path string) string {
+		return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\n  namespace: " + ns +
+			"\nspec:\n  destination: {namespace: dest-" + ns + "}\n  sources:\n  - repoURL: https://github.com/acme/repo\n    path: " + path +
+			"\n    kustomize: {namePrefix: x-}\n  - repoURL: https://github.com/acme/repo\n    path: shared\n    kustomize: {namePrefix: x-}\n"
+	}
+	dir := writeTree(t, map[string]string{"d.yaml": app("one", "p1") + "---\n" + app("two", "p2")})
+	got := Deployments(dir, []string{filepath.Join(dir, "d.yaml")}, "https://github.com/acme/repo", os.ReadFile, allPlain)
+	apps := map[string]bool{}
+	for i := range got {
+		apps[got[i].App] = true
+	}
+	require.Len(t, apps, 2, "the Applications are not one group")
+	for i := range got {
+		require.Contains(t, got[i].Object, "Application ")
+		require.Equal(t, "dest-"+strings.TrimPrefix(strings.SplitN(got[i].Object, "/", 2)[0], "Application "), got[i].Namespace)
+	}
+}
+
+// TestRenderRecordsTheSpellingOfWhatItRead: a file read through a symlink is
+// read at its target, and requested by the name the kustomization gave it,
+// which is what a Flux artifact leaves out.
+func TestRenderRecordsTheSpellingOfWhatItRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"real/deploy.yaml":       "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n",
+	})
+	require.NoError(t, os.Symlink(filepath.Join(dir, "real", "deploy.yaml"), filepath.Join(dir, "app", "deploy.yaml")))
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "app"), nil)
+	require.NoError(t, err)
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	require.Contains(t, res.Reads, filepath.Join(canonicalDir, "real", "deploy.yaml"))
+	require.NotContains(t, res.Reads, filepath.Join(dir, "app", "deploy.yaml"))
+	require.Contains(t, res.Requested, filepath.Join(dir, "app", "deploy.yaml"))
 }

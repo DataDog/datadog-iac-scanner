@@ -801,6 +801,14 @@ type KustomizeSettings struct {
 	// known (gitignore, exclude, only): a rendered document whose source
 	// file it excludes is dropped.
 	Scope *PathFilter
+	// DeployedCandidates are the files mentioning an Argo CD Application or
+	// Flux GitRepository/Kustomization; RepoURL is the scanned repo's URL.
+	DeployedCandidates []string
+	RepoURL            string
+	// SourceIgnored returns, given a bounded reader of the repository, a test
+	// for whether a Flux artifact of the repository leaves a file out (its
+	// .sourceignore files).
+	SourceIgnored func(read func(string) ([]byte, error)) func(path string) bool
 }
 
 // SetKustomize enables Kustomize rendering; it runs before a walk starts.

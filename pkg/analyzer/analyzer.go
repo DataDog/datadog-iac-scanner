@@ -8,6 +8,7 @@ package analyzer
 import (
 	"bytes"
 	"context"
+	stdjson "encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -334,6 +335,10 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 
 	var err error
 	var files []string
+	// declarations holds every manifest an Argo CD or Flux declaration may
+	// live in, whatever the scan reports of it: classification and only-paths
+	// decide what is scanned, not what deploys a base.
+	var declarations []string
 	var chartRoots []string
 	var kustomizeRoots []string
 	var fileTargets bool
@@ -482,6 +487,9 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 				chartRoots = append(chartRoots, filepath.ToSlash(filepath.Dir(path)))
 			}
 
+			if a.CollectKustomizeRoots && isDeclarationExt(path) && inScope(path, gitIgnored(trimmedPath)) {
+				declarations = append(declarations, path)
+			}
 			if a.CollectKustomizeRoots && skipByScope(path, trimmedPath) {
 				return nil
 			}
@@ -529,6 +537,15 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	var tooLargeMap sync.Map
 	var contentCache sync.Map
 	var helmCacheLocal sync.Map
+	var deployedBaseCandidates sync.Map
+	var deployedMap *sync.Map
+	if a.CollectKustomizeRoots {
+		deployedMap = &deployedBaseCandidates
+	}
+
+	if err := a.collectDeclarations(ctx, declarations, deployedMap); err != nil {
+		return returnAnalyzedPaths, err
+	}
 
 	// Detect each file's type with a bounded worker pool. File-type detection
 	// reads file content (I/O-bound), so it does not consume the shared CPU
@@ -600,6 +617,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	returnAnalyzedPaths.ChartRoots = chartRoots
 	returnAnalyzedPaths.KustomizeRoots = kustomizeRoots
 	returnAnalyzedPaths.KustomizeFileTargets = fileTargets
+	returnAnalyzedPaths.DeployedBaseCandidates = collectSyncMapKeys(&deployedBaseCandidates)
 
 	unwantedSet := make(map[string]struct{}, len(unwantedPaths))
 	for _, p := range unwantedPaths {
@@ -622,6 +640,67 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	returnAnalyzedPaths.ContentCache = cacheOut
 
 	return returnAnalyzedPaths, nil
+}
+
+// collectSyncMapKeys returns the sorted keys of a sync.Map.
+func collectSyncMapKeys(m *sync.Map) []string {
+	if m == nil {
+		return nil
+	}
+	var out []string
+	m.Range(func(k, _ interface{}) bool {
+		out = append(out, k.(string))
+		return true
+	})
+	sort.Strings(out)
+	return out
+}
+
+// isDeclarationExt reports whether Argo CD and Flux read a file with this
+// name as it is: only YAML and JSON files by extension. A file named otherwise
+// reaches them only through a kustomization that lists it, which may rewrite
+// it, so it never proves a deployment.
+func isDeclarationExt(path string) bool {
+	return filepath.Ext(path) != "" && isKustomizeSourceExt(path)
+}
+
+// normalizeJSON returns the content of a JSON file with its string escapes
+// resolved, so a marker spelled "argoproj.io\/v1" is found as what it says.
+// Anything else, or JSON that does not parse, is returned as it is.
+func normalizeJSON(path string, content []byte) []byte {
+	if !strings.EqualFold(filepath.Ext(path), json) {
+		return content
+	}
+	var v interface{}
+	if err := stdjson.Unmarshal(content, &v); err != nil {
+		return content
+	}
+	if out, err := stdjson.Marshal(v); err == nil {
+		return out
+	}
+	return content
+}
+
+// collectDeclarations records the files that mention an Argo CD or Flux
+// object. They are read within the same size limit, apart from classification
+// and only-paths: what a scan reports does not decide what deploys a base.
+func (a *Analyzer) collectDeclarations(ctx context.Context, paths []string, into *sync.Map) error {
+	if into == nil || len(paths) == 0 {
+		return nil
+	}
+	return utils.ForEach(ctx, paths,
+		utils.PoolOptions{Workers: a.NumWorkers, MinWorkers: utils.IOMinWorkers, MaxWorkers: utils.IOMaxWorkers},
+		func(_ context.Context, filePath string, _ int) error {
+			limit := utils.MaxFileBytes(a.SizeExemption.MaxFileSize(filePath, a.MaxFileSize))
+			if info, err := os.Stat(filePath); err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+				return nil
+			}
+			if content, err := os.ReadFile(filepath.Clean(filePath)); err == nil &&
+				containsAny(normalizeJSON(filePath, content), deployedBaseMarkers) {
+				into.Store(filepath.ToSlash(filePath), struct{}{})
+			}
+			return nil
+		})
 }
 
 // worker determines the type of the file by ext (dockerfile and terraform)/content and
@@ -915,6 +994,12 @@ func isCatalogEntity(content []byte) bool {
 	}
 	return found
 }
+
+// deployedBaseMarkers select the files that may declare a directory deployed
+// by an in-repo Argo CD Application or Flux GitRepository/Kustomization.
+// The Flux marker covers both kustomize.toolkit.fluxcd.io (Kustomization)
+// and source.toolkit.fluxcd.io (GitRepository).
+var deployedBaseMarkers = [][]byte{[]byte("argoproj.io/"), []byte("toolkit.fluxcd.io/")}
 
 func containsAny(content []byte, needles [][]byte) bool {
 	for _, needle := range needles {

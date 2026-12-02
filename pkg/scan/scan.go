@@ -339,6 +339,39 @@ func (c *Client) createQueryFilter() *source.QueryInspectorParameters {
 	return &queryFilter
 }
 
+// kustomizeSettings builds the render settings after the walk's excludes are
+// known: Config.IgnorePaths carries the gitignore and exclude paths by then.
+func (c *Client) kustomizeSettings(paths []string) (*provider.KustomizeSettings, error) {
+	repo := c.ScanParams.RepoPath
+	if repo == "" && len(paths) > 0 {
+		repo = paths[0]
+	}
+	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
+	// Built after the walk's excludes are known: they carry the gitignore
+	// and exclude paths by then.
+	scope, err := provider.ExpandPathFilter(c.walkScopeExcludes, c.ScanParams.Config.OnlyPaths)
+	if err != nil {
+		return nil, err
+	}
+	// A scan may start below the repository root, so the walk's excludes do
+	// not cover a gitignored sibling a root reads: apply the repository's
+	// gitignore to every source path as well.
+	scope = scope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
+	// Pointed at files, the scan reports those files and what they sit in,
+	// not whatever a sibling kustomization also lists.
+	if c.kustomizeFileTargets {
+		scope = scope.WithTargets(paths)
+	}
+	return &provider.KustomizeSettings{
+		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: scope,
+		DeployedCandidates: c.kustomizeDeployedCandidates,
+		RepoURL:            c.ScanParams.SCIInfo.RepositoryCommitInfo.RepositoryUrl,
+		SourceIgnored: func(read func(string) ([]byte, error)) func(string) bool {
+			return analyzer.NewNestedIgnoreFilter(repo, ".sourceignore", read)
+		},
+	}, nil
+}
+
 func (c *Client) createService(
 	ctx context.Context,
 	inspector *engine.Inspector,
@@ -464,29 +497,10 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 	if len(c.kustomizeRoots) == 0 {
 		return nil
 	}
-
-	repo := c.ScanParams.RepoPath
-	if repo == "" && len(paths) > 0 {
-		repo = paths[0]
+	settings, err := c.kustomizeSettings(paths)
+	if err != nil {
+		return err
 	}
-	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
-	// Built after the walk's excludes are known: Config.IgnorePaths
-	// carries the gitignore and exclude paths by now.
-	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, c.ScanParams.Config.OnlyPaths)
-	if scopeErr != nil {
-		return scopeErr
-	}
-	// A scan may start below the repository root, so the walk's excludes do
-	// not cover a gitignored sibling a root reads: apply the repository's
-	// gitignore to every source path as well.
-	scope = scope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
-	// Pointed at files, the scan reports those files and what they sit in,
-	// not whatever a sibling kustomization also lists.
-	if c.kustomizeFileTargets {
-		scope = scope.WithTargets(paths)
-	}
-	fsSource.SetKustomize(&provider.KustomizeSettings{
-		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: scope,
-	})
+	fsSource.SetKustomize(settings)
 	return nil
 }

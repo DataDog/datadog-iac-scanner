@@ -3,8 +3,10 @@ package runner
 import (
 	"context"
 	"errors"
+	"net/url"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,19 +48,31 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	// The planner reads through the renderer's confined, regular-file-only,
 	// bounded reader and canonicalizes every path through it: no repository
 	// read bypasses the render's bounds and nothing outside is matched.
-	plan, planErr := renderer.Plan(ctx, dirs, charts)
+	deployed := func(read func(string) ([]byte, error), plain func(string) bool) []kustomize.Deployment {
+		return kustomize.Deployments(repo, settings.DeployedCandidates, settings.RepoURL, read, plain)
+	}
+	plan, planErr := renderer.Plan(ctx, dirs, charts, deployed)
 	if planErr != nil {
 		contextLogger.Debug().Msgf("Kustomize planning stopped, scanning as written: %v", planErr)
 	}
+	plan = orderSources(plan)
+	sources := newApplicationSources(plan)
 
+	var ignored func(string) bool
+	if settings.SourceIgnored != nil {
+		ignored = settings.SourceIgnored(renderer.BoundedRead())
+	}
 	consumed := newConsumption()
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
-	for _, root := range plan {
-		rel := renderRootPath(repo, root.Dir)
+	labels := renderRootLabels(repo, plan)
+	for i := range plan {
+		root := &plan[i]
+		rel := labels[i]
 		renderStart := time.Now()
-		res, resFiles, reads, skip := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope)
+		sources.before(root)
+		res, resFiles, reads, skip := renderPlannedRoot(ctx, renderer, root, rel, listed, settings, sources, ignored)
 		stats.renderNs += time.Since(renderStart)
 		if skip != "" {
 			reasons[skip]++
@@ -66,6 +80,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			consumed.unrendered(root)
 			continue
 		}
+		sources.rendered(root, res.Documents)
 		stats.rendered++
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
@@ -124,12 +139,22 @@ func kustomizeInputPaths(settings *provider.KustomizeSettings, chartRoots []stri
 
 // renderPlannedRoot renders one planned root and returns its stored files plus
 // the files the render read; skip is the reason the root was not rendered.
-func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root kustomize.PlannedRoot, rel string,
-	listed map[string]string, scope *provider.PathFilter) (res kustomize.Result, files model.ResolvedFiles, reads []string, skip string) {
+// ignored tells which files a Flux artifact leaves out; a file the render read
+// through a symlink is checked by the name it was asked for and by its target.
+func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root *kustomize.PlannedRoot, rel string,
+	listed map[string]string, settings *provider.KustomizeSettings, sources *applicationSources,
+	ignored func(string) bool) (res kustomize.Result,
+	files model.ResolvedFiles, reads []string, skip string) {
 	if root.Skip != "" {
 		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip
 	}
-	r, err := renderer.Render(ctx, root.Dir, root.Closure)
+	var r *kustomize.Result
+	var err error
+	if root.Deployed != nil {
+		r, err = renderer.RenderDeployed(ctx, root.Dir, root.Closure, &root.Deployed.Edits)
+	} else {
+		r, err = renderer.Render(ctx, root.Dir, root.Closure)
+	}
 	if err != nil {
 		var re *kustomize.RenderError
 		reason := kustomize.ReasonRenderError
@@ -139,8 +164,220 @@ func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root k
 		return kustomize.Result{}, model.ResolvedFiles{}, nil, reason
 	}
 	res = *r
-	files = rootFileList(&res, rel, listed, scope)
+	if root.Deployed != nil && root.Deployed.Flux && (readsIgnored(ignored, res.Reads) || readsIgnored(ignored, res.Requested)) {
+		return kustomize.Result{}, model.ResolvedFiles{}, nil, kustomize.ReasonSourceIgnored
+	}
+	if root.Deployed != nil && root.Deployed.App != "" {
+		res.Documents = sources.keepUnoverridden(res.Documents, root.Deployed.App, root.Deployed.Namespace)
+	}
+	files = rootFileList(&res, rel, listed, settings.Scope)
 	return res, files, r.Reads, ""
+}
+
+// readsIgnored reports whether a Flux artifact leaves out a file the render read.
+func readsIgnored(ignored func(string) bool, reads []string) bool {
+	if ignored == nil {
+		return false
+	}
+	for _, p := range reads {
+		if ignored(p) {
+			return true
+		}
+	}
+	return false
+}
+
+// renderRootLabels names the planned roots in the results: the directory, with
+// the declaration that deploys it when that changes what the directory builds,
+// as the same directory may be a root of its own too. Two roots never share a
+// label, which is the identity of their documents in storage: roots a
+// declaring file name leaves alike are told apart by the declaring object, then
+// by the source of its Application.
+func renderRootLabels(repo string, plan []kustomize.PlannedRoot) []string {
+	labels := make([]string, len(plan))
+	count := func(level int) map[string]int {
+		counts := map[string]int{}
+		for i := range plan {
+			counts[renderRootLabel(repo, &plan[i], level)]++
+		}
+		return counts
+	}
+	level0 := count(0)
+	level1 := count(1)
+	for i := range plan {
+		root := &plan[i]
+		switch {
+		case level0[renderRootLabel(repo, root, 0)] == 1:
+			labels[i] = renderRootLabel(repo, root, 0)
+		case level1[renderRootLabel(repo, root, 1)] == 1:
+			labels[i] = renderRootLabel(repo, root, 1)
+		default:
+			labels[i] = renderRootLabel(repo, root, 2)
+		}
+	}
+	return labels
+}
+
+// renderRootLabel is the label of a root at a level of detail: 0 names the
+// declaring file, 1 adds the declaring object, 2 the source of the Application.
+func renderRootLabel(repo string, root *kustomize.PlannedRoot, level int) string {
+	rel := renderRootPath(repo, root.Dir)
+	d := root.Deployed
+	if d == nil || d.Edits.IsZero() {
+		return rel
+	}
+	by := renderRootPath(repo, d.Declaration)
+	if level >= 1 && d.Object != "" {
+		by += ": " + d.Object
+	}
+	if level >= 2 && d.App != "" {
+		by += ", source " + strconv.Itoa(d.Seq+1)
+	}
+	return rel + " (deployed by " + by + ")"
+}
+
+// orderSources renders the sources of one Application last to first, so that
+// each source knows the objects of the later ones, which win. The plain roots
+// come first and every other root keeps its order.
+func orderSources(plan []kustomize.PlannedRoot) []kustomize.PlannedRoot {
+	var ordered []kustomize.PlannedRoot
+	apps := map[string][]kustomize.PlannedRoot{}
+	var appOrder []string
+	for _, root := range plan {
+		if root.Deployed == nil {
+			ordered = append(ordered, root)
+		}
+	}
+	for _, root := range plan {
+		switch {
+		case root.Deployed == nil:
+		case root.Deployed.App == "":
+			ordered = append(ordered, root)
+		default:
+			if _, seen := apps[root.Deployed.App]; !seen {
+				appOrder = append(appOrder, root.Deployed.App)
+			}
+			apps[root.Deployed.App] = append(apps[root.Deployed.App], root)
+		}
+	}
+	for _, app := range appOrder {
+		sources := apps[app]
+		sort.SliceStable(sources, func(i, j int) bool { return sources[i].Deployed.Seq > sources[j].Deployed.Seq })
+		ordered = append(ordered, sources...)
+	}
+	return ordered
+}
+
+// applicationSources settles which of the objects the sources of an Argo CD
+// Application produce are deployed: it keeps the last of one identity, so each
+// source learns the objects of the later ones before it is stored.
+type applicationSources struct {
+	// later holds, per Application, the objects the sources rendered so far
+	// produce: they are the later ones.
+	later map[string]map[string]struct{}
+	// plain are the sources that are roots of the scan, rendered before any
+	// deployed directory; their objects are recorded when they are rendered.
+	plain map[string][]plainSource
+	ids   map[string][]string
+}
+
+// plainSource is a source of an Application that is a root of the scan.
+type plainSource struct {
+	seq       int
+	dir       string
+	namespace string
+}
+
+func newApplicationSources(plan []kustomize.PlannedRoot) *applicationSources {
+	a := &applicationSources{
+		later: map[string]map[string]struct{}{},
+		plain: map[string][]plainSource{},
+		ids:   map[string][]string{},
+	}
+	for i := range plan {
+		for j := range plan[i].Deploys {
+			if d := &plan[i].Deploys[j]; d.App != "" {
+				a.plain[d.App] = append(a.plain[d.App], plainSource{seq: d.Seq, dir: absPath(plan[i].Dir), namespace: d.Namespace})
+			}
+		}
+	}
+	return a
+}
+
+// before adds to the later objects of a deployed source's Application those
+// of the sources that are roots of their own and come after it.
+func (a *applicationSources) before(root *kustomize.PlannedRoot) {
+	d := root.Deployed
+	if d == nil || d.App == "" {
+		return
+	}
+	seen := a.objects(d.App)
+	for _, src := range a.plain[d.App] {
+		if src.seq <= d.Seq {
+			continue
+		}
+		for _, id := range a.ids[src.dir] {
+			seen[deployedIn(id, src.namespace)] = struct{}{}
+		}
+	}
+}
+
+// rendered records what a root that is a source of an Application produced.
+func (a *applicationSources) rendered(root *kustomize.PlannedRoot, docs []model.ResolvedHelm) {
+	if len(root.Deploys) > 0 {
+		a.ids[absPath(root.Dir)] = deployedIDs(docs)
+	}
+}
+
+func (a *applicationSources) objects(app string) map[string]struct{} {
+	if a.later[app] == nil {
+		a.later[app] = map[string]struct{}{}
+	}
+	return a.later[app]
+}
+
+// deployedIDs lists the identities of the objects of rendered documents as they
+// are deployed; an object without a name has none.
+func deployedIDs(docs []model.ResolvedHelm) []string {
+	ids := make([]string, 0, len(docs))
+	for i := range docs {
+		if docs[i].Kustomize != nil && docs[i].Kustomize.DeployedID != "" {
+			ids = append(ids, docs[i].Kustomize.DeployedID)
+		}
+	}
+	return ids
+}
+
+// deployedIn is an object identity as it is in an Application's destination
+// namespace: an object that names no namespace is deployed there.
+func deployedIn(id, namespace string) string {
+	parts := strings.SplitN(id, "|", 3)
+	if len(parts) == 3 && parts[1] == "" {
+		parts[1] = url.PathEscape(namespace)
+	}
+	return strings.Join(parts, "|")
+}
+
+// keepUnoverridden drops the documents of a source whose object a later source
+// of the same Application produces, then records what this source produced
+// for the earlier ones. Objects are the ones Argo CD merges the sources by: as
+// rendered, in the namespace they are deployed to.
+func (a *applicationSources) keepUnoverridden(docs []model.ResolvedHelm, app, namespace string) []model.ResolvedHelm {
+	seen := a.objects(app)
+	kept := make([]model.ResolvedHelm, 0, len(docs))
+	for i := range docs {
+		id := ""
+		if docs[i].Kustomize != nil && docs[i].Kustomize.DeployedID != "" {
+			id = deployedIn(docs[i].Kustomize.DeployedID, namespace)
+		}
+		if _, overridden := seen[id]; id == "" || !overridden {
+			kept = append(kept, docs[i])
+		}
+	}
+	for _, id := range deployedIDs(docs) {
+		seen[deployedIn(id, namespace)] = struct{}{}
+	}
+	return kept
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope
@@ -242,7 +479,7 @@ func newConsumption() *consumption {
 
 // unrendered records a root that was not rendered: what it reads stays in the
 // raw scan unless a render delivered it.
-func (c *consumption) unrendered(root kustomize.PlannedRoot) {
+func (c *consumption) unrendered(root *kustomize.PlannedRoot) {
 	c.shared[absPath(root.Dir)] = struct{}{}
 	for dir := range root.Closure {
 		c.shared[absPath(dir)] = struct{}{}

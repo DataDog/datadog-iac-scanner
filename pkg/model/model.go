@@ -1318,6 +1318,11 @@ type KustomizeAttribution struct {
 	// ResourceID is the logical object within RenderRoot, independent of source
 	// attribution: "group/kind|namespace|name", or an explicit source fallback.
 	ResourceID string
+	// DeployedID is the object as it is deployed, "group/kind|namespace|name"
+	// with the name as rendered, generated-name hash included; empty when the
+	// object has no name. Argo CD merges the objects of an Application's
+	// sources by it.
+	DeployedID string `json:"-"`
 	// Objects is the render's immutable object index, shared by its documents.
 	Objects *KustomizeObjects
 }
@@ -1625,6 +1630,9 @@ type AnalyzedPaths struct {
 	// TooLarge holds, per file skipped for its size, the platform its
 	// extension gives.
 	TooLarge map[string]string
+	// DeployedBaseCandidates are the files mentioning an Argo CD Application
+	// or Flux GitRepository/Kustomization, when KustomizeRoots are collected.
+	DeployedBaseCandidates []string
 }
 
 // ResolvedFileSplit is a struct that contains the information of a resolved file, the path and the lines of the file

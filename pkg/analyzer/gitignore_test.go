@@ -207,3 +207,88 @@ func TestNewGitIgnoreSourceFilter(t *testing.T) {
 	require.Nil(t, NewGitIgnoreSourceFilter(t.TempDir(), ".gitignore", false), "no gitignore file")
 	require.Nil(t, NewGitIgnoreSourceFilter(repo, "", false), "no gitignore name")
 }
+
+// TestNestedIgnoreFilter: an ignore file applies to what is below its own
+// directory, and a file is excluded when any applicable ignore file says so.
+func TestNestedIgnoreFilter(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		".sourceignore":             "*.secret\n/root-only.yaml\n",
+		"app/.sourceignore":         "private/\nlocal.yaml\n",
+		"app/private/x.yaml":        "x\n",
+		"app/sub/.sourceignore":     "# nothing\n",
+		"other/local.yaml":          "x\n",
+		"app/local.yaml":            "x\n",
+		"app/sub/deeper/local.yaml": "x\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	excluded := NewNestedIgnoreFilter(dir, ".sourceignore", os.ReadFile)
+	for name, want := range map[string]bool{
+		"a.secret":                  true,
+		"app/b.secret":              true,
+		"root-only.yaml":            true,
+		"app/root-only.yaml":        false,
+		"app/private/x.yaml":        true,
+		"app/local.yaml":            true,
+		"app/sub/deeper/local.yaml": true,
+		"other/local.yaml":          false,
+		"app/kustomization.yaml":    false,
+	} {
+		require.Equal(t, want, excluded(filepath.Join(dir, filepath.FromSlash(name))), name)
+	}
+	require.False(t, excluded(filepath.Join(dir, "..", "outside.secret")), "nothing outside the repository")
+	require.False(t, NewNestedIgnoreFilter(t.TempDir(), ".sourceignore", os.ReadFile)(filepath.Join(dir, "a.secret")))
+}
+
+// TestNestedIgnoreFilterIsOneOrderedList: the patterns of every ignore file
+// form one list from the root down where the last match decides, so a deeper
+// file includes again what a shallower one excludes, and a directory that is
+// excluded keeps everything below it out.
+func TestNestedIgnoreFilterIsOneOrderedList(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		".sourceignore":       "*.yaml\nout/\n",
+		"base/.sourceignore":  "!*.yaml\n",
+		"base/a.yaml":         "x\n",
+		"top.yaml":            "x\n",
+		"out/.sourceignore":   "!*.yaml\n",
+		"out/b.yaml":          "x\n",
+		"mixed/.sourceignore": "!keep.yaml\ndrop.yaml\n",
+		"mixed/keep.yaml":     "x\n",
+		"mixed/drop.yaml":     "x\n",
+		"mixed/other.yaml":    "x\n",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
+	}
+	excluded := NewNestedIgnoreFilter(dir, ".sourceignore", os.ReadFile)
+	for name, want := range map[string]bool{
+		"top.yaml":         true,
+		"base/a.yaml":      false,
+		"out/b.yaml":       true,
+		"mixed/keep.yaml":  false,
+		"mixed/drop.yaml":  true,
+		"mixed/other.yaml": true,
+	} {
+		require.Equal(t, want, excluded(filepath.Join(dir, filepath.FromSlash(name))), name)
+	}
+}
+
+// TestNestedIgnoreFilterReadsThroughTheGivenReader: the ignore files come from
+// the reader, so the repository boundary and limits it holds apply to them.
+func TestNestedIgnoreFilterReadsThroughTheGivenReader(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".sourceignore"), []byte("*.secret\n"), 0o600))
+	var asked []string
+	read := func(p string) ([]byte, error) {
+		asked = append(asked, p)
+		return nil, os.ErrPermission
+	}
+	excluded := NewNestedIgnoreFilter(dir, ".sourceignore", read)
+	require.False(t, excluded(filepath.Join(dir, "a.secret")), "a file the reader refuses excludes nothing")
+	require.Equal(t, []string{filepath.Join(dir, ".sourceignore")}, asked)
+}

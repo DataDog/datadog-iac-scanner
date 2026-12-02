@@ -39,6 +39,9 @@ const (
 	ReasonTimeout     = "timeout"
 	ReasonPlanSkip    = "plan_skip"
 	ReasonRenderError = "render_error"
+	// ReasonSourceIgnored: the artifact Flux builds leaves out a file the
+	// render read, so what it deploys is not what was rendered.
+	ReasonSourceIgnored = "source_ignored"
 )
 
 // sourceCache keeps the original bytes of every file served, shared by all the
@@ -52,6 +55,9 @@ type sourceCache struct {
 	// resolved caches symlink evaluation: paths do not grow symlinks during
 	// a read-only scan, and EvalSymlinks' syscalls dominate small renders.
 	resolved map[string]string
+	// amended replaces a kustomization in the lookups of the render that
+	// serves it amended.
+	amended map[string]*types.Kustomization
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
@@ -65,7 +71,14 @@ type adapter struct {
 	cache    *sourceCache
 	rootKust string
 	rootCopy []byte
-	reads    map[string]struct{}
+	// edits, when set, amend the root kustomization before it is served, and
+	// rootAmended is the kustomization the render then runs.
+	edits       *Edits
+	rootAmended *types.Kustomization
+	reads       map[string]struct{}
+	// asked are the paths the build requested, as it spelled them: a symlink
+	// is read at its target, but a Flux artifact leaves out files by name.
+	asked map[string]struct{}
 	// loaded maps a kustomization to the directories Kustomize loaded it from:
 	// the entries it lists are relative to those, whatever its real location.
 	loaded map[string][]string
@@ -181,6 +194,7 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	if kust {
 		a.recordLoadedDir(abs, filepath.Dir(p))
 	}
+	a.ask(p)
 	if abs == a.rootKust && a.rootCopy != nil {
 		a.reads[abs] = struct{}{}
 		return a.rootCopy, nil
@@ -191,6 +205,16 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	}
 	a.reads[abs] = struct{}{}
 	return content, nil
+}
+
+// ask records that the build requested p.
+func (a *adapter) ask(p string) {
+	if abs, err := a.fsys.Abs(p); err == nil {
+		if a.asked == nil {
+			a.asked = map[string]struct{}{}
+		}
+		a.asked[filepath.Clean(abs)] = struct{}{}
+	}
 }
 
 func (a *adapter) recordLoadedDir(kustomization, dir string) {
