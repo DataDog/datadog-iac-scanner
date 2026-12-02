@@ -2430,5 +2430,652 @@
    }
   },
   "want": []
+ },
+ {
+  "name": "META-P3 L1 not [r]==[ref] (one finding that depends on r1)",
+  "body": "DatadogPolicy contains \"ne\" if { some n, r in input.objs; not [r] == [input.ref] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P3 M1 count of a set literal holding r (dropped)",
+  "body": "DatadogPolicy contains \"two\" if { some n, r in input.objs; count({r, input.ref}) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P3 Y7 not array with nested r (dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; v := 1; not [r.acl, r] == [\"private\", {\"acl\": \"private\", \"tags\": {\"Team\":\"a\"}, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}}] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P3 M2 count of an array literal holding r",
+  "body": "DatadogPolicy contains \"two\" if { some n, r in input.objs; count([r, input.ref]) == 2 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "two"
+  ]
+ },
+ {
+  "name": "META-P3 M3 count of an object literal holding r",
+  "body": "DatadogPolicy contains \"two\" if { some n, r in input.objs; count({\"a\": r, \"b\": input.ref}) == 2 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "two"
+  ]
+ },
+ {
+  "name": "META-P3 M6 count of a singleton set literal holding r",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count({r}) == 1 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 L2 not [ref,1] = [r,1]",
+  "body": "DatadogPolicy contains \"ne\" if { some n, r in input.objs; not [input.ref, 1] = [r, 1] }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P3 L3 not object literal holding r",
+  "body": "DatadogPolicy contains \"ne\" if { some n, r in input.objs; not {\"k\": r} == {\"k\": input.ref} }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P3 P3 data marker in a nested object literal",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not {\"k\": r} == {\"k\": input.ref} }",
+  "input": {
+   "ref": {
+    "a": 1
+   },
+   "objs": {
+    "r1": {
+     "a": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 2
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 P3 set literal holding a resource, not equal to a set",
+  "body": "DatadogPolicy contains \"ne\" if { some n, r in input.objs; not {r} == {input.ref} }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "ne"
+  ]
+ },
+ {
+  "name": "META-P3 P3 nested array of a resource compared with count",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count([[r]]) == 1; not [[r]] == [[input.ref]] }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 P3 object literal with a resource in a nested value, under not",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not {\"x\": {\"y\": r}} == {\"x\": {\"y\": input.ref}} }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 P3 array literal of a data-marked resource, equality under not",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not [r.acl, r] == [\"private\", input.ref] }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 move into object.union, use a known field (kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; info := object.union({\"n\": n}, {\"r\": r}); info.r.a == 1 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2
+    }
+   }
+  },
+  "want": [
+   "r1",
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 move into object.union, use the marked field (r1 dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; info := object.union({\"n\": n}, {\"r\": r}); not info.r.b == 3 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 move into an array literal, then compare the whole (r1 dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; x := [r]; not x == [{\"a\": 1, \"b\": 3}] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 array literal passed to a user function that reads a known field (r1 kept)",
+  "body": "has_a(xs) if { some x in xs; x.a == 2 }\nhas_b(xs) if { some x in xs; x.b == 2 }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_a([r]) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2
+    },
+    "r3": {
+     "a": 2,
+     "b": 2
+    }
+   }
+  },
+  "want": [
+   "r1",
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P3 array literal passed to a user function that reads the marked field (r1 dropped)",
+  "body": "has_a(xs) if { some x in xs; x.a == 2 }\nhas_b(xs) if { some x in xs; x.b == 2 }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_b([r]) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "a": 1,
+     "b": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 1,
+     "b": 2
+    },
+    "r3": {
+     "a": 2,
+     "b": 2
+    }
+   }
+  },
+  "want": []
  }
 ]

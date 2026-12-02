@@ -1707,18 +1707,26 @@ func (t *tracker) refHeadsOf(expr *ast.Expr) map[*ast.Term]bool {
 	return m
 }
 
-// argOf: which argument of a call (or side of =) holds term; -1 if none.
+// argOf: which argument of a call (or side of =) is term itself; -1 if none.
+// A term nested in an argument (`[r]`, `{"k": r}`, a reference's key) is not
+// compared as a whole with the other side, so no exemption applies to it. A
+// comprehension is the exception: its value is the argument (its body is
+// checked by its own query), so its terms keep the argument's exemptions.
 func (t *tracker) argOf(expr *ast.Expr, term *ast.Term) int {
 	m, ok := t.termArg[expr]
 	if !ok {
 		m = map[*ast.Term]int{}
 		if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) > 1 {
 			for i, a := range terms[1:] {
-				idx := i
-				ast.WalkTerms(a, func(x *ast.Term) bool {
-					m[x] = idx
-					return false
-				})
+				m[a] = i
+				switch a.Value.(type) {
+				case *ast.SetComprehension, *ast.ArrayComprehension, *ast.ObjectComprehension:
+					idx := i
+					ast.WalkTerms(a, func(x *ast.Term) bool {
+						m[x] = idx
+						return false
+					})
+				}
 			}
 		}
 		t.termArg[expr] = m
@@ -1799,16 +1807,55 @@ var structuralOps = map[string]bool{
 	"array.concat": true, "array.slice": true, "array.reverse": true,
 }
 
+// movedInto: term sits inside argument j of expr (nested in a literal, say) and
+// that argument is only moved: the value of `x = arg` with x unbound, an
+// argument of a user function (read in its traced body), or an argument of a
+// structural builtin whose output is unbound. Nothing reads it
+// here; the variable's later uses are checked where they happen.
+func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var) ast.Value) bool {
+	terms, ok := expr.Terms.([]*ast.Term)
+	if !ok || len(terms) < 2 {
+		return false
+	}
+	op, args := opName(terms[0]), terms[1:]
+	j := -1
+	for k, a := range args {
+		ast.WalkTerms(a, func(x *ast.Term) bool {
+			if x == term {
+				j = k
+			}
+			return j >= 0
+		})
+		if j >= 0 {
+			break
+		}
+	}
+	if j < 0 {
+		return false
+	}
+	if strings.HasPrefix(op, "data.") {
+		return true // an argument of a user function: its body is traced
+	}
+	if (op == "eq" || op == "assign") && len(args) == 2 {
+		return unboundVar(args[1-j], lookup)
+	}
+	if structuralOps[op] && unboundVar(args[len(args)-1], lookup) {
+		// object.remove and object.filter read their second argument's keys.
+		return !((op == "object.remove" || op == "object.filter") && j != 0)
+	}
+	return false
+}
+
 // deepExempt: using a collection that holds a marker somewhere cannot change
 // the answer here. Everything not listed counts as a read.
 func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op string, args []*ast.Term,
 	lookup func(ast.Var) ast.Value, universal bool) bool {
-	if _, bare := expr.Terms.(*ast.Term); bare {
+	if bare, ok := expr.Terms.(*ast.Term); ok && bare == term {
 		return true // a collection is always true
 	}
 	i := t.argOf(expr, term)
 	if i < 0 {
-		return false
+		return t.movedInto(expr, term, lookup)
 	}
 	other := func(j int) ast.Value {
 		if j < 0 || j >= len(args) {
@@ -1932,12 +1979,12 @@ type use struct {
 //     variable; a user function (its body is traced).
 // Anything else (json.marshal, sort, max, regex, sprintf, ...) counts.
 func (t *tracker) metaExempt(u use, val ast.Value) bool {
-	if _, bare := u.expr.Terms.(*ast.Term); bare {
+	if bare, ok := u.expr.Terms.(*ast.Term); ok && bare == u.term {
 		return true
 	}
 	i := t.argOf(u.expr, u.term)
 	if i < 0 {
-		return false
+		return t.movedInto(u.expr, u.term, u.lookup)
 	}
 	args := u.args
 	other := func(j int) ast.Value {
