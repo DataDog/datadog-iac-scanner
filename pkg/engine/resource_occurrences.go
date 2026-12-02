@@ -20,7 +20,7 @@ func (q *QueryContext) occurrencesFor(documentID string) []*model.ResourceOccurr
 	if q.findings == nil || q.findings.routing == nil {
 		return nil
 	}
-	return q.findings.routing.occurrences[documentID]
+	return q.findings.routing.Occurrences(documentID)
 }
 
 // resolveResourceOccurrences is the inventory side of finding decoding. Use

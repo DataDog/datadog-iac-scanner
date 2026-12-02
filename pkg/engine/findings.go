@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
@@ -38,7 +39,7 @@ import (
 // would drop the callers of every instance but the first.
 type findingSet struct {
 	out     []model.Vulnerability
-	routing *findingRouting
+	routing findingRouter
 	// kept maps the identities of the findings in out to their index. Nil
 	// when the set is not reducing by identity, so every finding is appended.
 	kept   map[[sha256.Size]byte]int
@@ -52,7 +53,7 @@ type findingSet struct {
 // newFindingSet starts a set that reduces findings to one per identity when
 // compact is true, or keeps every finding it is given when compact is false.
 // routing, which may be nil, routes each finding before it is kept.
-func newFindingSet(compact bool, routing *findingRouting) *findingSet {
+func newFindingSet(compact bool, routing findingRouter) *findingSet {
 	s := &findingSet{routing: routing}
 	if compact {
 		s.kept = make(map[[sha256.Size]byte]int)
@@ -63,12 +64,12 @@ func newFindingSet(compact bool, routing *findingRouting) *findingSet {
 // addRouted routes v to the module callers it stands for and keeps what
 // routing produced. A compacting set keeps, of the findings sharing an
 // identity, the first one in model.CompareFindings order.
-func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulnerability) {
+func (s *findingSet) addRouted(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, v *model.Vulnerability) {
 	var routed []model.Vulnerability
 	if s.routing == nil {
 		routed = []model.Vulnerability{*v}
 	} else {
-		routed = s.routing.route(ctx, c, []model.Vulnerability{*v})
+		routed = s.routing.Route(ctx, ruleConfigs, []model.Vulnerability{*v})
 	}
 	if s.kept == nil {
 		s.out = append(s.out, routed...)
@@ -161,11 +162,19 @@ func newFindingRouting(
 	return &findingRouting{extras: extras, moduleFiles: moduleFiles, callers: callers, external: outside}
 }
 
-// route turns one rule's decoded findings into the findings the scan reports
+// Occurrences returns the indexed resource occurrences for documentID.
+func (r *findingRouting) Occurrences(documentID string) []*model.ResourceOccurrence {
+	if r == nil {
+		return nil
+	}
+	return r.occurrences[documentID]
+}
+
+// Route turns one rule's decoded findings into the findings the scan reports
 // for them. It runs per rule rather than over the whole scan so the copies it
 // makes are a rule's findings rather than every finding of the scan.
-func (r *findingRouting) route(
-	ctx context.Context, c *Inspector, vulns []model.Vulnerability,
+func (r *findingRouting) Route(
+	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability,
 ) []model.Vulnerability {
 	if r == nil {
 		return vulns
@@ -180,7 +189,7 @@ func (r *findingRouting) route(
 			continue
 		}
 		if caller != nil {
-			if rc, found := lookupRuleConfig(c.ruleConfigs, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs); found &&
+			if rc, found := lookupRuleConfig(ruleConfigs, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs); found &&
 				rulePathExcluded(caller.FilePath, rc.IgnorePaths, rc.OnlyPaths) {
 				contextLogger := logger.FromContext(ctx)
 				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (rule path filter)",
@@ -192,6 +201,18 @@ func (r *findingRouting) route(
 		kept = append(kept, *v)
 	}
 	return kept
+}
+
+// suppressAtCallSite honors the caller file's disable command and ignore
+// comments on the reported line or on the module block's first line.
+func suppressAtCallSite(v *model.Vulnerability, attr *model.ModuleAttribution, caller *model.FileMetadata) {
+	if ShouldSkipVulnerability(caller.Commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) {
+		markSuppressed(v, model.SuppressionJustificationDisableInFile)
+	}
+	if checkComment(attr.CallSite.LineStart, caller.LinesIgnore) ||
+		(len(attr.ModulePath) > 0 && checkComment(attr.ModulePath[0].CodeLocation.LineStart, caller.LinesIgnore)) {
+		markSuppressed(v, model.SuppressionJustificationIgnoreComment)
+	}
 }
 
 // resolveLocation is the reporting policy for Terraform module findings. It

@@ -198,7 +198,7 @@ func (c *Inspector) evalQueryBatch(
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing findingRouter,
 	plans []ruleExecPlan,
 	out []QueryResult,
 ) {

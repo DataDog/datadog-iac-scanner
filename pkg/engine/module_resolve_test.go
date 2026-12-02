@@ -166,18 +166,18 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 	root := filepath.Dir(callerFile)
 	inspector := &Inspector{
 		repoPath: repoPath,
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
-			RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "1.0.0"): {
-				Path: "/cache/v1", PackageRoot: "/cache",
-			},
-			RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "2.0.0"): {
-				Path: "/cache/v2", PackageRoot: "/cache",
-			},
-			RemoteModuleKey(filepath.Join(repoPath, "other"), "terraform-aws-modules/vpc/aws", "2.0.0"): {
-				Path: "/cache/other", PackageRoot: "/cache",
-			},
-		},
 	}
+	inspector.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
+		RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "1.0.0"): {
+			Path: "/cache/v1", PackageRoot: "/cache",
+		},
+		RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "2.0.0"): {
+			Path: "/cache/v2", PackageRoot: "/cache",
+		},
+		RemoteModuleKey(filepath.Join(repoPath, "other"), "terraform-aws-modules/vpc/aws", "2.0.0"): {
+			Path: "/cache/other", PackageRoot: "/cache",
+		},
+	})
 
 	resolver := inspector.buildRemoteResolver()
 	got, packageRoot, ok := resolver("terraform-aws-modules/vpc/aws", "2.0.0", callerFile, "vpc")
@@ -191,7 +191,7 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 		t.Fatalf("package root = %q, want /cache", packageRoot)
 	}
 
-	metaResolver := inspector.buildModuleMetadataResolver()
+	metaResolver := inspector.terraform.buildModuleMetadataResolver(inspector.repoPath)
 	got, err := metaResolver.Resolve(context.Background(), &tfmodules.ParsedModule{
 		Source:   "terraform-aws-modules/vpc/aws",
 		Version:  "1.0.0",
@@ -210,15 +210,15 @@ func TestBuildRemoteResolverPrefersCallSpecificMapping(t *testing.T) {
 	callerFile := filepath.Join(repoPath, "main.tf")
 	inspector := &Inspector{
 		repoPath: repoPath,
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
-			RemoteModuleKey(repoPath, "same/source/aws", "1.0.0"): {
-				Path: "/cache/generic", PackageRoot: "/cache",
-			},
-			RemoteModuleCallKey(repoPath, "same/source/aws", "1.0.0", "call"): {
-				Path: "/cache/call", PackageRoot: "/cache",
-			},
-		},
 	}
+	inspector.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
+		RemoteModuleKey(repoPath, "same/source/aws", "1.0.0"): {
+			Path: "/cache/generic", PackageRoot: "/cache",
+		},
+		RemoteModuleCallKey(repoPath, "same/source/aws", "1.0.0", "call"): {
+			Path: "/cache/call", PackageRoot: "/cache",
+		},
+	})
 
 	resolver := inspector.buildRemoteResolver()
 	got, _, ok := resolver("same/source/aws", "1.0.0", callerFile, "call")
