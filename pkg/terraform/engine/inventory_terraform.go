@@ -155,7 +155,7 @@ func (inv *terraformInventory) addRoot(
 		}
 		seen[address] = true
 		occurrence := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
-		row := projectInventoryResource(occurrence, nil)
+		row := engine.ProjectInventoryResource(occurrence)
 		inv.addModuleFields(&row, occurrence.Terraform.Attribution)
 		inv.sink.AddResource(&row)
 		if inv.documents == nil {

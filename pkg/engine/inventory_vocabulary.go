@@ -29,6 +29,12 @@ const (
 
 // projectInventoryResource aligns the row with the rules' vocabulary. The
 // occurrence retains the original values for finding links and row ordering.
+// ProjectInventoryResource projects a non-Ansible ResourceOccurrence into an
+// inventory.Resource with normalized provider and resource type fields.
+func ProjectInventoryResource(o *model.ResourceOccurrence) inventory.Resource {
+	return projectInventoryResource(o, nil)
+}
+
 func projectInventoryResource(o *model.ResourceOccurrence, ansible ansibleInventoryModules) inventory.Resource {
 	row := inventory.ProjectResource(o)
 	switch o.Platform {
