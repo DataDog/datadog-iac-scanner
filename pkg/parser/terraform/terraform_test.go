@@ -833,7 +833,12 @@ func Test_UserTextSentinelsAreSanitized(t *testing.T) {
 		require.Len(t, meta, 1, "enabled=%v", on)
 		require.Equal(t, "k", plain(meta["\uFFFD$unknown"]), "enabled=%v", on)
 		require.Equal(t, "m", plain(c["\uFFFD_dd_meta"]), "enabled=%v", on)
-		require.NotContains(t, c, "_dd_meta")
+		// The only _dd_meta an object carries is the one this package attaches.
+		if on {
+			require.Equal(t, "aws_s3_bucket.c", asDoc(t, c["_dd_meta"])["address"])
+		} else {
+			require.NotContains(t, c, "_dd_meta")
+		}
 	}
 }
 
@@ -859,6 +864,10 @@ func Test_UserTextSentinelsAreSanitizedJSON(t *testing.T) {
 		require.Len(t, meta, 1, "enabled=%v", on)
 		require.Equal(t, "k", plain(meta["\uFFFD$unknown"]), "enabled=%v", on)
 		require.Equal(t, "m", plain(j["\uFFFD_dd_meta"]), "enabled=%v", on)
-		require.NotContains(t, j, "_dd_meta")
+		if on {
+			require.Equal(t, "aws_s3_bucket.j", asDoc(t, j["_dd_meta"])["address"])
+		} else {
+			require.NotContains(t, j, "_dd_meta")
+		}
 	}
 }

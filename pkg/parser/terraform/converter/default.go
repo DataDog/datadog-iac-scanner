@@ -17,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/resourcemeta"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
@@ -61,6 +62,9 @@ func Convert(ctx context.Context, file *hcl.File, inputVariables VariableMap, op
 		}
 
 		return nil, err
+	}
+	if unknownval.Enabled.Load() {
+		resourcemeta.AttachDocument(body, file.Body.(*hclsyntax.Body))
 	}
 
 	return body, nil

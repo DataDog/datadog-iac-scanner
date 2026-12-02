@@ -51,6 +51,7 @@ func AttributesToDocumentWithContext(ctx context.Context, r *ResolvedResource) m
 	// Sentinel text becomes legacy text or markers before anything reads the
 	// document as text, certificate enrichment included.
 	unknownval.Finalize(doc)
+	attachResourceMeta(doc, r)
 	// Keep the legacy certificate representation for every evaluated resource,
 	// including effective override bodies. Use the expression's own file when
 	// fields come from different configuration files.

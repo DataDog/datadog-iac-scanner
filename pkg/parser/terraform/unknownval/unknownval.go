@@ -202,6 +202,12 @@ func finalizeCtyString(s string) (cty.Value, bool) {
 	return cty.StringVal(partialText(s)), true
 }
 
+// Unknown returns the marker of a value no static analysis can name:
+// {"$unknown": true}, with no type and no not_null. Each call returns a new map.
+func Unknown() map[string]interface{} {
+	return map[string]interface{}{Key: true}
+}
+
 // marker is the marker map of an unknown value with reference text ref.
 func marker(ref string) map[string]interface{} {
 	m := map[string]interface{}{Key: true}

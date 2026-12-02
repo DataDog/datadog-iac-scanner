@@ -13,7 +13,9 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/jsonhcl"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/resourcemeta"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	hcljson "github.com/hashicorp/hcl/v2/json"
@@ -68,6 +70,11 @@ func parseJSONConfig(src []byte, filename string, inputVars converter.VariableMa
 	}
 	out["_dd_lines"] = ddLines
 	unknownval.Finalize(out)
+	if unknownval.Enabled.Load() {
+		if body, ok := jsonhcl.ParseBody(src, filename); ok {
+			resourcemeta.AttachDocument(out, body)
+		}
+	}
 	return out, nil
 }
 

@@ -81,6 +81,9 @@ func (e *Evaluator) OverrideDocument(
 	ctx context.Context, override *ResourceOverride, scope *ModuleScope,
 ) map[string]interface{} {
 	r := ResolvedResource{Body: override.Effective.Body, Scope: scope, Data: override.Effective.Type == blockTypeData}
+	if labels := override.Effective.Labels; len(labels) == 2 {
+		r.Type, r.Name = labels[0], labels[1]
+	}
 	evalCtx := &hcl.EvalContext{}
 	if scope != nil {
 		evalCtx = scope.evalCtx
