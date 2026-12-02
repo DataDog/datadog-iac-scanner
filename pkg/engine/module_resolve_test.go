@@ -684,7 +684,7 @@ resource "aws_sqs_queue_policy" "this" {
 	policies, _ := resource["aws_sqs_queue_policy"].(map[string]interface{})
 	this, _ := policies["this"].(map[string]interface{})
 	require.Equal(t,
-		`{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Principals":{"AWS":["*"]}}],"Version":"2012-10-17"}`+"\n", this["policy"])
+		`{"Statement":[{"Action":"sqs:*","Effect":"Allow","Principal":{"AWS":["*"]}}],"Version":"2012-10-17"}`+"\n", this["policy"])
 
 	require.True(t, res.suppressed["mod-id"]["data.aws_ami"]["ubuntu"])
 	require.True(t, res.suppressed["mod-id"]["data.aws_iam_policy_document"]["p"])

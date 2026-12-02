@@ -332,16 +332,20 @@ func (d decoder) documents(attr *hcl.Attribute) ([]policyDocument, bool) {
 	return out, true
 }
 
+// renderedStatement is one statement in the shape the provider writes to the
+// json attribute: the AWS policy grammar keys, Action, Principal and Resource
+// (singular), with a single action, resource or principal written as a string
+// the way the provider does.
 type renderedStatement struct {
-	Actions       []string                       `json:"Actions,omitempty"`
-	Condition     map[string]map[string][]string `json:"Condition,omitempty"`
-	Effect        string                         `json:"Effect,omitempty"`
-	NotActions    []string                       `json:"Not_actions,omitempty"`
-	NotPrincipals map[string][]string            `json:"Not_principals,omitempty"`
-	NotResources  []string                       `json:"Not_resources,omitempty"`
-	Principals    map[string][]string            `json:"Principals,omitempty"`
-	Resources     []string                       `json:"Resources,omitempty"`
-	Sid           string                         `json:"Sid,omitempty"`
+	Action       interface{}                    `json:"Action,omitempty"`
+	Condition    map[string]map[string][]string `json:"Condition,omitempty"`
+	Effect       string                         `json:"Effect,omitempty"`
+	NotAction    interface{}                    `json:"NotAction,omitempty"`
+	NotPrincipal interface{}                    `json:"NotPrincipal,omitempty"`
+	NotResource  interface{}                    `json:"NotResource,omitempty"`
+	Principal    interface{}                    `json:"Principal,omitempty"`
+	Resource     interface{}                    `json:"Resource,omitempty"`
+	Sid          string                         `json:"Sid,omitempty"`
 }
 
 type renderedPolicy struct {
@@ -350,8 +354,32 @@ type renderedPolicy struct {
 	Version   string              `json:"Version,omitempty"`
 }
 
-// render renders the policy in the shape rules read from the data source's json
-// attribute.
+// collapseList is a list of values as the provider writes it: nothing when
+// empty, the value itself when there is one, the list otherwise.
+func collapseList(list []string) interface{} {
+	switch len(list) {
+	case 0:
+		return nil
+	case 1:
+		return list[0]
+	}
+	return list
+}
+
+// collapsePrincipal is a principal map as the provider writes it: the bare "*"
+// for an every-principal statement, the map otherwise.
+func collapsePrincipal(p map[string][]string) interface{} {
+	if len(p) == 0 {
+		return nil
+	}
+	if ids, ok := p["*"]; ok && len(p) == 1 && len(ids) == 1 && ids[0] == "*" {
+		return "*"
+	}
+	return p
+}
+
+// render renders the policy in the shape the provider writes to the json
+// attribute, which is what rules read from it.
 func (p policyDocument) render() (string, error) {
 	// The provider writes its default version when none is given.
 	version := p.Version
@@ -365,15 +393,15 @@ func (p policyDocument) render() (string, error) {
 	for i := range p.Statements {
 		st := &p.Statements[i]
 		out.Statement[i] = renderedStatement{
-			Actions:       st.Actions,
-			Condition:     st.Condition,
-			Effect:        st.Effect,
-			NotActions:    st.NotActions,
-			NotPrincipals: st.NotPrincipals,
-			NotResources:  st.NotResources,
-			Principals:    st.Principals,
-			Resources:     st.Resources,
-			Sid:           st.Sid,
+			Action:       collapseList(st.Actions),
+			Condition:    st.Condition,
+			Effect:       st.Effect,
+			NotAction:    collapseList(st.NotActions),
+			NotPrincipal: collapsePrincipal(st.NotPrincipals),
+			NotResource:  collapseList(st.NotResources),
+			Principal:    collapsePrincipal(st.Principals),
+			Resource:     collapseList(st.Resources),
+			Sid:          st.Sid,
 		}
 	}
 	buf := &bytes.Buffer{}

@@ -48,7 +48,7 @@ data "aws_iam_policy_document" "combined" {
 	var data map[string]map[string]map[string]string
 	require.NoError(t, gocty.FromCtyValue(result["data"], &data))
 	require.Equal(t,
-		`{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Sid":"Base"},{"Actions":["s3:GetObject"],"Effect":"Allow","Sid":"Own"}],"Version":"2012-10-17"}`+"\n",
+		`{"Statement":[{"Action":"sqs:*","Effect":"Allow","Sid":"Base"},{"Action":"s3:GetObject","Effect":"Allow","Sid":"Own"}],"Version":"2012-10-17"}`+"\n",
 		data["aws_iam_policy_document"]["combined"]["json"])
 }
 

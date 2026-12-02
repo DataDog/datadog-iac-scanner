@@ -23,7 +23,7 @@ const wildcardPolicyRule = `package datadog
 DatadogPolicy contains result if {
 	some name, i
 	queue_policy := input.document[i].resource.aws_sqs_queue_policy[name]
-	policy := json.unmarshal(queue_policy.policy)
+	policy := policy_of(queue_policy.policy)
 	some statement in policy.Statement
 	wildcard(statement)
 
@@ -37,7 +37,11 @@ DatadogPolicy contains result if {
 
 wildcard(statement) if statement.Principal == "*"
 
-wildcard(statement) if "*" in statement.Principals.AWS
+wildcard(statement) if "*" in statement.Principal.AWS
+
+policy_of(p) := p if is_object(p)
+
+policy_of(p) := json.unmarshal(p) if is_string(p)
 `
 
 const amiOwnerRule = `package datadog

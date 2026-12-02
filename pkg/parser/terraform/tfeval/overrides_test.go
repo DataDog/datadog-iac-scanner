@@ -444,8 +444,8 @@ resource "example" "this" {
 				e.OverrideDocument(ctx, &overrides[0], r.Scope),
 				e.OverrideDocument(ctx, &overrides[0], e.StandaloneOverrideScope(ctx, dir)),
 			} {
-				require.Contains(t, doc["base_policy"], `["s3:GetObject"]`)
-				require.Contains(t, doc["policy"], `["*"]`)
+				require.Contains(t, doc["base_policy"], `"Action":"s3:GetObject"`)
+				require.Contains(t, doc["policy"], `"Action":"*"`)
 				require.Contains(t, doc["policy"], "${var.arn}")
 				require.Equal(t, map[string]interface{}{"label": "loop", "policy": doc["policy"]}, doc["setting"])
 				require.Equal(t, map[string]interface{}{"policy": "${data.aws_iam_policy_document.example[0].json}"}, doc["masked"])
@@ -483,7 +483,7 @@ resource "example" "this" { effective = data.aws_iam_policy_document.example.jso
 	require.NoError(t, err)
 	r := findResource(t, resources, "example", "this")
 	doc := AttributesToDocument(&r)
-	require.Contains(t, doc["original"], `["s3:GetObject"]`)
+	require.Contains(t, doc["original"], `"Action":"s3:GetObject"`)
 	require.Contains(t, doc["original"], "${var.arn}")
 	require.Equal(t, doc["original"], doc["effective"])
 }
