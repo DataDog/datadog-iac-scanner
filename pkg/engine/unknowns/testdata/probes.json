@@ -1421,5 +1421,27 @@
   "want": [
    "open"
   ]
+ },
+ {
+  "name": "M1 a user's object with a $unknown key is not a marker (must report)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r.tags.Team }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "$unknown": "metadata"
+     }
+    },
+    "r2": {
+     "tags": {
+      "$unknown": true,
+      "Team": "x"
+     }
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
  }
 ]

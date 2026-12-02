@@ -1125,7 +1125,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	evalStart := time.Now()
 	results, err := qCtx.Query.OpaQuery.Eval(qCtx.Ctx, options...)
 	if err == nil {
-		results, err = dropUnknownFindings(qCtx.Ctx, &qCtx.Query.OpaQuery, payload, results)
+		results, err = dropUnknownFindingsFor(qCtx.Ctx, c.QueryLoader, &qCtx.Query.Metadata, &qCtx.Query.OpaQuery, payload, results)
 	}
 	evalDuration := time.Since(evalStart)
 	qCtx.payload = nil

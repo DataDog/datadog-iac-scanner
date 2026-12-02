@@ -43,12 +43,19 @@ func init() {
 	}
 }
 
-// StopProfile ends the CPU profile, if one is running.
+// StopProfile ends the CPU profile, if one is running, and writes the
+// allocation profile when DD_IAC_MEMPROFILE=<file> is set.
 func StopProfile() {
 	if profileFile != nil {
 		pprof.StopCPUProfile()
 		_ = profileFile.Close()
 		profileFile = nil
+	}
+	if path := os.Getenv("DD_IAC_MEMPROFILE"); path != "" {
+		if f, err := os.Create(path); err == nil {
+			_ = pprof.Lookup("allocs").WriteTo(f, 0)
+			_ = f.Close()
+		}
 	}
 }
 
@@ -128,7 +135,11 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 var hasMarkerCache sync.Map // ast.Value (payload) -> bool
 
 // ResetCache drops the per-payload cache; called at the end of each scan.
-func ResetCache() { hasMarkerCache.Clear() }
+func ResetCache() {
+	hasMarkerCache.Clear()
+	ResetOpNames()
+	ResetExprInfo()
+}
 
 // HasMarker reports whether a payload holds a marker anywhere; cached per payload.
 func HasMarker(v ast.Value) bool {

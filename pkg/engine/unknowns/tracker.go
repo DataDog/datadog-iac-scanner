@@ -39,12 +39,18 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/topdown"
 )
 
-var markerKey = ast.StringTerm("$unknown")
+var (
+	markerKey  = ast.StringTerm("$unknown")
+	documentKey = ast.StringTerm("document")
+	notNullKey = ast.StringTerm("not_null")
+	typeKey    = ast.StringTerm("type")
+)
 
 // UnknownRune stands for the unknown parts of a partly known string:
 // "serviceAccount:${google_service_account.ci.email}" reaches rules as
@@ -66,9 +72,26 @@ func partial(v ast.Value) (string, bool) {
 
 func isMarker(v ast.Value) bool {
 	if o, ok := v.(ast.Object); ok {
-		return o.Get(markerKey) != nil
+		return isMarkerObject(o)
 	}
 	_, ok := partial(v)
+	return ok
+}
+
+// isMarkerObject: exactly the marker's shape, {"$unknown": true} plus
+// optional "not_null" and "type", so a user's own object with a "$unknown"
+// key (a tag, a map) is not taken for one.
+func isMarkerObject(o ast.Object) bool {
+	m := o.Get(markerKey)
+	if m == nil || m.Value.Compare(ast.Boolean(true)) != 0 || o.Len() > 3 {
+		return false
+	}
+	ok := true
+	o.Foreach(func(k, _ *ast.Term) {
+		if !k.Equal(markerKey) && !k.Equal(notNullKey) && !k.Equal(typeKey) {
+			ok = false
+		}
+	})
 	return ok
 }
 
@@ -307,6 +330,9 @@ type segment struct {
 	// presentation: the step only computes values for the reported fields
 	// (searchKey, resourceName, ...); its reads are not part of the proof.
 	presentation bool
+	// unbound: the variables of expr not bound when it was entered (Eval);
+	// a redo and the Exit re-check look them up as unbound.
+	unbound []ast.Var
 }
 
 type tracker struct {
@@ -329,6 +355,7 @@ type tracker struct {
 	ruleUnsure map[string]bool
 	inRecheck  bool // the Exit re-check of a proof step is running
 	keysMemo   map[ast.Value]bool
+	infos      map[*ast.Expr]*exprInfo
 	uncertain map[string]map[string]bool // set rules: elements whose presence read a marker
 	varSource map[uint64]map[ast.Var]string // variable bound to a rule value, per query
 	isElse    map[string]bool
@@ -336,10 +363,7 @@ type tracker struct {
 	cleanBy   map[string]map[string]bool // per DatadogPolicy rule path: findings that read no marker
 	all       map[string]interface{}
 	events    int
-	// Per-expression facts that do not depend on bindings, computed once.
-	univCache map[*ast.Expr]bool
-	dataRefs  map[*ast.Expr][]string
-	termCache map[*ast.Expr][]*ast.Term
+	// Per-value memo (expression facts are shared: see exprInfo).
 	memberMemo map[ast.Value]bool
 	// Cross-document reasoning, for tracing on a reduced input (only the
 	// documents a rule's findings are in). crossDoc: some negation,
@@ -367,7 +391,6 @@ type tracker struct {
 	rulePaths  map[*ast.Rule]string
 	policyRule map[*ast.Rule]bool
 	elseRule   map[*ast.Rule]bool
-	unboundAt map[exprAt][]ast.Var // variables unbound when an expression was entered
 	anyTouched map[uint64]bool           // queries under which a marker was read
 	funcDirty  map[string]bool           // function call (path + argument hashes) whose result read a marker
 	funcAny    map[string]bool           // function call whose evaluation read a marker anywhere
@@ -708,32 +731,85 @@ type exprAt struct {
 	expr *ast.Expr
 }
 
-// termsOf lists the references and variables of an expression, in walk order.
-func (t *tracker) termsOf(x *ast.Expr) []*ast.Term {
-	ts, ok := t.termCache[x]
-	if !ok {
-		ast.WalkTerms(x, func(term *ast.Term) bool {
-			switch term.Value.(type) {
-			case ast.Ref, ast.Var:
-				ts = append(ts, term)
+type srcBind struct {
+	v    ast.Var
+	path string
+}
+
+// exprInfo: facts about an expression that do not depend on bindings. The
+// expressions belong to the compiled rules, so they are computed once per
+// scan and shared by every traced evaluation (ResetExprInfo clears them).
+type exprInfo struct {
+	terms    []*ast.Term // references and variables, in walk order
+	vars     []ast.Var   // the variables of terms, each once
+	calls    []ast.Call  // nested calls
+	refs     []ast.Ref   // every reference, in walk order
+	dataRefs []string    // references to data.*, as strings
+	univ     bool        // universalExpr
+	src      srcBind     // x = data.path binds x to a rule value
+}
+
+// ResetExprInfo is kept for the scanner's reset hook; the facts live on each
+// tracker (sharing them across traces saved no CPU on kics and cost 7% peak memory).
+func ResetExprInfo() {}
+
+func (t *tracker) infoOf(x *ast.Expr) *exprInfo {
+	if in, ok := t.infos[x]; ok {
+		return in
+	}
+	in := &exprInfo{univ: universalExpr(x)}
+	ast.WalkTerms(x, func(term *ast.Term) bool {
+		switch v := term.Value.(type) {
+		case ast.Ref:
+			in.terms = append(in.terms, term)
+			in.refs = append(in.refs, v)
+			if h, ok := v[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
+				in.dataRefs = append(in.dataRefs, v.String())
+			}
+		case ast.Var:
+			in.terms = append(in.terms, term)
+		case ast.Call:
+			if len(v) > 0 {
+				in.calls = append(in.calls, v)
+			}
+		}
+		return false
+	})
+	seen := ast.NewVarSet()
+	for _, term := range in.terms {
+		ast.WalkVars(term, func(v ast.Var) bool {
+			if !seen.Contains(v) {
+				seen.Add(v)
+				in.vars = append(in.vars, v)
 			}
 			return false
 		})
-		t.termCache[x] = ts
 	}
-	return ts
+	if terms, ok := x.Terms.([]*ast.Term); ok && len(terms) == 3 && (opName(terms[0]) == "eq" || opName(terms[0]) == "assign") {
+		for _, j := range [][2]int{{1, 2}, {2, 1}} {
+			v, isVar := terms[j[0]].Value.(ast.Var)
+			r, isRef := terms[j[1]].Value.(ast.Ref)
+			if isVar && isRef {
+				if h, ok := r[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
+					in.src = srcBind{v, r.String()} // the last match wins
+				}
+			}
+		}
+	}
+	t.infos[x] = in
+	return in
 }
+
+func (t *tracker) termsOf(x *ast.Expr) []*ast.Term { return t.infoOf(x).terms }
+func (t *tracker) varsOf(x *ast.Expr) []ast.Var    { return t.infoOf(x).vars }
+func (t *tracker) callsOf(x *ast.Expr) []ast.Call  { return t.infoOf(x).calls }
+func (t *tracker) sourceOf(x *ast.Expr) srcBind    { return t.infoOf(x).src }
 
 func (t *tracker) universalOf(x *ast.Expr) bool {
 	if x == nil {
 		return false
 	}
-	u, ok := t.univCache[x]
-	if !ok {
-		u = universalExpr(x)
-		t.univCache[x] = u
-	}
-	return u
+	return t.infoOf(x).univ
 }
 
 func newTracker(input ast.Value) *tracker {
@@ -762,11 +838,11 @@ func newTrackerFields(input ast.Value) *tracker {
 	return &tracker{
 		input: input, frames: map[uint64][]*segment{}, owner: map[uint64]*segment{},
 		seen: map[uint64]bool{}, universal: map[uint64]bool{}, lastExpr: map[uint64]*ast.Expr{},
-		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{}, ruleTried: map[string]bool{}, ruleClean: map[string]bool{}, ruleUnsure: map[string]bool{}, keysMemo: map[ast.Value]bool{},
+		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{}, ruleTried: map[string]bool{}, ruleClean: map[string]bool{}, ruleUnsure: map[string]bool{}, keysMemo: map[ast.Value]bool{}, infos: map[*ast.Expr]*exprInfo{},
 		uncertain: map[string]map[string]bool{}, varSource: map[uint64]map[ast.Var]string{},
 		clean: map[string]interface{}{}, all: map[string]interface{}{}, cleanBy: map[string]map[string]bool{},
-		univCache: map[*ast.Expr]bool{}, dataRefs: map[*ast.Expr][]string{}, termCache: map[*ast.Expr][]*ast.Term{}, memberMemo: map[ast.Value]bool{},
-		docTouched: map[uint64]bool{}, docIter: map[uint64]map[ast.Var]bool{}, ruleBody: map[uint64]bool{}, docRule: map[string]bool{}, funcDocs: map[string]bool{}, unboundAt: map[exprAt][]ast.Var{},
+		memberMemo: map[ast.Value]bool{},
+		docTouched: map[uint64]bool{}, docIter: map[uint64]map[ast.Var]bool{}, ruleBody: map[uint64]bool{}, docRule: map[string]bool{}, funcDocs: map[string]bool{},
 		anyTouched: map[uint64]bool{}, funcDirty: map[string]bool{}, funcAny: map[string]bool{}, funcArity: map[string]int{},
 	}
 }
@@ -785,12 +861,25 @@ func (t *tracker) current(q uint64) *segment {
 	return fs[len(fs)-1]
 }
 
+// opNames caches the operator name of a call term (Ref.String allocates,
+// and it is asked for on most events). Terms belong to the compiled rules.
+var opNames sync.Map // *ast.Term -> string
+
 func opName(term *ast.Term) string {
-	if r, ok := term.Value.(ast.Ref); ok {
-		return r.String()
+	r, ok := term.Value.(ast.Ref)
+	if !ok {
+		return ""
 	}
-	return ""
+	if s, ok := opNames.Load(term); ok {
+		return s.(string)
+	}
+	s := r.String()
+	opNames.Store(term, s)
+	return s
 }
+
+// ResetOpNames drops the operator-name cache (between scans).
+func ResetOpNames() { opNames.Clear() }
 
 // universalExpr: an expression whose answer depends on all members of what it reads.
 func universalExpr(x *ast.Expr) bool {
@@ -890,17 +979,7 @@ func (t *tracker) refsTainted(x *ast.Expr) bool {
 	if x == nil || (len(t.ruleTaint) == 0 && len(t.ruleUnsure) == 0) {
 		return false
 	}
-	refs, ok := t.dataRefs[x]
-	if !ok {
-		ast.WalkRefs(x, func(r ast.Ref) bool {
-			if h, ok := r[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
-				refs = append(refs, r.String())
-			}
-			return false
-		})
-		t.dataRefs[x] = refs
-	}
-	for _, s := range refs {
+	for _, s := range t.infoOf(x).dataRefs {
 		if t.taintedPath(s) {
 			return true
 		}
@@ -1115,79 +1194,86 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 	// The same holds for `xs[k] = v` with v not bound yet: the member value only
 	// moves into v, and every later use of v is checked where it happens. (OPA
 	// compiles `some k, _ in xs` this way, with `_` renamed to a local.)
-	discards := func(other *ast.Term) bool {
-		if isWildcard(other) {
-			return true
-		}
-		v, ok := other.Value.(ast.Var)
-		return ok && lookup(v) == nil
-	}
-	keysOnly := map[*ast.Term]bool{}
+	// (No closures or maps here: this runs on most events under a not.)
+	var keys1, keys2 *ast.Term
 	if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) == 3 && (opName(terms[0]) == "eq" || opName(terms[0]) == "assign") {
-		if discards(terms[1]) {
-			keysOnly[terms[2]] = true
+		if discardsVal(terms[1], lookup) {
+			keys1 = terms[2]
 		}
-		if discards(terms[2]) {
-			keysOnly[terms[1]] = true
+		if discardsVal(terms[2], lookup) {
+			keys2 = terms[1]
 		}
 	}
 	_, bare := expr.Terms.(*ast.Term)
-	ast.WalkTerms(expr, func(term *ast.Term) bool {
+	for _, term := range t.termsOf(expr) {
 		r, ok := term.Value.(ast.Ref)
 		if !ok {
-			return false
+			continue
 		}
 		v, at := t.prefixAt(r, lookup)
 		if at < 0 || v == nil {
-			return hit
+			continue
 		}
-		if keysOnly[term] && !isSet(v) {
-			return hit // only keys or indexes are read, and they are known
+		if (term == keys1 || term == keys2) && !isSet(v) {
+			continue // only keys or indexes are read, and they are known
 		}
 		// Every member counts here: does any member reach a marker along the
 		// rest of the path (or hold one where the value is used whole)?
 		if t.pathMarked(v, r[at+1:], lookup, bare) {
-			hit = true
-		}
-		return hit
-	})
-	if hit {
-		return true
-	}
-	check := func(op string, args []*ast.Term) {
-		if !collectionOps[op] {
-			return
-		}
-		for i, a := range args {
-			val := t.value(a, lookup)
-			if val == nil || !t.hasMarkerMember(val) || isMarker(val) {
-				continue // a marker as the whole argument is caught above
-			}
-			if isSet(val) {
-				hit = true
-				continue
-			}
-			if shapeOps[op] {
-				continue
-			}
-			// some k, _ in xs: the value argument is discarded, keys are known.
-			if op == "internal.member_3" && i == 2 && discards(args[1]) {
-				continue
-			}
-			hit = true
+			return true
 		}
 	}
 	if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) > 0 {
-		check(opName(terms[0]), terms[1:])
-	}
-	ast.WalkTerms(expr, func(term *ast.Term) bool {
-		if c, ok := term.Value.(ast.Call); ok && len(c) > 0 {
-			check(opName(c[0]), c[1:])
+		if t.collectionHit(opName(terms[0]), terms[1:], lookup) {
+			return true
 		}
-		return hit
-	})
-	return hit
+	}
+	for _, c := range t.callsOf(expr) {
+		if t.collectionHit(opName(c[0]), c[1:], lookup) {
+			return true
+		}
+	}
+	return false
 }
+
+// discardsVal: other is `_` or a variable not bound yet (the member value
+// moves into it and is checked where it is used).
+func discardsVal(other *ast.Term, lookup func(ast.Var) ast.Value) bool {
+	if isWildcard(other) {
+		return true
+	}
+	v, ok := other.Value.(ast.Var)
+	return ok && lookup(v) == nil
+}
+
+// collectionHit: a builtin whose answer depends on every member of a
+// collection argument that holds a marker member.
+func (t *tracker) collectionHit(op string, args []*ast.Term, lookup func(ast.Var) ast.Value) bool {
+	if !collectionOps[op] {
+		return false
+	}
+	for i, a := range args {
+		val := t.value(a, lookup)
+		if val == nil || !t.hasMarkerMember(val) || isMarker(val) {
+			continue // a marker as the whole argument is caught above
+		}
+		if isSet(val) {
+			return true
+		}
+		if shapeOps[op] {
+			continue
+		}
+		// some k, _ in xs: the value argument is discarded, keys are known.
+		if op == "internal.member_3" && i == 2 && discardsVal(args[1], lookup) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// plugEv plugs a term with the bindings of the current event.
+func (t *tracker) plugEv(term *ast.Term) *ast.Term { return t.ev.Plug(term) }
 
 func (t *tracker) TraceEvent(e topdown.Event) {
 	t.events++
@@ -1255,25 +1341,41 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		if !ok {
 			return
 		}
+		// The step at expr.Index replaces the previous attempt there. Segments
+		// are reused in place: a replaced step's calls have all returned, so
+		// nothing writes to it any more (this keeps the traced pass from
+		// allocating one segment per event).
 		fs := t.frames[e.QueryID]
+		i := len(fs)
 		if expr.Index >= 0 && expr.Index < len(fs) {
-			fs = fs[:expr.Index]
+			i = expr.Index
 		}
-		t.frames[e.QueryID] = append(fs, &segment{q: e.QueryID, expr: expr, presentation: t.presentation[expr]})
+		var prevUnbound []ast.Var
+		if i < len(fs) && fs[i].expr == expr {
+			prevUnbound = fs[i].unbound // a redo keeps what was unbound at the Eval
+		}
+		var seg *segment
+		if i < cap(fs) {
+			seg = fs[:i+1][i]
+		}
+		if seg == nil {
+			seg = &segment{}
+			fs = append(fs[:i], seg)
+		} else {
+			fs = fs[:i+1]
+		}
+		ub := seg.unbound[:0] // reuse the slice
+		if e.Op == topdown.RedoOp && prevUnbound != nil {
+			ub = prevUnbound // the same segment (fs[i]): keep its list
+		}
+		*seg = segment{q: e.QueryID, expr: expr, presentation: t.presentation[expr], unbound: ub}
+		t.frames[e.QueryID] = fs
 		t.lastExpr[e.QueryID] = expr
-		if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) == 3 && (opName(terms[0]) == "eq" || opName(terms[0]) == "assign") {
-			for _, j := range [][2]int{{1, 2}, {2, 1}} {
-				v, isVar := terms[j[0]].Value.(ast.Var)
-				r, isRef := terms[j[1]].Value.(ast.Ref)
-				if isVar && isRef {
-					if h, ok := r[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
-						if t.varSource[e.QueryID] == nil {
-							t.varSource[e.QueryID] = map[ast.Var]string{}
-						}
-						t.varSource[e.QueryID][v] = r.String()
-					}
-				}
+		if b := t.sourceOf(expr); b.path != "" {
+			if t.varSource[e.QueryID] == nil {
+				t.varSource[e.QueryID] = map[ast.Var]string{}
 			}
+			t.varSource[e.QueryID][b.v] = b.path
 		}
 		// Look variables up on demand instead of asking OPA to copy every
 		// binding into each event (PlugLocalVars), which is the costly part.
@@ -1281,10 +1383,9 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		// On a redo, the variables this expression binds still hold the value
 		// of the previous attempt; they were unbound when it started, so they
 		// are looked up as unbound (recorded at the Eval).
-		key := exprAt{e.QueryID, expr}
 		t.stale = nil
 		if e.Op == topdown.RedoOp {
-			t.stale = t.unboundAt[key]
+			t.stale = seg.unbound
 		}
 		lookup := t.lookupFn
 		universal := t.universal[e.QueryID] || t.universalOf(expr)
@@ -1329,19 +1430,10 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			return
 		}
 		if e.Op == topdown.EvalOp {
-			var unbound []ast.Var
-			for _, term := range t.termsOf(expr) {
-				ast.WalkVars(term, func(v ast.Var) bool {
-					if lookup(v) == nil {
-						unbound = append(unbound, v)
-					}
-					return false
-				})
-			}
-			if unbound != nil {
-				t.unboundAt[key] = unbound
-			} else {
-				delete(t.unboundAt, key)
+			for _, v := range t.varsOf(expr) {
+				if lookup(v) == nil {
+					seg.unbound = append(seg.unbound, v)
+				}
 			}
 		}
 		// On a redo the bindings are still those of the attempt that just
@@ -1356,7 +1448,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			}
 			if _, isRuleValue := t.ruleOf[e.QueryID]; isRuleValue {
 				t.current(e.QueryID).touched = true
-				t.recordRuleTaint(e.QueryID, func(term *ast.Term) *ast.Term { return t.ev.Plug(term) })
+				t.recordRuleTaint(e.QueryID, t.plugEv)
 			} else {
 				t.touch(e.QueryID)
 			}
@@ -1378,7 +1470,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				}
 				continue
 			}
-			if ub := t.unboundAt[exprAt{e.QueryID, s.expr}]; !s.touched && s.expr != nil && len(ub) > 0 {
+			if ub := s.unbound; !s.touched && s.expr != nil && len(ub) > 0 {
 				// Only steps that had unbound variables when evaluated need it.
 				// Variables this step bound as a whole (x := ..., the output of a
 				// call, the element of a loop) are looked up as unbound, so the
@@ -1395,7 +1487,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				}
 			}
 			if t.docsVal != nil && !t.crossDoc && s.expr != nil && t.isPolicyRule(r) {
-				t.stale = outputVars(s.expr, t.unboundAt[exprAt{e.QueryID, s.expr}])
+				t.stale = outputVars(s.expr, s.unbound)
 				if t.docRuleUse(e.QueryID, s.expr, t.lookupFn, false) {
 					t.crossDoc, t.crossWhy = true, "uses a value built from all documents: "+s.expr.String()
 				}
@@ -1437,7 +1529,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			if dirty || t.anyTouched[e.QueryID] || t.docTouched[e.QueryID] {
 				vals = make([]ast.Value, len(r.Head.Args))
 				for i, a := range r.Head.Args {
-					if p := (&e).Plug(a); p != nil {
+					if p := t.ev.Plug(a); p != nil {
 						vals[i] = p.Value
 					}
 				}
@@ -1463,7 +1555,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				delete(t.ruleUnsure, path)
 			}
 			if dirty {
-				t.recordRuleTaint(e.QueryID, func(term *ast.Term) *ast.Term { return (&e).Plug(term) })
+				t.recordRuleTaint(e.QueryID, t.plugEv)
 			}
 			return
 		}
@@ -1477,13 +1569,14 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			return
 		}
 		rulePath := t.pathOf(r)
-		if pk := (&e).Plug(r.Head.Key); pk != nil && ast.IsConstant(pk.Value) {
+		if pk := t.ev.Plug(r.Head.Key); pk != nil && ast.IsConstant(pk.Value) {
 			t.record(rulePath, pk.Value, dirty)
 			return
 		}
+		locals := e.Locals // not e itself: a closure over e would move every event to the heap
 		plugged, err := ast.TransformVars(r.Head.Key.Copy(), func(v ast.Var) (ast.Value, error) {
-			if e.Locals != nil {
-				if x := e.Locals.Get(v); x != nil {
+			if locals != nil {
+				if x := locals.Get(v); x != nil {
 					return x, nil
 				}
 			}
@@ -1977,11 +2070,14 @@ func (t *tracker) markedAlong(v ast.Value, steps []*ast.Term, lookup func(ast.Va
 // anything other than iterating the documents in this query.
 func (t *tracker) positionalDocs(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Value) bool {
 	found := false
-	ast.WalkRefs(expr, func(r ast.Ref) bool {
+	for _, r := range t.infoOf(expr).refs {
+		if found {
+			break
+		}
 		// input.document[k], or v[k] where v holds the document list.
 		idx := -1
 		if h, ok := r[0].Value.(ast.Var); ok {
-			if len(r) >= 3 && h.Equal(ast.InputRootDocument.Value) && r[1].Equal(ast.StringTerm("document")) {
+			if len(r) >= 3 && h.Equal(ast.InputRootDocument.Value) && r[1].Equal(documentKey) {
 				idx = 2
 			} else if len(r) >= 2 && !h.Equal(ast.InputRootDocument.Value) && !h.Equal(ast.DefaultRootDocument.Value) {
 				if v := lookup(h); v != nil && v == t.docsVal {
@@ -2007,8 +2103,7 @@ func (t *tracker) positionalDocs(q uint64, expr *ast.Expr, lookup func(ast.Var) 
 				}
 			}
 		}
-		return found
-	})
+	}
 	return found
 }
 

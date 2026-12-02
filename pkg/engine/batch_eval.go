@@ -207,7 +207,7 @@ func (c *Inspector) evalQueryBatch(
 ) {
 	results, evalDuration, err := evalBatchSafely(ctx, batch)
 	if err == nil {
-		err = dropUnknownBatchFindings(ctx, batch, results) // prototype: unknowns.Enabled
+		err = dropUnknownBatchFindingsFor(ctx, c.QueryLoader, queries, plans, batch, results) // prototype: unknowns.Enabled
 	}
 	if err != nil {
 		if topdown.IsCancel(err) || ctx.Err() != nil {
