@@ -3536,3 +3536,27 @@ resource "aws_subnet" "s" { cidr_block = var.cidr }
 		})
 	}
 }
+
+func TestEvaluateModule_RuntimeFunctionsStayUnknown(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "m", map[string]string{"main.tf": `
+resource "aws_s3_bucket" "this" {
+  acl     = can(uuid()) ? "public-read" : "private"
+  created = try(timestamp(), "never")
+  hash    = bcrypt("secret")
+}
+`})
+	resources, _, _, err := New().EvaluateModule(context.Background(), dir, nil)
+	if err != nil {
+		t.Fatalf("EvaluateModule: %v", err)
+	}
+	r := findResource(t, resources, "aws_s3_bucket", "this")
+	for _, name := range []string{"acl", "created", "hash"} {
+		v, ok := r.Attributes[name]
+		if !ok {
+			t.Fatalf("attribute %s missing", name)
+		}
+		if v.IsWhollyKnown() {
+			t.Fatalf("attribute %s = %#v, want unknown: the function only has a value when Terraform runs", name, v)
+		}
+	}
+}

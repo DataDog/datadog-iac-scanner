@@ -149,6 +149,7 @@ var TerraformFuncs = func() map[string]function.Function {
 		"yamlencode":       ctyyaml.YAMLEncodeFunc,
 		"zipmap":           stdlib.ZipmapFunc,
 	}
+	maps.Copy(funcs, runtimeFuncs)
 	funcs["templatestring"] = makeTemplateStringFunc(func() map[string]function.Function {
 		return funcs
 	})
