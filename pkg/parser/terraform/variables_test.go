@@ -345,3 +345,14 @@ variable "bucket" { default = "from-tofu" }
 	vars := got["var"].AsValueMap()
 	require.Equal(t, "from-tofu", vars["bucket"].AsString())
 }
+
+func TestGetInputVariablesFromJSONFileKeepsStringsLiteral(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "terraform.tfvars.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"sum": "${1+1}", "arn": "arn:aws:iam::*:user/${aws:username}"}`), 0o600))
+
+	got, err := getInputVariablesFromFile(context.Background(), vfs.DiskFS{}, path)
+	require.NoError(t, err)
+	require.True(t, got["sum"].RawEquals(cty.StringVal("${1+1}")), "JSON strings are not templates")
+	require.True(t, got["arn"].RawEquals(cty.StringVal("arn:aws:iam::*:user/${aws:username}")))
+}

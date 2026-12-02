@@ -206,3 +206,16 @@ func TestLoadRootVarsIgnoresCaseMismatchedAutoTfvars(t *testing.T) {
 	require.True(t, vars["env"].RawEquals(cty.StringVal("base")), "case-mismatched auto.tfvars must not override terraform.tfvars")
 	require.True(t, vars["region"].RawEquals(cty.StringVal("eu-west-1")), "case-mismatched *.auto.tfvars.json must not override")
 }
+
+func TestLoadRootVarsKeepsJSONStringsLiteral(t *testing.T) {
+	root := t.TempDir()
+	dir := writeModule(t, root, "stack", map[string]string{
+		"terraform.tfvars.json": `{"sum": "${1+1}", "arn": "arn:aws:iam::*:user/${aws:username}"}`,
+		"a.auto.tfvars":         `native = "public-${"read"}"`,
+	})
+
+	vars := New().LoadRootVars(dir)
+	require.True(t, vars["sum"].RawEquals(cty.StringVal("${1+1}")), "JSON strings are not templates")
+	require.True(t, vars["arn"].RawEquals(cty.StringVal("arn:aws:iam::*:user/${aws:username}")))
+	require.True(t, vars["native"].RawEquals(cty.StringVal("public-read")), "native constant templates are evaluated")
+}
