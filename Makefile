@@ -7,7 +7,6 @@ GOLINT := golangci-lint
 COMMIT := $(shell git rev-parse HEAD)
 VERSION := snapshot-$(shell echo ${COMMIT} | cut -c1-8)
 LIB = $(shell pwd)/lib
-IMAGE_TAG := dev
 TARGET_BIN ?= bin/datadog-iac-scanner
 CONSTANTS_PATH = github.com/DataDog/datadog-iac-scanner/internal/constants
 

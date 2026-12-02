@@ -26,7 +26,7 @@ func PrintSarifReport(ctx context.Context, path, filename string, body interface
 
 		sarifReport := reportModel.NewSarifReport()
 		for idx := range summary.Queries {
-			if _, err := sarifReport.BuildSarifIssue(ctx, &summary.Queries[idx], *sciInfo); err != nil {
+			if err := sarifReport.BuildSarifIssue(ctx, &summary.Queries[idx], *sciInfo); err != nil {
 				return err
 			}
 		}

@@ -51,7 +51,7 @@ func buildTestSarifReport(t *testing.T, queries ...model.QueryResult) *sarifRepo
 	for i := range queries {
 		vq := queries[i]
 		stampFingerprints(&vq)
-		_, err := report.BuildSarifIssue(context.Background(), &vq, model.SCIInfo{})
+		err := report.BuildSarifIssue(context.Background(), &vq, model.SCIInfo{})
 		require.NoError(t, err)
 	}
 	return report
@@ -299,15 +299,13 @@ func TestBuildSarifIssueWithFrameworks(t *testing.T) {
 	}
 
 	report := NewSarifReport().(*sarifReport)
-	cwe, err := report.BuildSarifIssue(ctx, &queryResult, model.SCIInfo{})
+	err := report.BuildSarifIssue(ctx, &queryResult, model.SCIInfo{})
 	require.NoError(t, err)
-
-	// Verify CWE was returned
-	require.Equal(t, "284", cwe)
 
 	// Verify that rules were created
 	require.Len(t, report.Runs[0].Tool.Driver.Rules, 1)
 	rule := report.Runs[0].Tool.Driver.Rules[0]
+	require.Contains(t, rule.RuleProperties["tags"], "CWE:284")
 
 	// Verify iac-frameworks are in rule properties
 	require.Contains(t, rule.RuleProperties, "iac-frameworks")
@@ -373,7 +371,7 @@ func TestBuildSarifIssue_ReportedFindingHasNoFix(t *testing.T) {
 				}
 
 				report := NewSarifReport().(*sarifReport)
-				_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+				err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 				require.NoError(t, err)
 				result := report.Runs[0].Results[0]
 				require.Empty(t, result.ResultFixes)

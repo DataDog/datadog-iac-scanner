@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,7 +36,7 @@ var reportGenerators = map[string]func(ctx context.Context, path, filename strin
 }
 
 func GetSupportedReportFormats() []string {
-	return []string{"sarif", "simple-json"}
+	return slices.Sorted(maps.Keys(reportGenerators))
 }
 
 // FileAnalyzer determines the type of extension in the passed config file by its content

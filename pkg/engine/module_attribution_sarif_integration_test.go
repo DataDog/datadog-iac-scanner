@@ -96,7 +96,7 @@ resource "aws_s3_bucket" "this" {
 	require.NotNil(t, summary.Queries[0].Files[0].ModuleAttribution)
 
 	report := reportModel.NewSarifReport()
-	_, err = report.BuildSarifIssue(context.Background(), &summary.Queries[0], model.SCIInfo{})
+	err = report.BuildSarifIssue(context.Background(), &summary.Queries[0], model.SCIInfo{})
 	require.NoError(t, err)
 
 	raw, err := json.Marshal(report)
@@ -227,7 +227,7 @@ resource "aws_s3_bucket" "reachable" { acl = "public-read" }
 			summary := model.CreateSummary(ctx, model.Counters{}, findings, "test", nil, repo, model.SCIInfo{})
 			report := reportModel.NewSarifReport()
 			for i := range summary.Queries {
-				_, err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
+				err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
 				require.NoError(t, err)
 			}
 			raw, err := json.Marshal(report)
@@ -394,7 +394,7 @@ resource "aws_s3_bucket" "root" {
 					require.Equal(t, absolute, summary, "report paths and fingerprints cannot depend on root spelling")
 					report := reportModel.NewSarifReport()
 					for i := range summary.Queries {
-						_, err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
+						err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
 						require.NoError(t, err)
 					}
 					raw, err := json.Marshal(report)
@@ -464,7 +464,7 @@ DatadogPolicy contains result if {
 	summary := model.CreateSummary(ctx, model.Counters{}, findings, "test", nil, repo, model.SCIInfo{})
 	report := reportModel.NewSarifReport()
 	for i := range summary.Queries {
-		_, err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
+		err = report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{})
 		require.NoError(t, err)
 	}
 	raw, err := json.Marshal(report)

@@ -166,7 +166,7 @@ type SarifRun struct {
 
 // SarifReport represents a usable sarif report reference
 type SarifReport interface {
-	BuildSarifIssue(ctx context.Context, issue *model.QueryResult, sciInfo model.SCIInfo) (string, error)
+	BuildSarifIssue(ctx context.Context, issue *model.QueryResult, sciInfo model.SCIInfo) error
 	AddTags(ctx context.Context, summary *model.Summary, diffAware *model.DiffAware) error
 	SortResults()
 }
@@ -296,7 +296,7 @@ func (sr *sarifReport) buildSarifRule(queryMetadata *ruleMetadata) int {
 
 // BuildSarifIssue creates a new entries in Results (one for each file) and new entry in Rules and Taxonomy if necessary
 // nolint:gocritic,gocyclo
-func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryResult, sciInfo model.SCIInfo) (string, error) {
+func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryResult, sciInfo model.SCIInfo) error {
 	contextLogger := logger.FromContext(ctx)
 	if len(issue.Files) > 0 {
 		metadata := ruleMetadata{
@@ -483,9 +483,8 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 			}
 			sr.Runs[0].Results = append(sr.Runs[0].Results, result)
 		}
-		return issue.CWE, nil
 	}
-	return "", nil
+	return nil
 }
 
 // buildSarifSuppressions returns the SARIF `suppressions` array for a
