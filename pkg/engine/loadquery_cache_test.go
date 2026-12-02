@@ -55,7 +55,7 @@ func staticQuery(platform, name, body string) model.QueryMetadata {
 }
 
 func clearPreparedCache() {
-	preparedQueryCache.Range(func(k, _ any) bool { preparedQueryCache.Delete(k); return true })
+	preparedQueryCache.Clear()
 }
 
 func TestBuildMergedInputData_PropagatesLibraryErrors(t *testing.T) {

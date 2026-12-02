@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -21,7 +23,6 @@ import (
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/antlr4-go/antlr/v4"
-	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 )
 
@@ -120,7 +121,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	s.Tracker.TrackFileFoundCountResources(c.CountResources)
 
 	if err != nil {
-		return errors.Wrapf(err, "failed to get file content: %s", filename)
+		return fmt.Errorf("failed to get file content: %s: %w", filename, err)
 	}
 	// Use the same path-derived contract for cache lookup and insertion.
 	contract := s.Parser.Contract(filename)

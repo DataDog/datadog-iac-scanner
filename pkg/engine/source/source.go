@@ -9,11 +9,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
-	"github.com/pkg/errors"
 )
 
 // QueryInspectorParameters is a struct that represents the optionn to select queries to be executed
@@ -88,7 +89,7 @@ func MergeInputData(defaultInputData, customInputData string) (string, error) {
 	}
 	mergedJSON, mergeErr := json.Marshal(dataJSON)
 	if mergeErr != nil {
-		return "", errors.Wrapf(mergeErr, "failed to merge query input data")
+		return "", fmt.Errorf("failed to merge query input data: %w", mergeErr)
 	}
 	return string(mergedJSON), nil
 }
@@ -136,7 +137,7 @@ func MergeModulesData(modules []tfmodules.ParsedModule, inputData string) (strin
 
 	mergedJSON, mergeErr := json.Marshal(dataJSON)
 	if mergeErr != nil {
-		return "", errors.Wrapf(mergeErr, "failed to merge query input data")
+		return "", fmt.Errorf("failed to merge query input data: %w", mergeErr)
 	}
 	return string(mergedJSON), nil
 }
@@ -147,7 +148,7 @@ func parseInputDataObject(inputData string) (map[string]any, error) {
 	}
 	data := map[string]any{}
 	if err := json.Unmarshal([]byte(inputData), &data); err != nil {
-		return nil, errors.Wrap(err, "failed to merge query input data")
+		return nil, fmt.Errorf("failed to merge query input data: %w", err)
 	}
 	return data, nil
 }

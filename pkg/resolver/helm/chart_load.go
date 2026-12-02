@@ -3,13 +3,14 @@ package helm
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/pkg/errors"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/ignore"
@@ -117,7 +118,7 @@ func loadChartFromFS(fsys vfs.FS, dir string) (*chart.Chart, error) {
 	if _, err := fsys.Stat(filepath.Join(dir, ignore.HelmIgnore)); err == nil {
 		data, err := fsys.ReadFile(filepath.Join(dir, ignore.HelmIgnore))
 		if err != nil {
-			return nil, errors.Wrapf(err, "error reading %s", ignore.HelmIgnore)
+			return nil, fmt.Errorf("error reading %s: %w", ignore.HelmIgnore, err)
 		}
 		parsed, err := ignore.Parse(bytes.NewReader(data))
 		if err != nil {
@@ -143,7 +144,7 @@ func walkChartFiles(fsys vfs.FS, rules *ignore.Rules, dir, rel string, out *[]*l
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return errors.Wrapf(err, "error reading %s", rel)
+		return fmt.Errorf("error reading %s: %w", rel, err)
 	}
 	for _, entry := range entries {
 		entryRel := entry.Name()
@@ -152,7 +153,7 @@ func walkChartFiles(fsys vfs.FS, rules *ignore.Rules, dir, rel string, out *[]*l
 		}
 		info, infoErr := entry.Info()
 		if infoErr != nil {
-			return errors.Wrapf(infoErr, "error stating %s", entryRel)
+			return fmt.Errorf("error stating %s: %w", entryRel, infoErr)
 		}
 		if info.IsDir() {
 			// Directory-based ignore rules skip the entire subtree.
@@ -168,14 +169,14 @@ func walkChartFiles(fsys vfs.FS, rules *ignore.Rules, dir, rel string, out *[]*l
 			continue
 		}
 		if !info.Mode().IsRegular() {
-			return errors.Errorf("cannot load irregular file %s as it has file mode type bits set", entryRel)
+			return fmt.Errorf("cannot load irregular file %s as it has file mode type bits set", entryRel)
 		}
 		if info.Size() > loader.MaxDecompressedFileSize {
-			return errors.Errorf("chart file %q is larger than the maximum file size %d", entry.Name(), loader.MaxDecompressedFileSize)
+			return fmt.Errorf("chart file %q is larger than the maximum file size %d", entry.Name(), loader.MaxDecompressedFileSize)
 		}
 		data, err := fsys.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return errors.Wrapf(err, "error reading %s", entryRel)
+			return fmt.Errorf("error reading %s: %w", entryRel, err)
 		}
 		*out = append(*out, &loader.BufferedFile{
 			Name: entryRel,

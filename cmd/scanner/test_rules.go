@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	parserdefaults "github.com/DataDog/datadog-iac-scanner/pkg/parser/defaults"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -414,7 +415,7 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 
 	var files model.FileMetadatas
 	for _, p := range ps {
-		if !p.Parsers.SupportedTypes()[normalizePlatform(platform)] {
+		if !p.Parsers.SupportedTypes()[platforms.Canonical(platform)] {
 			continue
 		}
 		docs, _ := p.Parse(ctx, cleanPath, content, true, false, defaultRuleTestMaxResolverDepth)
@@ -459,13 +460,6 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 		}
 	}
 	return files, nil
-}
-
-func normalizePlatform(platform string) string {
-	if strings.EqualFold(platform, "k8s") {
-		return "kubernetes"
-	}
-	return strings.ToLower(platform)
 }
 
 var (

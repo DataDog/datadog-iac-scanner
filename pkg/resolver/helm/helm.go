@@ -14,7 +14,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
@@ -279,7 +278,7 @@ func checkIfInstallable(ch *chart.Chart) error {
 	case "", "application":
 		return nil
 	}
-	return errors.Errorf("%s charts are not installable (only 'application' type charts are supported)", ch.Metadata.Type)
+	return fmt.Errorf("%s charts are not installable (only 'application' type charts are supported)", ch.Metadata.Type)
 }
 
 // newClient will create a new instance on helm client used to render the chart

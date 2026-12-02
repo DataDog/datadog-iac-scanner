@@ -212,7 +212,7 @@ func validateLibraries(libraries []datadog.Library, rules []*datadog.Rule) error
 
 	available := make(map[string]struct{}, len(libraries))
 	for _, library := range libraries {
-		id := normalizePlatform(library.ID)
+		id := platforms.Normalize(library.ID)
 		if id == "" {
 			return errors.New("empty library id")
 		}
@@ -255,11 +255,6 @@ func isOptionalInputDataObject(inputData string) bool {
 	return inputData == "" || source.IsJSONObject(inputData)
 }
 
-// normalizePlatform lowercases and trims a library key for consistent comparison.
-func normalizePlatform(platform string) string {
-	return strings.ToLower(strings.TrimSpace(platform))
-}
-
 // ruleLibraryKey maps a rule's backend platform (e.g. "Kubernetes") to the
 // normalized key of the library its queries look up (e.g. "k8s"). It fails
 // explicitly when the platform is unrecognized (including casing mismatches
@@ -271,7 +266,7 @@ func ruleLibraryKey(platform string) (string, error) {
 	if mapped == source.PlatformUnknown {
 		return "", errors.New("unsupported rule platform: " + platform)
 	}
-	return normalizePlatform(mapped), nil
+	return platforms.Normalize(mapped), nil
 }
 
 // validateFilePath rejects paths that are empty, contain a NUL byte, or escape
@@ -352,7 +347,7 @@ func (s *Server) analyze(ctx context.Context, req *analyzeRequest) (*analyzeResp
 
 	plats := make([]string, len(req.Platform))
 	for i, platform := range req.Platform {
-		plats[i] = normalizePlatform(platform)
+		plats[i] = platforms.Normalize(platform)
 	}
 	if len(plats) == 0 {
 		plats = platforms.Supported
@@ -440,7 +435,7 @@ func (r *requestQuerySource) GetQueries(ctx context.Context, params *source.Quer
 }
 
 func (r *requestQuerySource) GetQueryLibrary(ctx context.Context, platform string) (source.RegoLibraries, error) {
-	library, ok := r.libraries[normalizePlatform(platform)]
+	library, ok := r.libraries[platforms.Normalize(platform)]
 	if !ok {
 		return source.RegoLibraries{}, errors.New("library not found in request: " + platform)
 	}
@@ -450,7 +445,7 @@ func (r *requestQuerySource) GetQueryLibrary(ctx context.Context, platform strin
 func toRegoLibraries(libraries []datadog.Library) map[string]source.RegoLibraries {
 	out := make(map[string]source.RegoLibraries, len(libraries))
 	for _, library := range libraries {
-		out[normalizePlatform(library.ID)] = source.RegoLibraries{
+		out[platforms.Normalize(library.ID)] = source.RegoLibraries{
 			LibraryCode:      library.RegoCode,
 			LibraryInputData: normalizeInputData(library.InputData),
 		}

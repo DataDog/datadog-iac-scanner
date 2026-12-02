@@ -20,7 +20,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/topdown"
-	"github.com/pkg/errors"
 )
 
 // queryBatch groups multiple partial-set rules that share a compiled compiler,
@@ -189,23 +188,14 @@ func (c *Inspector) hasRuleArguments(ctx context.Context, query *model.QueryMeta
 // query individually so rule-level error isolation is preserved.
 func (c *Inspector) evalQueryBatch(
 	ctx context.Context,
-	scanID string,
-	filesMap map[string]*model.FileMetadata,
-	payloads platformPayloads,
-	queries []model.QueryMetadata,
+	sess *evalSession,
 	batch queryBatch,
-	modules []tfmodules.ParsedModule,
-	baseStores map[string]storage.Store,
-	baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
-	plans []ruleExecPlan,
 	out []QueryResult,
 ) {
 	results, evalDuration, err := evalBatchSafely(ctx, batch)
 	if err != nil {
 		if topdown.IsCancel(err) || ctx.Err() != nil {
-			cancelErr := errors.Wrap(err, "query evaluation canceled (scan aborting)")
+			cancelErr := fmt.Errorf("query evaluation canceled (scan aborting): %w", err)
 			for _, qid := range batch.queryIDs {
 				out[qid] = QueryResult{err: cancelErr, queryID: qid}
 			}
@@ -215,18 +205,17 @@ func (c *Inspector) evalQueryBatch(
 		// masks or fails its batch siblings.
 		for _, qid := range batch.queryIDs {
 			var plan *ruleExecPlan
-			if qid < len(plans) {
-				plan = &plans[qid]
+			if qid < len(sess.rulePlans) {
+				plan = &sess.rulePlans[qid]
 			}
-			out[qid] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, qid,
-				modules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+			out[qid] = c.evalQuery(ctx, sess, qid, plan)
 		}
 		return
 	}
 
 	if len(results) == 0 {
 		for _, qid := range batch.queryIDs {
-			c.tracker.TrackQueryExecution(queries[qid].Aggregation)
+			c.tracker.TrackQueryExecution(sess.queries[qid].Aggregation)
 			out[qid] = QueryResult{queryID: qid}
 		}
 		return
@@ -237,33 +226,33 @@ func (c *Inspector) evalQueryBatch(
 	for k, qid := range batch.queryIDs {
 		raw, ok := bindings["r"+strconv.Itoa(k)]
 		if !ok {
-			c.tracker.TrackQueryExecution(queries[qid].Aggregation)
+			c.tracker.TrackQueryExecution(sess.queries[qid].Aggregation)
 			out[qid] = QueryResult{queryID: qid}
 			continue
 		}
 		items, ok := raw.([]interface{})
 		if ok && len(items) == 0 {
-			c.tracker.TrackQueryExecution(queries[qid].Aggregation)
+			c.tracker.TrackQueryExecution(sess.queries[qid].Aggregation)
 			out[qid] = QueryResult{queryID: qid}
 			continue
 		}
 
-		query := &PreparedQuery{Metadata: queries[qid]}
+		query := &PreparedQuery{Metadata: sess.queries[qid]}
 		qCtx := &QueryContext{
 			Ctx:                     ctx,
-			scanID:                  scanID,
-			Files:                   filesMap,
+			scanID:                  sess.scanID,
+			Files:                   sess.filesMap,
 			Query:                   query,
 			FlagEvaluator:           c.flagEvaluator,
 			discardLineInfoAfterUse: c.discardLineInfoAfterUse,
-			findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+			findings:                newFindingSet(c.compactFindingsAtDecode, sess.routing),
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil
 
 		singleRS := rego.ResultSet{{Bindings: rego.Vars{"result": raw}}}
 		vuls, moduleRaised, moduleSeverity, decErr := c.decodeBatchedQuerySafely(ctx, qCtx, singleRS, perRuleDur)
 		if decErr == nil {
-			c.tracker.TrackQueryExecution(queries[qid].Aggregation)
+			c.tracker.TrackQueryExecution(sess.queries[qid].Aggregation)
 		}
 		out[qid] = QueryResult{
 			vulnerabilities:     vuls,

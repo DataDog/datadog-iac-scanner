@@ -398,7 +398,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		LibrariesPath:               librariesPath,
 		ChangedDefaultLibrariesPath: changedDefaultLibrariesPath,
 		ReportFormats:               reportFormats,
-		Platform:                    selectPlatforms(c.StringSlice("type")),
+		Platform:                    iacplatforms.SelectSupported(c.StringSlice("type")),
 		DisableSecrets:              true,
 		ScanID:                      "console",
 		MaxFileSizeFlag:             c.Int("max-file-size"),
@@ -746,20 +746,6 @@ func getExitCode(metadata *scan.ScanMetadata) error {
 	}
 
 	return nil
-}
-
-func selectPlatforms(platforms []string) []string {
-	set := map[string]struct{}{}
-	for _, p := range platforms {
-		set[strings.ToLower(p)] = struct{}{}
-	}
-	var out []string
-	for _, p := range iacplatforms.Supported {
-		if _, found := set[strings.ToLower(p)]; found {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func getAbsolutePath(path string) (string, error) {

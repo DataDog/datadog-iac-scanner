@@ -70,19 +70,13 @@ func blockKey(blockType string, labels ...string) string {
 // ReleaseCaches drops the per-scan HCL parse and block lookup caches once
 // evaluation finishes, reclaiming their heap before report generation.
 func (d *DetectKindLine) ReleaseCaches() {
-	clearSyncMap := func(m *sync.Map) {
-		m.Range(func(k, _ any) bool {
-			m.Delete(k)
-			return true
-		})
-	}
-	clearSyncMap(&d.hclCache)
-	clearSyncMap(&d.namedBlocks)
-	clearSyncMap(&d.dynamicExpansions)
-	clearSyncMap(&d.sourceBodies)
-	clearSyncMap(&d.sourceObjects)
-	clearSyncMap(&d.sourceText)
-	clearSyncMap(&d.sourceInsertions)
+	d.hclCache.Clear()
+	d.namedBlocks.Clear()
+	d.dynamicExpansions.Clear()
+	d.sourceBodies.Clear()
+	d.sourceObjects.Clear()
+	d.sourceText.Clear()
+	d.sourceInsertions.Clear()
 	d.blockLines.mu.Lock()
 	d.blockLines.entries = nil
 	d.blockLines.mu.Unlock()

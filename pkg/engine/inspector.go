@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -32,24 +33,20 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/terraform"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
-	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/cover"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 	"github.com/open-policy-agent/opa/v1/topdown"
-	"github.com/pkg/errors"
-	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -132,10 +129,7 @@ func ResetCompiledQueryCachesForTest() {
 	sharedPreparedQueryCache.key = 0
 	sharedPreparedQueryCache.queries = nil
 	sharedPreparedQueryCache.Unlock()
-	preparedQueryCache.Range(func(k, _ any) bool {
-		preparedQueryCache.Delete(k)
-		return true
-	})
+	preparedQueryCache.Clear()
 }
 
 // hashFields computes a fast, non-cryptographic 64-bit hash of the given strings
@@ -451,7 +445,7 @@ func NewInspector(
 	if repoPath != "" {
 		absolute, err := filepath.Abs(repoPath)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to resolve repository root")
+			return nil, fmt.Errorf("failed to resolve repository root: %w", err)
 		}
 		repoPath = absolute
 	}
@@ -462,20 +456,20 @@ func NewInspector(
 
 	queries, err := queriesSource.GetQueries(ctx, queryParameters)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get queries")
+		return nil, fmt.Errorf("failed to get queries: %w", err)
 	}
 
 	contextLogger.Info().Msgf("Queries loaded: %d", len(queries))
 
 	commonLibrary, err := queriesSource.GetQueryLibrary(ctx, "common")
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to get library")
+		return nil, fmt.Errorf("failed to get library: %w", err)
 	}
 	platformLibraries := getPlatformLibraries(ctx, queriesSource, queries)
 
 	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, tracker)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to prepare queries")
+		return nil, fmt.Errorf("failed to prepare queries: %w", err)
 	}
 
 	failedQueries := make(map[string]error)
@@ -536,17 +530,30 @@ type QueryResult struct {
 	queryID             int
 }
 
+// evalSession holds the immutable per-Inspect evaluation inputs shared across
+// executeQueriesWithPlans, runQueryUnits, evalQuery, and evalQueryBatch.
+type evalSession struct {
+	scanID         string
+	filesMap       map[string]*model.FileMetadata
+	payloads       platformPayloads
+	queries        []model.QueryMetadata
+	modules        []tfmodules.ParsedModule
+	baseStores     map[string]storage.Store
+	baseDataHashes map[string]uint64
+	sharedQueries  map[int]*rego.PreparedEvalQuery
+	routing        *findingRouting
+	rulePlans      []ruleExecPlan
+	batches        []queryBatch
+}
+
 // evalQuery loads and evaluates a single query, returning its result. Load and
 // evaluation failures both carry their error so the serial aggregation records
 // them in FailedQueries without terminating the rest of the scan.
-func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[string]*model.FileMetadata,
-	payloads platformPayloads, queries []model.QueryMetadata, queryID int,
-	modules []tfmodules.ParsedModule, baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery, routing *findingRouting, plan *ruleExecPlan) QueryResult {
+func (c *Inspector) evalQuery(ctx context.Context, sess *evalSession, queryID int, plan *ruleExecPlan) QueryResult {
 	contextLogger := logger.FromContext(ctx)
 
 	if plan != nil && plan.skip {
-		c.tracker.TrackQueryExecution(queries[queryID].Aggregation)
+		c.tracker.TrackQueryExecution(sess.queries[queryID].Aggregation)
 		return QueryResult{queryID: queryID}
 	}
 
@@ -554,20 +561,20 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	// Prefer the shared-compiler query when one was prepared for this rule (rule
 	// isolation disabled); otherwise compile/load it individually, using the
 	// process-global compiled-query cache when enabled.
-	queryOpa, ok := sharedQueries[queryID]
+	queryOpa, ok := sess.sharedQueries[queryID]
 	var err error
 	if !ok {
-		queryOpa, err = c.QueryLoader.LoadQuery(ctx, &queries[queryID], modules, baseStores, baseDataHashes, c.useRulesCache)
+		queryOpa, err = c.QueryLoader.LoadQuery(ctx, &sess.queries[queryID], sess.modules, sess.baseStores, sess.baseDataHashes, c.useRulesCache)
 	}
 	loadDur := time.Since(loadStart)
 	if err != nil {
-		contextLogger.Warn().Err(err).Msgf("failed to load query %s", queries[queryID].Query)
+		contextLogger.Warn().Err(err).Msgf("failed to load query %s", sess.queries[queryID].Query)
 		return QueryResult{err: err, queryID: queryID}
 	}
 
 	query := &PreparedQuery{
 		OpaQuery: *queryOpa,
-		Metadata: queries[queryID],
+		Metadata: sess.queries[queryID],
 	}
 
 	// Evaluate each query only against documents of its own platform (or a
@@ -577,17 +584,17 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	if plan != nil && plan.subsetPayload != nil {
 		payload = plan.subsetPayload
 	} else {
-		payload = selectPlatformPayload(query.Metadata.Platform, payloads.byPlatform, payloads.full)
+		payload = selectPlatformPayload(query.Metadata.Platform, sess.payloads.byPlatform, sess.payloads.full)
 	}
 	queryContext := &QueryContext{
 		Ctx:                     ctx,
-		scanID:                  scanID,
-		Files:                   filesMap,
+		scanID:                  sess.scanID,
+		Files:                   sess.filesMap,
 		Query:                   query,
 		payload:                 &payload,
 		FlagEvaluator:           c.flagEvaluator,
 		discardLineInfoAfterUse: c.discardLineInfoAfterUse,
-		findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+		findings:                newFindingSet(c.compactFindingsAtDecode, sess.routing),
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -596,7 +603,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	vuls, moduleRaised, moduleSeverity, err := c.doRun(ctx, queryContext)
 	evalDur := time.Since(evalStart)
 	contextLogger.Debug().Msgf("query timing: load=%s eval=%s query=%s",
-		loadDur.Round(time.Millisecond), evalDur.Round(time.Millisecond), queries[queryID].Query)
+		loadDur.Round(time.Millisecond), evalDur.Round(time.Millisecond), sess.queries[queryID].Query)
 	if err == nil {
 		c.tracker.TrackQueryExecution(query.Metadata.Aggregation)
 	}
@@ -738,8 +745,19 @@ func (c *Inspector) Inspect(
 	routing := newFindingRouting(moduleExtras, moduleFiles, files, c.repoPath, c.isExternalModulePath)
 	routing.occurrences = occurrences
 
-	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches)
+	vulnerabilities, err := c.executeQueriesWithPlans(ctx, &evalSession{
+		scanID:         scanID,
+		filesMap:       filesMap,
+		payloads:       payloads,
+		queries:        queries,
+		modules:        enrichedModules,
+		baseStores:     baseStores,
+		baseDataHashes: baseDataHashes,
+		sharedQueries:  sharedQueries,
+		routing:        routing,
+		rulePlans:      rulePlans,
+		batches:        batches,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -801,8 +819,17 @@ func (c *Inspector) executeQueries( //nolint:unused // invoked directly by inspe
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing *findingRouting,
 ) ([]model.Vulnerability, error) {
-	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, nil, nil)
+	return c.executeQueriesWithPlans(ctx, &evalSession{
+		scanID:         scanID,
+		filesMap:       filesMap,
+		payloads:       payloads,
+		queries:        queries,
+		modules:        enrichedModules,
+		baseStores:     baseStores,
+		baseDataHashes: baseDataHashes,
+		sharedQueries:  sharedQueries,
+		routing:        routing,
+	})
 }
 
 type queryEvalUnit struct {
@@ -831,62 +858,39 @@ func buildQueryEvalUnits(numQueries int, batches []queryBatch) []queryEvalUnit {
 
 func (c *Inspector) runQueryUnits(
 	ctx context.Context,
-	scanID string,
-	filesMap map[string]*model.FileMetadata,
-	payloads platformPayloads,
-	queries []model.QueryMetadata,
-	enrichedModules []tfmodules.ParsedModule,
-	baseStores map[string]storage.Store,
-	baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
-	rulePlans []ruleExecPlan,
-	batches []queryBatch,
+	sess *evalSession,
 	results []QueryResult,
 ) error {
-	if len(batches) == 0 {
-		return utils.ForEach(ctx, queries, utils.PoolOptions{Workers: c.numWorkers, CPUBound: true},
+	if len(sess.batches) == 0 {
+		return utils.ForEach(ctx, sess.queries, utils.PoolOptions{Workers: c.numWorkers, CPUBound: true},
 			func(ctx context.Context, _ model.QueryMetadata, i int) error {
 				var plan *ruleExecPlan
-				if i < len(rulePlans) {
-					plan = &rulePlans[i]
+				if i < len(sess.rulePlans) {
+					plan = &sess.rulePlans[i]
 				}
-				results[i] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, i,
-					enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+				results[i] = c.evalQuery(ctx, sess, i, plan)
 				return nil
 			})
 	}
-	units := buildQueryEvalUnits(len(queries), batches)
+	units := buildQueryEvalUnits(len(sess.queries), sess.batches)
 	return utils.ForEach(ctx, units, utils.PoolOptions{Workers: c.numWorkers, CPUBound: true},
 		func(ctx context.Context, u queryEvalUnit, _ int) error {
 			if u.batchIdx >= 0 {
-				c.evalQueryBatch(ctx, scanID, filesMap, payloads, queries, batches[u.batchIdx],
-					enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, results)
+				c.evalQueryBatch(ctx, sess, sess.batches[u.batchIdx], results)
 				return nil
 			}
 			var plan *ruleExecPlan
-			if u.queryID < len(rulePlans) {
-				plan = &rulePlans[u.queryID]
+			if u.queryID < len(sess.rulePlans) {
+				plan = &sess.rulePlans[u.queryID]
 			}
-			results[u.queryID] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, u.queryID,
-				enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+			results[u.queryID] = c.evalQuery(ctx, sess, u.queryID, plan)
 			return nil
 		})
 }
 
 func (c *Inspector) executeQueriesWithPlans(
 	ctx context.Context,
-	scanID string,
-	filesMap map[string]*model.FileMetadata,
-	payloads platformPayloads,
-	queries []model.QueryMetadata,
-	enrichedModules []tfmodules.ParsedModule,
-	baseStores map[string]storage.Store,
-	baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
-	rulePlans []ruleExecPlan,
-	batches []queryBatch,
+	sess *evalSession,
 ) ([]model.Vulnerability, error) {
 	contextLogger := logger.FromContext(ctx)
 	vulnerabilities := make([]model.Vulnerability, 0)
@@ -913,9 +917,8 @@ func (c *Inspector) executeQueriesWithPlans(
 		}()
 	}
 
-	results := make([]QueryResult, len(queries))
-	err := c.runQueryUnits(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches, results)
+	results := make([]QueryResult, len(sess.queries))
+	err := c.runQueryUnits(ctx, sess, results)
 	// The closure never returns a non-nil error itself, so ForEach only reports
 	// context cancellation here; surfacing it keeps a canceled scan from being
 	// reported as a successful scan with partial/empty results.
@@ -926,7 +929,7 @@ func (c *Inspector) executeQueriesWithPlans(
 	// Aggregate serially: processResult mutates shared state.
 	moduleVulns := make(map[string]moduleVulnCounts)
 	for i := range results {
-		processResult(ctx, &results[i], &vulnerabilities, &moduleVulns, queries, c)
+		processResult(ctx, &results[i], &vulnerabilities, &moduleVulns, sess.queries, c)
 	}
 	for name, counts := range moduleVulns {
 		event := contextLogger.Info()
@@ -2062,11 +2065,8 @@ func releaseDocumentTree(
 // Kubernetes is keyed "kubernetes" (query metadata uses "k8s"), and Bicep is
 // scanned by the Azure Resource Manager rules (Bicep transpiles to ARM).
 func canonicalPlatformKey(p string) string {
-	p = strings.ToLower(p)
-	switch p {
-	case platformK8s:
-		return platformKubernetes
-	case platformBicep:
+	p = platforms.Canonical(p)
+	if p == platformBicep {
 		return platformAzureRM
 	}
 	return p
@@ -2630,340 +2630,3 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 	}
 }
 
-func parseJsonencodeHCL(input string) (ast.Value, error) {
-	input = strings.TrimSpace(input)
-
-	if strings.HasPrefix(input, "${") {
-		if !strings.HasSuffix(input, "}") {
-			return nil, fmt.Errorf("invalid interpolated expression")
-		}
-		input = strings.TrimSuffix(strings.TrimPrefix(input, "${"), "}")
-	}
-
-	expr, diags := hclsyntax.ParseExpression([]byte(input), "inline_expr.hcl", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("HCL parse error: %s", diags.Error())
-	}
-	call, ok := expr.(*hclsyntax.FunctionCallExpr)
-	if !ok || call.Name != "jsonencode" || len(call.Args) != 1 {
-		return nil, fmt.Errorf("expected a standalone jsonencode call")
-	}
-
-	val, err := expressionToAST(call.Args[0])
-	if err != nil {
-		return nil, fmt.Errorf("expression to AST failed: %w", err)
-	}
-
-	return val, nil
-}
-
-// expressionToAST converts HCL expression to OPA ast.Value
-func expressionToAST(expr hclsyntax.Expression) (ast.Value, error) {
-	return hclexpr.Dispatch(expr, &inspectorExprVisitor{})
-}
-
-// inspectorExprVisitor implements hclexpr.Visitor[ast.Value] for expressionToAST.
-type inspectorExprVisitor struct{}
-
-func (v *inspectorExprVisitor) VisitLiteralValue(e *hclsyntax.LiteralValueExpr) (ast.Value, error) {
-	return literalToAst(e)
-}
-func (v *inspectorExprVisitor) VisitTemplateExpr(e *hclsyntax.TemplateExpr) (ast.Value, error) {
-	return expressionToASTTemplateExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitScopeTraversal(e *hclsyntax.ScopeTraversalExpr) (ast.Value, error) {
-	return ast.String(scopeTraversalPath(e.Traversal)), nil
-}
-func (v *inspectorExprVisitor) VisitIndexExpr(e *hclsyntax.IndexExpr) (ast.Value, error) {
-	return expressionToASTIndexExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitRelativeTraversal(e *hclsyntax.RelativeTraversalExpr) (ast.Value, error) {
-	return expressionToASTRelativeTraversalExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitFunctionCall(e *hclsyntax.FunctionCallExpr) (ast.Value, error) {
-	return expressionToASTFunctionCallExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitConditional(e *hclsyntax.ConditionalExpr) (ast.Value, error) {
-	return expressionToASTConditionalExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitTupleCons(e *hclsyntax.TupleConsExpr) (ast.Value, error) {
-	return expressionToASTTupleConsExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitObjectCons(e *hclsyntax.ObjectConsExpr) (ast.Value, error) {
-	return expressionToASTObjectConsExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitTemplateJoin(e *hclsyntax.TemplateJoinExpr) (ast.Value, error) {
-	// A template join wraps the for-loop of a %{for}...%{endfor} template
-	// directive; render the underlying for-expression.
-	return expressionToAST(e.Tuple)
-}
-func (v *inspectorExprVisitor) VisitBinaryOp(e *hclsyntax.BinaryOpExpr) (ast.Value, error) {
-	return expressionToASTBinaryOpExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitUnaryOp(e *hclsyntax.UnaryOpExpr) (ast.Value, error) {
-	return expressionToASTUnaryOpExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitForExpr(e *hclsyntax.ForExpr) (ast.Value, error) {
-	return expressionToASTForExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitSplatExpr(e *hclsyntax.SplatExpr) (ast.Value, error) {
-	return expressionToASTSplatExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitAnonSymbol(_ *hclsyntax.AnonSymbolExpr) (ast.Value, error) {
-	// The anonymous splat item renders as an empty string so that a trailing
-	// traversal (e.g. .id) composes onto the splat base in VisitSplatExpr.
-	return ast.String(""), nil
-}
-func (v *inspectorExprVisitor) VisitExprSyntaxError(_ *hclsyntax.ExprSyntaxError) (ast.Value, error) {
-	return ast.String("__UNSUPPORTED_EXPR__"), nil
-}
-func (v *inspectorExprVisitor) VisitDefault(e hclsyntax.Expression) (ast.Value, error) {
-	return ast.String("__UNSUPPORTED_EXPR__"), nil
-}
-
-func expressionToASTTemplateExpr(e *hclsyntax.TemplateExpr) ast.Value {
-	result := ""
-	for _, part := range e.Parts {
-		v, err := expressionToAST(part)
-		s := astValueToSimpleString(v)
-		if err != nil || v == nil || s == "__UNSUPPORTED_EXPR__" || s == "__UNSUPPORTED_LITERAL__" {
-			result += "${...}"
-		} else {
-			result += s
-		}
-	}
-	return ast.String(result)
-}
-
-func expressionToASTTupleConsExpr(e *hclsyntax.TupleConsExpr) ast.Value {
-	terms := make([]*ast.Term, 0, len(e.Exprs))
-	for _, item := range e.Exprs {
-		v, err := expressionToAST(item)
-		if err != nil {
-			v = ast.String(unresolvedPlaceholder)
-		}
-		terms = append(terms, ast.NewTerm(v))
-	}
-	return ast.NewArray(terms...)
-}
-
-func expressionToASTObjectConsExpr(e *hclsyntax.ObjectConsExpr) ast.Value {
-	obj := ast.NewObject()
-	for _, item := range e.Items {
-		keyExpr := normalizeKeyExpr(item.KeyExpr)
-		keyVal, err := expressionToAST(keyExpr)
-		if err != nil {
-			continue
-		}
-		strKey, ok := keyVal.(ast.String)
-		if !ok {
-			continue
-		}
-		valVal, err := expressionToAST(item.ValueExpr)
-		if err != nil {
-			valVal = ast.String(unresolvedPlaceholder)
-		}
-		obj.Insert(ast.NewTerm(strKey), ast.NewTerm(valVal))
-	}
-	return obj
-}
-
-func expressionToASTIndexExpr(e *hclsyntax.IndexExpr) ast.Value {
-	collV, err1 := expressionToAST(e.Collection)
-	keyV, err2 := expressionToAST(e.Key)
-	if err1 != nil || err2 != nil {
-		return ast.String(unresolvedPlaceholder)
-	}
-	collStr := astValueToSimpleString(collV)
-	keyStr := astValueToSimpleString(keyV)
-	return ast.String(collStr + "[" + keyStr + "]")
-}
-
-func expressionToASTRelativeTraversalExpr(e *hclsyntax.RelativeTraversalExpr) ast.Value {
-	sourceVal, err := expressionToAST(e.Source)
-	if err != nil {
-		return ast.String(unresolvedPlaceholder)
-	}
-	sourceStr := astValueToSimpleString(sourceVal)
-	for _, step := range e.Traversal {
-		switch s := step.(type) {
-		case hcl.TraverseAttr:
-			sourceStr += "." + s.Name
-		case hcl.TraverseIndex:
-			switch s.Key.Type() {
-			case cty.Number:
-				sourceStr += "[" + s.Key.AsBigFloat().String() + "]"
-			case cty.String:
-				sourceStr += "[" + s.Key.AsString() + "]"
-			}
-		}
-	}
-	return ast.String(sourceStr)
-}
-
-func expressionToASTConditionalExpr(e *hclsyntax.ConditionalExpr) ast.Value {
-	condV, _ := expressionToAST(e.Condition)
-	trueV, _ := expressionToAST(e.TrueResult)
-	falseV, _ := expressionToAST(e.FalseResult)
-	return ast.String(astValueToSimpleString(condV) + " ? " + astValueToSimpleString(trueV) + " : " + astValueToSimpleString(falseV))
-}
-
-func expressionToASTFunctionCallExpr(e *hclsyntax.FunctionCallExpr) ast.Value {
-	args := make([]string, 0, len(e.Args))
-	for _, arg := range e.Args {
-		v, err := expressionToAST(arg)
-		if err != nil {
-			args = append(args, unresolvedPlaceholder)
-			continue
-		}
-		args = append(args, astValueToSimpleString(v))
-	}
-	return ast.String(e.Name + "(" + strings.Join(args, ", ") + ")")
-}
-
-func expressionToASTBinaryOpExpr(e *hclsyntax.BinaryOpExpr) ast.Value {
-	lhsV, _ := expressionToAST(e.LHS)
-	rhsV, _ := expressionToAST(e.RHS)
-	return ast.String(astValueToSimpleString(lhsV) + " " + hclexpr.BinaryOpSymbol(e.Op) + " " + astValueToSimpleString(rhsV))
-}
-
-func expressionToASTUnaryOpExpr(e *hclsyntax.UnaryOpExpr) ast.Value {
-	valV, _ := expressionToAST(e.Val)
-	return ast.String(hclexpr.UnaryOpSymbol(e.Op) + astValueToSimpleString(valV))
-}
-
-func expressionToASTForExpr(e *hclsyntax.ForExpr) ast.Value {
-	collV, _ := expressionToAST(e.CollExpr)
-	valV, _ := expressionToAST(e.ValExpr)
-	collStr := astValueToSimpleString(collV)
-	valStr := astValueToSimpleString(valV)
-	var b strings.Builder
-	if e.KeyExpr != nil {
-		keyV, _ := expressionToAST(e.KeyExpr)
-		keyStr := astValueToSimpleString(keyV)
-		b.WriteString("{for ")
-		b.WriteString(e.KeyVar)
-		b.WriteString(", ")
-		b.WriteString(e.ValVar)
-		b.WriteString(" in ")
-		b.WriteString(collStr)
-		b.WriteString(" : ")
-		b.WriteString(keyStr)
-		b.WriteString(" => ")
-		b.WriteString(valStr)
-		if e.CondExpr != nil {
-			condV, _ := expressionToAST(e.CondExpr)
-			b.WriteString(" if ")
-			b.WriteString(astValueToSimpleString(condV))
-		}
-		b.WriteString("}")
-	} else {
-		b.WriteString("[for ")
-		if e.KeyVar != "" {
-			b.WriteString(e.KeyVar)
-			b.WriteString(", ")
-		}
-		b.WriteString(e.ValVar)
-		b.WriteString(" in ")
-		b.WriteString(collStr)
-		b.WriteString(" : ")
-		b.WriteString(valStr)
-		if e.CondExpr != nil {
-			condV, _ := expressionToAST(e.CondExpr)
-			b.WriteString(" if ")
-			b.WriteString(astValueToSimpleString(condV))
-		}
-		b.WriteString("]")
-	}
-	return ast.String(b.String())
-}
-
-func expressionToASTSplatExpr(e *hclsyntax.SplatExpr) ast.Value {
-	sourceV, _ := expressionToAST(e.Source)
-	base := astValueToSimpleString(sourceV) + "[*]"
-	// e.Each is a traversal rooted at the anonymous item symbol (which renders
-	// as an empty string), so rendering it yields just the trailing traversal
-	// (e.g. ".id" for var.list[*].id, or "" for a bare var.list[*]).
-	if e.Each != nil && e.Each != e.Source {
-		eachV, err := expressionToAST(e.Each)
-		if err == nil {
-			return ast.String(base + astValueToSimpleString(eachV))
-		}
-	}
-	return ast.String(base)
-}
-
-func scopeTraversalPath(t hcl.Traversal) string {
-	items := make([]string, 0, len(t))
-	for _, part := range t {
-		switch step := part.(type) {
-		case hcl.TraverseAttr:
-			items = append(items, step.Name)
-		case hcl.TraverseRoot:
-			items = append(items, step.Name)
-		case hcl.TraverseIndex:
-			if len(items) == 0 {
-				items = append(items, "")
-			}
-			switch step.Key.Type() {
-			case cty.Number:
-				items[len(items)-1] += "[" + step.Key.AsBigFloat().String() + "]"
-			case cty.String:
-				items[len(items)-1] += "[" + step.Key.AsString() + "]"
-			}
-		}
-	}
-	return strings.Join(items, ".")
-}
-
-func astValueToSimpleString(v ast.Value) string {
-	if v == nil {
-		return unresolvedPlaceholder
-	}
-	if s, ok := v.(ast.String); ok {
-		return string(s)
-	}
-	return v.String()
-}
-
-// Converts HCL literal values to ast.Value
-func literalToAst(expr *hclsyntax.LiteralValueExpr) (ast.Value, error) {
-	val := expr.Val
-	switch {
-	case val.Type().Equals(cty.String):
-		return ast.String(val.AsString()), nil
-
-	case val.Type().Equals(cty.Number):
-		bf := val.AsBigFloat()
-		f64, _ := bf.Float64()
-		return ast.NumberTerm(json.Number(fmt.Sprintf("%v", f64))).Value, nil
-
-	case val.Type().Equals(cty.Bool):
-		return ast.Boolean(val.True()), nil
-
-	case val.IsNull():
-		return ast.Null{}, nil
-
-	default:
-		return ast.String("__UNSUPPORTED_LITERAL__"), nil
-	}
-}
-
-func normalizeKeyExpr(expr hclsyntax.Expression) hclsyntax.Expression {
-	expr = hclexpr.Unwrap(expr)
-
-	v := reflect.ValueOf(expr)
-	if v.Kind() == reflect.Ptr && !v.IsNil() {
-		elem := v.Elem()
-		if elem.Kind() == reflect.Struct {
-			field := elem.FieldByName("KeyExpr")
-			if field.IsValid() && field.CanInterface() {
-				if unwrapped, ok := field.Interface().(hclsyntax.Expression); ok {
-					return normalizeKeyExpr(unwrapped)
-				}
-			}
-		}
-	}
-
-	return expr
-}

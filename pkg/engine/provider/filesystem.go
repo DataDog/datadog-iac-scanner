@@ -7,6 +7,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	ioFs "io/fs"
 	"os"
@@ -21,7 +22,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/pkg/errors"
 	"github.com/yargevad/filepathx"
 )
 
@@ -131,7 +131,7 @@ func (s *FileSystemSourceProvider) addExcluded(ctx context.Context, excludePaths
 					excludePath, sysErr, sysErr.Err.(syscall.Errno))
 				continue
 			}
-			return errors.Wrap(err, "failed to open excluded file")
+			return fmt.Errorf("failed to open excluded file: %w", err)
 		}
 		if _, ok := s.excludes[info.Name()]; !ok {
 			s.excludes[info.Name()] = make([]os.FileInfo, 0)
@@ -205,7 +205,7 @@ func (s *FileSystemSourceProvider) TerraformFiles(ctx context.Context) ([]string
 	for _, scanPath := range s.paths {
 		fileInfo, err := os.Stat(scanPath)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to open path")
+			return nil, fmt.Errorf("failed to open path: %w", err)
 		}
 		if !fileInfo.IsDir() {
 			if shouldSkip, _, _ := s.checkConditions(ctx, fileInfo, configExtensions, scanPath, nil); !shouldSkip {
@@ -216,7 +216,7 @@ func (s *FileSystemSourceProvider) TerraformFiles(ctx context.Context) ([]string
 
 		collected, err := s.collectFiles(ctx, scanPath, configExtensions)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to collect files")
+			return nil, fmt.Errorf("failed to collect files: %w", err)
 		}
 		for _, path := range collected {
 			add(path)
@@ -545,7 +545,7 @@ func (s *FileSystemSourceProvider) isPathExcluded(path string) (bool, error) {
 		if os.IsNotExist(err) {
 			return true, nil
 		}
-		return false, errors.Wrap(err, "failed to stat inventory path")
+		return false, fmt.Errorf("failed to stat inventory path: %w", err)
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -607,7 +607,7 @@ func (s *FileSystemSourceProvider) WalkInventoryWithChartBatches(ctx context.Con
 	for _, scanPath := range s.paths {
 		fileInfo, err := os.Stat(scanPath)
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to open path")
+			return nil, fmt.Errorf("failed to open path: %w", err)
 		}
 
 		if !fileInfo.IsDir() {
@@ -644,7 +644,7 @@ func (s *FileSystemSourceProvider) WalkInventoryWithChartBatches(ctx context.Con
 				return nil
 			})
 		if walkErr != nil {
-			return nil, errors.Wrap(walkErr, "failed to walk directory")
+			return nil, fmt.Errorf("failed to walk directory: %w", walkErr)
 		}
 	}
 
@@ -703,7 +703,7 @@ func openScanFile(ctx context.Context, scanPath string, extensions model.Extensi
 
 	c, errOpenFile := os.Open(filepath.Clean(scanPath))
 	if errOpenFile != nil {
-		return nil, errors.Wrap(errOpenFile, "failed to open path")
+		return nil, fmt.Errorf("failed to open path: %w", errOpenFile)
 	}
 	return c, nil
 }

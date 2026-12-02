@@ -8,6 +8,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/pkg/errors"
 )
 
 // FilesystemSource this type defines a struct with a path to a filesystem source of queries
@@ -141,92 +141,47 @@ func (s *FilesystemSource) GetQueryLibrary(ctx context.Context, platform string)
 
 // CheckType checks if the queries have the type passed as an argument in '--type' flag to be loaded
 func (s *FilesystemSource) CheckType(queryPlatform any) bool {
-	if queryPlatform.(string) == common {
-		return true
-	}
-	if s.Types[0] != "" {
-		for _, t := range s.Types {
-			if strings.EqualFold(t, queryPlatform.(string)) {
-				return true
-			}
-		}
-		return false
-	}
-	return true
+	return isWantedPlatform(queryPlatform.(string), s.Types)
 }
 
 // CheckCloudProvider checks if the queries have the cloud provider passed as an argument in '--cloud-provider' flag to be loaded
 func (s *FilesystemSource) CheckCloudProvider(cloudProvider any) bool {
-	if cloudProvider != nil {
-		if strings.EqualFold(cloudProvider.(string), common) {
-			return true
-		}
-		if s.CloudProviders[0] != "" {
-			return strings.Contains(strings.ToUpper(strings.Join(s.CloudProviders, ",")), strings.ToUpper(cloudProvider.(string)))
-		}
-	}
-
-	if s.CloudProviders[0] == "" {
-		return true
-	}
-
-	return false
+	provider, ok := cloudProvider.(string)
+	return isWantedCloudProvider(provider, ok, s.CloudProviders)
 }
 
-func checkQueryFilterFieldExclude(ctx context.Context, id any, queries []string) bool {
-	if id == nil {
-		return false
-	}
+func metadataFilterFields(ctx context.Context, metadata map[string]any) ruleFilterFields {
 	contextLogger := logger.FromContext(ctx)
-	queryMetadataKey, ok := id.(string)
-	if !ok {
-		contextLogger.Warn().
-			Msgf("Can't cast query metadata key = %v", id)
-		return false
-	}
-	for _, excludedQuery := range queries {
-		if strings.EqualFold(queryMetadataKey, excludedQuery) {
-			return true
+	stringField := func(key string) string {
+		val := metadata[key]
+		if val == nil {
+			return ""
 		}
+		s, ok := val.(string)
+		if !ok {
+			contextLogger.Warn().Msgf("Can't cast query metadata key = %v", val)
+			return ""
+		}
+		return s
 	}
-	return false
+	return ruleFilterFields{
+		id:        metadataString(metadata["id"]),
+		legacyID:  metadataString(metadata["legacyId"]),
+		legacyIDs: utils.RuleIDsFromMetadata(metadata["legacyIds"]),
+		category:  stringField("category"),
+		severity:  stringField("severity"),
+	}
 }
 
 func checkQueryExclude(ctx context.Context, metadata map[string]any, queryParameters *QueryInspectorParameters) bool {
-	return queryIDsInList(metadata, queryParameters.ExcludeQueries.ByIDs) ||
-		checkQueryFilterFieldExclude(ctx, metadata["category"], queryParameters.ExcludeQueries.ByCategories) ||
-		checkQueryFilterFieldExclude(ctx, metadata["severity"], queryParameters.ExcludeQueries.BySeverities) ||
-		(!queryParameters.BomQueries && metadata["severity"] == model.SeverityTrace) ||
+	fields := metadataFilterFields(ctx, metadata)
+	return isRuleExcluded(fields, queryParameters.ExcludeQueries, queryParameters.BomQueries) ||
 		checkQueryFeatureFlagDisabled(ctx, metadata, queryParameters)
 }
 
-func checkQueryFilterFieldInclude(ctx context.Context, id any, queries []string) bool {
-	return len(queries) == 0 || checkQueryFilterFieldExclude(ctx, id, queries)
-}
-
 func checkQueryInclude(ctx context.Context, metadata map[string]any, queryParameters *QueryInspectorParameters) bool {
-	return queryIDsIncluded(metadata, queryParameters.IncludeQueries.ByIDs) &&
-		checkQueryFilterFieldInclude(ctx, metadata["category"], queryParameters.IncludeQueries.ByCategories) &&
-		checkQueryFilterFieldInclude(ctx, metadata["severity"], queryParameters.IncludeQueries.BySeverities)
-}
-
-// queryIDsInList reports whether a filter list contains one of the query's
-// rule IDs: its canonical id, its legacy id, or a legacy_ids entry.
-func queryIDsInList(metadata map[string]any, list []string) bool {
-	legacyIDs := utils.RuleIDsFromMetadata(metadata["legacyIds"])
-	for _, ref := range list {
-		if utils.RuleIDMatches(metadataString(metadata["id"]),
-			metadataString(metadata["legacyId"]), legacyIDs, ref) {
-			return true
-		}
-	}
-	return false
-}
-
-// queryIDsIncluded reports whether an empty include list keeps the query, or
-// one of the query's rule IDs is in the list.
-func queryIDsIncluded(metadata map[string]any, list []string) bool {
-	return len(list) == 0 || queryIDsInList(metadata, list)
+	fields := metadataFilterFields(ctx, metadata)
+	return isRuleIncluded(fields, queryParameters.IncludeQueries)
 }
 
 func metadataString(value any) string {

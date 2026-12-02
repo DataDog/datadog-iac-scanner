@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -11,7 +12,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/moby/buildkit/frontend/dockerfile/command"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
-	"github.com/pkg/errors"
 )
 
 // Parser is a Dockerfile parser
@@ -49,7 +49,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 
 	parsed, err := parser.Parse(reader)
 	if err != nil {
-		return nil, nil, nil, nil, errors.Wrap(err, "failed to parse Dockerfile")
+		return nil, nil, nil, nil, fmt.Errorf("failed to parse Dockerfile: %w", err)
 	}
 
 	fromValue := ""
@@ -101,11 +101,11 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 
 	j, err := json.Marshal(resource)
 	if err != nil {
-		return nil, nil, nil, nil, errors.Wrap(err, "failed to Marshal Dockerfile")
+		return nil, nil, nil, nil, fmt.Errorf("failed to Marshal Dockerfile: %w", err)
 	}
 
 	if err := json.Unmarshal(j, &doc); err != nil {
-		return nil, nil, nil, nil, errors.Wrap(err, "failed to Unmarshal Dockerfile")
+		return nil, nil, nil, nil, fmt.Errorf("failed to Unmarshal Dockerfile: %w", err)
 	}
 
 	documents = append(documents, *doc)

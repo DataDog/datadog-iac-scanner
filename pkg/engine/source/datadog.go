@@ -11,7 +11,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
 // NewDatadogSource creates a DatadogSource with the given options.
@@ -139,13 +138,20 @@ func (s *DatadogSource) filterRules(ruleset *datadog.Ruleset, selection *QueryIn
 		if rule.IsTesting && !selection.ExperimentalQueries {
 			continue
 		}
-		if !s.isWantedPlatform(rule.Platform) {
+		if !isWantedPlatform(rule.Platform, s.wantedPlatforms) {
 			continue
 		}
-		if !s.isWantedCloudProvider(rule.Provider) {
+		if !isWantedCloudProvider(stringPtrValue(rule.Provider), rule.Provider != nil, s.wantedCloudProviders) {
 			continue
 		}
-		if !checkIncluded(rule, selection) || checkExcluded(rule, selection) {
+		fields := ruleFilterFields{
+			id:        rule.ID,
+			legacyID:  stringPtrValue(rule.LegacyId),
+			legacyIDs: rule.LegacyIds,
+			category:  rule.Category,
+			severity:  rule.Severity,
+		}
+		if !isRuleIncluded(fields, selection.IncludeQueries) || isRuleExcluded(fields, selection.ExcludeQueries, selection.BomQueries) {
 			continue
 		}
 		out = append(out, ConvertRule(rule))
@@ -153,86 +159,11 @@ func (s *DatadogSource) filterRules(ruleset *datadog.Ruleset, selection *QueryIn
 	return out, nil
 }
 
-// isWantedPlatform checks if the given platform is in the list of wanted platforms.
-func (s *DatadogSource) isWantedPlatform(platform string) bool {
-	if strings.EqualFold(platform, "Common") {
-		return true
-	}
-	if s.wantedPlatforms[0] == "" {
-		return true
-	}
-	return isInCaseInsensitiveList(&platform, s.wantedPlatforms)
-}
-
-// isWantedCloudProvider checks if the given provider is in the list of wanted providers.
-func (s *DatadogSource) isWantedCloudProvider(provider *string) bool {
-	if s.wantedCloudProviders[0] == "" {
-		return true
-	}
-	if provider == nil {
-		return false
-	}
-	if strings.EqualFold(*provider, "Common") {
-		return true
-	}
-	return isInCaseInsensitiveList(provider, s.wantedCloudProviders)
-}
-
-func checkExcluded(rule *datadog.Rule, selection *QueryInspectorParameters) bool {
-	for _, ref := range selection.ExcludeQueries.ByIDs {
-		if utils.RuleIDMatches(rule.ID, stringPtrValue(rule.LegacyId), rule.LegacyIds, ref) {
-			return true
-		}
-	}
-	return isInCaseInsensitiveList(&rule.Category, selection.ExcludeQueries.ByCategories) ||
-		isInCaseInsensitiveList(&rule.Severity, selection.ExcludeQueries.BySeverities) ||
-		(!selection.BomQueries && strings.EqualFold(rule.Severity, model.SeverityTrace))
-}
-
-func checkIncluded(rule *datadog.Rule, selection *QueryInspectorParameters) bool {
-	return ruleIDsIncluded(rule, selection.IncludeQueries.ByIDs) &&
-		isInCaseInsensitiveNotEmptyList(&rule.Category, selection.IncludeQueries.ByCategories) &&
-		isInCaseInsensitiveNotEmptyList(&rule.Severity, selection.IncludeQueries.BySeverities)
-}
-
-// ruleIDsIncluded reports whether an empty include list keeps the rule, or one
-// of its IDs (canonical id, legacy id, or a legacy_ids entry) is in the list.
-func ruleIDsIncluded(rule *datadog.Rule, list []string) bool {
-	if len(list) == 0 {
-		return true
-	}
-	for _, ref := range list {
-		if utils.RuleIDMatches(rule.ID, stringPtrValue(rule.LegacyId), rule.LegacyIds, ref) {
-			return true
-		}
-	}
-	return false
-}
-
 func stringPtrValue(s *string) string {
 	if s == nil {
 		return ""
 	}
 	return *s
-}
-
-// isInCaseInsensitiveList checks if the given item is in the given list, doing a case-insensitive search.
-// If the item is nil, the function returns false.
-func isInCaseInsensitiveList(id *string, list []string) bool {
-	if id == nil {
-		return false
-	}
-	for _, item := range list {
-		if strings.EqualFold(*id, item) {
-			return true
-		}
-	}
-	return false
-}
-
-// isInCaseInsensitiveNotEmptyList checks if the list is empty or the item is in it, doing a case-insensitive search.
-func isInCaseInsensitiveNotEmptyList(id *string, list []string) bool {
-	return len(list) == 0 || isInCaseInsensitiveList(id, list)
 }
 
 // nolint:gocyclo

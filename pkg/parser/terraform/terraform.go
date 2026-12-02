@@ -7,6 +7,7 @@ package terraform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/pkg/errors"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 	"golang.org/x/sync/singleflight"
 )
@@ -264,9 +264,9 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		fc, parseErr := parseJSONConfig(resolved, path, inputVariables)
 		json, extraErr := p.addExtraInfo(ctx, []model.Document{fc}, path)
 		if extraErr != nil {
-			return []byte{}, json, []int{}, map[string]model.ResolvedFile{}, errors.Wrap(extraErr, "failed terraform parse")
+			return []byte{}, json, []int{}, map[string]model.ResolvedFile{}, fmt.Errorf("failed terraform parse: %w", extraErr)
 		}
-		return resolved, json, nil, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
+		return resolved, json, nil, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
 	}
 
 	file, diagnostics := hclcache.ParseConfig(ctx, resolved, path)
@@ -301,11 +301,11 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	if !lineInfoOnly {
 		docs, err = p.addExtraInfo(ctx, docs, path)
 		if err != nil {
-			return []byte{}, docs, []int{}, map[string]model.ResolvedFile{}, errors.Wrap(err, "failed terraform parse")
+			return []byte{}, docs, []int{}, map[string]model.ResolvedFile{}, fmt.Errorf("failed terraform parse: %w", err)
 		}
 	}
 
-	return resolved, docs, linesToIgnore, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
+	return resolved, docs, linesToIgnore, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
 }
 
 // SupportedExtensions returns Terraform/OpenTofu extensions.

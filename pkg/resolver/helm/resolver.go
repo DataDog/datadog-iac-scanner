@@ -13,7 +13,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/cli/values"
@@ -78,7 +77,7 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 	fsys := r.filesystem()
 	splits, loaded, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
 	if err != nil {
-		return model.ResolvedFiles{}, errors.Wrap(err, "failed to render helm chart")
+		return model.ResolvedFiles{}, fmt.Errorf("failed to render helm chart: %w", err)
 	}
 	// Pushed charts are addressed with "/" on every OS, so their resolved files
 	// must be too; disk charts keep the OS separator.

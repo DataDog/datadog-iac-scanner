@@ -8,6 +8,8 @@ package yaml
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -17,7 +19,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/file"
-	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 )
 
@@ -141,7 +142,7 @@ func parseNodes(ctx context.Context, resolved []byte, filePath string, fn func(n
 
 	if decodeErr != nil && (strict || len(documents) == 0) {
 		// Strict consumers must not mistake a valid prefix for a complete file.
-		return nil, []int{}, errors.Wrap(decodeErr, "invalid yaml document")
+		return nil, []int{}, fmt.Errorf("invalid yaml document: %w", decodeErr)
 	}
 	if len(documents) == 0 {
 		return nil, []int{}, noDocumentsError(unconvertible)

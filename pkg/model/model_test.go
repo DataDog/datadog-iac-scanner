@@ -202,7 +202,7 @@ func TestDetectionView_ReleaseSubstringIndex(t *testing.T) {
 		return result
 	})
 	for i := range substringIndexAfterScans {
-		_, ok := view.LinesContaining(string(rune('a' + i%26)) + string(rune('A'+i/26)))
+		_, ok := view.LinesContaining(string(rune('a'+i%26)) + string(rune('A'+i/26)))
 		require.True(t, ok)
 	}
 	require.NotNil(t, view.linesLazy.index)
