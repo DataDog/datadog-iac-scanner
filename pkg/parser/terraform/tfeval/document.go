@@ -577,6 +577,18 @@ func asWrittenCount(dynamic DynamicCounts, b *hclsyntax.Block) (int, bool) {
 // rd renders unresolved values and retains direct resource references for
 // legacy joins. Known collections retain their source mapping for that purpose.
 func ctyValueToDocument(v cty.Value, src *attrSource, rd *documentRenderer) interface{} {
+	out := ctyValueToDocumentText(v, src, rd)
+	if s, ok := out.(string); ok && src != nil && src.expr != nil && unknownval.IsJSONSource(src.expr) {
+		if doc, ok := unknownval.DecodeDocument(s); ok {
+			return doc
+		}
+	}
+	return out
+}
+
+// ctyValueToDocumentText is ctyValueToDocument before a JSON document text is
+// decoded: a value that renders as text stays text here.
+func ctyValueToDocumentText(v cty.Value, src *attrSource, rd *documentRenderer) interface{} {
 	rendered, renderer, ok := rd.renderValue(v, src)
 	if ok {
 		return rendered
@@ -631,12 +643,28 @@ func (rd *documentRenderer) renderValue(v cty.Value, src *attrSource) (interface
 		}
 		return nil, rd, false
 	}
+	if canRender && unknownval.Enabled.Load() {
+		// A jsonencode of an unknown value is its structure, not its text: the
+		// keys and nesting are fixed by the expression, only leaves are open.
+		if arg, ok := partial.JSONEncodeArgument(src.expr); ok {
+			if structure, ok := rd.Renderer.Structure(arg); ok && isStructure(structure) {
+				return renderedToDocument(structure), nil, true
+			}
+		}
+	}
 	if canRender {
 		if rendered, ok := rd.RenderUnresolved(src.expr); ok {
 			return renderedToDocument(rendered), nil, true
 		}
 	}
 	return nil, rd, false
+}
+
+// isStructure reports whether v is an object or a tuple, the shapes a JSON
+// document takes at its top level.
+func isStructure(v cty.Value) bool {
+	t := v.Type()
+	return t.IsObjectType() || t.IsTupleType() || t.IsMapType() || t.IsListType()
 }
 
 // managedReferenceText preserves exact resource links in the legacy payload,

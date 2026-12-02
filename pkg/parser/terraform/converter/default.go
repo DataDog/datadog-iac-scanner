@@ -344,7 +344,13 @@ func (v *converterExprVisitor) VisitLiteralValue(e *hclsyntax.LiteralValueExpr) 
 	return ctyjson.SimpleJSONValue{Value: e.Val}, nil
 }
 func (v *converterExprVisitor) VisitTemplateExpr(e *hclsyntax.TemplateExpr) (interface{}, error) {
-	return v.c.convertTemplate(e)
+	s, err := v.c.convertTemplate(e)
+	if err == nil && unknownval.IsJSONSource(e) {
+		if doc, ok := unknownval.DecodeDocument(s); ok {
+			return doc, nil
+		}
+	}
+	return s, err
 }
 func (v *converterExprVisitor) VisitScopeTraversal(e *hclsyntax.ScopeTraversalExpr) (interface{}, error) {
 	return v.c.tryEvalExpression(e)
@@ -584,13 +590,33 @@ func (c *converter) convertTemplateFor(expr *hclsyntax.ForExpr) (string, error) 
 // text. An unresolved string stays a plain string.
 func (c *converter) tryEvalExpression(expr hclsyntax.Expression) (interface{}, error) {
 	if val, diags := expr.Value(c.renderer.Ctx); !diags.HasErrors() && val.IsWhollyKnown() {
+		if s, ok := ctyutil.ConcreteString(val); ok && unknownval.IsJSONSource(expr) {
+			if doc, ok := unknownval.DecodeDocument(s); ok {
+				return doc, nil
+			}
+		}
 		return ctyjson.SimpleJSONValue{Value: val}, nil
+	}
+	if unknownval.Enabled.Load() {
+		// A jsonencode of an unknown value is its structure (see partial.Structure).
+		if arg, ok := partial.JSONEncodeArgument(expr); ok {
+			if structure, ok := c.renderer.Structure(arg); ok {
+				if t := structure.Type(); t.IsObjectType() || t.IsTupleType() {
+					return ctyjson.SimpleJSONValue{Value: structure}, nil
+				}
+			}
+		}
 	}
 	val, ok := c.renderer.RenderUnresolved(expr)
 	if !ok {
 		return c.wrapExpr(expr)
 	}
 	if s, ok := ctyutil.ConcreteString(val); ok {
+		if unknownval.IsJSONSource(expr) {
+			if doc, ok := unknownval.DecodeDocument(s); ok {
+				return doc, nil
+			}
+		}
 		return s, nil
 	}
 	return ctyjson.SimpleJSONValue{Value: val}, nil

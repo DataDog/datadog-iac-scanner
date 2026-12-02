@@ -14,6 +14,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/require"
@@ -1181,4 +1182,51 @@ resource "aws_security_group" "sg" {
 		require.True(t, ok, "every outer block must carry its expanded inner blocks")
 		require.Len(t, inner, 30)
 	}
+}
+
+// With markers on, a jsonencode with an unknown leaf converts to the object it
+// encodes, and a heredoc policy with an unknown part inside a JSON string
+// literal converts to the decoded document.
+func TestJSONEncodeAndHeredocPolicyStructureWithMarkers(t *testing.T) {
+	prev := unknownval.Enabled.Load()
+	unknownval.Enabled.Store(true)
+	t.Cleanup(func() { unknownval.Enabled.Store(prev) })
+
+	input := `
+resource "aws_s3_bucket_policy" "a" {
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = "*", Action = "s3:*", Resource = var.arn }]
+  })
+}
+resource "aws_s3_bucket_policy" "b" {
+  policy = <<EOF
+{"Statement":[{"Effect":"Allow","Resource":"arn:${var.arn}/*"}]}
+EOF
+}
+`
+	file, diags := hclsyntax.ParseConfig([]byte(input), "p.tf", hcl.Pos{Line: 1, Column: 1})
+	require.False(t, diags.HasErrors(), diags.Error())
+	body, err := DefaultConverted(context.Background(), file, VariableMap{})
+	require.NoError(t, err)
+	resources := body["resource"].(model.Document)["aws_s3_bucket_policy"].(model.Document)
+
+	a := jsonValue(t, resources["a"].(model.Document)["policy"])
+	stmt := a["Statement"].([]interface{})[0].(map[string]interface{})
+	require.Equal(t, "*", stmt["Principal"])
+	require.Equal(t, map[string]interface{}{unknownval.Key: true}, stmt["Resource"])
+
+	b := jsonValue(t, resources["b"].(model.Document)["policy"])
+	bres := b["Statement"].([]interface{})[0].(map[string]interface{})["Resource"].(string)
+	require.True(t, strings.ContainsRune(bres, unknownval.PartialRune), bres)
+}
+
+// jsonValue is the JSON document a converted value marshals to.
+func jsonValue(t *testing.T, v interface{}) map[string]interface{} {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	var out map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
 }
