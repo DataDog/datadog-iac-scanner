@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -1358,9 +1360,10 @@ func TestExpressionToAST_TemplateExpr_UnsupportedPartFallback(t *testing.T) {
 	_ = f
 	// Construct the template manually to avoid parse-level rejection.
 	errExpr := &hclsyntax.ExprSyntaxError{}
-	val := expressionToASTTemplateExpr(&hclsyntax.TemplateExpr{
+	val, err := expressionToAST(&hclsyntax.TemplateExpr{
 		Parts: []hclsyntax.Expression{errExpr},
 	})
+	require.NoError(t, err)
 	if got := val.String(); got != `"${...}"` {
 		t.Errorf("expressionToASTTemplateExpr = %s, want \"${...}\"", got)
 	}
@@ -1678,7 +1681,7 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // canceled scan
 
-	vulns, err := inspector.executeQueries(
+	_, err := inspector.executeQueries(
 		ctx,
 		"scan-id",
 		map[string]*model.FileMetadata{},
@@ -1692,46 +1695,31 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 	)
 
 	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, vulns)
 }
 
-func TestExpandModuleFindings_NoExtrasUnchanged(t *testing.T) {
-	vulns := []model.Vulnerability{{FileID: "primary", QueryName: "rule-a"}}
-	got := expandModuleFindings(vulns, nil, nil)
-	require.Equal(t, vulns, got)
+type testExternalPathHook struct {
+	prefix string
 }
 
-func TestExpandModuleFindings_ClonesPerExtraCaller(t *testing.T) {
-	primaryID := "primary\x00stack-a|module.app\x00this"
-	extraID := "extra\x00stack-b|module.app\x00this"
-	extras := map[string][]extraCallerInfo{
-		primaryID: {{callChain: "stack-b|module.app", docID: extraID}},
+func (h testExternalPathHook) PrepareEval(_ context.Context, _ *PlatformEvalRequest) (*PlatformEvalPlan, error) {
+	return nil, nil
+}
+
+func (h testExternalPathHook) IsExternalPath(filePath string) bool {
+	return strings.HasPrefix(filepath.Clean(filePath), filepath.Clean(h.prefix))
+}
+
+func expressionToAST(expr hclsyntax.Expression) (ast.Value, error) {
+	val, err := hclexpr.ExprToValue(expr)
+	if err != nil {
+		return nil, err
 	}
-	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "this"}}
-	primary := &model.ResourceOccurrence{DocumentID: "primary", StructuralPath: path}
-	extra := &model.ResourceOccurrence{DocumentID: "extra", StructuralPath: path}
-	vulns := []model.Vulnerability{{
-		FileID:              primaryID,
-		FileName:            "modules/app/main.tf",
-		Line:                5,
-		QueryName:           "rule-a",
-		ResourceOccurrences: []*model.ResourceOccurrence{primary},
-	}}
-	got := expandModuleFindings(vulns, extras, documentOccurrenceIndex{extraID: {extra}})
-	require.Len(t, got, 2)
-	require.Equal(t, primaryID, got[0].FileID)
-	require.Equal(t, extraID, got[1].FileID)
-	require.Equal(t, "stack-b|module.app", got[1].ModuleCallChain)
-	require.Equal(t, got[0].Line, got[1].Line)
-	require.Equal(t, got[0].FileName, got[1].FileName)
-	require.Equal(t, got[0].QueryName, got[1].QueryName)
-	require.Equal(t, []*model.ResourceOccurrence{primary}, got[0].ResourceOccurrences)
-	require.Equal(t, []*model.ResourceOccurrence{extra}, got[1].ResourceOccurrences)
+	return ast.InterfaceToValue(val)
 }
 
 func TestInspectorExternalModulePathBypassesRulePathFilter(t *testing.T) {
 	ins := &Inspector{}
-	ins.SetExternalModulePaths([]string{"/tmp/remote-module"})
+	ins.SetPlatformHook(testExternalPathHook{prefix: "/tmp/remote-module"})
 
 	require.True(t, ins.isExternalModulePath("/tmp/remote-module/main.tf"))
 	require.True(t, rulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))

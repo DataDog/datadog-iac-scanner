@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/stretchr/testify/require"
@@ -352,7 +353,7 @@ func TestModuleAttributionForResourceSelectsMatchingResource(t *testing.T) {
 		TerraformBlock: moduleAttributionKey("aws_s3_bucket", "second"),
 		BlockLocation:  model.ResourceLocation{Start: model.ResourceLine{Line: 5, Col: 3}},
 	}
-	got := moduleAttributionForResource(attrs, vulnerability)
+	got := engine.ModuleAttributionForResource(attrs, vulnerability)
 	require.NotNil(t, got)
 	require.Equal(t, "b", got.DependencyType)
 	require.Equal(t, 5, got.ModuleCodeLocation.LineStart)
@@ -378,25 +379,25 @@ func TestModuleAttributionForResourceNarrowsCodeLocation(t *testing.T) {
 		v.RemediationLocation = model.ResourceLocation{Start: model.ResourceLine{Line: 6, Col: 5}, End: model.ResourceLine{Line: 6, Col: 27}}
 		require.Equal(t, model.SourceLocation{
 			Filename: "modules/bucket/main.tf", LineStart: 6, LineEnd: 6, ColumnStart: 5, ColumnEnd: 27,
-		}, moduleAttributionForResource(attrs, v).ModuleCodeLocation)
+		}, engine.ModuleAttributionForResource(attrs, v).ModuleCodeLocation)
 	})
 
 	t.Run("vulnerable region without a remediation location", func(t *testing.T) {
 		require.Equal(t, model.SourceLocation{
 			Filename: "modules/bucket/main.tf", LineStart: 2, LineEnd: 9, ColumnStart: 1, ColumnEnd: 2,
-		}, moduleAttributionForResource(attrs, vulnerability()).ModuleCodeLocation)
+		}, engine.ModuleAttributionForResource(attrs, vulnerability()).ModuleCodeLocation)
 	})
 
 	t.Run("finding without a region keeps the definition", func(t *testing.T) {
 		v := vulnerability()
 		v.VulnerabilityLocation = model.ResourceLocation{}
-		require.Equal(t, attrs[moduleAttributionKey("aws_s3_bucket", "this")].ModuleCodeLocation, moduleAttributionForResource(attrs, v).ModuleCodeLocation)
+		require.Equal(t, attrs[moduleAttributionKey("aws_s3_bucket", "this")].ModuleCodeLocation, engine.ModuleAttributionForResource(attrs, v).ModuleCodeLocation)
 	})
 
 	t.Run("shared attribution is not modified", func(t *testing.T) {
 		v := vulnerability()
 		v.RemediationLocation = model.ResourceLocation{Start: model.ResourceLine{Line: 6, Col: 5}, End: model.ResourceLine{Line: 6, Col: 27}}
-		_ = moduleAttributionForResource(attrs, v)
+		_ = engine.ModuleAttributionForResource(attrs, v)
 		require.Equal(t, 2, attrs[moduleAttributionKey("aws_s3_bucket", "this")].ModuleCodeLocation.LineStart)
 	})
 }
@@ -581,14 +582,14 @@ func TestModuleAttributionFallbackRequiresUniqueDeclaration(t *testing.T) {
 		{}, {Type: "tags", Name: "Name"}, moduleAttributionKey("aws_s3_bucket", "absent"),
 	} {
 		v.TerraformBlock = key
-		require.Equal(t, first, moduleAttributionForResource(attrs, v),
+		require.Equal(t, first, engine.ModuleAttributionForResource(attrs, v),
 			"unmatched legacy paths retain exact HCL declaration matching")
 	}
 	second.ModuleCodeLocation = first.ModuleCodeLocation
-	require.Nil(t, moduleAttributionForResource(attrs, v), "shared JSON coordinates cannot choose a declaration")
+	require.Nil(t, engine.ModuleAttributionForResource(attrs, v), "shared JSON coordinates cannot choose a declaration")
 	v.TerraformBlock = moduleAttributionKey("aws_s3_bucket", "second")
 	v.ResourceName = "display-first"
 	second.DependencyType = "selected"
-	require.Equal(t, "selected", moduleAttributionForResource(attrs, v).DependencyType,
+	require.Equal(t, "selected", engine.ModuleAttributionForResource(attrs, v).DependencyType,
 		"declaration identity is independent of display names and source ranges")
 }

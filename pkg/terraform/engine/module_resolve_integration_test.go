@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -130,7 +131,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -203,7 +204,7 @@ resource "google_sql_database_instance" "this" {
 			Aggregation: 1,
 		}},
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -241,13 +242,13 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 	}}
 
 	ins := newTestInspector(t, inspectorOpts{
-		queries: queries, repoPath: root, vb: DefaultVulnerabilityBuilder,
+		queries: queries, repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
 	var logs bytes.Buffer
 	ctx := zerolog.New(&logs).Level(zerolog.InfoLevel).WithContext(context.Background())
-	ins.instantiateLocalModules(ctx, files, ruleTargetedResourceTypes(queries, ins.terraformRuleLibraries()...), nil)
+	ins.instantiateLocalModules(ctx, files, engine.RuleTargetedResourceTypes(queries), nil)
 
 	out := logs.String()
 	if !strings.Contains(out, "tfeval: module instantiation summary") {
@@ -321,7 +322,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -408,7 +409,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -483,7 +484,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -578,7 +579,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -676,7 +677,7 @@ resource "aws_instance" "app" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -725,7 +726,7 @@ resource "aws_instance" "app" {
 			Aggregation: 1,
 		}},
 		repoPath:      dir,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -782,7 +783,7 @@ resource "aws_instance" "app" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -851,7 +852,7 @@ resource "aws_instance" "server" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -915,7 +916,7 @@ resource "aws_s3_bucket" "replica" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -958,7 +959,7 @@ resource "aws_s3_bucket" "this" {
 		queries:    queries,
 		repoPath:   root,
 		numWorkers: 4,
-		vb:         DefaultVulnerabilityBuilder,
+		vb:         engine.DefaultVulnerabilityBuilder,
 	})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -1003,7 +1004,7 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -1328,7 +1329,7 @@ func inspectACL(t *testing.T, root string, files model.FileMetadatas, metadata m
 			Aggregation: 1,
 		}},
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -1528,7 +1529,7 @@ resource "aws_s3_bucket" "b" {
 				support := writeFile(t, filepath.Dir(filepath.Join(root, name)), filepath.Base(name), content)
 				files = append(files, parseTerraform(t, support)...)
 			}
-			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 				queries: []model.QueryMetadata{{Query: "acl", Content: aclRule, Platform: "terraform", Aggregation: 1}},
 			})
 			vulns, err := ins.Inspect(t.Context(), "test", files, []string{"terraform"})
@@ -1577,7 +1578,7 @@ DatadogPolicy contains result if {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			path := writeFile(t, root, "main.tf", fmt.Sprintf("data \"local_file\" \"f\" {\n%s\nfilename = %s\n}", tc.expansion, tc.filename))
-			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 				queries: []model.QueryMetadata{{Query: "data", Content: rule, Platform: "terraform", Aggregation: 1}},
 			})
 			vulns, err := ins.Inspect(t.Context(), "test", parseTerraform(t, path), []string{"terraform"})
@@ -1619,7 +1620,7 @@ DatadogPolicy contains result if {
     "searchKey": sprintf("%s[%%s].filename", [name]),
   }
 }`, tc.resourceType, tc.searchPrefix)
-			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 				queries: []model.QueryMetadata{{Query: "data-override", Content: rule, Platform: "terraform", Aggregation: 1}},
 			})
 			ins.SetInventory(&collectingSink{})
@@ -1690,7 +1691,7 @@ resource "google_project_iam_policy" "positive" {
   policy_data = data.google_iam_policy.positive.policy_data
 }
 `)
-	ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+	ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 		queries: []model.QueryMetadata{{Query: "iam", Content: rule, Platform: "terraform", Aggregation: 1}},
 	})
 	vulns, err := ins.Inspect(t.Context(), "test", parseTerraform(t, path), []string{"terraform"})
@@ -1709,7 +1710,7 @@ module "child" { source = "./child" }
 	child := writeFile(t, filepath.Join(root, "child"), "main.tf", `resource "aws_s3_bucket" "from_child" { acl = "public-read" }`)
 	files := append(parseTerraform(t, main), parseTerraform(t, duplicate)...)
 	files = append(files, parseTerraform(t, child)...)
-	ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+	ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 		queries: []model.QueryMetadata{{Query: "acl", Content: aclRule, Platform: "terraform", Aggregation: 1}},
 	})
 	vulns, err := ins.Inspect(t.Context(), "test", files, []string{"terraform"})
@@ -1775,7 +1776,7 @@ DatadogPolicy contains result if {
 			if tc.override != "" {
 				overridePath = writeFile(t, root, "override.tf", tc.override)
 			}
-			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 				queries: []model.QueryMetadata{{Query: "acl", Content: tc.rule, Platform: "terraform", Aggregation: 1}},
 			})
 			ins.SetInventory(&collectingSink{})
@@ -1841,7 +1842,7 @@ DatadogPolicy contains result if {
 		t.Run(tc.name, func(t *testing.T) {
 			files := parseTerraform(t, path)
 			writtenID := files[0].ID
-			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
+			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: engine.DefaultVulnerabilityBuilder,
 				queries: []model.QueryMetadata{{Query: "root-context", Content: tc.rule, Platform: "terraform", Aggregation: 1}},
 			})
 			vulns, err := ins.Inspect(t.Context(), "test", files, []string{"terraform"})

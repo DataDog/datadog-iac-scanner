@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/stretchr/testify/require"
 )
@@ -138,7 +139,7 @@ func parityFindings(t *testing.T, root string, files model.FileMetadatas) []mode
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})

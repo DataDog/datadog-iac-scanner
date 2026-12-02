@@ -38,6 +38,15 @@ type RuleTargets struct {
 	prefixes []string
 }
 
+// NewRuleTargets builds a RuleTargets matching the given resource types.
+func NewRuleTargets(types ...string) *RuleTargets {
+	m := make(map[string]bool, len(types))
+	for _, t := range types {
+		m[t] = true
+	}
+	return &RuleTargets{types: m}
+}
+
 // Matches reports whether some rule names this resource type, directly or
 // through the provider prefix it belongs to.
 func (t *RuleTargets) Matches(resourceType string) bool {

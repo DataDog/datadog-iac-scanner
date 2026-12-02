@@ -9,6 +9,7 @@ package tfengine
 import (
 	"context"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -21,7 +22,7 @@ func resolveModuleDocumentsForTest(
 	files model.FileMetadatas,
 	repoPath string,
 	resolver tfeval.RemoteResolver,
-	targets *ruleTargets,
+	targets *engine.RuleTargets,
 	lookup moduleProvenanceLookup,
 	mergeAllow map[string]struct{},
 	fsys vfs.FS,

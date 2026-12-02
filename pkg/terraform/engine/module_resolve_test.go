@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
@@ -36,17 +37,17 @@ func TestUnqualifiedDataOverrideSource(t *testing.T) {
 	sources := map[model.TerraformBlock]*model.TerraformOverrideSource{key: source}
 	blocks := model.Document{"local_file": model.Document{"example": model.Document{}}}
 	file := &model.FileMetadata{TerraformOverrides: withUnqualifiedDataOverrides(sources, model.Document{"data": blocks}, nil)}
-	finding, declaration := terraformFindingSource(file, nil, "local_file[example].filename")
+	finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.NotNil(t, finding)
 	require.Equal(t, "override", finding.SourceFileID)
 	require.Equal(t, key, declaration)
-	finding, _ = terraformFindingSource(file, nil, "resource.local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "resource.local_file[example].filename")
 	require.Nil(t, finding)
 
 	file.TerraformOverrides = withUnqualifiedDataOverrides(sources, model.Document{"resource": blocks, "data": blocks}, nil)
-	finding, _ = terraformFindingSource(file, nil, "local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.Nil(t, finding)
-	finding, _ = terraformFindingSource(file, nil, "data.local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "data.local_file[example].filename")
 	require.NotNil(t, finding)
 }
 
@@ -112,7 +113,7 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 			require.Equal(t, tc.wantAlias, gotAlias)
 			if gotAlias {
 				file := &model.FileMetadata{TerraformOverrides: got}
-				finding, declaration := terraformFindingSource(file, nil, "local_file[example].filename")
+				finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 				require.NotNil(t, finding)
 				require.Equal(t, "override", finding.SourceFileID)
 				require.Equal(t, dataBlock, declaration)
@@ -124,9 +125,9 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 func TestTerraformLegacyPath(t *testing.T) {
 	path := model.SourcePath{{Key: "data"}, {Key: "local_file"}, {Key: "example"}, {Key: "filename"}}
 	for length := range 3 {
-		require.Empty(t, terraformLegacyPath(path[:length]))
+		require.Empty(t, engine.TerraformLegacyPath(path[:length]))
 	}
-	require.Equal(t, "data.local_file[{{example}}].filename", terraformLegacyPath(path))
+	require.Equal(t, "data.local_file[{{example}}].filename", engine.TerraformLegacyPath(path))
 }
 
 func TestTerraformBlockOccurrencesSelectsIndexedInstanceAndKind(t *testing.T) {
@@ -135,10 +136,10 @@ func TestTerraformBlockOccurrencesSelectsIndexedInstanceAndKind(t *testing.T) {
 		{StructuralPath: model.SourcePath{{Key: "resource"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "aws_example.same[1]"}},
 		{StructuralPath: model.SourcePath{{Key: "data"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "data.aws_example.same[0]"}},
 	}
-	managed := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "resource", Type: "aws_example", Name: "same[0]"})
+	managed := engine.TerraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "resource", Type: "aws_example", Name: "same[0]"})
 	require.Len(t, managed, 1)
 	require.Equal(t, "aws_example.same[0]", managed[0].Terraform.Address)
-	data := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "data", Type: "aws_example", Name: "same[0]"})
+	data := engine.TerraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "data", Type: "aws_example", Name: "same[0]"})
 	require.Len(t, data, 1)
 	require.Equal(t, "data.aws_example.same[0]", data[0].Terraform.Address)
 }
@@ -164,10 +165,8 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 	repoPath := t.TempDir()
 	callerFile := filepath.Join(repoPath, "stack", "main.tf")
 	root := filepath.Dir(callerFile)
-	inspector := &Inspector{
-		repoPath: repoPath,
-	}
-	inspector.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
+	orch := NewOrchestrator()
+	orch.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
 		RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "1.0.0"): {
 			Path: "/cache/v1", PackageRoot: "/cache",
 		},
@@ -179,7 +178,7 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 		},
 	})
 
-	resolver := inspector.buildRemoteResolver()
+	resolver := orch.buildRemoteResolver(repoPath)
 	got, packageRoot, ok := resolver("terraform-aws-modules/vpc/aws", "2.0.0", callerFile, "vpc")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -191,7 +190,7 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 		t.Fatalf("package root = %q, want /cache", packageRoot)
 	}
 
-	metaResolver := inspector.terraform.buildModuleMetadataResolver(inspector.repoPath)
+	metaResolver := orch.buildModuleMetadataResolver(repoPath)
 	got, err := metaResolver.Resolve(context.Background(), &tfmodules.ParsedModule{
 		Source:   "terraform-aws-modules/vpc/aws",
 		Version:  "1.0.0",
@@ -208,10 +207,8 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 func TestBuildRemoteResolverPrefersCallSpecificMapping(t *testing.T) {
 	repoPath := t.TempDir()
 	callerFile := filepath.Join(repoPath, "main.tf")
-	inspector := &Inspector{
-		repoPath: repoPath,
-	}
-	inspector.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
+	orch := NewOrchestrator()
+	orch.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
 		RemoteModuleKey(repoPath, "same/source/aws", "1.0.0"): {
 			Path: "/cache/generic", PackageRoot: "/cache",
 		},
@@ -220,7 +217,7 @@ func TestBuildRemoteResolverPrefersCallSpecificMapping(t *testing.T) {
 		},
 	})
 
-	resolver := inspector.buildRemoteResolver()
+	resolver := orch.buildRemoteResolver(repoPath)
 	got, _, ok := resolver("same/source/aws", "1.0.0", callerFile, "call")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -1629,7 +1626,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 			for _, property := range []string{"acl", "tags[0].name", "lifecycle.ignore_changes[0]"} {
 				key := prefix + fmt.Sprintf(format, "this") + "." + property
 				t.Run(key, func(t *testing.T) {
-					block, field := overrideFindingPath(nil, key)
+					block, field := engine.OverrideFindingPath(nil, key)
 					require.Equal(t, model.TerraformBlock{
 						Kind: strings.TrimSuffix(prefix, "."), Type: "aws_s3_bucket", Name: "this",
 					}, block)
@@ -1642,11 +1639,11 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 					occurrence := &model.ResourceOccurrence{StructuralPath: model.SourcePath{
 						{Key: canonical.Kind}, {Key: canonical.Type}, {Key: canonical.Name},
 					}}
-					require.Equal(t, []*model.ResourceOccurrence{occurrence}, terraformOccurrences([]*model.ResourceOccurrence{occurrence}, nil, key))
+					require.Equal(t, []*model.ResourceOccurrence{occurrence}, engine.TerraformOccurrences([]*model.ResourceOccurrence{occurrence}, nil, key))
 					file := &model.FileMetadata{TerraformOverrides: map[model.TerraformBlock]*model.TerraformOverrideSource{
 						canonical: {Fields: map[string]string{field: "override"}},
 					}}
-					finding, declaration := terraformFindingSource(file, nil, key)
+					finding, declaration := engine.TerraformFindingSource(file, nil, key)
 					require.NotNil(t, finding)
 					require.Equal(t, "override", finding.SourceFileID)
 					require.Equal(t, canonical, declaration)
@@ -1655,7 +1652,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 		}
 	}
 	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "{{literal}}"}, {Key: "acl"}}
-	block, field := overrideFindingPath(path, "")
+	block, field := engine.OverrideFindingPath(path, "")
 	require.Equal(t, "{{literal}}", block.Name, "structured source keys are literal and never use legacy wrapping")
 	require.Equal(t, "acl", field)
 }

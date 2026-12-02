@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -136,7 +137,7 @@ func TestInventoryEvaluatesRootsNoRuleTargets(t *testing.T) {
 	require.NoError(t, os.WriteFile(mainTF, []byte("resource \"random_id\" \"x\" {\n  byte_length = 4\n}\n"), 0o600))
 	files := model.FileMetadatas{parsedFileMeta(t, "main", mainTF)}
 	// No rule targets random_id: the scan evaluates nothing.
-	targets := &ruleTargets{types: map[string]bool{"aws_s3_bucket": true}}
+	targets := engine.NewRuleTargets("aws_s3_bucket")
 
 	without := resolveModuleDocumentsForTest(context.Background(), files, repo, nil, targets, nil, nil, vfs.DiskFS{}, nil)
 	require.False(t, without.ok, "the scan evaluates no root")

@@ -136,7 +136,7 @@ func (o *Orchestrator) buildModuleMetadataResolver(repoPath string) tfmodules.Re
 }
 
 // PrepareEval implements engine.PlatformHook.
-func (o *Orchestrator) PrepareEval(ctx context.Context, req engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
+func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	contextLogger := logger.FromContext(ctx)
 
 	var moduleDocs []model.Document

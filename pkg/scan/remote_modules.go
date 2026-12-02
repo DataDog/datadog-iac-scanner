@@ -15,13 +15,13 @@ import (
 
 	"github.com/rs/zerolog"
 
-	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 )
 
 const (

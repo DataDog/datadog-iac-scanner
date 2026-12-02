@@ -557,7 +557,7 @@ func (c *Inspector) Inspect(
 	var evalPlan *PlatformEvalPlan
 	if c.platformHook != nil {
 		var err error
-		evalPlan, err = c.platformHook.PrepareEval(ctx, PlatformEvalRequest{
+		evalPlan, err = c.platformHook.PrepareEval(ctx, &PlatformEvalRequest{
 			Files:         files,
 			Platforms:     platforms,
 			Queries:       queries,
@@ -1737,7 +1737,9 @@ func (c *Inspector) isExternalModulePath(filePath string) bool {
 }
 
 // LookupRuleConfig returns the rule configuration matching any of the rule's IDs.
-func LookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig, queryID, legacyQueryID string, legacyQueryIDs []string) (config.IacRuleConfig, bool) {
+func LookupRuleConfig(
+	ruleConfigs map[string]config.IacRuleConfig, queryID, legacyQueryID string, legacyQueryIDs []string,
+) (config.IacRuleConfig, bool) {
 	return lookupRuleConfig(ruleConfigs, queryID, legacyQueryID, legacyQueryIDs)
 }
 

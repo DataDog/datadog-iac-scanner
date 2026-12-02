@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/stretchr/testify/require"
 )
@@ -52,7 +53,7 @@ func resolveRemoteBucketPackage(
 	t *testing.T,
 	repo, pkg string,
 	files model.FileMetadatas,
-	targets *ruleTargets,
+	targets *engine.RuleTargets,
 ) moduleResolutionResult {
 	t.Helper()
 	bucket := filepath.Join(pkg, "terraform-modules", "aws-bucket")
@@ -115,7 +116,7 @@ func TestResolveModuleDocuments_AttributesExternalModuleFilesToEveryCall(t *test
 
 func TestResolveModuleDocuments_AttributesExternalModuleFilesWithoutTargetedResources(t *testing.T) {
 	repo, pkg, files := writeRemoteBucketPackage(t)
-	targets := &ruleTargets{types: map[string]bool{"aws_s3_bucket": true}}
+	targets := engine.NewRuleTargets("aws_s3_bucket")
 	res := resolveRemoteBucketPackage(t, repo, pkg, files, targets)
 	require.True(t, res.ok)
 	require.Empty(t, res.docs)
@@ -321,7 +322,7 @@ module "local" {
 }
 `)),
 	)
-	targets := &ruleTargets{types: map[string]bool{"aws_s3_bucket": true}}
+	targets := engine.NewRuleTargets("aws_s3_bucket")
 	res := resolveRemoteBucketPackage(t, repo, pkg, parsedPackage(t, files), targets)
 	require.True(t, res.ok)
 
@@ -356,7 +357,7 @@ module "dynamic" {
 		fileMeta("local-outputs", writeFile(t, filepath.Join(repo, "modules", "local"), "main.tf", `output "x" { value = 1 }
 `)),
 	)
-	targets := &ruleTargets{types: map[string]bool{"aws_s3_bucket": true}}
+	targets := engine.NewRuleTargets("aws_s3_bucket")
 	res := resolveRemoteBucketPackage(t, repo, pkg, parsedPackage(t, files), targets)
 	require.True(t, res.ok)
 

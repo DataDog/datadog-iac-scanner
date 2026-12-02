@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +22,50 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	tfparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 )
+
+const aclRule = `package datadog
+
+DatadogPolicy contains result if {
+	some name, i
+	bucket := input.document[i].resource.aws_s3_bucket[name]
+	bucket.acl == "public-read"
+
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s].acl", [name]),
+	}
+}
+`
+
+func parseTerraform(t *testing.T, path string) model.FileMetadatas {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Clean(path))
+	require.NoError(t, err)
+	_, docs, ignore, resolved, err := tfparser.NewDefault().Parse(context.Background(), content, path, true, 15)
+	require.NoError(t, err)
+	lines := strings.Split(string(content), "\n")
+	files := make(model.FileMetadatas, 0, len(docs))
+	for i, doc := range docs {
+		id := path + "-" + strconv.Itoa(i)
+		files = append(files, &model.FileMetadata{
+			ID:                id,
+			ScanID:            "test",
+			FilePath:          path,
+			Kind:              model.KindTerraform,
+			Document:          doc,
+			LineInfoDocument:  doc,
+			OriginalData:      string(content),
+			LinesIgnore:       ignore,
+			ResolvedFiles:     resolved,
+			LinesOriginalData: &lines,
+		})
+	}
+	return files
+}
 
 // TestSafeCapabilities_BlocksUnsafeBuiltins is the security guard for the
 // WithUnsafeBuiltins -> WithCapabilities migration: a rule referencing an unsafe

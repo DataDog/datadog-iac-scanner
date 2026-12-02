@@ -12,6 +12,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/stretchr/testify/require"
 )
@@ -67,10 +68,10 @@ resource "aws_s3_bucket" "this" {
 			Aggregation: 1,
 		}},
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
+		ruleConfigs:   ruleConfigs,
 	})
-	ins.ruleConfigs = ruleConfigs
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)
@@ -176,13 +177,13 @@ resource "aws_s3_bucket" "this" {
 			Aggregation: 1,
 		}},
 		repoPath:      repoRoot,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
+		ruleConfigs: map[string]config.IacRuleConfig{
+			"acl-rule": {OnlyPaths: []string{filepath.Join(repoRoot, "src")}},
+		},
 	})
 	ins.SetExternalModulePaths([]string{packageRoot})
-	ins.ruleConfigs = map[string]config.IacRuleConfig{
-		"acl-rule": {OnlyPaths: []string{filepath.Join(repoRoot, "src")}},
-	}
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)

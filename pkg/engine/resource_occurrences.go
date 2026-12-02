@@ -189,6 +189,16 @@ func cloudFormationCollectionOccurrence(occurrences []*model.ResourceOccurrence,
 	return nil
 }
 
+// TerraformOccurrences resolves resource occurrences for a Terraform finding.
+func TerraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
+	return terraformOccurrences(occurrences, path, key)
+}
+
+// TerraformBlockOccurrences resolves resource occurrences matching block.
+func TerraformBlockOccurrences(occurrences []*model.ResourceOccurrence, block model.TerraformBlock) []*model.ResourceOccurrence {
+	return terraformBlockOccurrences(occurrences, block)
+}
+
 func terraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
 	block, _ := OverrideFindingPath(path, key)
 	if block.Type == "" || block.Name == "" {

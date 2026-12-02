@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	reportModel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
 	"github.com/stretchr/testify/require"
@@ -81,7 +82,7 @@ resource "aws_s3_bucket" "this" {
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       queries,
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
+		vb:            engine.DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
@@ -198,7 +199,7 @@ resource "aws_s3_bucket" "reachable" { acl = "public-read" }
 					{Query: "variable_rule", Content: variableTypeRule, InputData: "{}", Platform: "terraform",
 						Metadata: map[string]interface{}{"id": "variable-rule", "platform": "Terraform"}, Aggregation: 1},
 				},
-				repoPath: repo, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+				repoPath: repo, vb: engine.DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 			})
 			dirs := map[string]RemoteModuleDirectory{}
 			provenance := map[string]RemoteModuleProvenance{}
@@ -365,7 +366,7 @@ resource "aws_s3_bucket" "root" {
 						repoPath = "repo/../repo"
 					}
 					ins := newTestInspector(t, inspectorOpts{
-						repoPath: repoPath, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+						repoPath: repoPath, vb: engine.DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 						queries: queries,
 					})
 					if external {
@@ -446,7 +447,7 @@ DatadogPolicy contains result if {
 		})
 	}
 	ins := newTestInspector(t, inspectorOpts{
-		repoPath: repo, queries: queries, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+		repoPath: repo, queries: queries, vb: engine.DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 	ctx := context.Background()
 	findings, err := ins.Inspect(ctx, "test", files, []string{"terraform"})

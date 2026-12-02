@@ -17,7 +17,11 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-const unresolvedPlaceholder = utils.UnresolvedPlaceholder
+const (
+	unresolvedPlaceholder         = utils.UnresolvedPlaceholder
+	unsupportedExprPlaceholder    = "__UNSUPPORTED_EXPR__"
+	unsupportedLiteralPlaceholder = "__UNSUPPORTED_LITERAL__"
+)
 
 // ParseJsonencode parses a standalone HCL jsonencode(...) (or ${jsonencode(...)})
 // call into a plain Go value (map[string]any, []any, string, json.Number, bool,
@@ -49,8 +53,14 @@ func ParseJsonencode(input string) (any, error) {
 	return val, nil
 }
 
-func exprToValue(expr hclsyntax.Expression) (any, error) {
+// ExprToValue converts an HCL expression into a plain Go value suitable for
+// JSON or OPA AST conversion.
+func ExprToValue(expr hclsyntax.Expression) (any, error) {
 	return Dispatch(expr, &jsonencodeVisitor{})
+}
+
+func exprToValue(expr hclsyntax.Expression) (any, error) {
+	return ExprToValue(expr)
 }
 
 type jsonencodeVisitor struct{}
@@ -101,10 +111,10 @@ func (v *jsonencodeVisitor) VisitAnonSymbol(_ *hclsyntax.AnonSymbolExpr) (any, e
 	return "", nil
 }
 func (v *jsonencodeVisitor) VisitExprSyntaxError(_ *hclsyntax.ExprSyntaxError) (any, error) {
-	return "__UNSUPPORTED_EXPR__", nil
+	return unsupportedExprPlaceholder, nil
 }
 func (v *jsonencodeVisitor) VisitDefault(_ hclsyntax.Expression) (any, error) {
-	return "__UNSUPPORTED_EXPR__", nil
+	return unsupportedExprPlaceholder, nil
 }
 
 func templateExprToValue(e *hclsyntax.TemplateExpr) any {
@@ -112,7 +122,7 @@ func templateExprToValue(e *hclsyntax.TemplateExpr) any {
 	for _, part := range e.Parts {
 		v, err := exprToValue(part)
 		s := valueToSimpleString(v)
-		if err != nil || v == nil || s == "__UNSUPPORTED_EXPR__" || s == "__UNSUPPORTED_LITERAL__" {
+		if err != nil || v == nil || s == unsupportedExprPlaceholder || s == unsupportedLiteralPlaceholder {
 			result.WriteString("${...}")
 		} else {
 			result.WriteString(s)
@@ -324,7 +334,7 @@ func literalToValue(expr *hclsyntax.LiteralValueExpr) (any, error) {
 	case val.IsNull():
 		return nil, nil
 	default:
-		return "__UNSUPPORTED_LITERAL__", nil
+		return unsupportedLiteralPlaceholder, nil
 	}
 }
 

@@ -53,6 +53,6 @@ type PlatformEvalPlan struct {
 // base-store enrichment, external-path classification, and post-eval finding
 // routing from the generic Rego evaluation engine.
 type PlatformHook interface {
-	PrepareEval(ctx context.Context, req PlatformEvalRequest) (*PlatformEvalPlan, error)
+	PrepareEval(ctx context.Context, req *PlatformEvalRequest) (*PlatformEvalPlan, error)
 	IsExternalPath(filePath string) bool
 }

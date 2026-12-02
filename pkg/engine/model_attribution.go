@@ -26,8 +26,13 @@ const (
 )
 
 func asStringMap(v interface{}) (map[string]interface{}, bool) {
-	m, ok := v.(map[string]interface{})
-	return m, ok
+	switch m := v.(type) {
+	case map[string]interface{}:
+		return m, true
+	case model.Document:
+		return m, true
+	}
+	return nil, false
 }
 
 // CloneModuleAttribution returns a shallow copy of attr with its ModulePath
@@ -156,6 +161,14 @@ func NarrowCodeLocation(location *model.SourceLocation, v *model.Vulnerability) 
 	}
 }
 
+// TerraformFindingSource selects the source file for a finding on an effective
+// block and returns the declaration key for inventory association.
+func TerraformFindingSource(
+	file *model.FileMetadata, path model.SourcePath, searchKey string,
+) (*model.TerraformOverrideFinding, model.TerraformBlock) {
+	return terraformFindingSource(file, path, searchKey)
+}
+
 func terraformFindingSource(
 	file *model.FileMetadata, path model.SourcePath, searchKey string,
 ) (*model.TerraformOverrideFinding, model.TerraformBlock) {
@@ -270,6 +283,11 @@ func (q *QueryContext) locateStructuredFinding(
 		return lines, errors.New("no written location in the Terraform JSON override")
 	}
 	return lines, nil
+}
+
+// TerraformLegacyPath formats a structured Terraform SourcePath as a legacy search key.
+func TerraformLegacyPath(path model.SourcePath) string {
+	return terraformLegacyPath(path)
 }
 
 func terraformLegacyPath(path model.SourcePath) string {
