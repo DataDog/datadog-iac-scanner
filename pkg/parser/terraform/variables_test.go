@@ -349,10 +349,24 @@ variable "bucket" { default = "from-tofu" }
 func TestGetInputVariablesFromJSONFileKeepsStringsLiteral(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "terraform.tfvars.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"sum": "${1+1}", "arn": "arn:aws:iam::*:user/${aws:username}"}`), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(`{
+  "sum": "${1+1}",
+  "arn": "arn:aws:iam::*:user/${aws:username}",
+  "nested": {"list": ["${1+1}", {"deep": "${aws:username}"}], "map": {"k": "%{ if true }on%{ endif }"}},
+  "keys": {"${var.x}": "v"},
+  "escaped": "$${literal}",
+  "directive": "%{ if true }on%{ endif }"
+}`), 0o600))
 
 	got, err := getInputVariablesFromFile(context.Background(), vfs.DiskFS{}, path)
 	require.NoError(t, err)
 	require.True(t, got["sum"].RawEquals(cty.StringVal("${1+1}")), "JSON strings are not templates")
 	require.True(t, got["arn"].RawEquals(cty.StringVal("arn:aws:iam::*:user/${aws:username}")))
+	nested := got["nested"]
+	require.True(t, nested.GetAttr("list").Index(cty.NumberIntVal(0)).RawEquals(cty.StringVal("${1+1}")), "nested lists stay literal")
+	require.True(t, nested.GetAttr("list").Index(cty.NumberIntVal(1)).GetAttr("deep").RawEquals(cty.StringVal("${aws:username}")))
+	require.True(t, nested.GetAttr("map").GetAttr("k").RawEquals(cty.StringVal("%{ if true }on%{ endif }")), "nested maps stay literal")
+	require.True(t, got["keys"].GetAttr("${var.x}").RawEquals(cty.StringVal("v")), "object keys are not templates")
+	require.True(t, got["escaped"].RawEquals(cty.StringVal("$${literal}")), "JSON keeps escapes as written")
+	require.True(t, got["directive"].RawEquals(cty.StringVal("%{ if true }on%{ endif }")), "JSON keeps directives as written")
 }
