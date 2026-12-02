@@ -187,40 +187,6 @@ func TestCrossDoc(t *testing.T) {
 	}
 }
 
-func TestMarker(t *testing.T) {
-	cases := []struct {
-		in      string
-		marker  bool
-		notNull bool
-	}{
-		{"plain", false, false},
-		{"${var.days}", true, false},
-		{"${local.tags}", true, false},
-		{"${module.vpc.id}", true, false},
-		{"${aws_kms_key.k.arn}", true, true},
-		{"${data.aws_caller_identity.me.account_id}", true, true},
-		{"${each.value.name}", true, true},
-		{"${jsonencode(local.policy)}", true, true},
-		{"${try(var.a, null)}", true, false},
-		{"arn:aws:s3:::${var.bucket}/*", true, true},
-		// IAM policy variables and CloudFormation pseudo parameters are literal text.
-		{"arn:aws:iam::*:user/${aws:username}", false, false},
-		{"${aws:PrincipalTag/team}", false, false},
-		{"${AWS::AccountId}", false, false},
-		{"arn:aws:s3:::${var.bucket}/${aws:username}", true, true},
-	}
-	for _, c := range cases {
-		m, ok := Marker(c.in)
-		if ok != c.marker {
-			t.Errorf("Marker(%q) marker = %v, want %v", c.in, ok, c.marker)
-			continue
-		}
-		if ok && notNull(m) != c.notNull {
-			t.Errorf("Marker(%q) not_null = %v, want %v", c.in, notNull(m), c.notNull)
-		}
-	}
-}
-
 func TestReducedPayload(t *testing.T) {
 	payload, _ := ast.InterfaceToValue(map[string]interface{}{
 		"document":  []interface{}{map[string]interface{}{"id": "a"}, map[string]interface{}{"id": "b"}},

@@ -7,11 +7,11 @@ package engine
 
 import (
 	"context"
-	"fmt"
-	"runtime/debug"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,10 +25,10 @@ import (
 
 // Prototype counters, logged once per scan by logUnknownStats.
 var unknownStats struct {
-	tracedEvals, dropped, kept atomic.Int64
-	tracedNanos                atomic.Int64
-	reducedOK, fullFallback    atomic.Int64
-	traceErrors                atomic.Int64
+	tracedEvals, dropped, kept   atomic.Int64
+	tracedNanos                  atomic.Int64
+	reducedOK, fullFallback      atomic.Int64
+	traceErrors                  atomic.Int64
 	singleDocRules, cleanSkipped atomic.Int64
 	prepNanos, joinDirect        atomic.Int64
 }
@@ -370,15 +370,4 @@ func sameItem(a, b interface{}) bool {
 		return va.Pointer() == vb.Pointer()
 	}
 	return reflect.DeepEqual(a, b)
-}
-
-// isTerraformDocument: the document comes from a Terraform file.
-func isTerraformDocument(filesMap map[string]*model.FileMetadata, doc interface{}) bool {
-	m, ok := doc.(map[string]interface{})
-	if !ok {
-		return false
-	}
-	id, _ := m["id"].(string)
-	fm := filesMap[id]
-	return fm != nil && fm.Platform == platformTerraform
 }

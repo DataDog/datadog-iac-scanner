@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/stretchr/testify/require"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
@@ -261,5 +262,30 @@ func stringifyValue(v interface{}) string {
 		return t
 	default:
 		return ""
+	}
+}
+
+// An interpolation whose expression has braces of its own (an object
+// constructor) ends at its own closing brace, not at the first brace.
+func TestParseJSONConfigNestedBracesInInterpolation(t *testing.T) {
+	src := []byte(`{
+  "variable": {"arn": {"type": "string"}},
+  "resource": {"aws_iam_policy": {"p": {
+    "policy": "${jsonencode({ Statement = [{ Effect = \"Allow\", Resource = var.arn }] })}"
+  }}}
+}`)
+	const text = `${jsonencode({ Statement = [{ Effect = "Allow", Resource = var.arn }] })}`
+	prev := unknownval.Enabled.Load()
+	defer unknownval.Enabled.Store(prev)
+	for _, on := range []bool{false, true} {
+		unknownval.Enabled.Store(on)
+		doc, err := parseJSONConfig(src, "main.tf.json", nil)
+		require.NoError(t, err)
+		policy := doc["resource"].(model.Document)["aws_iam_policy"].(model.Document)["p"].(model.Document)["policy"]
+		if on {
+			require.Equal(t, map[string]interface{}{"$unknown": true, "not_null": true}, policy)
+		} else {
+			require.Equal(t, text, policy)
+		}
 	}
 }

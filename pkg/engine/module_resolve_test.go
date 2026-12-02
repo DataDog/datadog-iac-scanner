@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -1271,7 +1272,11 @@ resource "aws_s3_bucket" "this" {
 	projection := res.rootResources["orphan-id"]
 	require.NotNil(t, projection)
 	bucket := docAsMap(projection.resources["aws_s3_bucket"]["this"])
-	require.Equal(t, "${var.name}", bucket["bucket"])
+	if unknownval.Enabled.Load() {
+		require.Equal(t, map[string]interface{}{"$unknown": true}, bucket["bucket"])
+	} else {
+		require.Equal(t, "${var.name}", bucket["bucket"])
+	}
 	require.True(t, res.suppressed["orphan-id"]["aws_s3_bucket"]["this"], "replace the original resource")
 }
 

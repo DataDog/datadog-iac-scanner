@@ -214,6 +214,36 @@ func wrapJSONRange(r hcl.Range, fallback string, src []byte) string {
 	return partial.Open + raw + partial.Close
 }
 
+// closingBrace returns the index in s of the brace that ends an interpolation
+// whose expression starts at s: the first one outside nested braces and quoted
+// strings, or -1. An object constructor such as jsonencode({ ... }) holds
+// braces of its own.
+func closingBrace(s string) int {
+	depth := 0
+	inStr := false
+	for k := 0; k < len(s); k++ {
+		c := s[k]
+		switch {
+		case inStr:
+			if c == '\\' {
+				k++
+			} else if c == '"' {
+				inStr = false
+			}
+		case c == '"':
+			inStr = true
+		case c == '{':
+			depth++
+		case c == '}':
+			if depth == 0 {
+				return k
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
 // sentinelInterpolations writes each "${expr}" interpolation of a JSON template
 // as sentinel text. A "$${" is an escaped dollar, written as text, so it stays.
 // Only the delimiters change: the legacy text of the result is s again.
@@ -225,7 +255,7 @@ func sentinelInterpolations(s string) string {
 			b.WriteString(s)
 			return b.String()
 		}
-		j := strings.IndexByte(s[i+2:], '}')
+		j := closingBrace(s[i+2:])
 		if j < 0 {
 			b.WriteString(s)
 			return b.String()

@@ -24,6 +24,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
@@ -915,7 +916,9 @@ func hasUnresolvableModuleCall(files []*model.FileMetadata) bool {
 		}
 		for _, callRaw := range docAsMap(file.Document["module"]) {
 			source, ok := docAsMap(callRaw)["source"].(string)
-			if !ok || strings.Contains(source, "${") || strings.Contains(source, "%{") {
+			// An unresolved part is a marker (not a string) or a partly known
+			// string holding PartialRune; "${" is its legacy text.
+			if !ok || strings.Contains(source, "${") || strings.Contains(source, "%{") || strings.ContainsRune(source, unknownval.PartialRune) {
 				return true
 			}
 		}

@@ -71,6 +71,29 @@ func TestNotNullClassification(t *testing.T) {
 	}
 }
 
+// The cases TestMarker covered as text: a function call that may be set, a
+// call that may be null, and policy variables beside an unknown part. A policy
+// variable is literal in a Terraform value, so it never becomes a sentinel.
+func TestMarkerCasesFromTextPath(t *testing.T) {
+	setEnabled(t, true)
+	tests := []struct {
+		name string
+		in   interface{}
+		want interface{}
+	}{
+		{"jsonencode call is set", ref("jsonencode(local.policy)"), wantMarker(true)},
+		{"try call may be null", ref("try(var.a, null)"), wantMarker(false)},
+		{"policy variable after an unknown part", "arn:" + ref("var.bucket") + "/${aws:username}", "arn:" + string(PartialRune) + "/${aws:username}"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := map[string]interface{}{"v": tc.in}
+			Finalize(doc)
+			require.Equal(t, tc.want, doc["v"])
+		})
+	}
+}
+
 // legacy documents: what the scanner produced before markers existed, and must
 // still produce while Enabled is false.
 func TestDisabledRestoresLegacyText(t *testing.T) {

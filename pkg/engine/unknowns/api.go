@@ -5,22 +5,22 @@
  */
 
 // Package unknowns is a prototype: rules see unresolved Terraform values as the
-// marker {"$unknown": true}, and the engine drops a finding whose evaluation
-// read one. Rules are not changed. The tracker itself (tracker.go) is copied
-// from iac-facts/pe/track, where it is tested.
+// marker {"$unknown": true} (emitted by the parser, see unknownval), and the
+// engine drops a finding whose evaluation read one. Rules are not changed. The
+// tracker itself (tracker.go) is copied from iac-facts/pe/track, where it is
+// tested.
 //
-// Prototype switch: DD_IAC_UNKNOWNS=1. It exists only to compare the same
-// binary with and without; it is not a product flag.
+// Prototype switch: DD_IAC_UNKNOWNS. It exists only to compare the same binary
+// with and without; it is not a product flag.
 package unknowns
 
 import (
 	"encoding/json"
 	"os"
-	"regexp"
 	"runtime/pprof"
-	"strings"
 	"sync"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 )
@@ -31,6 +31,11 @@ var (
 	Enabled  = os.Getenv("DD_IAC_UNKNOWNS") != "0"
 	Tracking = os.Getenv("DD_IAC_UNKNOWNS") != "0" && os.Getenv("DD_IAC_UNKNOWNS") != "markers"
 )
+
+// The parser emits unknown values as markers when unknownval.Enabled is set.
+// Both switches read DD_IAC_UNKNOWNS, so the markers and their tracking ship
+// together.
+func init() { unknownval.Enabled.Store(Enabled) }
 
 var profileFile *os.File
 
@@ -57,79 +62,6 @@ func StopProfile() {
 			_ = f.Close()
 		}
 	}
-}
-
-var (
-	// A reference to a resource or data source attribute: known to be set.
-	setRef    = regexp.MustCompile(`^(data\.)?[a-z][a-z0-9_]*\.[A-Za-z0-9_-]+(\[[^\]]*\])*(\.[A-Za-z0-9_\[\]"\*-]+)+$`)
-	funcCall  = regexp.MustCompile(`^[a-z_]+\(`)
-	maybeNull = []string{"var.", "local.", "module.", "try(", "lookup(", "coalesce(", "one("}
-
-	plainMarker   ast.Value = ast.NewObject([2]*ast.Term{ast.StringTerm("$unknown"), ast.BooleanTerm(true)})
-	notNullMarker ast.Value = ast.NewObject(
-		[2]*ast.Term{ast.StringTerm("$unknown"), ast.BooleanTerm(true)},
-		[2]*ast.Term{ast.StringTerm("not_null"), ast.BooleanTerm(true)},
-	)
-)
-
-// Marker returns what a string the scanner left unresolved ("${...}" text)
-// becomes: the marker for a wholly unknown value, a partly known string
-// ("serviceAccount:\uE000") when there is literal text around the unknown
-// parts, and false for any other string. Same rules as measure/mark.py: the
-// scanner will later take "known to be set" from cty's not-null refinement.
-func Marker(s string) (ast.Value, bool) {
-	if !strings.Contains(s, "${") || onlyPolicyVariables(s) {
-		return nil, false
-	}
-	t := strings.TrimSpace(s)
-	whole := strings.HasPrefix(t, "${") && strings.HasSuffix(t, "}") && strings.Count(t, "${") == 1
-	if !whole {
-		// Literal text around the unknown parts: keep the text, replace each
-		// unknown part with UnknownRune (policy variables stay literal).
-		return ast.String(interpolation.ReplaceAllStringFunc(s, func(m string) string {
-			if policyVariable.MatchString(strings.TrimSpace(m[2 : len(m)-1])) {
-				return m
-			}
-			return unknownText
-		})), true
-	}
-	inner := strings.TrimSpace(t[2 : len(t)-1])
-	if hasAnyPrefix(inner, "each.", "count.", "self.") {
-		return notNullMarker, true
-	}
-	if !hasAnyPrefix(inner, maybeNull...) && (setRef.MatchString(inner) || funcCall.MatchString(inner)) {
-		return notNullMarker, true
-	}
-	return plainMarker, true
-}
-
-// An IAM policy variable (${aws:username}) or a CloudFormation pseudo
-// parameter (${AWS::AccountId}) is literal text in a Terraform value (written
-// $${...} in HCL), not an unresolved interpolation.
-var policyVariable = regexp.MustCompile(`^(?:[A-Za-z0-9]+:[^:}]+(?:/[^}]+)*|AWS::[A-Za-z]+)$`)
-
-var interpolation = regexp.MustCompile(`\$\{([^}]*)\}`)
-
-func onlyPolicyVariables(s string) bool {
-	matches := interpolation.FindAllStringSubmatch(s, -1)
-	if len(matches) == 0 {
-		return false
-	}
-	for _, m := range matches {
-		if !policyVariable.MatchString(strings.TrimSpace(m[1])) {
-			return false
-		}
-	}
-	return true
-}
-
-func hasAnyPrefix(s string, prefixes ...string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
 }
 
 var hasMarkerCache sync.Map // ast.Value (payload) -> bool
