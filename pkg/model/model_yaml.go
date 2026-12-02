@@ -13,6 +13,7 @@ import (
 	"iter"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,7 +172,7 @@ func isCloudFormationDocument(value *yaml.Node) bool {
 // GetIgnoreLines recomputes YAML ignore comments from OriginalData after reference resolution shifted line numbers.
 func GetIgnoreLines(file *FileMetadata) []int {
 	ignoreLines := file.LinesIgnore
-	if !utils.Contains(filepath.Ext(file.FilePath), []string{".yml", ".yaml"}) {
+	if !slices.Contains([]string{".yml", ".yaml"}, filepath.Ext(file.FilePath)) {
 		return ignoreLines
 	}
 

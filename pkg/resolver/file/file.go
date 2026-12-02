@@ -9,6 +9,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -180,7 +181,7 @@ func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
 		return fileContent
 	}
 
-	if utils.Contains(filepath.Ext(path), []string{".yml", ".yaml"}) {
+	if slices.Contains([]string{".yml", ".yaml"}, filepath.Ext(path)) {
 		if !mayReferenceYAMLFiles(fileContent) {
 			return fileContent
 		}

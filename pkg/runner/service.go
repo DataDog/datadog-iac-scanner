@@ -13,6 +13,7 @@ import (
 	"io"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,8 +27,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
-
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 )
 
@@ -744,7 +743,7 @@ func sanitizeScanDocumentValueInPlace(
 				}
 			}
 		case string:
-			if len(filterFields) > 0 && utils.Contains(key, filterFields) {
+			if len(filterFields) > 0 && slices.Contains(filterFields, key) {
 				bodyType[key] = resolveJSONFilter(value)
 			}
 		default:
@@ -1019,7 +1018,7 @@ func prepareScanDocumentValue(bodyType map[string]interface{}, kind model.FileKi
 			}
 		case string:
 			if resolveFilters {
-				if field, ok := lines[kind]; ok && utils.Contains(key, field) {
+				if field, ok := lines[kind]; ok && slices.Contains(field, key) {
 					bodyType[key] = resolveJSONFilter(value)
 				}
 			}

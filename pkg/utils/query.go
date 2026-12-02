@@ -1,10 +1,8 @@
 package utils
 
 import (
-	"fmt"
 	"sort"
 	"strings"
-	"unicode"
 )
 
 // Constants with default query values
@@ -75,31 +73,4 @@ func ChooseQueryID(queryID, legacyQueryID string) string {
 		return queryID
 	}
 	return legacyQueryID
-}
-
-func ToSlug(name string) string {
-	parts := []string{}
-	part := strings.Builder{}
-	for _, c := range name {
-		if unicode.IsUpper(c) {
-			part.WriteRune(unicode.ToLower(c))
-		} else if unicode.IsDigit(c) || unicode.IsLower(c) {
-			part.WriteRune(c)
-		} else if part.Len() > 0 {
-			parts = append(parts, part.String())
-			part = strings.Builder{}
-		}
-	}
-	if part.Len() > 0 {
-		parts = append(parts, part.String())
-	}
-	return strings.Join(parts, "-")
-}
-
-func ToID(platform, provider, dir string) string {
-	if provider != "" {
-		return strings.ToLower(ToSlug(fmt.Sprintf("%s-%s-%s", platform, provider, dir)))
-	} else {
-		return strings.ToLower(ToSlug(fmt.Sprintf("%s-%s", platform, dir)))
-	}
 }

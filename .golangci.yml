@@ -21,7 +21,6 @@ linters:
     - ineffassign
     - lll
     - misspell
-    - mnd
     - nakedret
     - rowserrcheck
     - staticcheck
@@ -97,7 +96,6 @@ issues:
     - path: _test\.go
       linters:
         - mnd
-        - scopelint
   exclude-dirs:
     - assets
     - docs

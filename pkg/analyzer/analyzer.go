@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -128,12 +129,6 @@ const (
 	githubAction  = "githubAction"
 	sizeMb        = 1048576
 )
-
-type Parameters struct {
-	Results     string
-	Path        []string
-	MaxFileSize int
-}
 
 // regexSlice is a struct to contain a slice of regex
 type regexSlice struct {
@@ -997,7 +992,7 @@ func checkReturnType(ctx context.Context, fsys vfs.FS, path, returnType, ext str
 		case githubAction:
 			return cicd
 		}
-		if utils.Contains(returnType, armRegexTypes) {
+		if slices.Contains(armRegexTypes, returnType) {
 			return arm
 		}
 	} else if ext == yaml || ext == yml {
@@ -1266,10 +1261,10 @@ func shouldConsiderGitIgnoreFile(ctx context.Context, path, gitIgnore string, ex
 }
 
 func multiPlatformTypeCheck(typesSelected *[]string) {
-	if utils.Contains("serverlessfw", *typesSelected) && !utils.Contains("cloudformation", *typesSelected) {
+	if slices.Contains(*typesSelected, "serverlessfw") && !slices.Contains(*typesSelected, "cloudformation") {
 		*typesSelected = append(*typesSelected, "cloudformation")
 	}
-	if utils.Contains("knative", *typesSelected) && !utils.Contains("kubernetes", *typesSelected) {
+	if slices.Contains(*typesSelected, "knative") && !slices.Contains(*typesSelected, "kubernetes") {
 		*typesSelected = append(*typesSelected, "kubernetes")
 	}
 }
@@ -1280,7 +1275,7 @@ func (a *analyzerInfo) isAvailableType(typeName string) bool {
 		return true
 	}
 	// type flag is set
-	return utils.Contains(typeName, a.typesFlag)
+	return slices.Contains(a.typesFlag, typeName)
 }
 
 func typesLower(types []string) []string {

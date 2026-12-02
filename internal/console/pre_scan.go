@@ -6,7 +6,6 @@
 package console
 
 import (
-	_ "embed" // Embed scanner CLI img and scan-flags
 	"fmt"
 	"runtime"
 	"strings"
