@@ -283,7 +283,7 @@ func TestParseJSONConfigNestedBracesInInterpolation(t *testing.T) {
 		require.NoError(t, err)
 		policy := doc["resource"].(model.Document)["aws_iam_policy"].(model.Document)["p"].(model.Document)["policy"]
 		if on {
-			require.Equal(t, map[string]interface{}{"$unknown": true, "not_null": true}, policy)
+			require.Equal(t, map[string]interface{}{"$unknown": true}, policy)
 		} else {
 			require.Equal(t, text, policy)
 		}

@@ -22,7 +22,6 @@ package unknownval
 
 import (
 	"reflect"
-	"regexp"
 	"strings"
 	"sync/atomic"
 
@@ -57,16 +56,6 @@ const (
 
 // unresolvedRef is the reference text of an unresolved value with no source text.
 const unresolvedRef = "__dd_unknown__"
-
-// The reference text classification of a whole unresolved value. A reference to
-// a resource or data attribute, a function call and a loop or self reference
-// are known to be set; a variable, local, module or a conditional function
-// may be null.
-var (
-	setRef    = regexp.MustCompile(`^(data\.)?[a-z][a-z0-9_]*\.[A-Za-z0-9_-]+(\[[^\]]*\])*(\.[A-Za-z0-9_\[\]"\*-]+)+$`)
-	funcCall  = regexp.MustCompile(`^[a-z_]+\(`)
-	maybeNull = []string{"var.", "local.", "module.", "try(", "lookup(", "coalesce(", "one("}
-)
 
 // Finalize rewrites, in place, every sentinel group in the attribute tree attrs:
 // in values and keys of maps (named map types included), in slices, and in cty
@@ -237,20 +226,16 @@ func markerCty(ref string) cty.Value {
 }
 
 // notNull reports whether an unknown value with reference text ref is known to
-// be set. Ported from the engine's unknowns.Marker classification.
+// be set. Only the exact references count.index and each.key qualify: Terraform
+// always sets them when the resource has count or for_each. Nothing else is
+// inferred from the text or the reference kind. A resource attribute, a
+// function result (try, lookup, one, ...) or each.value can be null, and a
+// wrong not_null is never caught by substitution, because it never substitutes
+// null.
 func notNull(ref string) bool {
-	ref = strings.TrimSpace(ref)
-	if hasAnyPrefix(ref, "each.", "count.", "self.") {
+	switch strings.TrimSpace(ref) {
+	case "count.index", "each.key":
 		return true
-	}
-	return !hasAnyPrefix(ref, maybeNull...) && (setRef.MatchString(ref) || funcCall.MatchString(ref))
-}
-
-func hasAnyPrefix(s string, prefixes ...string) bool {
-	for _, p := range prefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
 	}
 	return false
 }
@@ -365,4 +350,44 @@ func EscapeKey(k string) string {
 		return "\uFFFD" + k
 	}
 	return k
+}
+
+// IsUnresolved reports whether a document value stands for a value the scanner
+// could not resolve. It covers every form such a value takes: an unknown marker
+// (a map whose Key is true), a string holding PartialRune, a cty value of either
+// form, and the legacy "${...}" text that documents keep while Enabled is false.
+// Any check that looked for "${" text on a document value uses this, so markers
+// count the same way.
+func IsUnresolved(v interface{}) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.ContainsRune(x, PartialRune) || strings.Contains(x, "${")
+	case map[string]interface{}:
+		b, ok := x[Key].(bool)
+		return ok && b
+	case ctyjson.SimpleJSONValue:
+		return ctyUnresolved(x.Value)
+	}
+	return false
+}
+
+// ctyUnresolved is IsUnresolved for a cty value: a string with PartialRune or
+// "${" text, or an object holding a true Key.
+func ctyUnresolved(v cty.Value) bool {
+	if v == cty.NilVal {
+		return false
+	}
+	v, _ = v.UnmarkDeep()
+	if !v.IsKnown() || v.IsNull() {
+		return false
+	}
+	switch t := v.Type(); {
+	case t == cty.String:
+		s := v.AsString()
+		return strings.ContainsRune(s, PartialRune) || strings.Contains(s, "${")
+	case t.IsObjectType() && t.HasAttribute(Key):
+		m := v.GetAttr(Key)
+		return m.IsKnown() && !m.IsNull() && m.Type() == cty.Bool && m.True()
+	}
+	return false
 }

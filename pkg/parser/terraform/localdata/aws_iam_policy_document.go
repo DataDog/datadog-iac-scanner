@@ -508,7 +508,7 @@ func (r *jsonReader) strings(raw json.RawMessage) []string {
 // leaves when an expression does not resolve: its sentinel text, or the "${...}"
 // text of a literal interpolation.
 func unresolvedTemplate(s string) bool {
-	return strings.Contains(s, "${") || strings.Contains(s, partial.Open)
+	return unknownval.IsUnresolved(s) || strings.Contains(s, partial.Open)
 }
 
 func (r *jsonReader) principal(raw json.RawMessage) map[string][]string {

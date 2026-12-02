@@ -918,7 +918,7 @@ func hasUnresolvableModuleCall(files []*model.FileMetadata) bool {
 			source, ok := docAsMap(callRaw)["source"].(string)
 			// An unresolved part is a marker (not a string) or a partly known
 			// string holding PartialRune; "${" is its legacy text.
-			if !ok || strings.Contains(source, "${") || strings.Contains(source, "%{") || strings.ContainsRune(source, unknownval.PartialRune) {
+			if !ok || unknownval.IsUnresolved(source) || strings.Contains(source, "%{") {
 				return true
 			}
 		}

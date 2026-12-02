@@ -772,7 +772,7 @@ resource "aws_s3_bucket" "c" {
 	require.Equal(t, "${shell}", legacy["x"])
 
 	marked := parse(t, true, "markers.tf")
-	require.Equal(t, map[string]interface{}{"$unknown": true, "not_null": true}, marked["bucket"])
+	require.Equal(t, map[string]interface{}{"$unknown": true}, marked["bucket"])
 	require.Equal(t, "p-\uE000", marked["prefix"])
 	require.Equal(t, "${shell}", marked["x"])
 }

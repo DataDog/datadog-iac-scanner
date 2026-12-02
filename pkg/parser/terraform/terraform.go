@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	masterUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -163,11 +164,19 @@ func EnrichResourceCertificate(ctx context.Context, fsys vfs.FS, elements model.
 		value = body
 	case ctyjson.SimpleJSONValue:
 		value, _ = ctyutil.ConcreteString(body.Value)
+	case map[string]interface{}:
+		// A whole-unknown body is a marker: it is unresolved, with no text.
+		if !unknownval.IsUnresolved(body) {
+			return
+		}
 	default:
 		return
 	}
+	// An unresolved body (text, PartialRune, or a marker) may hide the file name,
+	// so the written expression is consulted.
+	unresolved := unknownval.IsUnresolved(elements["certificate_body"])
 	filename := utils.CheckCertificate(value)
-	if filename == "" && (strings.Contains(value, "-----BEGIN CERTIFICATE-----") || strings.Contains(value, "${")) {
+	if filename == "" && (strings.Contains(value, "-----BEGIN CERTIFICATE-----") || unresolved) {
 		filename = utils.CheckCertificate(written)
 	}
 	if filename != "" {

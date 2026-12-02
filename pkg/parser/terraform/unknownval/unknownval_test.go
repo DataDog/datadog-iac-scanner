@@ -45,13 +45,18 @@ func TestNotNullClassification(t *testing.T) {
 		ref     string
 		notNull bool
 	}{
-		{"resource attribute is set", "aws_kms_key.a.arn", true},
-		{"data attribute is set", "data.aws_iam_policy_document.p.json", true},
-		{"resource attribute with index", "aws_s3_bucket.b[0].id", true},
-		{"each root", "each.value", true},
-		{"count root", "count.index", true},
-		{"self root", "self.arn", true},
-		{"function call", "lower(aws_sqs_queue.q.arn)", true},
+		{"resource attribute may be null", "aws_kms_key.a.arn", false},
+		{"data attribute may be null", "data.aws_iam_policy_document.p.json", false},
+		{"resource attribute with index may be null", "aws_s3_bucket.b[0].id", false},
+		{"each value may be null", "each.value", false},
+		{"each value attribute may be null", "each.value.arn", false},
+		{"each key is set", "each.key", true},
+		{"count index is set", "count.index", true},
+		{"count index with selector is not the exact reference", "count.index.x", false},
+		{"each key with selector is not the exact reference", "each.key.x", false},
+		{"self may be null", "self.arn", false},
+		{"function call may be null", "lower(aws_sqs_queue.q.arn)", false},
+		{"jsonencode may be null", "jsonencode(local.policy)", false},
 		{"variable may be null", "var.x", false},
 		{"local may be null", "local.x", false},
 		{"module output may be null", "module.m.arn", false},
@@ -81,7 +86,7 @@ func TestMarkerCasesFromTextPath(t *testing.T) {
 		in   interface{}
 		want interface{}
 	}{
-		{"jsonencode call is set", ref("jsonencode(local.policy)"), wantMarker(true)},
+		{"jsonencode call may be null", ref("jsonencode(local.policy)"), wantMarker(false)},
 		{"try call may be null", ref("try(var.a, null)"), wantMarker(false)},
 		{"policy variable after an unknown part", "arn:" + ref("var.bucket") + "/${aws:username}", "arn:" + string(PartialRune) + "/${aws:username}"},
 	}
@@ -132,7 +137,7 @@ func TestEnabledMarkersAndPartialStrings(t *testing.T) {
 		in   interface{}
 		want interface{}
 	}{
-		{"whole unknown is a marker", ref("aws_kms_key.a.arn"), wantMarker(true)},
+		{"whole unknown is a marker", ref("aws_kms_key.a.arn"), wantMarker(false)},
 		{"whole unknown with surrounding space", "  " + ref("var.x") + "\n", wantMarker(false)},
 		{"placeholder is a plain marker", ref(""), wantMarker(false)},
 		{"partial string keeps literal text", "arn:" + ref("aws_s3_bucket.b.id") + "/x", "arn:/x"},
@@ -144,7 +149,7 @@ func TestEnabledMarkersAndPartialStrings(t *testing.T) {
 		{"nested maps and slices", map[string]interface{}{
 			"a": map[string]interface{}{"b": []interface{}{"x", ref("each.value"), "y" + ref("var.x")}},
 		}, map[string]interface{}{
-			"a": map[string]interface{}{"b": []interface{}{"x", wantMarker(true), "y"}},
+			"a": map[string]interface{}{"b": []interface{}{"x", wantMarker(false), "y"}},
 		}},
 	}
 	for _, tc := range tests {
@@ -195,7 +200,7 @@ func TestFinalizeSimpleJSONValue(t *testing.T) {
 	Finalize(doc)
 	got, err = marshalValue(doc["v"])
 	require.NoError(t, err)
-	require.JSONEq(t, `{"arn":{"$unknown":true,"not_null":true},"name":"plain"}`, string(got))
+	require.JSONEq(t, `{"arn":{"$unknown":true},"name":"plain"}`, string(got))
 }
 
 // Documents without sentinel text are not rebuilt, so their strings keep their
@@ -293,4 +298,36 @@ func TestSanitizeSourceEscapedBackslash(t *testing.T) {
 func TestSanitizeSourceJSONEscapes(t *testing.T) {
 	src := []byte(`{"a":"\ue001b","c":"\u00e9"}`)
 	require.Equal(t, `{"a":"\uFFFDb","c":"\u00e9"}`, string(SanitizeSource(src)))
+}
+
+// IsUnresolved is the one check for an unresolved document value: a marker, a
+// string holding PartialRune, or the legacy "${...}" text, in every form a value
+// takes (plain, cty).
+func TestIsUnresolved(t *testing.T) {
+	object := func(m map[string]cty.Value) cty.Value { return cty.ObjectVal(m) }
+	tests := []struct {
+		name string
+		in   interface{}
+		want bool
+	}{
+		{"legacy text", "${aws_x.y.z}", true},
+		{"partial rune", "p-" + string(PartialRune), true},
+		{"marker", map[string]interface{}{Key: true}, true},
+		{"marker with not_null", map[string]interface{}{Key: true, NotNullKey: true}, true},
+		{"marker key false", map[string]interface{}{Key: false}, false},
+		{"plain map", map[string]interface{}{"name": "x"}, false},
+		{"plain string", "arn:aws:s3:::b", false},
+		{"nil", nil, false},
+		{"cty string with rune", ctyjson.SimpleJSONValue{Value: cty.StringVal("a" + string(PartialRune))}, true},
+		{"cty plain string", ctyjson.SimpleJSONValue{Value: cty.StringVal("plain")}, false},
+		{"cty marker", ctyjson.SimpleJSONValue{Value: object(map[string]cty.Value{Key: cty.True})}, true},
+		{"cty object without key", ctyjson.SimpleJSONValue{Value: object(map[string]cty.Value{"a": cty.True})}, false},
+		{"cty unknown string", ctyjson.SimpleJSONValue{Value: cty.UnknownVal(cty.String)}, false},
+		{"cty nil", ctyjson.SimpleJSONValue{Value: cty.NilVal}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, IsUnresolved(tc.in))
+		})
+	}
 }

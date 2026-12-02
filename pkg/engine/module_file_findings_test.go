@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/stretchr/testify/require"
 )
 
@@ -394,6 +395,10 @@ func TestHasUnresolvableModuleCall(t *testing.T) {
 	require.False(t, hasUnresolvableModuleCall([]*model.FileMetadata{{Document: model.Document{"resource": map[string]any{}}}}))
 	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{call("${var.registry}/mod")}))
 	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{call("%{ if x }a%{ endif }")}))
+	// A partly known source holds PartialRune where a part did not resolve.
+	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{call("git::https://x/" + string(unknownval.PartialRune))}))
+	// A marker is not a string source at all.
+	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{call(map[string]any{"$unknown": true})}))
 	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{call(nil)}))
 	require.True(t, hasUnresolvableModuleCall([]*model.FileMetadata{{Document: model.Document{}}}), "an unparsed file is not known to be free of them")
 }
