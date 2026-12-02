@@ -1249,6 +1249,12 @@ type KustomizeObjects struct {
 // KustomizeObject is an object in a rendered Kustomize result.
 type KustomizeObject struct {
 	Kind, Namespace, Name, ResourceID string
+	// SourceName is the name written in the object's source, empty when
+	// unknown.
+	SourceName string
+	// Generated reports an object a Kustomize generator produced: its
+	// rendered name carries a digest of its data and is never reported.
+	Generated bool
 }
 
 // KustomizeGenerator names the generator entry that produced an object.

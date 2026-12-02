@@ -71,6 +71,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		objects.Objects = append(objects.Objects, model.KustomizeObject{
 			Kind: attribution.Kind, Namespace: attribution.RenderedNamespace,
 			Name: attribution.RenderedName, ResourceID: attribution.ResourceID,
+			SourceName: attribution.SourceName, Generated: attribution.Generator != nil,
 		})
 	}
 	for i := range res.Documents {

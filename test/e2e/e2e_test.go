@@ -1157,4 +1157,5 @@ func Test_E2EKustomize(t *testing.T) {
 			})
 		}
 	})
+
 }
