@@ -126,6 +126,12 @@ func TestSarifSchemaRejectsUnsupportedVersion(t *testing.T) {
 	require.False(t, result.Valid(), "unsupported SARIF version should be rejected")
 }
 
+type jsonCaseTest struct {
+	summary  model.Summary
+	path     string
+	filename string
+}
+
 type reportTestCase struct {
 	caseTest       jsonCaseTest
 	expectedResult model.Summary

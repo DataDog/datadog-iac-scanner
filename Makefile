@@ -7,7 +7,6 @@ GOLINT := golangci-lint
 COMMIT := $(shell git rev-parse HEAD)
 VERSION := snapshot-$(shell echo ${COMMIT} | cut -c1-8)
 LIB = $(shell pwd)/lib
-IMAGE_TAG := dev
 TARGET_BIN ?= bin/datadog-iac-scanner
 CONSTANTS_PATH = github.com/DataDog/datadog-iac-scanner/internal/constants
 
@@ -44,7 +43,7 @@ lint: mod-tidy
 build: ## go build
 build: generate
 	$(call print-target)
-	@CGO_ENABLED=1 go build -mod=mod -o ${TARGET_BIN} -ldflags "-X ${CONSTANTS_PATH}.SCMCommit=${COMMIT} -X ${CONSTANTS_PATH}.Version=${VERSION} -X ${CONSTANTS_PATH}.BaseURL=${DESCRIPTIONS_URL}" \
+	@CGO_ENABLED=1 go build -mod=mod -o ${TARGET_BIN} -ldflags "-X ${CONSTANTS_PATH}.SCMCommit=${COMMIT} -X ${CONSTANTS_PATH}.Version=${VERSION}" \
 		github.com/DataDog/datadog-iac-scanner/cmd/scanner
 
 .PHONY: playground
@@ -68,7 +67,7 @@ generate-antlr: ## generate parser with ANTLRv4, needs JRE (Java Runtime Environ
 	@cd pkg/parser/jsonfilter/ && java -jar $(LIB)/antlr-4.13.1-complete.jar -Dlanguage=Go -visitor -no-listener -o parser JSONFilter.g4
 
 .PHONY: test-short
-test-short: # Run sanity unit tests
+test-short: ## Run sanity unit tests
 test-short: generate
 	$(call print-target)
 	@go test -short ./...
@@ -115,27 +114,6 @@ cover: test
 	$(call print-target)
 	@go tool cover -html=coverage.out -o coverage.html
 
-.PHONY: docker
-docker: ## build docker image
-	$(call print-target)
-	@docker build --build-arg VERSION=${VERSION} --build-arg COMMIT=${COMMIT} -t "kics:${IMAGE_TAG}" .
-
-.PHONY: dkr-compose
-dkr-compose: ## build docker image and runs docker-compose up
-	$(call print-target)
-	VERSION=${VERSION} COMMIT=${COMMIT} IMAGE_TAG=${IMAGE_TAG} docker-compose up --build
-
-.PHONY: dkr-build-antlr
-dkr-build-antlr: ## build ANTLRv4 docker image and generate parser based on given grammar
-	@docker build -t antlr4-generator:dev -f ./docker/Dockerfile.antlr .
-	@docker run --rm -u $(id -u ${USER}):$(id -g ${USER}) -v $(pwd)/pkg/parser:/work -it antlr4-generator:dev
-
-.PHONY: release
-release: ## goreleaser --rm-dist
-release: install
-	$(call print-target)
-	@goreleaser --rm-dist
-
 .PHONY: help
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
@@ -143,5 +121,3 @@ help:
 define print-target
 	@printf "Executing target: \033[36m$@\033[0m\n"
 endef
-lint-docker-image:
-	docker run -t --rm -v ./:/app -w /app golangci/golangci-lint:v1.57.2 golangci-lint run -v -c /app/.golangci.yml --timeout 20m

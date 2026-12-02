@@ -25,20 +25,17 @@ import (
 // Line is the color to print the line with the vulnerability
 // minVersion is a bool that if true will print the results output in a minimum version
 type Printer struct {
-	Critical            color.RGBColor
-	Medium              color.RGBColor
-	High                color.RGBColor
-	Low                 color.RGBColor
-	Info                color.RGBColor
-	Success             color.RGBColor
-	Line                color.RGBColor
-	VersionMessage      color.RGBColor
-	ContributionMessage color.RGBColor
+	Critical color.RGBColor
+	Medium   color.RGBColor
+	High     color.RGBColor
+	Low      color.RGBColor
+	Info     color.RGBColor
+	Success  color.RGBColor
 }
 
 // PrintResult prints on output the summary results
 // nolint:gocritic
-func PrintResult(ctx context.Context, summary *model.Summary, printer *Printer, usingCustomQueries bool, sciInfo model.SCIInfo) error {
+func PrintResult(ctx context.Context, summary *model.Summary, printer *Printer, sciInfo model.SCIInfo) error {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("helpers.PrintResult()")
 	fmt.Printf("\n\n")
@@ -137,15 +134,12 @@ func activeFiles(files []model.VulnerableFile) []model.VulnerableFile {
 // NewPrinter initializes a new Printer
 func NewPrinter() *Printer {
 	return &Printer{
-		Critical:            color.HEX("#ff0000"),
-		Medium:              color.HEX("#ff7213"),
-		High:                color.HEX("#bb2124"),
-		Low:                 color.HEX("#edd57e"),
-		Success:             color.HEX("#22bb33"),
-		Info:                color.HEX("#5bc0de"),
-		Line:                color.HEX("#f0ad4e"),
-		VersionMessage:      color.HEX("#ff9913"),
-		ContributionMessage: color.HEX("#ffe313"),
+		Critical: color.HEX("#ff0000"),
+		Medium:   color.HEX("#ff7213"),
+		High:     color.HEX("#bb2124"),
+		Low:      color.HEX("#edd57e"),
+		Success:  color.HEX("#22bb33"),
+		Info:     color.HEX("#5bc0de"),
 	}
 }
 

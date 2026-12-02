@@ -2,7 +2,6 @@ package scan
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -163,7 +162,7 @@ func Test_PrintOutput(t *testing.T) {
 				},
 			},
 			formats: []string{
-				"json",
+				"sarif",
 			},
 		},
 		{
@@ -206,7 +205,7 @@ func Test_PrintOutput(t *testing.T) {
 				},
 			},
 			formats: []string{
-				"json",
+				"sarif",
 			},
 		},
 		{
@@ -255,8 +254,11 @@ func Test_PrintOutput(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := printOutput(ctx, tt.outputPath, tt.filename, tt.body, tt.formats, &model.SCIInfo{})
-			os.Remove(filepath.Join("..", "..", tt.filename+".json"))
+			outputPath := tt.outputPath
+			if outputPath != "" {
+				outputPath = t.TempDir()
+			}
+			err := printOutput(ctx, outputPath, tt.filename, tt.body, tt.formats, &model.SCIInfo{})
 			require.NoError(t, err)
 		})
 	}

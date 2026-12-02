@@ -397,7 +397,6 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		ChangedDefaultLibrariesPath: changedDefaultLibrariesPath,
 		ReportFormats:               reportFormats,
 		Platform:                    selectPlatforms(c.StringSlice("type")),
-		DisableSecrets:              true,
 		ScanID:                      "console",
 		MaxFileSizeFlag:             c.Int("max-file-size"),
 		PlanDir:                     planDir,

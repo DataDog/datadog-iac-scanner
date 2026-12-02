@@ -433,7 +433,7 @@ func TestBuildSarifIssue_Suppressions(t *testing.T) {
 	}
 
 	report := NewSarifReport()
-	_, err := report.BuildSarifIssue(ctx, &issue, model.SCIInfo{})
+	err := report.BuildSarifIssue(ctx, &issue, model.SCIInfo{})
 	require.NoError(t, err)
 
 	sarif := report.(*sarifReport)

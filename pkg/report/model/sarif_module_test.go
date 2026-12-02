@@ -76,7 +76,7 @@ func TestBuildSarifIssue_ModuleAttribution(t *testing.T) {
 	}
 
 	report := NewSarifReport().(*sarifReport)
-	_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+	err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 	require.NoError(t, err)
 	require.Len(t, report.Runs[0].Results, 1)
 
@@ -150,7 +150,7 @@ func TestBuildSarifIssue_RemoteModuleOmitsFix(t *testing.T) {
 	}
 
 	report := NewSarifReport().(*sarifReport)
-	_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+	err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 	require.NoError(t, err)
 	require.Empty(t, report.Runs[0].Results[0].ResultFixes)
 }
@@ -189,7 +189,7 @@ func TestBuildSarifIssue_ValueNotSetByModuleOmitsFix(t *testing.T) {
 			}
 
 			report := NewSarifReport().(*sarifReport)
-			_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+			err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 			require.NoError(t, err)
 			require.Empty(t, report.Runs[0].Results[0].ResultFixes)
 		})
@@ -219,7 +219,7 @@ func TestBuildSarifIssue_NonModuleFindingUnchanged(t *testing.T) {
 	}
 
 	report := NewSarifReport().(*sarifReport)
-	_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+	err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 	require.NoError(t, err)
 	result := report.Runs[0].Results[0]
 	require.Equal(t, "main.tf", result.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
@@ -245,7 +245,7 @@ func TestBuildSarifIssue_RejectsInvalidModuleReportLocations(t *testing.T) {
 			}
 			issue := model.QueryResult{QueryName: "rule", Severity: model.SeverityHigh, Files: []model.VulnerableFile{file}}
 			report := NewSarifReport().(*sarifReport)
-			_, err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
+			err := report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{})
 			require.NoError(t, err)
 			require.Empty(t, report.Runs[0].Results)
 		})
@@ -285,7 +285,7 @@ func TestBuildSarifIssue_RepositoryRootRepresentations(t *testing.T) {
 				require.Equal(t, absolute, summary, "root spelling cannot change paths, fingerprints, or source-file mappings")
 				require.Equal(t, filepath.Join("infra", filename), model.ReportPath(finding.FileName, nil, root))
 				report := NewSarifReport().(*sarifReport)
-				_, err := report.BuildSarifIssue(ctx, &summary.Queries[0], model.SCIInfo{})
+				err := report.BuildSarifIssue(ctx, &summary.Queries[0], model.SCIInfo{})
 				require.NoError(t, err)
 				require.Len(t, report.Runs[0].Results, 1)
 				require.Equal(t, "infra/"+filename, report.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)

@@ -7,7 +7,6 @@ package scan
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -62,8 +61,7 @@ func (c *Client) resolveOutputs(
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("console.resolveOutputs()")
 
-	usingCustomQueries := usingCustomQueries(c.ScanParams.QueriesPath)
-	if err := consolePrinter.PrintResult(ctx, summary, printer, usingCustomQueries, c.ScanParams.SCIInfo); err != nil {
+	if err := consolePrinter.PrintResult(ctx, summary, printer, c.ScanParams.SCIInfo); err != nil {
 		return err
 	}
 	if c.ScanParams.PayloadPath != "" {
@@ -93,7 +91,7 @@ func printOutput(ctx context.Context, outputPath, filename string, body interfac
 		return nil
 	}
 	if len(formats) == 0 {
-		formats = []string{"json"}
+		formats = []string{defaultReportFormat}
 	}
 
 	contextLogger.Debug().Msgf("Output formats provided [%v]", strings.Join(formats, ","))
@@ -171,11 +169,6 @@ func (c *Client) postScan(ctx context.Context, scanResults *Results) (ScanMetada
 	scanDuration := endTime.Sub(c.ScanStartTime)
 	consolePrinter.PrintScanDuration(ctx, scanDuration)
 
-	handler, exitCode := consoleHelpers.ResultsExitCode(&summary)
-	if handler.ShowError("results") && exitCode != 0 {
-		os.Exit(exitCode)
-	}
-
 	// generate metadata payload
 	metadata = c.generateMetadata(scanResults, c.ScanStartTime, endTime)
 	metadata.Inventory = inventoryStatus
@@ -242,11 +235,12 @@ func (c *Client) generateStats(scanResults *Results, scanDuration time.Duration)
 
 func (c *Client) generateRuleStats(scanResults *Results) RuleStats {
 	failedQueries := make([]string, 0, len(scanResults.FailedQueries))
+	longest := getLongestRunningQuery(scanResults.Results)
 
 	return RuleStats{
 		TimedOut:          failedQueries,
-		MostExpensiveRule: getLongestRunningQuery(scanResults.Results),
-		SlowestRule:       getLongestRunningQuery(scanResults.Results),
+		MostExpensiveRule: longest,
+		SlowestRule:       longest,
 	}
 }
 

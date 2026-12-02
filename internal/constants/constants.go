@@ -15,12 +15,6 @@ var (
 	Version = "development"
 	// SCMCommit - Source control management commit identifier
 	SCMCommit = "NOCOMMIT"
-	// SentryDSN - sentry DSN, unset for disabling
-	SentryDSN = ""
-	// BaseURL - Descriptions endpoint URL
-	BaseURL = ""
-	// APIScanner - API scanner feature switch
-	APIScanner = ""
 
 	// AvailableCategories - All categories and its identifies
 	AvailableCategories = map[string]string{
@@ -72,26 +66,6 @@ var (
 		"info",
 		"trace",
 	}
-
-	// AvailableLogLevels - All log levels available
-	AvailableLogLevels = []string{
-		"TRACE",
-		"DEBUG",
-		"INFO",
-		"WARN",
-		"ERROR",
-		"FATAL",
-	}
-
-	// AvailableCloudProviders - All cloud providers available
-	AvailableCloudProviders = map[string]string{
-		"alicloud":     "",
-		"aws":          "",
-		"azure":        "",
-		"gcp":          "",
-		"nifcloud":     "",
-		"tencentcloud": "",
-	}
 )
 
 const (
@@ -100,9 +74,6 @@ const (
 
 	// URL - DD Docs url
 	URL = "https://docs.datadoghq.com/security/code_security/iac_security/"
-
-	// DefaultLogFile - logfile name
-	DefaultLogFile = "info.log"
 
 	// MinimumPreviewLines - default minimum preview lines number
 	MinimumPreviewLines = 1
@@ -121,9 +92,6 @@ const (
 
 	// MaxInteger - max possible integer in golang
 	MaxInteger = math.MaxInt64
-
-	// SentryRefreshRate - sentry crash report refresh rate
-	SentryRefreshRate = 2
 )
 
 // GetVersion - returns the current version in the format 'DataDog IaC Scanner <version>'

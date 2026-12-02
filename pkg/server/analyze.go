@@ -364,7 +364,6 @@ func (s *Server) analyze(ctx context.Context, req *analyzeRequest) (*analyzeResp
 		RepoPath:         "", // no git in server mode
 		PreviewLines:     3,
 		Platform:         plats,
-		DisableSecrets:   true,
 		ScanID:           "serve",
 		MaxFileSizeFlag:  100,
 		MaxResolverDepth: 15,

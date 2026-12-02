@@ -77,10 +77,8 @@ google.golang.org/api/*: Copyright (c) 2011 Google Inc. All rights reserved.
 # See https://github.com/openshift/api/blob/master/quota/OWNERS
 github.com/openshift/api: Copyright 2020 Red Hat, Inc.
 
-# https://datadoghq.atlassian.net/browse/AC-1296
 github.com/DataDog/mmh3: Copyright (c) 2017 Datadog, Inc.
 
-# https://datadoghq.atlassian.net/browse/OTEL-345
 github.com/DataDog/opentelemetry-mapping-go: Copyright (c) 2023 Datadog, Inc.
 
 # https://github.com/briandowns/spinner/blob/master/NOTICE.txt

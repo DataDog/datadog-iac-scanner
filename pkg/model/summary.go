@@ -62,29 +62,21 @@ type VulnerableFile struct {
 
 // QueryResult contains a query that tested positive ID, name, severity and a list of files that tested vulnerable
 type QueryResult struct {
-	QueryName                   string           `json:"query_name"`
-	QueryID                     string           `json:"query_id"`
-	DefaultRuleID               string           `json:"default_rule_id,omitempty"`
-	LegacyQueryID               string           `json:"legacy_query_id"`
-	QueryURI                    string           `json:"query_url"`
-	Severity                    Severity         `json:"severity"`
-	Platform                    string           `json:"platform"`
-	CWE                         string           `json:"cwe,omitempty"`
-	CloudProvider               string           `json:"cloud_provider,omitempty"`
-	Category                    string           `json:"category"`
-	Experimental                bool             `json:"experimental"`
-	Description                 string           `json:"description"`
-	DescriptionID               string           `json:"description_id"`
-	CISDescriptionIDFormatted   string           `json:"cis_description_id,omitempty"`
-	CISDescriptionTitle         string           `json:"cis_description_title,omitempty"`
-	CISDescriptionTextFormatted string           `json:"cis_description_text,omitempty"`
-	CISDescriptionID            string           `json:"cis_description_id_raw,omitempty"`
-	CISDescriptionText          string           `json:"cis_description_text_raw,omitempty"`
-	CISRationaleText            string           `json:"cis_description_rationale,omitempty"`
-	CISBenchmarkName            string           `json:"cis_benchmark_name,omitempty"`
-	CISBenchmarkVersion         string           `json:"cis_benchmark_version,omitempty"`
-	Frameworks                  []Framework      `json:"frameworks,omitempty"`
-	Files                       []VulnerableFile `json:"files"`
+	QueryName     string           `json:"query_name"`
+	QueryID       string           `json:"query_id"`
+	DefaultRuleID string           `json:"default_rule_id,omitempty"`
+	LegacyQueryID string           `json:"legacy_query_id"`
+	QueryURI      string           `json:"query_url"`
+	Severity      Severity         `json:"severity"`
+	Platform      string           `json:"platform"`
+	CWE           string           `json:"cwe,omitempty"`
+	CloudProvider string           `json:"cloud_provider,omitempty"`
+	Category      string           `json:"category"`
+	Experimental  bool             `json:"experimental"`
+	Description   string           `json:"description"`
+	DescriptionID string           `json:"description_id"`
+	Frameworks    []Framework      `json:"frameworks,omitempty"`
+	Files         []VulnerableFile `json:"files"`
 }
 
 // QueryResultSlice is a slice of QueryResult

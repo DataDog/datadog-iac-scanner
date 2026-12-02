@@ -50,8 +50,8 @@ jobs:
           path: ${{ steps.go-cache-paths.outputs.GO_BUILD }}
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
           restore-keys: |
-            ${{ runner.OS }}-build-
-            ${{ runner.OS }}-
+            ${{ runner.os }}-go-
+            ${{ runner.os }}-
 
       - name: Build
         run: go build -o bin/datadog-iac-scanner ./cmd/scanner

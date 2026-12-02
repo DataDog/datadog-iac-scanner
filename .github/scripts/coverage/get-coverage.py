@@ -146,8 +146,11 @@ def main():
             color = 'orange'
         else:
             color = 'red'
-        print(f"::set-output name=coverage::{total}")
-        print(f"::set-output name=color::{color}")
+        github_output = os.environ.get('GITHUB_OUTPUT')
+        if github_output:
+            with open(github_output, 'a', encoding='utf-8') as out:
+                out.write(f"coverage={total}\n")
+                out.write(f"color={color}\n")
     print(f"Total coverage: {total}")
 
 
