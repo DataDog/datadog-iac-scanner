@@ -3077,5 +3077,420 @@
    }
   },
   "want": []
+ },
+ {
+  "name": "META-P1 t2 else after failed eq (r2 is unaffected)",
+  "body": "f(r) := \"same\" if { r == input.ref } else := \"diff\"\n\nDatadogPolicy contains n if { some n, r in input.objs; f(r) == \"diff\" }",
+  "input": {
+   "ref": {
+    "a": 1,
+    "_dd_meta": {
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "a": 1,
+     "_dd_meta": {
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "a": 2,
+     "_dd_meta": {
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P1 t2d else after failed data eq",
+  "body": "f(r) := \"same\" if { r == input.ref } else := \"diff\"\n\nDatadogPolicy contains n if { some n, r in input.objs; f(r) == \"diff\" }",
+  "input": {
+   "ref": {
+    "a": 1
+   },
+   "objs": {
+    "r1": {
+     "a": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "a": 2
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P1 t3 else value that a substitution could create",
+  "body": "f(r) := \"same\" if { r == input.ref } else := \"diff\"\n\nDatadogPolicy contains n if { some n, r in input.objs; f(r) == \"same\" }",
+  "input": {
+   "ref": {
+    "a": 1
+   },
+   "objs": {
+    "r1": {
+     "a": {
+      "$unknown": true
+     },
+     "kind": "k"
+    },
+    "r2": {
+     "a": 2,
+     "kind": "k"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P1 P1 default rule set by a positive equality (drops r2 too: flag is global)",
+  "body": "default flag := false\n\nflag := true if { some r in input.objs; r == input.ref }\n\nDatadogPolicy contains n if { some n, r in input.objs; r.acl == \"private\"; not flag }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "META-P1 P1 not over a function with else (r2 unaffected)",
+  "body": "h(r) := \"same\" if { r == input.ref } else := \"diff\"\n\nDatadogPolicy contains n if { some n, r in input.objs; not h(r) == \"same\" }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P1 P1 else after a failed positive equality of a data collection",
+  "body": "f(r) := \"x\" if { r.tags == {\"Team\": \"a\"} } else := \"y\"\n\nDatadogPolicy contains n if { some n, r in input.objs; f(r) == \"y\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "Team": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "tags": {
+      "Team": "b"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P1 P1 else of an else after a failed positive equality",
+  "body": "f(r) := \"x\" if { r.acl == \"other\" } else := \"y\" if { r == input.ref } else := \"z\"\n\nDatadogPolicy contains n if { some n, r in input.objs; f(r) == \"z\" }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P1 CG1 function used only positively, its marked equality fails for r1 (kept: r2 is clean)",
+  "body": "g(r) if { r == input.ref }\n\nDatadogPolicy contains \"pos\" if { some r in input.objs; g(r) }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "pos"
+  ]
+ },
+ {
+  "name": "META-P1 CG2 same function also called under not, on the marked resource (dropped)",
+  "body": "g(r) if { r == input.ref }\n\nDatadogPolicy contains \"pos\" if { some r in input.objs; g(r) }\n\nDatadogPolicy contains \"neg\" if { not g(input.objs.r1) }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "pos"
+  ]
+ },
+ {
+  "name": "META-P1 CG3 function with else, on the marked resource (dropped; r2 equals the reference so is \"same\")",
+  "body": "h(r) := \"same\" if { r == input.ref } else := \"diff\"\n\nDatadogPolicy contains n if { some n, r in input.objs; h(r) == \"diff\" }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P1 CG4 reached through another function, called under a comprehension (dropped)",
+  "body": "g(r) if { r == input.ref }\n\nk(r) if { g(r) }\n\nDatadogPolicy contains \"cnt\" if { count([1 | some r in input.objs; k(r)]) == 0 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P1 CG5 positive chain through two functions, then negated (dropped)",
+  "body": "g(r) if { r == input.ref }\n\nk(r) if { g(r) }\n\nDatadogPolicy contains \"pos\" if { some r in input.objs; k(r) }\n\nDatadogPolicy contains \"neg\" if { not k(input.objs.r1) }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   }
+  },
+  "want": [
+   "pos"
+  ]
  }
 ]

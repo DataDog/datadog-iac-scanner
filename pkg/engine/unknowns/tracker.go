@@ -373,6 +373,7 @@ type tracker struct {
 	ruleClean  map[string]bool
 	ruleUnsure map[string]bool
 	inRecheck  bool // the Exit re-check of a proof step is running
+	failRead   bool // touches applied a failOnly exemption (see failOnly)
 	keysMemo   map[ast.Value]bool
 	infos      map[*ast.Expr]*exprInfo
 	uncertain map[string]map[string]bool // set rules: elements whose presence read a marker
@@ -1156,6 +1157,7 @@ func (t *tracker) prefix(r ast.Ref, lookup func(ast.Var) ast.Value) (ast.Value, 
 }
 
 func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Value, universal bool) bool {
+	t.failRead = false
 	hit := false
 	if len(expr.With) > 0 {
 		// `with` replaces input or data for this expression; the tracker
@@ -1491,6 +1493,8 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			} else {
 				t.touch(e.QueryID)
 			}
+		} else if t.failRead {
+			t.markAny(e.QueryID) // see failOnly
 		}
 	case topdown.ExitOp:
 		r, ok := e.Node.(*ast.Rule)
@@ -1846,6 +1850,18 @@ func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var)
 	return false
 }
 
+// failOnly records an exemption that holds only because the expression can
+// only fail through the marker (a positive equality with a known side). The
+// failure is not a read here, but a fallback that observes it (an else, a
+// default, a negated rule value, a cached call replayed under a negation) must
+// count it: touches' callers charge it with markAny.
+func (t *tracker) failOnly(exempt bool) bool {
+	if exempt {
+		t.failRead = true
+	}
+	return exempt
+}
+
 // deepExempt: using a collection that holds a marker somewhere cannot change
 // the answer here. Everything not listed counts as a read.
 func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op string, args []*ast.Term,
@@ -1876,7 +1892,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		}
 		// Unification of two bound values: a success in a positive context
 		// is sound only if one side is fully known (no marker matched a marker).
-		return !universal && !t.holdsMarker(other(1-i))
+		return t.failOnly(!universal && !t.holdsMarker(other(1-i)))
 	case "equal", "neq":
 		if len(args) != 2 {
 			return false
@@ -1884,7 +1900,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if !t.unsureKeys(val) && !t.unsureKeys(other(1-i)) && shapeDiffers(val, other(1-i)) {
 			return true // a collection never equals null, a scalar, or a collection of another shape
 		}
-		return op == "equal" && !universal && !t.holdsMarker(other(1-i))
+		return t.failOnly(op == "equal" && !universal && !t.holdsMarker(other(1-i)))
 	case "internal.member_2":
 		if len(args) < 2 {
 			return false
@@ -2014,7 +2030,7 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		if o.IsGround() && provablyUnequal(val, o) {
 			return true
 		}
-		return !u.universal && u.op != "neq"
+		return t.failOnly(!u.universal && u.op != "neq")
 	case "internal.member_2":
 		if len(args) < 2 {
 			return false
