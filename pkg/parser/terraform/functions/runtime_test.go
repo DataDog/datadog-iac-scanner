@@ -6,6 +6,7 @@
 package functions
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -47,13 +48,22 @@ func TestRuntimeFunctionsReturnUnknownNonNullStrings(t *testing.T) {
 
 func TestBcryptValidatesItsArguments(t *testing.T) {
 	bcryptFn := TerraformFuncs["bcrypt"]
-	if _, err := bcryptFn.Call([]cty.Value{cty.StringVal("s"), cty.NumberIntVal(10)}); err != nil {
-		t.Fatalf("bcrypt with a cost: %v", err)
+	for name, args := range map[string][]cty.Value{
+		"with a cost":      {cty.StringVal("s"), cty.NumberIntVal(10)},
+		"72-byte input":    {cty.StringVal(strings.Repeat("x", 72))},
+		"cost below 4":     {cty.StringVal("s"), cty.NumberIntVal(1)},
+		"maximum cost, 31": {cty.StringVal("s"), cty.NumberIntVal(31)},
+	} {
+		if _, err := bcryptFn.Call(args); err != nil {
+			t.Fatalf("%s: %v, want it accepted as in Terraform", name, err)
+		}
 	}
 	for name, args := range map[string][]cty.Value{
-		"three arguments": {cty.StringVal("s"), cty.NumberIntVal(10), cty.NumberIntVal(10)},
-		"cost too high":   {cty.StringVal("s"), cty.NumberIntVal(32)},
-		"input too long":  {cty.StringVal(strings.Repeat("x", 73))},
+		"three arguments":         {cty.StringVal("s"), cty.NumberIntVal(10), cty.NumberIntVal(10)},
+		"cost too high":           {cty.StringVal("s"), cty.NumberIntVal(32)},
+		"fractional cost":         {cty.StringVal("s"), cty.NumberFloatVal(10.5)},
+		"input too long":          {cty.StringVal(strings.Repeat("x", 73))},
+		"multibyte over 72 bytes": {cty.StringVal(strings.Repeat("é", 37))},
 	} {
 		if _, err := bcryptFn.Call(args); err == nil {
 			t.Fatalf("%s: want an error, as in Terraform", name)
@@ -80,10 +90,21 @@ func TestRsaDecryptIsDeterministic(t *testing.T) {
 	if !got.RawEquals(cty.StringVal("cleartext")) {
 		t.Fatalf("rsadecrypt = %#v, want the cleartext", got)
 	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edDER, err := x509.MarshalPKCS8PrivateKey(edKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edDER}))
 	for name, args := range map[string][]cty.Value{
-		"not base64":   {cty.StringVal("!"), cty.StringVal(pemKey)},
-		"invalid key":  {cty.StringVal(base64.StdEncoding.EncodeToString(sealed)), cty.StringVal("invalid")},
-		"one argument": {cty.StringVal("only one")},
+		"not base64":         {cty.StringVal("!"), cty.StringVal(pemKey)},
+		"invalid key":        {cty.StringVal(base64.StdEncoding.EncodeToString(sealed)), cty.StringVal("invalid")},
+		"non-RSA key":        {cty.StringVal(base64.StdEncoding.EncodeToString(sealed)), cty.StringVal(edPEM)},
+		"invalid ciphertext": {cty.StringVal(base64.StdEncoding.EncodeToString([]byte("not a ciphertext"))), cty.StringVal(pemKey)},
+		"one argument":       {cty.StringVal("only one")},
 	} {
 		if _, err := decrypt.Call(args); err == nil {
 			t.Fatalf("%s: want an error, as in Terraform", name)

@@ -18,8 +18,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// runtimeFuncs are Terraform functions whose result only exists when Terraform
-// runs (time, randomness): unknown strings, never null, as in Terraform.
+// runtimeFuncs are Terraform functions missing from the standard table. The
+// time and randomness ones give unknown, never-null strings; rsadecrypt is
+// deterministic and decrypts when its arguments are known.
 var runtimeFuncs = map[string]function.Function{
 	"timestamp":     unknownStringFunc(),
 	"plantimestamp": unknownStringFunc(),
