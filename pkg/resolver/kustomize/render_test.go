@@ -1826,6 +1826,238 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
+	tests := []struct {
+		name     string
+		files    map[string]string
+		wantDirs []string
+	}{
+		{
+			name: "refused root",
+			files: map[string]string{
+				"root/kustomization.yaml":   "resources: [../middle, https://example.invalid/extra.yaml, /etc/passwd]\n",
+				"middle/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":   "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "leaf"},
+		},
+		{
+			name: "refused middle and sibling continuation",
+			files: map[string]string{
+				"root/kustomization.yaml":    "resources: [../middle, ../sibling]\n",
+				"middle/kustomization.yaml":  "resources: [../base, git::https://example.invalid/repo.git//base]\n",
+				"base/kustomization.yaml":    "resources: []\n",
+				"sibling/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":    "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "base", "sibling", "leaf"},
+		},
+		{
+			name: "refused leaf",
+			files: map[string]string{
+				"root/kustomization.yaml":   "resources: [../middle]\n",
+				"middle/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":   "resources: [../base, https://example.invalid/extra.yaml]\n",
+				"base/kustomization.yaml":   "resources: []\n",
+			},
+			wantDirs: []string{"root", "middle", "leaf", "base"},
+		},
+		{
+			name: "unknown field retains safe dependency edge",
+			files: map[string]string{
+				"root/kustomization.yaml":   "resources: [../middle]\nunknownField: ignored\n",
+				"middle/kustomization.yaml": "resources: [../leaf]\n",
+				"leaf/kustomization.yaml":   "resources: []\n",
+			},
+			// The rejected root has no proven affixes, but its children stay owned.
+			wantDirs: []string{"middle", "leaf"},
+		},
+		{
+			name: "cycle does not stop siblings",
+			files: map[string]string{
+				"root/kustomization.yaml":       "resources: [../a, ../b]\n",
+				"a/kustomization.yaml":          "resources: [../cycle-a, ../cycle-leaf]\n",
+				"cycle-a/kustomization.yaml":    "resources: [../cycle-b]\n",
+				"cycle-b/kustomization.yaml":    "resources: [../cycle-a]\n",
+				"b/kustomization.yaml":          "resources: [../leaf]\n",
+				"cycle-leaf/kustomization.yaml": "resources: []\n",
+				"leaf/kustomization.yaml":       "resources: []\n",
+			},
+			wantDirs: []string{"root", "a", "cycle-a", "cycle-b", "cycle-leaf", "b", "leaf"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, tt.files)
+			var dirs []string
+			for path := range tt.files {
+				if IsKustomizationFile(filepath.Base(path)) {
+					dirs = append(dirs, filepath.Join(dir, filepath.Dir(path)))
+				}
+			}
+			r := NewRenderer(nil, dir, 5<<20)
+			bounded := r.BoundedRead()
+			var nonLocal []string
+			read := func(path string) ([]byte, error) {
+				if strings.Contains(path, "https:") || strings.Contains(path, "git::") || strings.Contains(path, "passwd") {
+					nonLocal = append(nonLocal, path)
+				}
+				return bounded(path)
+			}
+			canonical := func(path string) (string, bool) {
+				if strings.Contains(path, "https:") || strings.Contains(path, "git::") || strings.Contains(path, "passwd") {
+					nonLocal = append(nonLocal, path)
+				}
+				return r.Canonical(path)
+			}
+			roots := Plan(dirs, nil, read, canonical)
+			if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "root") || roots[0].Skip != ReasonPlanSkip {
+				t.Fatalf("roots %+v", roots)
+			}
+			got := make([]string, 0, len(roots[0].Closure))
+			for path := range roots[0].Closure {
+				rel, err := filepath.Rel(dir, path)
+				require.NoError(t, err)
+				got = append(got, filepath.ToSlash(rel))
+			}
+			sort.Strings(got)
+			want := append([]string(nil), tt.wantDirs...)
+			sort.Strings(want)
+			require.Equal(t, want, got)
+			require.Empty(t, nonLocal, "non-plain entries must not be joined, read, or canonicalized")
+		})
+	}
+}
+
+func TestPlanUnknownDependencySubsetSkipsOnlyThatRoot(t *testing.T) {
+	files := map[string]string{
+		"root/kustomization.yaml": "resources: not-a-list\nunknownField: ignored\n",
+		"base/kustomization.yaml": "resources: []\n",
+	}
+	dir := writeTree(t, files)
+	r := NewRenderer(nil, dir, 5<<20)
+	roots := Plan([]string{filepath.Join(dir, "root"), filepath.Join(dir, "base")}, nil,
+		r.BoundedRead(), r.Canonical)
+	require.Len(t, roots, 2)
+	require.Equal(t, filepath.Join(dir, "base"), roots[0].Dir)
+	require.Empty(t, roots[0].Skip, "a root unrelated to the unreadable edges still renders")
+	require.Equal(t, filepath.Join(dir, "root"), roots[1].Dir)
+	require.Equal(t, ReasonPlanSkip, roots[1].Skip, "unknown dependency edges skip the root that owns them")
+}
+
+func TestPlanFollowsConfinedDependenciesOutsideCandidateSet(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"overlay/kustomization.yaml": "resources: [../middle]\n",
+		"middle/kustomization.yaml":  "resources: [../base]\n",
+		"base/kustomization.yaml":    "resources: [deployment.yaml]\n",
+		"base/deployment.yaml":       "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	roots := Plan([]string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}, nil,
+		r.BoundedRead(), r.Canonical)
+	require.Len(t, roots, 1, "only discovered candidate directories can become roots")
+	require.Equal(t, filepath.Join(dir, "overlay"), roots[0].Dir)
+	require.Empty(t, roots[0].Skip)
+	for _, name := range []string{"middle", "base"} {
+		if _, ok := roots[0].Closure[filepath.Join(dir, name)]; !ok {
+			t.Errorf("dependency closure omitted %s", name)
+		}
+	}
+}
+
+func TestPlanPreservesEdgesFromMultipleKustomizationFiles(t *testing.T) {
+	pairs := [][2]string{
+		{"kustomization.yaml", "kustomization.yml"},
+		{"kustomization.yaml", "Kustomization"},
+		{"kustomization.yml", "Kustomization"},
+	}
+	for _, pair := range pairs {
+		t.Run(pair[0]+" + "+pair[1], func(t *testing.T) {
+			files := map[string]string{
+				"overlay/" + pair[0]: "resources: [../base-a]\nbases: [../base-legacy]\n",
+				// The unknown field makes this recognized file invalid for
+				// rendering. Its safely decoded components/bases still own edges.
+				"overlay/" + pair[1]:             "bases: [../base-b]\ncomponents: [../component]\nunknownField: refused\n",
+				"base-a/kustomization.yaml":      "resources: []\n",
+				"base-legacy/kustomization.yaml": "resources: []\n",
+				"base-b/kustomization.yaml":      "resources: []\n",
+				"component/kustomization.yaml":   "kind: Component\nresources: []\n",
+			}
+			dir := writeTree(t, files)
+			r := NewRenderer(nil, dir, 5<<20)
+			roots := Plan([]string{
+				filepath.Join(dir, "overlay"), filepath.Join(dir, "base-a"), filepath.Join(dir, "base-legacy"),
+				filepath.Join(dir, "base-b"), filepath.Join(dir, "component"),
+			}, nil, r.BoundedRead(), r.Canonical)
+			require.Len(t, roots, 1, "every referenced base must stay out of standalone root selection")
+			require.Equal(t, filepath.Join(dir, "overlay"), roots[0].Dir)
+			require.Equal(t, ReasonPlanSkip, roots[0].Skip, "multiple kustomization files are refused for rendering")
+			for _, name := range []string{"base-a", "base-legacy", "base-b", "component"} {
+				if _, ok := roots[0].Closure[filepath.Join(dir, name)]; !ok {
+					t.Errorf("multiple-file dependency closure omitted %s", name)
+				}
+			}
+		})
+	}
+}
+
+type planReadErrorFS struct {
+	vfs.FS
+	path    string
+	statErr error
+	readErr error
+}
+
+func (f planReadErrorFS) Stat(name string) (fs.FileInfo, error) {
+	if filepath.Clean(name) == f.path && f.statErr != nil {
+		return nil, f.statErr
+	}
+	return f.FS.Stat(name)
+}
+
+func (f planReadErrorFS) ReadFile(name string) ([]byte, error) {
+	if filepath.Clean(name) == f.path && f.readErr != nil {
+		return nil, f.readErr
+	}
+	return f.FS.ReadFile(name)
+}
+
+func TestPlanReadFailuresSkipTheUnreadableRoot(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		statErr    error
+		readErr    error
+		nonRegular bool
+	}{
+		{name: "stat permission", statErr: os.ErrPermission},
+		{name: "read permission", readErr: os.ErrPermission},
+		{name: "read disappeared after stat", readErr: fs.ErrNotExist},
+		{name: "nonregular kustomization path", nonRegular: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"overlay/kustomization.yaml": "resources: [../base]\n",
+				"base/kustomization.yaml":    "resources: []\n",
+			})
+			path := filepath.Join(dir, "overlay", "kustomization.yaml")
+			if tt.nonRegular {
+				require.NoError(t, os.Remove(path))
+				require.NoError(t, os.Mkdir(path, 0o700))
+			}
+			fsys := planReadErrorFS{FS: vfs.DiskFS{}, path: path, statErr: tt.statErr, readErr: tt.readErr}
+			r := NewRenderer(fsys, dir, 5<<20)
+			roots := Plan([]string{
+				filepath.Join(dir, "overlay"), filepath.Join(dir, "base"),
+			}, nil, r.BoundedRead(), r.Canonical)
+			require.Len(t, roots, 2, "the base is not known to be referenced, so it stays a root")
+			require.Equal(t, filepath.Join(dir, "overlay"), roots[1].Dir)
+			require.Equal(t, ReasonPlanSkip, roots[1].Skip, "an unreadable kustomization skips its root")
+			require.Empty(t, roots[0].Skip)
+		})
+	}
+}
+
 func TestPlanDiamond(t *testing.T) {
 	// A 24-level diamond: top fans out to a1 and b1, and every level
 	// converges back on a(i+1) and b(i+1). 49 directories, 94 edges. A walk
@@ -2680,6 +2912,72 @@ func TestRenderGeneratedIdentityIsStable(t *testing.T) {
 					require.Equal(t, tc.want[key], before[key], "the identity of %s", key)
 				}
 			}
+		})
+	}
+}
+
+func planDirs(t *testing.T, files map[string]string, names ...string) (roots map[string]PlannedRoot, order []string) {
+	t.Helper()
+	dir := writeTree(t, files)
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	var dirs []string
+	for _, n := range names {
+		dirs = append(dirs, filepath.Join(dir, n))
+	}
+	roots = map[string]PlannedRoot{}
+	for _, root := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+		rel, err := filepath.Rel(dir, root.Dir)
+		require.NoError(t, err)
+		roots[rel] = root
+		order = append(order, rel)
+	}
+	return roots, order
+}
+
+// TestPlanUndecodableKustomizationFailsOnlyItsRoots: one kustomization
+// whose edges cannot be read must not disable Kustomize for the whole scan.
+func TestPlanUndecodableKustomizationFailsOnlyItsRoots(t *testing.T) {
+	roots, order := planDirs(t, map[string]string{
+		"bad/kustomization.yaml":   "resources: not-a-list\nunknownField: ignored\n",
+		"good1/kustomization.yaml": "resources: []\n",
+		"good2/kustomization.yaml": "resources: []\n",
+	}, "bad", "good1", "good2")
+	require.Equal(t, []string{"bad", "good1", "good2"}, order)
+	require.Equal(t, ReasonPlanSkip, roots["bad"].Skip, "the root with unknown edges is skipped, and so can be counted")
+	require.Empty(t, roots["good1"].Skip)
+	require.Empty(t, roots["good2"].Skip)
+}
+
+// TestPlanRootReachingUndecodableKustomizationIsSkipped: a root whose closure
+// includes a kustomization it cannot decode is not rendered, its neighbours are.
+func TestPlanRootReachingUndecodableKustomizationIsSkipped(t *testing.T) {
+	roots, order := planDirs(t, map[string]string{
+		"overlay/kustomization.yaml": "resources: [../bad]\n",
+		"bad/kustomization.yaml":     "resources: not-a-list\n",
+		"other/kustomization.yaml":   "resources: []\n",
+	}, "overlay", "bad", "other")
+	require.Equal(t, []string{"other", "overlay"}, order, "bad is referenced, so it is no root")
+	require.Equal(t, ReasonPlanSkip, roots["overlay"].Skip)
+	require.Empty(t, roots["other"].Skip)
+}
+
+// TestPlanRefusedKustomizationEdgesUseKustomizeDecoding: edges of a
+// kustomization Kustomize refuses are read as Kustomize reads keys, without
+// regard to case and with the last of duplicate keys winning.
+func TestPlanRefusedKustomizationEdgesUseKustomizeDecoding(t *testing.T) {
+	for name, overlay := range map[string]string{
+		"capitalised key":  "Resources: [../base]\nunknownField: refused\n",
+		"duplicate key":    "resources: [../other]\nresources: [../base]\nunknownField: refused\n",
+		"mixed case bases": "Bases: [../base]\nunknownField: refused\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			roots, order := planDirs(t, map[string]string{
+				"overlay/kustomization.yaml": overlay,
+				"base/kustomization.yaml":    "resources: []\n",
+				"other/kustomization.yaml":   "resources: []\n",
+			}, "overlay", "base")
+			require.NotContains(t, order, "base", "a base the refused overlay lists must stay out of standalone rendering")
+			require.Equal(t, ReasonPlanSkip, roots["overlay"].Skip)
 		})
 	}
 }
