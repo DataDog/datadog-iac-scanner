@@ -32,7 +32,7 @@ type InventoryMetadata struct {
 	// Status is "written" or "failed". A failed inventory writes no file.
 	Status string
 	// Reason is a short code for a failure: stale_file, write_error, panic,
-	// path_conflict, terraform_evaluation_panic or documents_panic.
+	// path_conflict, terraform_evaluation_panic, documents_panic or ansible_catalog_error.
 	Reason string `json:",omitempty"`
 	// Error is the failure message.
 	Error string `json:",omitempty"`

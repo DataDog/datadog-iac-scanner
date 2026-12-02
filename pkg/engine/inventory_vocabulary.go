@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -77,12 +78,37 @@ type ansibleInventoryModule struct {
 
 type ansibleInventoryModules map[string]ansibleInventoryModule
 
-// loadAnsibleInventoryModules evaluates the already loaded Ansible library
-// only when the scan has Ansible resources to inventory.
+// loadAnsibleInventoryModules evaluates the rules library only when the
+// scan has Ansible resources to inventory.
 func (c *Inspector) loadAnsibleInventoryModules(ctx context.Context) ansibleInventoryModules {
+	modules, err := c.evalAnsibleInventoryModules(ctx)
+	if err != nil {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Warn().Err(err).Msg("inventory: could not evaluate Ansible modules")
+		c.inventory.Fail(inventory.FailureAnsibleCatalog)
+	}
+	return modules
+}
+
+func (c *Inspector) evalAnsibleInventoryModules(ctx context.Context) (ansibleInventoryModules, error) {
+	contextLogger := logger.FromContext(ctx)
 	module := c.QueryLoader.parsedGeneric[platforms.Ansible]
 	if module == nil {
-		return nil
+		// Rule selection controls parsedGeneric. Load the same library for
+		// inventory alone when the selection omitted Ansible rules.
+		library, err := c.queriesSource.GetQueryLibrary(ctx, platforms.Ansible)
+		if err != nil {
+			contextLogger.Warn().Err(err).Msg("inventory: Ansible library unavailable, using written module names")
+			return nil, nil
+		}
+		module, err = ast.ParseModuleWithOpts("Generic", library.LibraryCode, ast.ParserOptions{RegoVersion: ast.RegoV1})
+		if err != nil {
+			return nil, fmt.Errorf("parse Ansible library: %w", err)
+		}
+		if module == nil {
+			contextLogger.Warn().Msg("inventory: Ansible library is empty, using written module names")
+			return nil, nil
+		}
 	}
 	options := []func(*rego.Rego){
 		rego.Query("data.generic.ansible.modules"),
@@ -95,15 +121,20 @@ func (c *Inspector) loadAnsibleInventoryModules(ctx context.Context) ansibleInve
 	}
 	result, err := rego.New(options...).Eval(ctx)
 	if err != nil {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Warn().Err(err).Msg("inventory: could not read the Ansible modules library")
-		return nil
+		return nil, err
+	}
+	if len(result) == 0 {
+		contextLogger.Warn().Msg("inventory: Ansible library does not define modules, using written module names")
+		return nil, nil
 	}
 	if len(result) != 1 || len(result[0].Expressions) != 1 {
-		return nil
+		return nil, fmt.Errorf("unexpected result for Ansible modules")
 	}
-	modules, _ := result[0].Expressions[0].Value.(map[string]interface{})
-	return indexAnsibleInventoryModules(modules)
+	modules, ok := result[0].Expressions[0].Value.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("expected Ansible modules to be an object")
+	}
+	return indexAnsibleInventoryModules(modules), nil
 }
 
 func indexAnsibleInventoryModules(modules map[string]interface{}) ansibleInventoryModules {

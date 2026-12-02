@@ -9,10 +9,24 @@ package engine
 import (
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/stretchr/testify/require"
 )
+
+func TestInventoryAnsibleInvalidCatalogue(t *testing.T) {
+	collector := inventory.NewCollector(t.TempDir())
+	inspector := &Inspector{
+		QueryLoader: &QueryLoader{parsedGeneric: map[string]*ast.Module{
+			platforms.Ansible: ast.MustParseModule("package generic.ansible\nmodules := []"),
+		}},
+		inventory: collector,
+	}
+	require.Empty(t, inspector.loadAnsibleInventoryModules(t.Context()))
+	require.Equal(t, inventory.FailureAnsibleCatalog, collector.Failure())
+}
 
 func TestProjectInventoryResourceVocabulary(t *testing.T) {
 	for _, test := range []struct {

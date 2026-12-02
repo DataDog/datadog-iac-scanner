@@ -46,6 +46,8 @@ const (
 	FailureTerraformPanic = "terraform_evaluation_panic"
 	// FailureDocumentsPanic marks a panic while listing parsed documents.
 	FailureDocumentsPanic = "documents_panic"
+	// FailureAnsibleCatalog marks an Ansible library that could not be evaluated.
+	FailureAnsibleCatalog = "ansible_catalog_error"
 )
 
 // Reasons a file failed: the scan's parse outcomes (see model.ParseFailure*).
