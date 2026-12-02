@@ -21,7 +21,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/minified"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -63,7 +62,7 @@ func (s *Service) storeResolvedFiles(
 		}
 		s.Tracker.TrackFileFound(rfile.FileName)
 
-		isMinified := minified.IsMinified(rfile.FileName, rfile.Content)
+		isMinified := IsMinified(rfile.FileName, rfile.Content)
 		documents, err := s.parseResolvedFile(
 			ctx, rfile.FileName, rfile.Content, kind, openAPIResolveReferences, isMinified, maxResolverDepth)
 		if err != nil {
@@ -165,16 +164,41 @@ func ownedHelmRenderedContent(kind model.FileKind, isCRD bool, content []byte) s
 }
 
 // Helm line info is reparsed lazily, so its parsed tree is exclusively owned
-// by the scan document and can be sanitized without a JSON round-trip.
+// by the scan document and can be sanitized in place.
 func prepareResolvedScanDocument(
 	document map[string]interface{},
 	kind model.FileKind,
 ) (map[string]interface{}, error) {
 	if kind == model.KindHELM {
-		prepareScanDocumentRoot(document, kind)
-		return document, nil
+		return sanitizeScanDocumentInPlace(document, kind)
 	}
-	return prepareScanDocument(document, kind)
+	return sanitizeScanDocumentInPlace(cloneDocumentMap(document), kind)
+}
+
+func cloneDocumentMap(m map[string]interface{}) map[string]interface{} {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		out[k] = cloneDocumentValue(v)
+	}
+	return out
+}
+
+func cloneDocumentValue(v interface{}) interface{} {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		return cloneDocumentMap(val)
+	case []interface{}:
+		out := make([]interface{}, len(val))
+		for i, elem := range val {
+			out[i] = cloneDocumentValue(elem)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 type resolvedSourceData struct {

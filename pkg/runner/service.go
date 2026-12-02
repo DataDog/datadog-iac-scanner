@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"reflect"
@@ -22,13 +24,11 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/minified"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/pkg/errors"
 )
 
 const (
@@ -412,7 +412,7 @@ func (s *Service) StartScan(
 	)
 	if err != nil {
 		select {
-		case errCh <- errors.Wrap(err, "failed to inspect files"):
+		case errCh <- fmt.Errorf("failed to inspect files: %w", err):
 		case <-ctx.Done():
 			return
 		}
@@ -423,7 +423,7 @@ func (s *Service) StartScan(
 	err = s.Storage.SaveVulnerabilities(ctx, vulnerabilities)
 	if err != nil {
 		select {
-		case errCh <- errors.Wrap(err, "failed to save vulnerabilities"):
+		case errCh <- fmt.Errorf("failed to save vulnerabilities: %w", err):
 		case <-ctx.Done():
 			return
 		}
@@ -472,7 +472,7 @@ func getContent(rc io.Reader, data []byte, maxSizeMB int, filename string) (*Con
 	c.CountLines = countContentLines(content)
 	c.CountResources = GetCountTerraformResources(content)
 
-	c.IsMinified = minified.IsMinified(filename, content)
+	c.IsMinified = IsMinified(filename, content)
 	return c, nil
 }
 
@@ -498,7 +498,7 @@ func contentFromBytes(content []byte, maxSizeMB int, filename string) (*Content,
 	return &Content{
 		Content:        &copied,
 		CountLines:     countContentLines(copied),
-		IsMinified:     minified.IsMinified(filename, copied),
+		IsMinified:     IsMinified(filename, copied),
 		CountResources: GetCountTerraformResources(copied),
 	}, nil
 }
@@ -591,7 +591,7 @@ func newLineInfoLoaderWithReparser(
 	return func(ctx context.Context, f *model.FileMetadata) (map[string]interface{}, error) {
 		reparsed, err := reparse(ctx, f)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to reparse %s for line info", filename)
+			return nil, fmt.Errorf("failed to reparse %s for line info: %w", filename, err)
 		}
 		if f.Platform == platforms.CICD && f.YAMLSourceLine > 0 {
 			for i, line := range reparsed.YAMLSourceLines {
@@ -599,10 +599,10 @@ func newLineInfoLoaderWithReparser(
 					return reparsed.Docs[i], nil
 				}
 			}
-			return nil, errors.Errorf("reparse of %s has no document at source line %d", filename, f.YAMLSourceLine)
+			return nil, fmt.Errorf("reparse of %s has no document at source line %d", filename, f.YAMLSourceLine)
 		}
 		if docIdx >= len(reparsed.Docs) {
-			return nil, errors.Errorf(
+			return nil, fmt.Errorf(
 				"reparse of %s for line info produced %d documents, expected index %d",
 				filename, len(reparsed.Docs), docIdx)
 		}
@@ -610,16 +610,9 @@ func newLineInfoLoaderWithReparser(
 	}
 }
 
-// PrepareScanDocument removes _dd_lines from payload and parses json filters.
-// On a marshal failure it logs and returns the original body unchanged.
-func PrepareScanDocument(ctx context.Context, body map[string]interface{}, kind model.FileKind) map[string]interface{} {
-	bodyMap, err := prepareScanDocument(body, kind)
-	if err != nil {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Error().Msgf("failed to remove dd line information: '%s'", err)
-		return body
-	}
-	return bodyMap
+// SanitizeScanDocument removes _dd_lines and resolves JSON filters in place.
+func SanitizeScanDocument(body map[string]interface{}, kind model.FileKind) (map[string]interface{}, error) {
+	return sanitizeScanDocumentInPlace(body, kind)
 }
 
 // errCyclicDocument rejects YAML anchor/alias cycles, as the json.Marshal
@@ -971,61 +964,4 @@ func normalizeSliceDocumentValue(rv reflect.Value) []interface{} {
 		}
 	}
 	return out
-}
-
-// prepareScanDocument deep-copies body (via a single JSON round-trip), strips
-// _dd_lines and resolves json filters. Returning the error lets callers that
-// already gate on marshalability skip the document instead of double-marshaling.
-func prepareScanDocument(body map[string]interface{}, kind model.FileKind) (map[string]interface{}, error) {
-	j, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	var bodyMap map[string]interface{}
-	if err := json.Unmarshal(j, &bodyMap); err != nil {
-		return nil, err
-	}
-	prepareScanDocumentRoot(bodyMap, kind)
-	return bodyMap, nil
-}
-
-func prepareScanDocumentRoot(body interface{}, kind model.FileKind) {
-	prepareScanDocumentNode(body, kind, true, true)
-}
-
-// For Terraform-plan documents, pattern rewriting is scoped to the top-level
-// "resource" subtree, so resource_changes/configuration stay byte-identical to the raw plan.
-func prepareScanDocumentNode(body interface{}, kind model.FileKind, resolveFilters, atDocumentRoot bool) {
-	switch bodyType := body.(type) {
-	case map[string]interface{}:
-		prepareScanDocumentValue(bodyType, kind, resolveFilters, atDocumentRoot)
-	case []interface{}:
-		for _, indx := range bodyType {
-			prepareScanDocumentNode(indx, kind, resolveFilters, false)
-		}
-	}
-}
-
-func prepareScanDocumentValue(bodyType map[string]interface{}, kind model.FileKind, resolveFilters, atDocumentRoot bool) {
-	delete(bodyType, "_dd_lines")
-	for key, v := range bodyType {
-		childResolveFilters := resolveFilters
-		if kind == model.KindTerraformPlan && atDocumentRoot {
-			childResolveFilters = key == terraformPlanResourceKey
-		}
-		switch value := v.(type) {
-		case map[string]interface{}:
-			prepareScanDocumentNode(value, kind, childResolveFilters, false)
-		case []interface{}:
-			for _, indx := range value {
-				prepareScanDocumentNode(indx, kind, childResolveFilters, false)
-			}
-		case string:
-			if resolveFilters {
-				if field, ok := lines[kind]; ok && slices.Contains(field, key) {
-					bodyType[key] = resolveJSONFilter(value)
-				}
-			}
-		}
-	}
 }

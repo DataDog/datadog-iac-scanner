@@ -9,11 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
-	"github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
@@ -23,8 +22,11 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/report"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	git "github.com/go-git/go-git/v5"
+	"github.com/rs/zerolog/log"
 	cli "github.com/urfave/cli/v3"
 )
 
@@ -207,7 +209,7 @@ func warnIfBundleStale(ctx context.Context, bundleDir string) {
 
 func validateReportFormats(formats []string) error {
 	valid := map[string]struct{}{}
-	validReportFormats := helpers.GetSupportedReportFormats()
+	validReportFormats := report.GetSupportedReportFormats()
 	for _, f := range validReportFormats {
 		valid[f] = struct{}{}
 	}
@@ -443,7 +445,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		}))
 	}
 
-	metadata, err := console.ExecuteScan(ctx, params, opts...)
+	metadata, err := executeScan(ctx, params, opts...)
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("error during IaC scan: %w", err), constants.EngineErrorCode)
 	}
@@ -455,6 +457,29 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	}
 
 	return getExitCode(&metadata)
+}
+
+func executeScan(ctx context.Context, scanParams *scan.Parameters, opts ...scan.ClientOption) (scan.ScanMetadata, error) {
+	versionMsg := fmt.Sprintf("\nScanning with %s\n\n", constants.GetVersion())
+	fmt.Println(versionMsg)
+	log.Info().Msgf("%s", strings.ReplaceAll(versionMsg, "\n", ""))
+	log.Info().Msgf("Operating system: %s", runtime.GOOS)
+	log.Info().Msgf("CPU: %.1f", float32(runtime.GOMAXPROCS(0)))
+	log.Info().Msgf("Max file size permitted for scanning: %d MB", scanParams.MaxFileSizeFlag)
+	log.Info().Msgf("Max resolver depth permitted for resolving files: %d", scanParams.MaxResolverDepth)
+
+	client, err := scan.NewClient(ctx, scanParams, printer.NewPrinter(), opts...)
+	if err != nil {
+		log.Err(err).Msgf("failed to create scan client%v", err)
+		return scan.ScanMetadata{}, err
+	}
+
+	scanMetadata, err := client.PerformScan(ctx)
+	if err != nil {
+		log.Err(err).Msgf("failed to perform scan: %v", err)
+		return scan.ScanMetadata{}, err
+	}
+	return scanMetadata, nil
 }
 
 func getCommonDir(paths []string) (string, error) {

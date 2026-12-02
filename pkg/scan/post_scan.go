@@ -7,13 +7,12 @@ package scan
 
 import (
 	"context"
-	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
-	consoleHelpers "github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -98,9 +97,7 @@ func printOutput(ctx context.Context, outputPath, filename string, body interfac
 
 	contextLogger.Debug().Msgf("Output formats provided [%v]", strings.Join(formats, ","))
 	contextLogger.Debug().Msgf("SCIInfo: %v", sciInfo)
-	err := consoleHelpers.GenerateReport(ctx, outputPath, filename, body, formats, sciInfo)
-
-	return err
+	return report.GenerateReport(ctx, outputPath, filename, body, formats, sciInfo)
 }
 
 // postScan is responsible for the output results
@@ -171,11 +168,6 @@ func (c *Client) postScan(ctx context.Context, scanResults *Results) (ScanMetada
 	scanDuration := endTime.Sub(c.ScanStartTime)
 	consolePrinter.PrintScanDuration(ctx, scanDuration)
 
-	handler, exitCode := consoleHelpers.ResultsExitCode(&summary)
-	if handler.ShowError("results") && exitCode != 0 {
-		os.Exit(exitCode)
-	}
-
 	// generate metadata payload
 	metadata = c.generateMetadata(scanResults, c.ScanStartTime, endTime)
 	metadata.Inventory = inventoryStatus
@@ -191,7 +183,7 @@ func (c *Client) generateMetadata(scanResults *Results, startTime, endTime time.
 	metadata := ScanMetadata{
 		StartTime:      startTime,
 		EndTime:        endTime,
-		CoresAvailable: int(consoleHelpers.GetNumCPU()),
+		CoresAvailable: runtime.GOMAXPROCS(0),
 		DiffAware:      c.ScanParams.SCIInfo.DiffAware.Enabled,
 		Stats:          stats,
 		RuleStats:      ruleStats,

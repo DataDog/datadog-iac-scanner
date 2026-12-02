@@ -7,6 +7,8 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,50 +20,40 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/pkg/errors"
 )
-
-// contentCacheMu guards concurrent deletes from the shared contentCache map
-// during parallel dispatchFile calls.
-var contentCacheMu sync.Mutex
 
 // chartJobsPerCPU bounds the ordered render window. Waiting jobs release
 // their CPU slots so later charts can keep rendering. Eight jobs per CPU
 // reduced chart scan time compared with two or four in corpus measurements.
 const chartJobsPerCPU = 8
 
-// DiskSourceProvider returns the disk provider when every service shares one.
-func DiskSourceProvider(services []*Service) (*provider.FileSystemSourceProvider, bool) {
+// SharedSourceProvider returns the shared source provider of type T when every
+// service uses the exact same instance.
+func SharedSourceProvider[T comparable](services []*Service) (T, bool) {
+	var zero T
 	if len(services) == 0 {
-		return nil, false
+		return zero, false
 	}
-	fsp, ok := services[0].SourceProvider.(*provider.FileSystemSourceProvider)
+	first, ok := services[0].SourceProvider.(T)
 	if !ok {
-		return nil, false
+		return zero, false
 	}
 	for _, s := range services[1:] {
-		if other, ok := s.SourceProvider.(*provider.FileSystemSourceProvider); !ok || other != fsp {
-			return nil, false
+		if other, ok := s.SourceProvider.(T); !ok || other != first {
+			return zero, false
 		}
 	}
-	return fsp, true
+	return first, true
+}
+
+// DiskSourceProvider returns the disk provider when every service shares one.
+func DiskSourceProvider(services []*Service) (*provider.FileSystemSourceProvider, bool) {
+	return SharedSourceProvider[*provider.FileSystemSourceProvider](services)
 }
 
 // MemorySourceProvider returns the memory provider when every service shares one.
 func MemorySourceProvider(services []*Service) (*provider.MemorySourceProvider, bool) {
-	if len(services) == 0 {
-		return nil, false
-	}
-	mp, ok := services[0].SourceProvider.(*provider.MemorySourceProvider)
-	if !ok {
-		return nil, false
-	}
-	for _, s := range services[1:] {
-		if other, ok := s.SourceProvider.(*provider.MemorySourceProvider); !ok || other != mp {
-			return nil, false
-		}
-	}
-	return mp, true
+	return SharedSourceProvider[*provider.MemorySourceProvider](services)
 }
 
 // preparedSource is what the shared prepare needs from a source provider. The
@@ -92,7 +84,7 @@ func PrepareDiskSources(ctx context.Context,
 	maxResolverDepth int) error {
 	chartPool := utils.PoolOptions{CPUBound: true}
 	filePool := utils.PoolOptions{MinWorkers: utils.IOMinWorkers, MaxWorkers: utils.IOMaxWorkers}
-	return prepareSources(ctx, diskSource{fsp}, services, scanID, openAPIResolveReferences, maxResolverDepth,
+	return prepareSources(ctx, &diskSource{FileSystemSourceProvider: fsp}, services, scanID, openAPIResolveReferences, maxResolverDepth,
 		chartPool, filePool)
 }
 
@@ -136,7 +128,7 @@ func prepareSources(ctx context.Context,
 		})
 	files, err := src.WalkInventoryWithChartBatches(ctx, unionExtensions(services), render)
 	if err != nil {
-		return errors.Wrap(err, "failed to walk sources")
+		return fmt.Errorf("failed to walk sources: %w", err)
 	}
 	unrendered.log(ctx)
 	if err := ctx.Err(); err != nil {
@@ -397,31 +389,32 @@ func dispatchFile(ctx context.Context,
 // per-file platform.
 type diskSource struct {
 	*provider.FileSystemSourceProvider
+	contentCacheMu sync.Mutex
 }
 
-func (diskSource) chartFailed(string) {}
+func (*diskSource) chartFailed(string) {}
 
 // The analyzer already left excluded files out of the inventory.
-func (diskSource) excluded(string, []byte) bool { return false }
+func (*diskSource) excluded(string, []byte) bool { return false }
 
-func (d diskSource) readContent(ctx context.Context, filePath string, maxFileSize int) (*Content, error, error) {
+func (d *diskSource) readContent(ctx context.Context, filePath string, maxFileSize int) (*Content, error, error) {
 	if contentCache := d.ContentCache(); contentCache != nil {
 		norm := filepath.ToSlash(filePath)
-		contentCacheMu.Lock()
+		d.contentCacheMu.Lock()
 		cached, ok := contentCache[norm]
-		contentCacheMu.Unlock()
+		d.contentCacheMu.Unlock()
 		if ok {
 			c, getErr := contentFromBytes(cached, maxFileSize, filePath)
 			// contentFromBytes copies the bytes: delete the cache entry so the raw-byte
 			// cache drains during the walk (concurrent, so guard the write).
-			contentCacheMu.Lock()
+			d.contentCacheMu.Lock()
 			delete(contentCache, norm)
-			contentCacheMu.Unlock()
+			d.contentCacheMu.Unlock()
 			if getErr != nil {
 				// The cached content was rejected (e.g. over the size limit);
 				// re-reading the file from disk would only fail the same way,
 				// so surface the error directly.
-				return nil, nil, errors.Wrapf(getErr, "failed to get file content: %s", filePath)
+				return nil, nil, fmt.Errorf("failed to get file content: %s: %w", filePath, getErr)
 			}
 			return c, nil, nil
 		}
@@ -431,7 +424,7 @@ func (d diskSource) readContent(ctx context.Context, filePath string, maxFileSiz
 		if provider.IgnoreDamagedFile(ctx, filepath.Clean(filePath)) {
 			return nil, nil, nil
 		}
-		return nil, nil, errors.Wrap(err, "failed to open file")
+		return nil, nil, fmt.Errorf("failed to open file: %w", err)
 	}
 	buf := scanReadBufferPool.Get().(*[]byte)
 	c, getErr := getContent(f, *buf, maxFileSize, filePath)
@@ -440,7 +433,7 @@ func (d diskSource) readContent(ctx context.Context, filePath string, maxFileSiz
 	return c, getErr, nil
 }
 
-func (diskSource) platform(_ context.Context, services []*Service, filePath string, _ *Content) string {
+func (*diskSource) platform(_ context.Context, services []*Service, filePath string, _ *Content) string {
 	return sharedFilePlatform(services, filePath)
 }
 
@@ -471,7 +464,7 @@ func (m memorySource) readContent(ctx context.Context, filePath string, maxFileS
 	}
 	c, getErr := contentFromBytes(content, maxFileSize, filePath)
 	if getErr != nil {
-		return nil, nil, errors.Wrapf(getErr, "failed to get file content: %s", filePath)
+		return nil, nil, fmt.Errorf("failed to get file content: %s: %w", filePath, getErr)
 	}
 	return c, nil, nil
 }

@@ -18,17 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	ansibleConfigParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/config"
-	ansibleHostsParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/hosts"
-	bicepParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/bicep"
-	buildahParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/buildah"
-	dockerParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
-	protoParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/grpc"
-	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
-	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
-	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
-	dockerComposeParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose"
+	parserdefaults "github.com/DataDog/datadog-iac-scanner/pkg/parser/defaults"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -438,18 +428,34 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 				Platform:      p.DocumentPlatform(),
 				DocumentIndex: i,
 			}
-			files = append(files, &model.FileMetadata{
+			sanitized, sanitizeErr := runner.SanitizeScanDocument(doc, docs.Kind)
+			if sanitizeErr != nil {
+				sanitized = doc
+			}
+			fm := &model.FileMetadata{
 				DocumentKey:       key,
 				ID:                key.ID(),
 				ScanID:            "test",
-				Document:          runner.PrepareScanDocument(ctx, doc, docs.Kind),
-				LineInfoDocument:  doc,
+				Document:          sanitized,
 				OriginalData:      docs.Content,
 				Kind:              docs.Kind,
 				FilePath:          cleanPath,
 				ResolvedFiles:     docs.ResolvedFiles,
 				LinesOriginalData: linesOriginalData,
+			}
+			docIdx := i
+			parserRef := p
+			fm.SetLineInfoLoader(func(loadCtx context.Context) (model.Document, error) {
+				reparsed, reparseErr := parserRef.Parse(parser.WithLineInfoOnly(loadCtx), cleanPath, content, true, false, defaultRuleTestMaxResolverDepth)
+				if reparseErr != nil {
+					return nil, reparseErr
+				}
+				if docIdx >= len(reparsed.Docs) {
+					return nil, fmt.Errorf("reparse of %s produced %d documents, expected index %d", cleanPath, len(reparsed.Docs), docIdx)
+				}
+				return reparsed.Docs[docIdx], nil
 			})
+			files = append(files, fm)
 		}
 	}
 	return files, nil
@@ -470,19 +476,9 @@ var (
 
 func getFixtureParsers(ctx context.Context) ([]*parser.Parser, error) {
 	fixtureParsersOnce.Do(func() {
-		fixtureParsers, fixtureParsersErr = parser.NewBuilder(ctx).
-			Add(&jsonParser.Parser{}).
-			Add(&yamlParser.Parser{}).
-			Add(dockerComposeParser.NewDefaultWithFS(nil)).
-			Add(terraformParser.NewDefault()).
-			Add(&bicepParser.Parser{}).
-			Add(&cicdParser.Parser{}).
-			Add(&dockerParser.Parser{}).
-			Add(&protoParser.Parser{}).
-			Add(&buildahParser.Parser{}).
-			Add(&ansibleConfigParser.Parser{}).
-			Add(&ansibleHostsParser.Parser{}).
-			Build([]string{""}, []string{""})
+		fixtureParsers, fixtureParsersErr = parserdefaults.NewBuilder(ctx, parserdefaults.Options{
+			IncludeJSON: true,
+		}).Build([]string{""}, []string{""})
 	})
 	return fixtureParsers, fixtureParsersErr
 }

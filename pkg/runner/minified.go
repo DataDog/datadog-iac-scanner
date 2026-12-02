@@ -3,13 +3,15 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package minified
+package runner
 
 import (
 	"bytes"
 	"strings"
 )
 
+// IsMinified reports whether filename has minified content (currently JSON
+// files where more than 80% of bytes are non-whitespace).
 func IsMinified(filename string, content []byte) bool {
 	if strings.HasSuffix(filename, ".json") {
 		return isMinifiedJSON(content)

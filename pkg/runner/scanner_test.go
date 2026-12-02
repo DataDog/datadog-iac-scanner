@@ -1,4 +1,4 @@
-package scanner
+package runner
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
-	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 
@@ -113,13 +112,13 @@ func createServices(types, cloudProviders []string) (serviceSlice, *storage.Memo
 
 	store := storage.NewMemoryStorage()
 
-	services := make([]*runner.Service, 0, len(combinedParser))
+	services := make([]*Service, 0, len(combinedParser))
 
-	for _, parser := range combinedParser {
-		services = append(services, &runner.Service{
+	for _, p := range combinedParser {
+		services = append(services, &Service{
 			SourceProvider: filesSource,
 			Storage:        store,
-			Parser:         parser,
+			Parser:         p,
 			Inspector:      inspector,
 			Tracker:        t,
 			Resolver:       combinedResolver,

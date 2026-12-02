@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package scanner
+package runner
 
 import (
 	"context"
@@ -15,13 +15,13 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
-	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 )
 
-type serviceSlice []*runner.Service
+type serviceSlice []*Service
 
 func PrepareAndScan(
 	ctx context.Context,
@@ -49,8 +49,8 @@ func PrepareAndScan(
 	}
 
 	// The disk walk serves every disk scan.
-	if fsp, ok := runner.DiskSourceProvider(services); ok {
-		err := runner.PrepareDiskSources(prepareCtx, fsp, services, scanID, openAPIResolveReferences, maxResolverDepth)
+	if fsp, ok := SharedSourceProvider[*provider.FileSystemSourceProvider](services); ok {
+		err := PrepareDiskSources(prepareCtx, fsp, services, scanID, openAPIResolveReferences, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {
@@ -65,8 +65,8 @@ func PrepareAndScan(
 
 	// The in-memory (server) dispatch: one pass over the pushed files, rendering
 	// each pushed Helm chart once.
-	if mp, ok := runner.MemorySourceProvider(services); ok {
-		err := runner.PrepareMemorySources(prepareCtx, mp, services, scanID, openAPIResolveReferences, maxResolverDepth)
+	if mp, ok := SharedSourceProvider[*provider.MemorySourceProvider](services); ok {
+		err := PrepareMemorySources(prepareCtx, mp, services, scanID, openAPIResolveReferences, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {

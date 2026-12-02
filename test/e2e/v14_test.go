@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -242,7 +241,7 @@ func runV14Scan(t *testing.T, cfg config.IacConfig, scanDirs ...string) scanResu
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
 
-	meta, err := console.ExecuteScan(ctx, params)
+	meta, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	return scanResult{metadata: meta, sarifDir: outDir, nameMap: sarifRuleIDMap(t)}
 }

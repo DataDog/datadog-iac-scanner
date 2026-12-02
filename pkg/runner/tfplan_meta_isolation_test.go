@@ -109,7 +109,8 @@ func TestInspect_TFPlanMetaNotExposedAsFakeResource(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, model.KindTerraformPlan, kind)
 
-	prepared := PrepareScanDocument(ctx, docs[0], kind)
+	prepared, err := SanitizeScanDocument(docs[0], kind)
+	require.NoError(t, err)
 	require.Contains(t, prepared, "_dd_tfplan_meta",
 		"sanity check: the document must actually carry _dd_tfplan_meta for this test to be meaningful")
 

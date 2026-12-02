@@ -21,23 +21,12 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	ansibleConfigParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/config"
-	ansibleHostsParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/hosts"
-	bicepParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/bicep"
-	buildahParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/buildah"
-	dockerParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
-	protoParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/grpc"
-	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
+	parserdefaults "github.com/DataDog/datadog-iac-scanner/pkg/parser/defaults"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
-	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
-	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
-	dockerComposeParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
-	"github.com/DataDog/datadog-iac-scanner/pkg/scanner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
@@ -275,7 +264,7 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 
 	contextLogger.Info().Msgf("Preparing to scan")
 
-	if err = scanner.PrepareAndScan(
+	if err = runner.PrepareAndScan(
 		ctx,
 		c.ScanParams.ScanID, c.ScanParams.OpenAPIResolveReferences, c.ScanParams.MaxResolverDepth,
 		executeScanParameters.services); err != nil {
@@ -399,24 +388,11 @@ func (c *Client) createService(
 		tfParser.SetMergeAllow(append(append([]string{}, c.walkInventory...), remoteModulePaths...))
 	}
 
-	combinedParserBuilder := parser.NewBuilder(ctx).
-		WithFS(c.fsys).
-		Add(&yamlParser.Parser{FS: c.fsys}).
-		Add(dockerComposeParser.NewDefaultWithFS(c.fsys)).
-		Add(tfParser).
-		Add(&bicepParser.Parser{}).
-		Add(&cicdParser.Parser{}).
-		Add(&dockerParser.Parser{}).
-		Add(&protoParser.Parser{}).
-		Add(&buildahParser.Parser{}).
-		Add(&ansibleConfigParser.Parser{}).
-		Add(&ansibleHostsParser.Parser{})
-
-	if c.ScanParams.ShouldScanTfPlans {
-		combinedParserBuilder.Add(&jsonParser.Parser{FS: c.fsys})
-	}
-
-	combinedParser, err := combinedParserBuilder.Build(types, cloudProviders)
+	combinedParser, err := parserdefaults.NewBuilder(ctx, parserdefaults.Options{
+		FS:              c.fsys,
+		TerraformParser: tfParser,
+		IncludeJSON:     c.ScanParams.ShouldScanTfPlans,
+	}).Build(types, cloudProviders)
 	if err != nil {
 		return nil, err
 	}

@@ -8,17 +8,16 @@ package scan
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	consoleHelpers "github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/pkg/errors"
 )
 
 var (
@@ -157,11 +156,11 @@ func (c *Client) GetQueryPath(ctx context.Context) (provider.ExtractedPath, erro
 		}
 	} else {
 		contextLogger.Debug().Msgf("Looking for queries in executable path and in current work directory")
-		defaultQueryPath, errDefaultQueryPath := consoleHelpers.GetDefaultQueryPath(c.ScanParams.QueriesPath[0])
-		if errDefaultQueryPath != nil {
-			contextLogger.Error().Msgf("%v\n", errDefaultQueryPath)
-			return extPath, errors.Wrap(errDefaultQueryPath, "unable to find queries")
+		execPath, errExec := os.Executable()
+		if errExec != nil {
+			contextLogger.Error().Msgf("%v\n", errExec)
 		}
+		defaultQueryPath := filepath.Join(filepath.Dir(execPath), c.ScanParams.QueriesPath[0])
 		queriesPath = append(queriesPath, defaultQueryPath)
 	}
 	c.ScanParams.QueriesPath = queriesPath

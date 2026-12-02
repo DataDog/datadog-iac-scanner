@@ -200,7 +200,8 @@ func TestKics_prepareDocument(t *testing.T) {
 			err := json.Unmarshal([]byte(tt.args.bodyType), &interf)
 			require.NoError(t, err)
 
-			got := PrepareScanDocument(ctx, interf, tt.args.kind)
+			got, err := SanitizeScanDocument(interf, tt.args.kind)
+			require.NoError(t, err)
 			compareJSONLine(t, got, tt.want)
 		})
 	}
@@ -276,7 +277,8 @@ func TestSink_TFPlanExposesAfterUnknownAndConfiguration(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, model.KindTerraformPlan, kind)
 
-	prepared := PrepareScanDocument(ctx, docs[0], kind)
+	prepared, err := SanitizeScanDocument(docs[0], kind)
+	require.NoError(t, err)
 
 	require.Contains(t, prepared, "resource")
 	require.Contains(t, prepared, "resource_changes")
