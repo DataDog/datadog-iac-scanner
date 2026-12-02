@@ -361,6 +361,8 @@ type tracker struct {
 	owner     map[uint64]*segment
 	seen      map[uint64]bool
 	universal map[uint64]bool
+	// ruleKeysUnsure: rule values (objects) with a key that holds a marker.
+	ruleKeysUnsure map[string]bool
 	lastExpr  map[uint64]*ast.Expr
 	ruleOf    map[uint64]string    // query evaluating a rule value (no arguments, not the finding rule)
 	ruleNode  map[uint64]*ast.Rule // the rule of such a query
@@ -374,6 +376,8 @@ type tracker struct {
 	ruleUnsure map[string]bool
 	inRecheck  bool // the Exit re-check of a proof step is running
 	failRead   bool // touches applied a failOnly exemption (see failOnly)
+	// recheckUnbound: during the Exit re-check, the variables the step bound.
+	recheckUnbound []ast.Var
 	keysMemo   map[ast.Value]bool
 	infos      map[*ast.Expr]*exprInfo
 	uncertain map[string]map[string]bool // set rules: elements whose presence read a marker
@@ -861,7 +865,7 @@ func newTracker(input ast.Value) *tracker {
 func newTrackerFields(input ast.Value) *tracker {
 	return &tracker{
 		input: input, frames: map[uint64][]*segment{}, owner: map[uint64]*segment{},
-		seen: map[uint64]bool{}, universal: map[uint64]bool{}, lastExpr: map[uint64]*ast.Expr{},
+		seen: map[uint64]bool{}, universal: map[uint64]bool{}, ruleKeysUnsure: map[string]bool{}, lastExpr: map[uint64]*ast.Expr{},
 		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{}, ruleTried: map[string]bool{}, ruleClean: map[string]bool{}, ruleUnsure: map[string]bool{}, keysMemo: map[ast.Value]bool{}, infos: map[*ast.Expr]*exprInfo{},
 		uncertain: map[string]map[string]bool{}, varSource: map[uint64]map[ast.Var]string{},
 		clean: map[string]interface{}{}, all: map[string]interface{}{}, cleanBy: map[string]map[string]bool{},
@@ -998,6 +1002,16 @@ func (t *tracker) taintedPath(s string) bool {
 	return false
 }
 
+// lookupInUnsureKeys: s looks a key up in a rule value whose keys hold a marker.
+func (t *tracker) lookupInUnsureKeys(s string) bool {
+	for p := range t.ruleKeysUnsure {
+		if strings.HasPrefix(s, p+".") || strings.HasPrefix(s, p+"[") {
+			return true
+		}
+	}
+	return false
+}
+
 // refsTainted: the expression uses a rule value that read a marker as a whole.
 func (t *tracker) refsTainted(x *ast.Expr) bool {
 	if x == nil || (len(t.ruleTaint) == 0 && len(t.ruleUnsure) == 0) {
@@ -1068,7 +1082,8 @@ func (t *tracker) resolve(r ast.Ref, lookup func(ast.Var) ast.Value) (bool, ast.
 	case h.Equal(ast.InputRootDocument.Value):
 		cur = t.input
 	case h.Equal(ast.DefaultRootDocument.Value):
-		return t.taintedPath(r.String()), nil
+		s := r.String()
+		return t.taintedPath(s) || t.lookupInUnsureKeys(s), nil
 	default:
 		cur = lookup(h)
 	}
@@ -1520,9 +1535,9 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				// step reads as a binding again; loop indexes inside references
 				// keep their final values.
 				t.stale = outputVars(s.expr, ub)
-				t.inRecheck = true
+				t.inRecheck, t.recheckUnbound = true, ub
 				hit := t.touches(e.QueryID, s.expr, t.lookupFn, false) || t.cachedCallTainted(s.expr, t.lookupFn, false)
-				t.inRecheck = false
+				t.inRecheck, t.recheckUnbound = false, nil
 				t.stale = nil
 				if hit || t.memberUncertain(e.QueryID, s.expr, t.lookupFn) {
 					s.touched = true
@@ -1592,6 +1607,13 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		if path, isRuleValue := t.ruleOf[e.QueryID]; isRuleValue {
 			if t.docTouched[e.QueryID] {
 				t.docRule[path] = true
+			}
+			if t.singleValue(e.QueryID) && r.Head.Value != nil {
+				// An object value with a key that holds a marker: a lookup into it
+				// may hit (or miss) that key, see resolve.
+				if v := t.ev.Plug(r.Head.Value); v != nil && t.unsureKeys(v.Value) {
+					t.ruleKeysUnsure[path] = true
+				}
 			}
 			if !dirty && t.singleValue(e.QueryID) {
 				t.ruleClean[path] = true // one clean proof of the value
@@ -1823,10 +1845,23 @@ func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var)
 	}
 	op, args := opName(terms[0]), terms[1:]
 	j := -1
+	inRef := false
 	for k, a := range args {
 		ast.WalkTerms(a, func(x *ast.Term) bool {
 			if x == term {
 				j = k
+			}
+			if r, isRef := x.Value.(ast.Ref); isRef && j < 0 {
+				for _, st := range r[1:] {
+					ast.WalkTerms(st, func(y *ast.Term) bool {
+						inRef = inRef || y == term
+						return inRef
+					})
+				}
+				if inRef {
+					j = k
+				}
+				return true
 			}
 			return j >= 0
 		})
@@ -1836,6 +1871,12 @@ func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var)
 	}
 	if j < 0 {
 		return false
+	}
+	if inRef {
+		// A key of a reference: the lookup reads it, unless it is a loop index
+		// this step bound itself (the Exit re-check sees its final value).
+		v, ok := term.Value.(ast.Var)
+		return ok && t.inRecheck && t.loopVar(v)
 	}
 	if strings.HasPrefix(op, "data.") {
 		return true // an argument of a user function: its body is traced
@@ -1860,6 +1901,16 @@ func (t *tracker) failOnly(exempt bool) bool {
 		t.failRead = true
 	}
 	return exempt
+}
+
+// loopVar: v was not bound when the step being re-checked was evaluated.
+func (t *tracker) loopVar(v ast.Var) bool {
+	for _, u := range t.recheckUnbound {
+		if u.Equal(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // deepExempt: using a collection that holds a marker somewhere cannot change
@@ -1908,8 +1959,10 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if i == 1 && unboundVar(args[0], lookup) {
 			return true // a loop: each member is checked where it is used
 		}
-		j := 1 - i
-		return !universal && !t.holdsMarker(other(j))
+		if i == 0 {
+			return false // the element: its content decides the membership
+		}
+		return t.failOnly(!universal && !t.holdsMarker(other(0)))
 	case "internal.member_3":
 		if len(args) < 3 {
 			return false
@@ -1917,17 +1970,20 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if i == 2 && unboundVar(args[1], lookup) {
 			return true
 		}
-		if i == 2 {
-			return !universal && !t.holdsMarker(other(1))
+		if i < 2 {
+			return false // the key or the value looked up: its content decides it
 		}
-		return !universal && !t.holdsMarker(other(2))
+		return t.failOnly(!universal && !t.holdsMarker(other(0)) && !t.holdsMarker(other(1)))
 	case "count", "object.keys":
 		return i == 0 && !isSet(val) && !t.unsureKeys(val) // the shape is known unless a key holds a marker; members of a set may merge
 	case "print":
 		return true
 	case "object.get":
+		if i == 1 {
+			return false // the key: a marker in it decides which member is found
+		}
 		if i != 0 {
-			return true
+			return true // the default is returned as it is; its uses are checked
 		}
 		return !t.getPassesMarker(val, other(1))
 	}
@@ -2038,7 +2094,10 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		if i == 1 && unboundVar(args[0], u.lookup) {
 			return true // a loop: each member is checked where it is used
 		}
-		return !u.universal && !t.holdsMarker(other(1-i))
+		if i == 0 {
+			return false // the element: its metadata decides the membership
+		}
+		return t.failOnly(!u.universal && !t.holdsMarker(other(0)))
 	case "internal.member_3":
 		if len(args) < 3 {
 			return false
@@ -2046,17 +2105,20 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		if i == 2 && unboundVar(args[1], u.lookup) {
 			return true
 		}
-		if i == 2 {
-			return !u.universal && !t.holdsMarker(other(1))
+		if i < 2 {
+			return false // the key or the value looked up: its metadata decides it
 		}
-		return !u.universal && !t.holdsMarker(other(2))
+		return t.failOnly(!u.universal && !t.holdsMarker(other(0)) && !t.holdsMarker(other(1)))
 	case "count", "object.keys":
 		return i == 0 && (!isSet(val) || t.dataKeysDistinct(val)) && !t.unsureKeys(val)
 	case "print":
 		return true
 	case "object.get":
+		if i == 1 {
+			return false // the key: a marker in it decides which member is found
+		}
 		if i != 0 {
-			return true
+			return true // the default is returned as it is; its uses are checked
 		}
 		return !t.getPassesMarker(val, other(1))
 	case "walk":

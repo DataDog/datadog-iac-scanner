@@ -3492,5 +3492,633 @@
   "want": [
    "pos"
   ]
+ },
+ {
+  "name": "META-P2 A1 object keyed by resource, not m[r] (r2 unaffected)",
+  "body": "m := {x: 1 | some x in input.known}\n\nDatadogPolicy contains n if { some n, r in input.objs; not m[r] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ],
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "key": "_dd_meta"
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 A9 r in known positive else (r2 unaffected)",
+  "body": "ik(r) := true if { r in input.known } else := false\n\nDatadogPolicy contains n if { some n, r in input.objs; ik(r) == false }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ],
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "key": "_dd_meta"
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 A2 object.get with a resource key",
+  "body": "m := {x: 1 | some x in input.known}\n\nDatadogPolicy contains n if { some n, r in input.objs; object.get(m, r, 0) == 0 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 A3 not r in known, resource with metadata marker",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r in input.known }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 P2 set rule membership, negative, element holds a metadata marker",
+  "body": "known_set contains r if { some r in input.known }\n\nDatadogPolicy contains n if { some n, r in input.objs; not r in known_set }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 P2 set intersection count with a resource literal",
+  "body": "known := {x | some x in input.known}\n\nDatadogPolicy contains n if { some n, r in input.objs; count({r} & known) == 0 }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 P2 object keyed by resources, not o[ref] (dropped)",
+  "body": "o := {r: 1 | some r in input.objs}\n\nDatadogPolicy contains \"miss\" if { not o[input.ref] }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "META-P2 P2 lookup by a partly marked key, negative (r2 unaffected)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not input.by_name[r.name] }",
+  "input": {
+   "by_name": {
+    "x": 1
+   },
+   "objs": {
+    "r1": {
+     "name": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "name": "y"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 P2 object.get, resource key, positive, default taken",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; object.get(input.byacl, r.acl, \"none\") == \"none\" }",
+  "input": {
+   "byacl": {
+    "private": 1
+   },
+   "objs": {
+    "r1": {
+     "acl": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "acl": "public"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 complete rule with a positive membership and else",
+  "body": "kind(r) := \"known\" if { r in input.known } else := \"unknown\"\n\nDatadogPolicy contains n if { some n, r in input.objs; kind(r) == \"unknown\" }",
+  "input": {
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ]
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 move of a lookup by a marked key (r1 dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; x := object.get(input.m, r.key, \"none\"); x == \"none\" }",
+  "input": {
+   "m": {
+    "k1": "public"
+   },
+   "objs": {
+    "r1": {
+     "key": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "key": "k2"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 lookup by a marked key under not (r1 dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not input.m[r.key] }",
+  "input": {
+   "m": {
+    "k1": "public"
+   },
+   "objs": {
+    "r1": {
+     "key": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "key": "k2"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 lookup by a resource holding a marker, value moved (r1 dropped)",
+  "body": "tbl := {x: \"seen\" | some x in input.known}\n\nDatadogPolicy contains n if { some n, r in input.objs; v := object.get(tbl, r, \"unseen\"); v == \"unseen\" }",
+  "input": {
+   "known": [
+    {
+     "key": "k1"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "key": {
+      "$unknown": true
+     }
+    },
+    "r2": {
+     "key": "k2"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 loop over a singleton set built from a resource with a marker, unrelated field (kept)",
+  "body": "valid_key(obj, key) if {\n\t_ = obj[key]\n\tnot is_null(obj[key])\n} else := false\n\nssl_mode_is_secure(ip) if { ip.ssl_mode == \"ENCRYPTED_ONLY\" }\n\nas_set(value) := {value} if is_object(value)\n\nas_set(value) := {item | some item in value} if is_array(value)\n\nDatadogPolicy contains name if {\n\tsome i, name\n\tsettings := input.document[i].resource.g[name].settings\n\tsome actual_settings in as_set(settings)\n\tsome ip_configuration in as_set(actual_settings.ip_configuration)\n\tnot valid_key(ip_configuration, \"require_ssl\")\n\tnot ssl_mode_is_secure(ip_configuration)\n}",
+  "input": {
+   "document": [
+    {
+     "resource": {
+      "g": {
+       "a": {
+        "_dd_meta": {
+         "exists": true
+        },
+        "settings": {
+         "ip_configuration": {
+          "private_network": {
+           "$unknown": true
+          }
+         },
+         "tier": "x"
+        }
+       }
+      }
+     }
+    }
+   ]
+  },
+  "want": [
+   "a"
+  ]
+ },
+ {
+  "name": "META-P2 lookup in an object by a bound key that holds a marker (r1 dropped)",
+  "body": "tbl := {{\"k\": \"a\"}: \"seen\"}\n\nDatadogPolicy contains n if { some n, r in input.objs; k := r.key; x := object.get(tbl, k, \"unseen\"); x == \"unseen\" }",
+  "input": {
+   "objs": {
+    "r1": {
+     "key": {
+      "k": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "key": {
+      "k": "b"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P2 index a set by a bound element that holds a marker (r1 dropped)",
+  "body": "known := {{\"k\": \"a\"}}\n\nDatadogPolicy contains n if { some n, r in input.objs; k := r.key; not known[k] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "key": {
+      "k": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "key": {
+      "k": "b"
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
  }
 ]
