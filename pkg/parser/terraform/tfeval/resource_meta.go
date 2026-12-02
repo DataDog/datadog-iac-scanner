@@ -58,5 +58,11 @@ func attachResourceMeta(doc map[string]interface{}, r *ResolvedResource) {
 	if !unknownval.Enabled.Load() {
 		return
 	}
-	doc[unknownval.MetaKey] = resourcemeta.Build(r.Body, metaTarget(r))
+	// The locals are those of the module declaring the resource: a local
+	// reference names what that module's local is written as.
+	var locals resourcemeta.Locals
+	if r.Scope != nil {
+		locals = resourcemeta.Locals(r.Scope.Locals)
+	}
+	doc[unknownval.MetaKey] = resourcemeta.BuildIn(r.Body, metaTarget(r), locals)
 }

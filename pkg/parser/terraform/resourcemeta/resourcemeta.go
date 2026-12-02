@@ -59,8 +59,15 @@ func Address(t Target) string {
 }
 
 // Build returns the _dd_meta object of an instance whose written body is body.
-// A nil body has no walkable attributes, so its references are unknown.
+// A nil body has no walkable attributes, so its references are unknown. A
+// local reference is unknown: use BuildIn to resolve it.
 func Build(body *hclsyntax.Body, t Target) map[string]interface{} {
+	return BuildIn(body, t, nil)
+}
+
+// BuildIn is Build with the locals of the module that declares the instance,
+// through which local references are resolved.
+func BuildIn(body *hclsyntax.Body, t Target, locals Locals) map[string]interface{} {
 	var exists interface{} = true
 	if t.Unknown {
 		exists = unknownval.Unknown()
@@ -69,7 +76,7 @@ func Build(body *hclsyntax.Body, t Target) map[string]interface{} {
 		"address":    Address(t),
 		"provider":   providerOf(body, t.Type),
 		"exists":     exists,
-		"references": referencesDocument(collectEntries(body)),
+		"references": referencesDocument(collectEntriesIn(body, locals)),
 	}
 }
 
@@ -148,7 +155,13 @@ var reservedRoots = map[string]bool{
 // is an entry with an unknown address, so an absent path means the attribute
 // references nothing. Entries are sorted and distinct.
 func Collect(body *hclsyntax.Body) map[string][]map[string]interface{} {
-	entries := collectEntries(body)
+	return CollectIn(body, nil)
+}
+
+// CollectIn is Collect with the locals of the module declaring body, through
+// which local references are resolved (see Locals).
+func CollectIn(body *hclsyntax.Body, locals Locals) map[string][]map[string]interface{} {
+	entries := collectEntriesIn(body, locals)
 	out := make(map[string][]map[string]interface{}, len(entries))
 	for path, es := range entries {
 		list := make([]map[string]interface{}, len(es))
@@ -160,10 +173,11 @@ func Collect(body *hclsyntax.Body) map[string][]map[string]interface{} {
 	return out
 }
 
-// collectEntries is Collect with each entry's order key, which the document
+// collectEntriesIn is CollectIn with each entry's order key, which the document
 // builder needs to intern equal content.
-func collectEntries(body *hclsyntax.Body) map[string][]entry {
-	w := &walker{entries: make(map[string][]entry), seen: make(map[string]map[string]bool)}
+func collectEntriesIn(body *hclsyntax.Body, locals Locals) map[string][]entry {
+	w := &walker{entries: make(map[string][]entry), seen: make(map[string]map[string]bool),
+		ls: newLocalScope(locals)}
 	if body == nil {
 		w.add("", ref{})
 		return w.result()
@@ -194,6 +208,7 @@ type entry struct {
 type walker struct {
 	entries map[string][]entry
 	seen    map[string]map[string]bool
+	ls      *localScope
 }
 
 func (w *walker) add(path string, r ref) {
@@ -435,7 +450,7 @@ func (w *walker) attribute(path string, e hclsyntax.Expression, scope []string) 
 		}
 		return
 	}
-	c := &collector{scope: scope}
+	c := &collector{scope: scope, ls: w.ls}
 	c.walk(e)
 	for _, r := range c.refs {
 		w.add(path, r)
@@ -471,6 +486,10 @@ func join(path, step string) string {
 type collector struct {
 	scope []string
 	refs  []ref
+	// ls resolves local references; chain is the locals being expanded, the
+	// path that leads to this expression, for cycle detection.
+	ls    *localScope
+	chain []string
 }
 
 // walk records the references in expression e. A node it does not know is
@@ -482,6 +501,10 @@ func (c *collector) walk(e hclsyntax.Expression) {
 		if ok {
 			for _, s := range subs {
 				c.walk(s)
+			}
+			if name, isLocal := c.localName(items); isLocal {
+				c.refs = append(c.refs, c.expandLocal(name, items[2:])...)
+				return
 			}
 			c.refs = append(c.refs, c.classify(items))
 			return
@@ -720,6 +743,9 @@ func AttachDocument(doc map[string]interface{}, body *hclsyntax.Body) {
 	if body == nil {
 		return
 	}
+	// The file is all the plain path has: its locals resolve, the locals of
+	// other files of the module do not (their references stay unknown).
+	locals := LocalsOf(body)
 	for _, block := range body.Blocks {
 		if (block.Type != "resource" && block.Type != "data") || len(block.Labels) != 2 {
 			continue
@@ -732,8 +758,9 @@ func AttachDocument(doc map[string]interface{}, body *hclsyntax.Body) {
 		}
 		expanded := block.Body.Attributes["count"] != nil || block.Body.Attributes["for_each"] != nil
 		t := PlainTarget(block.Type == "data", block.Labels[0], block.Labels[1], expanded)
-		obj[unknownval.MetaKey] = Build(block.Body, t)
+		obj[unknownval.MetaKey] = BuildIn(block.Body, t, locals)
 	}
+	attachObjectMeta(doc, body, locals)
 }
 
 // asDocument returns v as a document object, or nil when it is not one.
