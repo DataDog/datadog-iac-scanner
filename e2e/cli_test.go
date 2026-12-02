@@ -66,10 +66,6 @@ func Test_E2E_CLI(t *testing.T) {
 					checkExpectedOutput(t, &tt, arg)
 				}
 
-				if tt.Args.ExpectedAnalyzerResults != nil && arg < len(tt.Args.ExpectedResult) {
-					checkExpectedAnalyzerResults(t, &tt, arg)
-				}
-
 				if tt.Args.ExpectedPayload != nil {
 					// Check payload file
 					utils.FileCheck(t, tt.Args.ExpectedPayload[arg], tt.Args.ExpectedPayload[arg], "payload")
@@ -124,11 +120,6 @@ func Test_E2E_CLI(t *testing.T) {
 	})
 }
 
-func checkExpectedAnalyzerResults(t *testing.T, tt *testcases.TestCase, argIndex int) {
-	jsonFileName := tt.Args.ExpectedResult[argIndex].ResultsFile + ".json"
-	utils.JSONSchemaValidationFromFile(t, jsonFileName, "AnalyzerResults.json")
-}
-
 func checkExpectedOutput(t *testing.T, tt *testcases.TestCase, argIndex int) {
 	jsonFileName := tt.Args.ExpectedResult[argIndex].ResultsFile + ".json"
 	resultsFormats := tt.Args.ExpectedResult[argIndex].ResultsFormats
@@ -153,21 +144,9 @@ func prepareTemplates() testcases.TestTemplates {
 		scanHelp = []string{}
 	}
 
-	var remediateHelp, errFH = utils.PrepareExpected("remediate_help", "fixtures/assets")
-	if errFH != nil {
-		remediateHelp = []string{}
-	}
-
-	var analyzeHelp, errAH = utils.PrepareExpected("analyze_help", "fixtures/assets")
-	if errAH != nil {
-		analyzeHelp = []string{}
-	}
-
 	return testcases.TestTemplates{
-		Help:          strings.Join(help, "\n"),
-		ScanHelp:      strings.Join(scanHelp, "\n"),
-		RemediateHelp: strings.Join(remediateHelp, "\n"),
-		AnalyzeHelp:   strings.Join(analyzeHelp, "\n"),
+		Help:     strings.Join(help, "\n"),
+		ScanHelp: strings.Join(scanHelp, "\n"),
 	}
 }
 

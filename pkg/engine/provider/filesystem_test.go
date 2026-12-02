@@ -36,7 +36,7 @@ func TestNewFileSystemSourceProvider(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "new_filesystem_source_provider",
+			name: "single_path",
 			args: args{
 				paths: []string{"./test"},
 				excludes: []string{
@@ -51,7 +51,7 @@ func TestNewFileSystemSourceProvider(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name: "new_filesystem_source_provider",
+			name: "multiple_paths",
 			args: args{
 				paths: []string{"./test", "./test2"},
 				excludes: []string{
@@ -84,7 +84,7 @@ func TestNewFileSystemSourceProvider(t *testing.T) {
 
 // TestFileSystemSourceProvider_WalkInventoryMissingPath tests that a scan path that cannot be read is an error.
 func TestFileSystemSourceProvider_WalkInventoryMissingPath(t *testing.T) { //nolint
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Fatal(err)
 	}
 	s := &FileSystemSourceProvider{
@@ -111,7 +111,7 @@ func TestWalkInventorySingleFile(t *testing.T) {
 }
 
 func TestFileSystemSourceProvider_GetBasePath(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Errorf("failed to change dir: %s", err)
 	}
 	fsystem, err := initFs([]string{filepath.FromSlash("test")}, []string{})
@@ -158,310 +158,56 @@ func TestFileSystemSourceProvider_GetBasePath(t *testing.T) {
 
 // TestFileSystemSourceProvider_checkConditions tests the functions [checkConditions()] and all the methods called by them
 func TestFileSystemSourceProvider_checkConditions(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
-		t.Errorf("failed to change dir: %s", err)
+	if err := test.ChangeToRepoRoot(); err != nil {
+		t.Fatalf("failed to change dir: %s", err)
 	}
-	infoHelm, errHelm := os.Stat(filepath.FromSlash("test/fixtures/test_helm"))
-	checkStatErr(t, errHelm)
-	infoHelmTerra, errHelmTerra := os.Stat(filepath.FromSlash("test/fixtures/terra/test_helm"))
-	checkStatErr(t, errHelmTerra)
-	infoTerraCache, errTerraCache := os.Stat(filepath.FromSlash("test/fixtures/test_terra_cache"))
-	checkStatErr(t, errTerraCache)
+	infoHelm, err := os.Stat(filepath.FromSlash("test/fixtures/test_helm"))
+	require.NoError(t, err)
+	infoHelmTerra, err := os.Stat(filepath.FromSlash("test/fixtures/terra/test_helm"))
+	require.NoError(t, err)
+	infoTerraCache, err := os.Stat(filepath.FromSlash("test/fixtures/test_terra_cache"))
+	require.NoError(t, err)
 
-	type fields struct {
-		paths    []string
-		excludes map[string][]os.FileInfo
-	}
-	type args struct {
-		info       os.FileInfo
-		extensions model.Extensions
-		path       string
-	}
-	type want struct {
-		got bool
-		err error
-	}
 	tests := []struct {
-		name   string
-		fields fields
-		args   args
-		want   want
+		name    string
+		path    string
+		info    os.FileInfo
+		want    bool
+		wantErr error
 	}{
-		{
-			name: "check_conditions_chart",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("test/fixtures/test_helm")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoHelm,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("test/fixtures/test_helm"),
-			},
-			want: want{
-				got: false,
-				err: nil,
-			},
-		},
-		{
-			name: "check_conditions_chart, with terra on path not skip",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("test/fixtures/terra/test_helm")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoHelmTerra,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("test/fixtures/terra/test_helm"),
-			},
-			want: want{
-				got: false,
-				err: nil,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for .terra",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terra")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terra"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terragrunt_cache for .terragrunt-cache",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terragrunt-cache")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terragrunt-cache"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for terra, exclude by missing chart.yaml",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("terra")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("terra"),
-			},
-			want: want{
-				got: true,
-				err: nil,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for .terraform",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terraform")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terraform"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for .terraform, exclude by missing chart.yaml",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("terraform")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("terraform"),
-			},
-			want: want{
-				got: true,
-				err: nil,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for .terra/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terra/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terra/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terragrunt_cache for .terragrunt-cache/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terragrunt-cache/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terragrunt-cache/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for .terraform/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash(".terraform/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash(".terraform/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for /.terra",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terra")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terra"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for /.terraform",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terraform")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terraform"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terragrunt_cache for /.terragrunt-cache",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terragrunt-cache")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terragrunt-cache"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for /.terra/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terra/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terra/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terragrunt_cache for /.terragrunt-cache/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terragrunt-cache/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terragrunt-cache/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
-		{
-			name: "check_condition_ignore_terra_cache for /.terraform/lalala",
-			fields: fields{
-				paths:    []string{filepath.FromSlash("/.terraform/lalala")},
-				excludes: nil,
-			},
-			args: args{
-				info:       infoTerraCache,
-				extensions: model.Extensions{},
-				path:       filepath.FromSlash("/.terraform/lalala"),
-			},
-			want: want{
-				got: true,
-				err: filepath.SkipDir,
-			},
-		},
+		{"chart", "test/fixtures/test_helm", infoHelm, false, nil},
+		{"chart with terra on path not skipped", "test/fixtures/terra/test_helm", infoHelmTerra, false, nil},
+		{"ignore .terra", ".terra", infoTerraCache, true, filepath.SkipDir},
+		{"ignore .terragrunt-cache", ".terragrunt-cache", infoTerraCache, true, filepath.SkipDir},
+		{"terra dir without Chart.yaml", "terra", infoTerraCache, true, nil},
+		{"ignore .terraform", ".terraform", infoTerraCache, true, filepath.SkipDir},
+		{"terraform dir without Chart.yaml", "terraform", infoTerraCache, true, nil},
+		{"ignore nested .terra", ".terra/lalala", infoTerraCache, true, filepath.SkipDir},
+		{"ignore nested .terragrunt-cache", ".terragrunt-cache/lalala", infoTerraCache, true, filepath.SkipDir},
+		{"ignore nested .terraform", ".terraform/lalala", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted /.terra", "/.terra", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted /.terraform", "/.terraform", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted /.terragrunt-cache", "/.terragrunt-cache", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted nested /.terra", "/.terra/lalala", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted nested /.terragrunt-cache", "/.terragrunt-cache/lalala", infoTerraCache, true, filepath.SkipDir},
+		{"ignore rooted nested /.terraform", "/.terraform/lalala", infoTerraCache, true, filepath.SkipDir},
 	}
 
 	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &FileSystemSourceProvider{
-				paths:    tt.fields.paths,
-				excludes: tt.fields.excludes,
-			}
-			if got, _, err := s.checkConditions(ctx, tt.args.info, tt.args.extensions, tt.args.path, nil); got != tt.want.got || err != tt.want.err {
-				t.Errorf("FileSystemSourceProvider.checkConditions() = %v, want %v", err, tt.want)
-			}
+			p := filepath.FromSlash(tt.path)
+			s := &FileSystemSourceProvider{paths: []string{p}}
+			got, _, err := s.checkConditions(ctx, tt.info, model.Extensions{}, p, nil)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantErr, err)
 		})
 	}
 }
 
 // TestFileSystemSourceProvider_AddExcluded tests the functions [AddExcluded()] and all the methods called by them
 func TestFileSystemSourceProvider_AddExcluded(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Errorf("failed to change dir: %s", err)
 	}
 	fsystem, err := initFs([]string{filepath.FromSlash("test")}, []string{})
@@ -523,12 +269,6 @@ func TestFileSystemSourceProvider_AddExcluded(t *testing.T) {
 				t.Errorf("AddExcluded() = %v, want = %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func checkStatErr(t *testing.T, err error) {
-	if err != nil {
-		t.Errorf("failed to get info: %s", err)
 	}
 }
 
@@ -627,7 +367,7 @@ func TestIsNestedRenderedChart(t *testing.T) {
 }
 
 func TestWalkInventory_multipleHelmCharts(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Fatalf("failed to change dir: %s", err)
 	}
 
@@ -650,7 +390,7 @@ func TestWalkInventory_multipleHelmCharts(t *testing.T) {
 // TestWalkInventory_helmChartSkipsRawTemplates ensures that once a Helm chart is
 // rendered, its raw template files are not also listed as plain YAML.
 func TestWalkInventory_helmChartSkipsRawTemplates(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Fatalf("failed to change dir: %s", err)
 	}
 

@@ -102,7 +102,7 @@ func postAnalyzeK8s(t *testing.T, s *Server, req analyzeRequest) (*analyzeRespon
 // manifests are scanned with the Kubernetes rules, and the finding anchors on
 // the pushed template path.
 func TestAnalyze_ContentPush_HelmChartFinding(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	req := analyzeRequest{
 		Files: []analyzeFile{
@@ -180,7 +180,7 @@ func chartTgzBytes(t *testing.T, leading string, files [][2]string) []byte {
 // as text) is decoded, assembled and rendered: the subchart's template yields
 // a finding anchored on its path inside the pushed chart.
 func TestAnalyze_ContentPush_PackagedSubchart(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	subchart := chartTgzBytes(t, "sub", [][2]string{
 		{"Chart.yaml", "apiVersion: v2\nname: sub\nversion: 0.1.0\n"},
@@ -220,7 +220,7 @@ func TestAnalyze_ContentPush_PackagedSubchart(t *testing.T) {
 // TestAnalyze_ContentPush_PackagedSubchartVersionedArchive pins that the
 // archive is found by the chart name it declares, not by its file name.
 func TestAnalyze_ContentPush_PackagedSubchartVersionedArchive(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	subchart := chartTgzBytes(t, "nginx", [][2]string{
 		{"Chart.yaml", "apiVersion: v2\nname: nginx\nversion: 1.2.3\n"},
@@ -247,7 +247,7 @@ func TestAnalyze_ContentPush_PackagedSubchartVersionedArchive(t *testing.T) {
 // TestAnalyze_ContentPush_PackagedSubchartAlias pins that a dependency alias
 // is the directory the subchart renders under, not the name inside the archive.
 func TestAnalyze_ContentPush_PackagedSubchartAlias(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	subchart := chartTgzBytes(t, "redis", [][2]string{
 		{"Chart.yaml", "apiVersion: v2\nname: redis\nversion: 0.1.0\n"},
@@ -274,7 +274,7 @@ func TestAnalyze_ContentPush_PackagedSubchartAlias(t *testing.T) {
 // TestAnalyze_ContentPush_PackagedSubchartIgnoresIncompatibleArchive pins that a
 // leftover tarball of the same chart does not replace the version the parent depends on.
 func TestAnalyze_ContentPush_PackagedSubchartIgnoresIncompatibleArchive(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	rendered := chartTgzBytes(t, "nginx", [][2]string{
 		{"Chart.yaml", "apiVersion: v2\nname: nginx\nversion: 1.16.0\n"},
@@ -312,7 +312,7 @@ func TestAnalyze_ContentPush_PackagedSubchartIgnoresIncompatibleArchive(t *testi
 // chart; one named after the release is a resource of each release that
 // deploys lib (lib's own and app's), so it is reported once for each.
 func TestAnalyze_ContentPush_ChartDependencyFromPushedCharts(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	req := analyzeRequest{
 		Files: []analyzeFile{
@@ -381,7 +381,7 @@ metadata:
 // beside it is still scanned, and so is a standalone chart elsewhere in the tree
 // (Helm only loads subcharts from charts/).
 func TestAnalyze_ContentPush_RootChartKeepsOtherFiles(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	deployment := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}\n  labels:\n    app: e2e\n"
 	req := analyzeRequest{
@@ -450,7 +450,7 @@ func TestValidateAnalyzeRequest_Encoding(t *testing.T) {
 // whose _helpers.tpl was never pushed) escalates its directory in missing_files
 // so the IDE pushes the rest of the chart.
 func TestAnalyze_HelmChartRenderFailureEscalates(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	req := analyzeRequest{
 		Files: []analyzeFile{
@@ -481,7 +481,7 @@ metadata:
 }
 
 func TestAnalyze_HelmChartRenderFailureEscalatesWorkspaceRoot(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	req := analyzeRequest{
 		Files: []analyzeFile{
@@ -515,7 +515,7 @@ metadata:
 // failure caused by an absent deploy-time value does not ask the IDE to push
 // the chart again. The files are already there.
 func TestAnalyze_HelmChartMissingValueDoesNotEscalate(t *testing.T) {
-	s := newParallelTestServer(t)
+	s := newTestServer(t)
 
 	req := analyzeRequest{
 		Files: []analyzeFile{
@@ -562,7 +562,7 @@ func TestAnalyze_HelmFindingResourceNames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newParallelTestServer(t)
+			s := newTestServer(t)
 			out, _ := postAnalyzeK8s(t, s, analyzeRequest{
 				Files: tt.files, Ruleset: ruleset(syntheticK8sRule()), Platform: []string{"kubernetes"},
 			})

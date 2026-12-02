@@ -124,96 +124,15 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 	return ins
 }
 
-// TestInspector_EnableCoverageReport tests the functions [EnableCoverageReport()] and all the methods called by them
-func TestInspector_EnableCoverageReport(t *testing.T) {
+func TestInspector_CoverageReport(t *testing.T) {
 	log.Logger = log.Output(zerolog.ConsoleWriter{Out: io.Discard})
 
-	type fields struct {
-		queryLoader          *QueryLoader
-		vb                   VulnerabilityBuilder
-		tracker              Tracker
-		enableCoverageReport bool
-		coverageReport       cover.Report
-	}
-	tests := []struct {
-		name   string
-		fields fields
-		want   bool
-	}{
-		{
-			name: "enable_coverage_report_1",
-			fields: fields{
-				queryLoader:          &QueryLoader{},
-				vb:                   DefaultVulnerabilityBuilder,
-				tracker:              &tracker.CITracker{},
-				enableCoverageReport: false,
-				coverageReport:       cover.Report{},
-			},
-			want: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &Inspector{
-				QueryLoader:          tt.fields.queryLoader,
-				vb:                   tt.fields.vb,
-				tracker:              tt.fields.tracker,
-				enableCoverageReport: tt.fields.enableCoverageReport,
-				coverageReport:       tt.fields.coverageReport,
-			}
-			c.EnableCoverageReport()
-			if !reflect.DeepEqual(c.enableCoverageReport, tt.want) {
-				t.Errorf("Inspector.enableCoverageReport() = %v, want %v", c.enableCoverageReport, tt.want)
-			}
-		})
-	}
-}
+	report := cover.Report{Coverage: 75.5, Files: map[string]*cover.FileReport{}}
+	c := &Inspector{coverageReport: report}
 
-// TestInspector_GetCoverageReport tests the functions [GetCoverageReport()] and all the methods called by them
-func TestInspector_GetCoverageReport(t *testing.T) {
-	coverageReports := cover.Report{
-		Coverage: 75.5,
-		Files:    map[string]*cover.FileReport{},
-	}
-
-	type fields struct {
-		queryLoader          *QueryLoader
-		vb                   VulnerabilityBuilder
-		tracker              Tracker
-		enableCoverageReport bool
-		coverageReport       cover.Report
-	}
-	tests := []struct {
-		name   string
-		fields fields
-		want   cover.Report
-	}{
-		{
-			name: "get_coverage_report_1",
-			fields: fields{
-				queryLoader:          &QueryLoader{},
-				vb:                   DefaultVulnerabilityBuilder,
-				tracker:              &tracker.CITracker{},
-				enableCoverageReport: false,
-				coverageReport:       coverageReports,
-			},
-			want: coverageReports,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &Inspector{
-				QueryLoader:          tt.fields.queryLoader,
-				vb:                   tt.fields.vb,
-				tracker:              tt.fields.tracker,
-				enableCoverageReport: tt.fields.enableCoverageReport,
-				coverageReport:       tt.fields.coverageReport,
-			}
-			if got := c.GetCoverageReport(); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("Inspector.GetCoverageReport() = %v, want %v", got, tt.want)
-			}
-		})
-	}
+	c.EnableCoverageReport()
+	require.True(t, c.enableCoverageReport)
+	require.Equal(t, report, c.GetCoverageReport())
 }
 
 // TestNewInspector smoke-tests the [NewInspector] wiring: vb, tracker, and
@@ -280,7 +199,7 @@ func TestEngine_contains(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "test_contains_k8s",
+			name: "test_contains_terraform",
 			args: args{
 				s: []string{"terraform", "cloudformation"},
 				e: "terraform",

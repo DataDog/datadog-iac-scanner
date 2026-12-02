@@ -20,7 +20,7 @@ import (
 )
 
 func TestFileAnalyzer(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +393,7 @@ func TestHelpers_GenerateReport_FiltersSuppressedForNonSarif(t *testing.T) {
 }
 
 func TestHelpers_GetDefaultQueryPath(t *testing.T) {
-	if err := test.ChangeCurrentDir("datadog-iac-scanner"); err != nil {
+	if err := test.ChangeToRepoRoot(); err != nil {
 		t.Fatal(err)
 	}
 
