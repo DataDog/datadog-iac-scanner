@@ -3536,3 +3536,40 @@ resource "aws_subnet" "s" { cidr_block = var.cidr }
 		})
 	}
 }
+
+func TestEvaluateModule_RuntimeFunctionsStayUnknown(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "m", map[string]string{"main.tf": `
+resource "aws_s3_bucket" "this" {
+  acl     = can(uuid()) ? "public-read" : "private"
+  created = try(timestamp(), "never")
+  hash    = bcrypt("secret")
+}
+
+resource "aws_s3_bucket" "known" {
+  not_null   = try(uuid() != null, true) ? "public-read" : "private"
+  bad_rsa    = try(rsadecrypt("!", "invalid"), "public-read")
+  bad_bcrypt = try(bcrypt("s", 10, 10), "public-read")
+}
+`})
+	resources, _, _, err := New().EvaluateModule(context.Background(), dir, nil)
+	if err != nil {
+		t.Fatalf("EvaluateModule: %v", err)
+	}
+	r := findResource(t, resources, "aws_s3_bucket", "this")
+	for _, name := range []string{"acl", "created", "hash"} {
+		v, ok := r.Attributes[name]
+		if !ok {
+			t.Fatalf("attribute %s missing", name)
+		}
+		if v.IsWhollyKnown() {
+			t.Fatalf("attribute %s = %#v, want unknown: the function only has a value when Terraform runs", name, v)
+		}
+	}
+	// What Terraform knows about these calls without running them.
+	known := findResource(t, resources, "aws_s3_bucket", "known")
+	for _, name := range []string{"not_null", "bad_rsa", "bad_bcrypt"} {
+		if v := known.Attributes[name]; !v.RawEquals(cty.StringVal("public-read")) {
+			t.Fatalf("attribute %s = %#v, want \"public-read\" as Terraform", name, v)
+		}
+	}
+}
