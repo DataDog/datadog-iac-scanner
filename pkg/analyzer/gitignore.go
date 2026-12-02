@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 type gitIgnoreMatcher struct {
 	patterns []gitIgnorePattern
 }
+
+const parentPath = ".."
 
 type gitIgnorePattern struct {
 	pattern       gitignore.Pattern
@@ -144,4 +147,34 @@ func (m *gitIgnoreMatcher) matchParts(parts []string, isDir bool) bool {
 		}
 	}
 	return false
+}
+
+// NewGitIgnoreSourceFilter returns a predicate for the absolute paths the
+// repository's .gitignore excludes, for sources a resolver reads outside the
+// analyzer's walk, such as a sibling of the scanned directory. It uses the
+// walk's matcher. A path outside the repository is never ignored by it, and
+// neither is any when the gitignore is disabled or absent.
+func NewGitIgnoreSourceFilter(repoRoot, gitIgnoreFileName string, disabled bool) func(string) bool {
+	found, matcher := shouldConsiderGitIgnoreFile(context.Background(), repoRoot, gitIgnoreFileName, disabled)
+	if !found {
+		return nil
+	}
+	roots := []string{}
+	if abs, err := filepath.Abs(repoRoot); err == nil {
+		roots = append(roots, abs)
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != abs {
+			roots = append(roots, resolved)
+		}
+	}
+	return func(path string) bool {
+		for _, root := range roots {
+			rel, err := filepath.Rel(root, path)
+			if err != nil || rel == parentPath || strings.HasPrefix(rel, parentPath+string(os.PathSeparator)) {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			return matcher.MatchesPath(rel) || matcher.MatchesParentDir(rel)
+		}
+		return false
+	}
 }

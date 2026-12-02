@@ -49,6 +49,8 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		SizeExemption:     utils.SizeExemptionFromContext(ctx),
 		NumWorkers:        c.ScanParams.ParallelScanFlag,
 		Terragrunt:        c.ScanParams.ShouldScanTerragrunt,
+		// Payload export would write rendered content to disk.
+		CollectKustomizeRoots: c.collectKustomize(),
 	}
 
 	var pathTypes model.AnalyzedPaths
@@ -62,6 +64,13 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, errAnalyze
 	}
 
+	// A repository whose Kubernetes objects exist only rendered (generators,
+	// overlays without manifests) discovers no Kubernetes platform of its
+	// own: prepare the Kubernetes parsers anyway when Kubernetes is scanned
+	// and Kustomize roots were found, so the rendered documents are scanned.
+	if c.collectKustomize() && len(pathTypes.KustomizeRoots) > 0 && !slices.Contains(pathTypes.Types, "kubernetes") {
+		pathTypes.Types = append(pathTypes.Types, "kubernetes")
+	}
 	if len(pathTypes.Types) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}
@@ -78,7 +87,10 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.ScanParams.PreAnalysisExcludePaths = c.ScanParams.Config.IgnorePaths
 	c.ScanParams.Config.IgnorePaths = pathTypes.Exc
 	c.walkInventory = pathTypes.Inventory
+	c.walkScopeExcludes = pathTypes.ScopeExcludes
 	c.chartRoots = pathTypes.ChartRoots
+	c.kustomizeRoots = pathTypes.KustomizeRoots
+	c.kustomizeFileTargets = pathTypes.KustomizeFileTargets
 	c.chartFilter = chartFilter
 	c.reportFilter = chartFilter.WithIgnored(pathTypes.Ignored)
 	if pathTypes.GitIgnored != nil {

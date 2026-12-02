@@ -732,6 +732,24 @@ func TestAliasesKeepDuplicateKeyCompatibility(t *testing.T) {
 	require.Empty(t, metadata.Diagnostics)
 }
 
+// TestParseWithoutFileReferencesKeepsScalars: a scalar naming a YAML file is
+// inlined by default and kept as written when the context says so.
+func TestParseWithoutFileReferencesKeepsScalars(t *testing.T) {
+	fsys := vfs.NewMemFS(map[string][]byte{"/repo/app.yaml": []byte("greeting: sibling-marker\n")})
+	content := []byte("subPath: app.yaml\n")
+
+	_, resolved, _, _, err := Parse(context.Background(), fsys, content, "/repo/deploy.yaml", 15)
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(resolved), "sibling-marker", "the default path resolves file references")
+
+	ctx := model.WithoutFileReferences(context.Background())
+	_, kept, _, files, err := Parse(ctx, fsys, content, "/repo/deploy.yaml", 15)
+	require.NoError(t, err)
+	require.NotContains(t, fmt.Sprint(kept), "sibling-marker")
+	require.Contains(t, fmt.Sprint(kept), "subPath:app.yaml")
+	require.Empty(t, files)
+}
+
 // TestIsSkippedDocumentMatchesParser pins the shared skip rule to the runtime
 // parser: a document gets a document index exactly when the parser keeps it.
 func TestIsSkippedDocumentMatchesParser(t *testing.T) {

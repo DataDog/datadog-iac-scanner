@@ -1713,7 +1713,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, true
 	}
 
-	if CheckComment(vulnerability.Line, ignoreLines) {
+	if !vulnerability.SkipInlineSuppression && CheckComment(vulnerability.Line, ignoreLines) {
 		contextLogger.Debug().
 			Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
 		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)

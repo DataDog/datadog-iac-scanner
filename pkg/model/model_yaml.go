@@ -110,6 +110,7 @@ func WithYAMLFilePath(ctx context.Context, filePath string) context.Context {
 type (
 	lazyLineInfoContextKey struct{}
 	lineInfoOnlyContextKey struct{}
+	noFileReferencesKey    struct{}
 )
 
 // WithLazyLineInfo marks a parse whose documents' line markers are never read
@@ -121,6 +122,20 @@ func WithLazyLineInfo(ctx context.Context) context.Context {
 // IsLazyLineInfo reports whether ctx was marked with WithLazyLineInfo.
 func IsLazyLineInfo(ctx context.Context) bool {
 	v, _ := ctx.Value(lazyLineInfoContextKey{}).(bool)
+	return v
+}
+
+// WithoutFileReferences marks a parse of content that must be read as written:
+// scalars naming a file are values, never references to read and inline.
+// Rendered Kustomize output is parsed this way, as it is the only input whose
+// reads are confined to the render.
+func WithoutFileReferences(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noFileReferencesKey{}, true)
+}
+
+// HasNoFileReferences reports whether ctx was marked with WithoutFileReferences.
+func HasNoFileReferences(ctx context.Context) bool {
+	v, _ := ctx.Value(noFileReferencesKey{}).(bool)
 	return v
 }
 

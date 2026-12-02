@@ -102,6 +102,9 @@ type VulnerabilityLines struct {
 	ResourceSource         string
 	FileSource             []string
 	BlockLocation          ResourceLocation
+	// SkipInlineSuppression prevents fallback locations from inheriting an
+	// ignore-line directive at an unrelated source line.
+	SkipInlineSuppression bool
 }
 
 // CommentCommand represents a command given from a comment
@@ -1110,6 +1113,8 @@ type Vulnerability struct {
 	// KustomizeIdentity); with RenderRoot it replaces file, resource type and
 	// resource name in the fingerprint.
 	KustomizeResourceID string `json:"-"`
+	// SkipInlineSuppression is a detector fallback guard, not report data.
+	SkipInlineSuppression bool `json:"-" db:"-"`
 	// ModuleAttribution: provenance for instantiated module findings, serialized
 	// so content-push consumers can anchor them on the call site like SARIF does.
 	ModuleAttribution *ModuleAttribution `json:"moduleAttribution,omitempty"`
@@ -1222,6 +1227,10 @@ type KustomizeAttribution struct {
 	// Chain lists the kustomization files from the render root to the one that
 	// loaded the source file.
 	Chain []string
+	// SourcePaths preserves the lexical and canonical paths of the source before
+	// report-path rewriting, and the render root with its kustomization, for the
+	// shared path-filter contract only.
+	SourcePaths []string `json:"-"`
 	// Generator is set for generated objects: the generator kind and name in the
 	// kustomization file (FileName).
 	Generator *KustomizeGenerator
@@ -1348,19 +1357,32 @@ func (r *ReportedLocation) PathOr(detected string) string {
 // filters: the file itself, where its findings are reported, and the chart
 // archive it was rendered from. Every filter checks this same list.
 func (r *ResolvedHelm) KnownPaths() []string {
-	return knownPaths(r.FileName, r.Reported, r.Archive)
+	var sourcePaths []string
+	if r.Kustomize != nil {
+		sourcePaths = r.Kustomize.SourcePaths
+	}
+	return knownPaths(r.FileName, r.Reported, r.Archive, sourcePaths...)
 }
 
 // KnownPaths lists the paths a file answers to in the scan's path filters; see
 // ResolvedHelm.KnownPaths.
 func (f *FileMetadata) KnownPaths() []string {
-	return knownPaths(f.FilePath, f.Reported, f.Archive)
+	var sourcePaths []string
+	if f.Kustomize != nil {
+		sourcePaths = f.Kustomize.SourcePaths
+	}
+	return knownPaths(f.FilePath, f.Reported, f.Archive, sourcePaths...)
 }
 
-func knownPaths(filePath string, reported *ReportedLocation, archive string) []string {
+func knownPaths(filePath string, reported *ReportedLocation, archive string, sourcePaths ...string) []string {
 	paths := []string{filePath, reported.PathOr(filePath)}
 	if archive != "" {
 		paths = append(paths, archive)
+	}
+	for _, path := range sourcePaths {
+		if path != "" {
+			paths = append(paths, path)
+		}
 	}
 	return paths
 }
@@ -1510,8 +1532,15 @@ type AnalyzedPaths struct {
 	// KustomizeRoots are the slash directories holding a kustomization file,
 	// when collected.
 	KustomizeRoots []string
-	TotalFiles     int
-	ContentCache   map[string][]byte
+	// KustomizeFileTargets is whether the scan was pointed at files: what it
+	// renders is then restricted to them and what they sit in.
+	KustomizeFileTargets bool
+	// ScopeExcludes are the paths the scan scope itself excludes (gitignore,
+	// exclude, only): unlike Exc they never carry files that are merely
+	// parser-ineligible, so they can act as a scope predicate.
+	ScopeExcludes []string
+	TotalFiles    int
+	ContentCache  map[string][]byte
 	// TooLarge holds, per file skipped for its size, the platform its
 	// extension gives.
 	TooLarge map[string]string

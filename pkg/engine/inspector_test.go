@@ -30,6 +30,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -902,6 +903,74 @@ func TestGetVulnerabilitiesFromQuery_SuppressionPaths(t *testing.T) {
 			require.Equal(t, tc.expectSuppressed, got.IsSuppressed)
 			require.Equal(t, tc.expectSuppressionKind, got.SuppressionKind)
 			require.Equal(t, tc.expectJustification, got.SuppressionJustification)
+		})
+	}
+}
+
+func TestKustomizeLegacyFallbackSuppressionBoundaries(t *testing.T) {
+	ctx := context.Background()
+	const fileID, queryID = "kustomize-source", "kustomize-rule"
+	base := "# dd-iac-scan ignore-line\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: first\nspec:\n  privileged: true\n" +
+		"---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: second\nspec:\n  # dd-iac-scan ignore-line\n  privileged: true\n"
+	metadata := model.QueryMetadata{Query: "kustomize-source-query", Platform: "Kubernetes", Metadata: map[string]interface{}{
+		"id": queryID, "platform": "Kubernetes", "severity": "HIGH", "queryName": "Kustomize source test",
+	}}
+	ins := newTestInspector(t, inspectorOpts{vb: DefaultVulnerabilityBuilder})
+	type sourceFindingCase struct {
+		name, source, searchKey      string
+		sourceIndex                  int
+		commands                     model.CommentsCommands
+		path                         []interface{}
+		wantLine                     int
+		wantSuppressed               bool
+		wantSuppressionJustification string
+		wantEmptySourceText          bool
+	}
+	build := func(tc sourceFindingCase) (*model.Vulnerability, bool) {
+		_, docs, _, _, err := yamlparser.Parse(ctx, nil, []byte(tc.source), "deployments.yaml", 0)
+		require.NoError(t, err)
+		file := &model.FileMetadata{ID: fileID, FilePath: "deployments.yaml", Kind: model.KindKUSTOMIZE,
+			SourceDocumentIndex: tc.sourceIndex, Document: docs[0], LineInfoDocument: docs[0], OriginalData: tc.source,
+			Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "first", RenderedName: "prod-first"},
+			Commands:  tc.commands}
+		file.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+			t.Fatal("Kustomize locations must not reparse legacy line-info trees")
+			return nil, nil
+		})
+		file.LinesIgnore = model.GetIgnoreLines(file)
+		queryCtx := &QueryContext{Ctx: ctx, scanID: "scan", Files: map[string]*model.FileMetadata{fileID: file},
+			Query: &PreparedQuery{Metadata: metadata}, FlagEvaluator: featureflags.NewLocalEvaluator()}
+		result := map[string]interface{}{"resourceType": "Deployment", "resourceName": "prod-first"}
+		if tc.path != nil {
+			result["_dd_id"], result["path"] = fileID, tc.path
+		} else {
+			result["documentId"], result["searchKey"] = fileID, tc.searchKey
+		}
+		return getVulnerabilitiesFromQuery(ctx, queryCtx, ins, result, 0)
+	}
+
+	cases := []sourceFindingCase{
+		{name: "legacy path uses source-free fallback", source: base, sourceIndex: 0,
+			searchKey: "metadata.name={{prod-first}}.spec.privileged", wantLine: 1, wantEmptySourceText: true},
+		{name: "unknown structured document cannot inherit first-line suppression", source: base, sourceIndex: -1,
+			path: []interface{}{"spec", "privileged"}, wantLine: 1, wantEmptySourceText: true},
+		{name: "file disable command still applies to fallback", source: base, sourceIndex: -1,
+			searchKey: "metadata.name={{prod-first}}.spec.privileged", commands: model.CommentsCommands{"disable": queryID},
+			wantLine: 1, wantSuppressed: true, wantSuppressionJustification: model.SuppressionJustificationDisableInFile},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, retry := build(tc)
+			require.False(t, retry)
+			require.NotNil(t, got)
+			require.Equal(t, tc.wantLine, got.Line)
+			if tc.wantEmptySourceText {
+				require.Empty(t, got.LineWithVulnerability)
+				require.Empty(t, got.ResourceSource)
+				require.Empty(t, got.FileSource)
+			}
+			require.Equal(t, tc.wantSuppressed, got.IsSuppressed)
+			require.Equal(t, tc.wantSuppressionJustification, got.SuppressionJustification)
 		})
 	}
 }

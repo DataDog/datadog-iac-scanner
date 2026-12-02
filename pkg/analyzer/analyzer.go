@@ -128,7 +128,6 @@ const (
 	cicd          = platforms.CICD
 	dependabot    = "dependabot"
 	githubAction  = "githubAction"
-	sizeMb        = 1048576
 )
 
 // regexSlice is a struct to contain a slice of regex
@@ -337,6 +336,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	var files []string
 	var chartRoots []string
 	var kustomizeRoots []string
+	var fileTargets bool
 	var totalFiles int
 	// results is the channel shared by the workers that contains the types found
 	results := make(chan string)
@@ -368,6 +368,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 			return returnAnalyzedPaths, errors.Wrap(statErr, "failed to analyze path")
 		}
 		singleFilePath := !pathInfo.IsDir()
+		fileTargets = fileTargets || singleFilePath
 		walkRootDirChecked := false
 		if err := filepath.WalkDir(path, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -396,8 +397,21 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 					(gitIgnore.MatchesPath(trimmed) ||
 						(singleFilePath && gitIgnore.MatchesParentDir(trimmed)))
 			}
+			skipByScope := func(p, trimmed string) bool {
+				if gitIgnored(trimmed) {
+					norm := filepath.ToSlash(p)
+					ignoreFiles = append(ignoreFiles, norm)
+					a.Exc = append(a.Exc, norm)
+					excMatcher.AddExactFile(norm)
+					return true
+				}
+				return excMatcher.Match(p) || !isIncluded(p)
+			}
+
+			// only-paths selects files, not roots: a root outside it still
+			// decides what a selected source looks like once rendered.
 			inScope := func(p string, ignored bool) bool {
-				return !ignored && !excMatcher.Match(p) && isIncluded(p)
+				return !ignored && !excMatcher.Match(p)
 			}
 
 			if d.IsDir() {
@@ -450,9 +464,26 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 				inScope(path, gitIgnored(trimmedPath)) {
 				kustomizeRoots = append(kustomizeRoots, filepath.ToSlash(filepath.Dir(path)))
 			}
+			// A single target walks no sibling: the kustomization beside a
+			// source still decides what it looks like once rendered.
+			if a.CollectKustomizeRoots && singleFilePath && isKustomizeSourceExt(path) && !isKustomizationFile(filepath.Base(path)) {
+				for _, name := range kustomizationNames {
+					sibling := filepath.Join(filepath.Dir(path), name)
+					siblingTrimmed, relErr := filepath.Rel(a.RepoPath, sibling)
+					if info, statErr := os.Stat(sibling); statErr == nil && info.Mode().IsRegular() && relErr == nil &&
+						inScope(sibling, gitIgnored(siblingTrimmed)) {
+						kustomizeRoots = append(kustomizeRoots, filepath.ToSlash(filepath.Dir(path)))
+						break
+					}
+				}
+			}
 
 			if filepath.Base(path) == "Chart.yaml" {
 				chartRoots = append(chartRoots, filepath.ToSlash(filepath.Dir(path)))
+			}
+
+			if a.CollectKustomizeRoots && skipByScope(path, trimmedPath) {
+				return nil
 			}
 
 			ext := utils.ExtensionFromPath(path)
@@ -469,15 +500,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 				return nil
 			}
 
-			if gitIgnored(trimmedPath) {
-				norm := filepath.ToSlash(path)
-				ignoreFiles = append(ignoreFiles, norm)
-				a.Exc = append(a.Exc, norm)
-				excMatcher.AddExactFile(norm)
-				return nil
-			}
-
-			if excMatcher.Match(path) || !isIncluded(path) {
+			if !a.CollectKustomizeRoots && skipByScope(path, trimmedPath) {
 				return nil
 			}
 
@@ -556,6 +579,9 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	if hasGitIgnoreFile {
 		returnAnalyzedPaths.GitIgnored = gitIgnoredFunc(a.RepoPath, gitIgnore)
 	}
+	// True scope rules only: the walk's own exclusions (gitignore, exclude,
+	// config files), never the content a parser could not classify.
+	returnAnalyzedPaths.ScopeExcludes = append([]string(nil), a.Exc...)
 	returnAnalyzedPaths.ExpectedLOC = loc
 
 	fp := make(map[string]string, len(files))
@@ -573,6 +599,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	returnAnalyzedPaths.TotalFiles = totalFiles
 	returnAnalyzedPaths.ChartRoots = chartRoots
 	returnAnalyzedPaths.KustomizeRoots = kustomizeRoots
+	returnAnalyzedPaths.KustomizeFileTargets = fileTargets
 
 	unwantedSet := make(map[string]struct{}, len(unwantedPaths))
 	for _, p := range unwantedPaths {
@@ -613,7 +640,7 @@ func (a *analyzerInfo) worker(ctx context.Context, results, unwanted chan<- stri
 
 	if a.maxFileSize >= 0 && !utils.NeedsContentCheck(ext) {
 		if info, err := os.Stat(a.filePath); err == nil {
-			if float64(info.Size())/float64(sizeMb) > float64(a.maxFileSize) {
+			if info.Size() > utils.MaxFileBytes(a.maxFileSize) {
 				contextLogger := logger.FromContext(ctx)
 				contextLogger.Warn().Msgf(
 					"file %s exceeds maximum file size of %d Mb", a.filePath, a.maxFileSize)
@@ -699,7 +726,7 @@ func (a *analyzerInfo) readClassifyContent(ctx context.Context, ext string) (con
 	size := int64(-1)
 	if info, statErr := file.Stat(); statErr == nil {
 		size = info.Size()
-		if a.maxFileSize >= 0 && float64(size)/float64(sizeMb) > float64(a.maxFileSize) {
+		if a.maxFileSize >= 0 && size > utils.MaxFileBytes(a.maxFileSize) {
 			contextLogger := logger.FromContext(ctx)
 			contextLogger.Warn().Msgf(
 				"file %s exceeds maximum file size of %d Mb", a.filePath, a.maxFileSize)
@@ -980,8 +1007,21 @@ func ExcludedByContent(path string, content []byte) bool {
 	return false
 }
 
+// isKustomizeSourceExt reports whether path may be a resource of a kustomization:
+// Kustomize loads a listed file whatever its name, so no extension qualifies too.
+func isKustomizeSourceExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case "", ".yaml", ".yml", ".json":
+		return true
+	}
+	return false
+}
+
+// kustomizationNames are the file names Kustomize loads a directory from.
+var kustomizationNames = []string{"kustomization.yaml", "kustomization.yml", "Kustomization"}
+
 func isKustomizationFile(base string) bool {
-	return base == "kustomization.yaml" || base == "kustomization.yml" || base == "Kustomization"
+	return slices.Contains(kustomizationNames, base)
 }
 
 // PlatformForKind returns the fixed platform for kind when known.

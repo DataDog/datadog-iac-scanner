@@ -269,6 +269,18 @@ func TestStoreResolvedFilesKeepsCRDSuppressionLines(t *testing.T) {
 	require.Equal(t, []int{1, 2, 3}, files[0].LinesIgnore)
 }
 
+func TestNewResolvedSourceDataReadsKustomizeDirectivesWithoutExtension(t *testing.T) {
+	service, _ := newYAMLResolvedService(t, t.Context())
+	rfile := &model.ResolvedHelm{
+		FileName:     filepath.Join("repo", "app", "generated-resource"),
+		OriginalData: []byte("# dd-iac-scan disable=RULE_ID\n---\napiVersion: v1\nkind: ConfigMap\n"),
+		Kustomize:    &model.KustomizeAttribution{},
+	}
+
+	got := newResolvedSourceData(t.Context(), service, rfile)
+	require.Equal(t, "RULE_ID", got.commands["disable"])
+}
+
 func TestStoreResolvedFilesContinuesAfterUnsupportedFile(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)

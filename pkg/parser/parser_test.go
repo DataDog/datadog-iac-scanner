@@ -96,6 +96,20 @@ func TestParser_ParseContentIgnoresExtension(t *testing.T) {
 	require.Equal(t, "ConfigMap", documents.Docs[0]["kind"])
 }
 
+func TestCommentsCommandsFromContentIgnoresExtension(t *testing.T) {
+	ctx := context.Background()
+	parsers, err := NewBuilder(ctx).
+		Add(&yamlParser.Parser{}).
+		Build([]string{"kubernetes"})
+	require.NoError(t, err)
+	require.Len(t, parsers, 1)
+
+	content := "# dd-iac-scan disable=RULE_ID\n---\napiVersion: v1\nkind: ConfigMap\n"
+	require.Empty(t, parsers[0].CommentsCommands(ctx, "generated-resource", []byte(content)))
+	require.Equal(t, model.CommentsCommands{"disable": "RULE_ID"},
+		parsers[0].CommentsCommandsFromContent(ctx, content))
+}
+
 // TestParser_SupportedExtensions tests the functions [SupportedExtensions()] and all the methods called by them
 func TestParser_SupportedExtensions(t *testing.T) {
 	p := initilizeBuilder()

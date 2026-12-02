@@ -40,6 +40,9 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 
 	// UnmarshalYAML already constructs string-keyed maps and adds line tracking
 	// when requested, so ConvertKeysToString is unnecessary.
+	if model.HasNoFileReferences(ctx) {
+		return resolved, documents, ignoreLines, resolvedFiles, nil
+	}
 	return resolved, yamlParser.AddExtraInfo(ctx, fsys, documents, filePath), ignoreLines, resolvedFiles, nil
 }
 
