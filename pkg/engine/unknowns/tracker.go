@@ -1513,6 +1513,11 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			}
 		} else if t.failRead {
 			t.markAny(e.QueryID) // see failOnly
+			if _, isRuleValue := t.ruleOf[e.QueryID]; isRuleValue {
+				// A set or object rule: the failure leaves an element out, which
+				// a later lookup (`not x in s`) observes.
+				t.recordRuleTaint(e.QueryID, t.plugEv)
+			}
 		}
 	case topdown.ExitOp:
 		r, ok := e.Node.(*ast.Rule)

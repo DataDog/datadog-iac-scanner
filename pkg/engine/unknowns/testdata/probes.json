@@ -4402,5 +4402,33 @@
   "want": [
    "sg"
   ]
+ },
+ {
+  "name": "META-P1 set rule element left out by a failed positive equality, observed by not in (r1 dropped)",
+  "body": "s contains n if { some n, r in input.objs; r.tags == {\"a\": 1} }\n\nDatadogPolicy contains n if { some n, _ in input.objs; not n in s }",
+  "input": {
+   "objs": {
+    "r1": {
+     "tags": {
+      "a": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "tags": {
+      "a": 2
+     }
+    },
+    "r3": {
+     "tags": {
+      "a": 1
+     }
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
  }
 ]
