@@ -14,24 +14,29 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+const (
+	formatSarif      = "sarif"
+	formatSimpleJSON = "simple-json"
+)
+
 var reportGenerators = map[string]func(ctx context.Context, path, filename string, body interface{}, sciInfo *model.SCIInfo) error{
-	"json":        PrintJSONReport,
-	"sarif":       PrintSarifReport,
-	"html":        PrintHTMLReport,
-	"glsast":      PrintGitlabSASTReport,
-	"pdf":         PrintPdfReport,
-	"sonarqube":   PrintSonarQubeReport,
-	"cyclonedx":   PrintCycloneDxReport,
-	"junit":       PrintJUnitReport,
-	"asff":        PrintASFFReport,
-	"csv":         PrintCSVReport,
-	"codeclimate": PrintCodeClimateReport,
-	"simple-json": PrintSimpleJSONReport,
+	"json":           PrintJSONReport,
+	formatSarif:      PrintSarifReport,
+	"html":           PrintHTMLReport,
+	"glsast":         PrintGitlabSASTReport,
+	"pdf":            PrintPdfReport,
+	"sonarqube":      PrintSonarQubeReport,
+	"cyclonedx":      PrintCycloneDxReport,
+	"junit":          PrintJUnitReport,
+	"asff":           PrintASFFReport,
+	"csv":            PrintCSVReport,
+	"codeclimate":    PrintCodeClimateReport,
+	formatSimpleJSON: PrintSimpleJSONReport,
 }
 
 // GetSupportedReportFormats returns the CLI-supported report formats.
 func GetSupportedReportFormats() []string {
-	return []string{"sarif", "simple-json"}
+	return []string{formatSarif, formatSimpleJSON}
 }
 
 // GenerateReport executes each requested report generator.
@@ -53,7 +58,7 @@ func GenerateReport(ctx context.Context, path, filename string, body interface{}
 	for _, format := range formats {
 		format = strings.ToLower(format)
 		target := body
-		if format != "sarif" {
+		if format != formatSarif {
 			if summary, ok := body.(*model.Summary); ok && !filtered {
 				nonSarifBody, filtered = summary.WithoutSuppressed(), true
 			}

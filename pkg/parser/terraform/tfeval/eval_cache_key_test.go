@@ -808,7 +808,12 @@ func TestEvalCache_SpeculativeCycleDependencies(t *testing.T) {
 			e.evaluation.finishEffects(speculative, e.notEvaluatedDirs, false)
 			require.Empty(t, e.NotEvaluatedDirs(), "speculative reporting effects must roll back")
 			key := evalCacheKey{dir: root, rootDir: root, inputs: canonicalInputsKey(nil)}
-			e.cacheEvaluation(&key, true, nil, outer, nil, nil, map[string]cty.Value{}, &directorySet{}, "", nil)
+			e.cacheEvaluation(&chainEvalState{
+				cacheKey:       &key,
+				inputsKeyOK:    true,
+				effects:        outer,
+				subtreeVisited: &directorySet{},
+			}, nil, map[string]cty.Value{})
 			// This parent has no published children or stops, only pre-pass dependencies.
 			visiting[identity] = !blocked
 			if blocked {

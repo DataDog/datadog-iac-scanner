@@ -193,7 +193,6 @@ func TestKics_prepareDocument(t *testing.T) {
 		},
 	}
 
-	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			interf := make(map[string]interface{})

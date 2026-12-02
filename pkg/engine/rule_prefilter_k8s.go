@@ -386,4 +386,3 @@ func isDocKindRef(aliases bodyAliases, ref ast.Ref) bool {
 	s, ok := tail[0].Value.(ast.String)
 	return ok && s == "kind"
 }
-

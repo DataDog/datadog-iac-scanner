@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -36,7 +35,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
-	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -47,6 +46,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 	"github.com/open-policy-agent/opa/v1/topdown"
+	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -1107,7 +1107,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, &qCtx.Query.Metadata)
 	if rc, found := lookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
 		if args, ok, err := ruleArgumentsValue(rc); err != nil {
-			return nil, 0, "", errors.Wrap(err, "Failed to prepare rule arguments for query "+queryID)
+			return nil, 0, "", fmt.Errorf("failed to prepare rule arguments for query %s: %w", queryID, err)
 		} else if ok {
 			payload, err = withRuleArguments(payload, args)
 			if err != nil {
@@ -1129,10 +1129,10 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	qCtx.payload = nil
 	if err != nil {
 		if topdown.IsCancel(err) {
-			return nil, 0, "", errors.Wrap(err, "query evaluation canceled (scan aborting)")
+			return nil, 0, "", fmt.Errorf("query evaluation canceled (scan aborting): %w", err)
 		}
 
-		return nil, 0, "", errors.Wrap(err, "failed to evaluate query")
+		return nil, 0, "", fmt.Errorf("failed to evaluate query: %w", err)
 	}
 	if c.enableCoverageReport && cov != nil {
 		module, parseErr := ast.ParseModuleWithOpts(
@@ -1141,7 +1141,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 			ast.ParserOptions{RegoVersion: ast.RegoV1},
 		)
 		if parseErr != nil {
-			return nil, 0, "", errors.Wrap(parseErr, "failed to parse coverage module")
+			return nil, 0, "", fmt.Errorf("failed to parse coverage module: %w", parseErr)
 		}
 
 		c.coverageReport = cov.Report(map[string]*ast.Module{
@@ -2065,7 +2065,7 @@ func releaseDocumentTree(
 // Kubernetes is keyed "kubernetes" (query metadata uses "k8s"), and Bicep is
 // scanned by the Azure Resource Manager rules (Bicep transpiles to ARM).
 func canonicalPlatformKey(p string) string {
-	p = platforms.Canonical(p)
+	p = iacplatforms.Canonical(p)
 	if p == platformBicep {
 		return platformAzureRM
 	}
@@ -2156,7 +2156,7 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 	parsedCommon, err := ast.ParseModuleWithOpts("Common", commonLibrary.LibraryCode,
 		ast.ParserOptions{RegoVersion: ast.RegoV1})
 	if err != nil {
-		return QueryLoader{}, errors.Wrap(err, "failed to parse Common Rego library")
+		return QueryLoader{}, fmt.Errorf("failed to parse Common Rego library: %w", err)
 	}
 
 	parsedGeneric := make(map[string]*ast.Module, len(platformLibraries))
@@ -2167,7 +2167,7 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 		mod, parseErr := ast.ParseModuleWithOpts("Generic", lib.LibraryCode,
 			ast.ParserOptions{RegoVersion: ast.RegoV1})
 		if parseErr != nil {
-			return QueryLoader{}, errors.Wrapf(parseErr, "failed to parse Generic Rego library for platform %s", platform)
+			return QueryLoader{}, fmt.Errorf("failed to parse Generic Rego library for platform %s: %w", platform, parseErr)
 		}
 		parsedGeneric[platform] = mod
 		genericReadsInput[platform] = moduleReadsInput(mod)
@@ -2206,16 +2206,16 @@ func (q *QueryLoader) buildMergedInputData(query *model.QueryMetadata,
 	}
 	mergedInputData, err := source.MergeInputData(platformGeneralQuery.LibraryInputData, query.InputData)
 	if err != nil {
-		return "", errors.Wrapf(err, "could not merge %s library input data", query.Platform)
+		return "", fmt.Errorf("could not merge %s library input data: %w", query.Platform, err)
 	}
 	mergedInputData, err = source.MergeInputData(q.commonLibrary.LibraryInputData, mergedInputData)
 	if err != nil {
-		return "", errors.Wrap(err, "could not merge common library input data")
+		return "", fmt.Errorf("could not merge common library input data: %w", err)
 	}
 	if modules != nil {
 		mergedInputData, err = source.MergeModulesData(modules, mergedInputData)
 		if err != nil {
-			return "", errors.Wrap(err, "could not merge modules input data")
+			return "", fmt.Errorf("could not merge modules input data: %w", err)
 		}
 	}
 	return mergedInputData, nil
@@ -2629,4 +2629,3 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 		}
 	}
 }
-

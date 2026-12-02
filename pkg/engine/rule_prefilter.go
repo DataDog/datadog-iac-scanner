@@ -763,7 +763,6 @@ func walkTopLevelNonNegatedRefs(expr *ast.Expr, fn func(ast.Ref)) {
 	visit(expr.Terms)
 }
 
-
 // propagateSubtreeBindings runs a fixed-point loop over top-level assignments in
 // body, calling bind(lhs, rhs) and bind(rhs, lhs) until no new bindings are
 // discovered or maxPasses is reached.

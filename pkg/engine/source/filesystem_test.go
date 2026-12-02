@@ -18,7 +18,7 @@ import (
 )
 
 // TestFilesystemSource_GetQueryLibrary verifies that GetQueryLibrary reads library files from disk.
-func TestFilesystemSource_GetQueryLibrary(t *testing.T) { //nolint
+func TestFilesystemSource_GetQueryLibrary(t *testing.T) {
 	libDir := t.TempDir()
 	for _, platform := range []string{"terraform", "common", "cloudformation", "ansible", "k8s", "cicd"} {
 		content := []byte("package generic." + platform + "\n")
@@ -626,4 +626,14 @@ func TestFilesystemSource_localQueryDirs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFilesystemSource_CheckCloudProvider_NoSubstringMatch(t *testing.T) {
+	s := &FilesystemSource{CloudProviders: []string{"aws"}}
+	require.True(t, s.CheckCloudProvider("aws"))
+	require.True(t, s.CheckCloudProvider("AWS"))
+	require.True(t, s.CheckCloudProvider("common"))
+	require.False(t, s.CheckCloudProvider("aw"))
+	require.False(t, s.CheckCloudProvider("gcp"))
+	require.False(t, s.CheckCloudProvider(nil))
 }

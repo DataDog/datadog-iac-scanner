@@ -139,7 +139,7 @@ func TestApplyPlatformFilters(t *testing.T) {
 }
 
 func TestSelectPlatformsDockerCompose(t *testing.T) {
-	assert.Equal(t, []string{"DockerCompose"}, selectPlatforms([]string{"dockercompose"}))
+	assert.Equal(t, []string{"DockerCompose"}, iacplatforms.SelectSupported([]string{"dockercompose"}))
 	assert.Contains(t, iacplatforms.Supported, "DockerCompose")
 }
 

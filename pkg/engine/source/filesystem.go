@@ -175,13 +175,13 @@ func metadataFilterFields(ctx context.Context, metadata map[string]any) ruleFilt
 
 func checkQueryExclude(ctx context.Context, metadata map[string]any, queryParameters *QueryInspectorParameters) bool {
 	fields := metadataFilterFields(ctx, metadata)
-	return isRuleExcluded(fields, queryParameters.ExcludeQueries, queryParameters.BomQueries) ||
+	return isRuleExcluded(&fields, queryParameters.ExcludeQueries, queryParameters.BomQueries) ||
 		checkQueryFeatureFlagDisabled(ctx, metadata, queryParameters)
 }
 
 func checkQueryInclude(ctx context.Context, metadata map[string]any, queryParameters *QueryInspectorParameters) bool {
 	fields := metadataFilterFields(ctx, metadata)
-	return isRuleIncluded(fields, queryParameters.IncludeQueries)
+	return isRuleIncluded(&fields, queryParameters.IncludeQueries)
 }
 
 func metadataString(value any) string {

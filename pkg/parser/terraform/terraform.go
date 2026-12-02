@@ -266,7 +266,10 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		if extraErr != nil {
 			return []byte{}, json, []int{}, map[string]model.ResolvedFile{}, fmt.Errorf("failed terraform parse: %w", extraErr)
 		}
-		return resolved, json, nil, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
+		if parseErr != nil {
+			return resolved, json, nil, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
+		}
+		return resolved, json, nil, resolvedFiles, nil
 	}
 
 	file, diagnostics := hclcache.ParseConfig(ctx, resolved, path)
@@ -305,7 +308,10 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		}
 	}
 
-	return resolved, docs, linesToIgnore, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
+	if parseErr != nil {
+		return resolved, docs, linesToIgnore, resolvedFiles, fmt.Errorf("failed terraform parse: %w", parseErr)
+	}
+	return resolved, docs, linesToIgnore, resolvedFiles, nil
 }
 
 // SupportedExtensions returns Terraform/OpenTofu extensions.

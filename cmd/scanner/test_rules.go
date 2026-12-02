@@ -446,8 +446,10 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 			}
 			docIdx := i
 			parserRef := p
-			fm.SetLineInfoLoader(func(loadCtx context.Context) (model.Document, error) {
-				reparsed, reparseErr := parserRef.Parse(parser.WithLineInfoOnly(loadCtx), cleanPath, content, true, false, defaultRuleTestMaxResolverDepth)
+			fm.SetLineInfoLoader(func(loadCtx context.Context, _ *model.FileMetadata) (map[string]interface{}, error) {
+				reparsed, reparseErr := parserRef.Parse(
+					parser.WithLineInfoOnly(loadCtx), cleanPath, content, true, false, defaultRuleTestMaxResolverDepth,
+				)
 				if reparseErr != nil {
 					return nil, reparseErr
 				}

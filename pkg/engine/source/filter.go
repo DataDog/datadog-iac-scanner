@@ -52,7 +52,7 @@ func isWantedCloudProvider(provider string, hasProvider bool, wanted []string) b
 	return containsFold(wanted, provider)
 }
 
-func ruleIDsMatchAny(fields ruleFilterFields, list []string) bool {
+func ruleIDsMatchAny(fields *ruleFilterFields, list []string) bool {
 	for _, ref := range list {
 		if utils.RuleIDMatches(fields.id, fields.legacyID, fields.legacyIDs, ref) {
 			return true
@@ -61,7 +61,7 @@ func ruleIDsMatchAny(fields ruleFilterFields, list []string) bool {
 	return false
 }
 
-func isRuleIncluded(fields ruleFilterFields, include QueryFilter) bool {
+func isRuleIncluded(fields *ruleFilterFields, include QueryFilter) bool {
 	if len(include.ByIDs) > 0 && !ruleIDsMatchAny(fields, include.ByIDs) {
 		return false
 	}
@@ -74,7 +74,7 @@ func isRuleIncluded(fields ruleFilterFields, include QueryFilter) bool {
 	return true
 }
 
-func isRuleExcluded(fields ruleFilterFields, exclude QueryFilter, bomQueries bool) bool {
+func isRuleExcluded(fields *ruleFilterFields, exclude QueryFilter, bomQueries bool) bool {
 	if ruleIDsMatchAny(fields, exclude.ByIDs) {
 		return true
 	}

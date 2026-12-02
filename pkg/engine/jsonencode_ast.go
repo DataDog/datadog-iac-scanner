@@ -6,7 +6,9 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
@@ -339,7 +341,7 @@ func normalizeKeyExpr(expr hclsyntax.Expression) hclsyntax.Expression {
 	expr = hclexpr.Unwrap(expr)
 
 	v := reflect.ValueOf(expr)
-	if v.Kind() == reflect.Ptr && !v.IsNil() {
+	if v.Kind() == reflect.Pointer && !v.IsNil() {
 		elem := v.Elem()
 		if elem.Kind() == reflect.Struct {
 			field := elem.FieldByName("KeyExpr")

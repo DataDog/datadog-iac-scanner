@@ -6,7 +6,6 @@
 package engine
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"

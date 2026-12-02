@@ -8,7 +8,6 @@ package engine
 import (
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -542,4 +541,3 @@ func unionSortedInts(lists [][]int) []int {
 	}
 	return out[:w]
 }
-

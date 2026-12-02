@@ -7,6 +7,7 @@ package engine
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 )
@@ -115,4 +116,3 @@ func collectTerraformRefPred(
 		*sectionOnly = append(*sectionOnly, tfResourceKey{section: secStr})
 	}
 }
-

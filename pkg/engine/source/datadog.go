@@ -151,7 +151,7 @@ func (s *DatadogSource) filterRules(ruleset *datadog.Ruleset, selection *QueryIn
 			category:  rule.Category,
 			severity:  rule.Severity,
 		}
-		if !isRuleIncluded(fields, selection.IncludeQueries) || isRuleExcluded(fields, selection.ExcludeQueries, selection.BomQueries) {
+		if !isRuleIncluded(&fields, selection.IncludeQueries) || isRuleExcluded(&fields, selection.ExcludeQueries, selection.BomQueries) {
 			continue
 		}
 		out = append(out, ConvertRule(rule))

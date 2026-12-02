@@ -514,41 +514,6 @@ func (e *Evaluator) SetMergeAllow(allow map[string]struct{}) {
 	e.mergeAllow = allow
 }
 
-func (e *Evaluator) ReleaseCaches() {
-	e.ReleaseEvalCache()
-	e.parseMu.Lock()
-	e.dirCache = make(map[string]dirParse)
-	e.parseMu.Unlock()
-	e.funcFS = tffunctions.NewScanFS(e.fsys)
-	e.viewFuncFS = make(map[string]*tffunctions.ScanFS)
-}
-
-// ReleaseEvalCache drops memoized module evaluations while keeping parsed HCL
-// bodies. The key includes rootDir, so a later root does not reuse them, and
-// each entry holds its subtree. The parse cache is keyed by directory alone
-// and is kept.
-func (e *Evaluator) ReleaseEvalCache() {
-	e.cache = make(map[evalCacheKey]*evalCacheEntry)
-	e.keyMemo = keyMemo{}
-	e.contexts = nil
-	e.ReleaseLocalMemo()
-	e.localReads = nil
-}
-
-// ReleaseLocalMemo drops expression values shared across module instances.
-func (e *Evaluator) ReleaseLocalMemo() {
-	e.localMemo = nil
-}
-
-// LocalMemoSize, KeyMemoSize and EvalCacheSize report what a root left retained.
-func (e *Evaluator) LocalMemoSize() int { return len(e.localMemo) }
-
-// KeyMemoSize reports collections retained so their digests stay valid.
-func (e *Evaluator) KeyMemoSize() int { return len(e.keyMemo.entries) }
-
-// EvalCacheSize reports memoized module evaluations.
-func (e *Evaluator) EvalCacheSize() int { return len(e.cache) }
-
 // EvaluateModule evaluates the module rooted at dir with the given inputs and
 // returns all resources materialized by this module and its nested modules.
 // visitedChildDirs contains every child directory that was successfully evaluated
@@ -688,10 +653,23 @@ func (e *Evaluator) evaluateChain(
 		return tree, nil, err
 	}
 
-	return e.finalizeChainEvaluation(
-		ctx, &parsed, resourceBlocks, childResources, moduleOutputs, scope, evalCtx, data,
-		&cacheKey, inputsKeyOK, inputs, effects, subtreeVisited, instancesBefore, addr, chain,
-	)
+	return e.finalizeChainEvaluation(ctx, &chainEvalState{
+		parsed:          &parsed,
+		resourceBlocks:  resourceBlocks,
+		childResources:  childResources,
+		moduleOutputs:   moduleOutputs,
+		scope:           scope,
+		evalCtx:         evalCtx,
+		data:            data,
+		cacheKey:        &cacheKey,
+		inputsKeyOK:     inputsKeyOK,
+		inputs:          inputs,
+		effects:         effects,
+		subtreeVisited:  subtreeVisited,
+		instancesBefore: instancesBefore,
+		addr:            addr,
+		chain:           chain,
+	})
 }
 
 func (e *Evaluator) finishSkippedRootEvaluation(
@@ -706,69 +684,60 @@ func (e *Evaluator) finishSkippedRootEvaluation(
 	return moduleResourceTree(nil, childResources), nil
 }
 
+// chainEvalState bundles the per-call evaluation state passed into
+// finalizeChainEvaluation and cacheEvaluation.
+type chainEvalState struct {
+	parsed          *dirParse
+	resourceBlocks  []*hclsyntax.Block
+	childResources  []*resourceTree
+	moduleOutputs   map[string]cty.Value
+	scope           *ModuleScope
+	evalCtx         *hcl.EvalContext
+	data            *moduleData
+	cacheKey        *evalCacheKey
+	inputsKeyOK     bool
+	inputs          map[string]cty.Value
+	effects         *evaluationEffects
+	subtreeVisited  *directorySet
+	instancesBefore int
+	addr            string
+	chain           *callChain
+}
+
 func (e *Evaluator) finalizeChainEvaluation(
 	ctx context.Context,
-	parsed *dirParse,
-	resourceBlocks []*hclsyntax.Block,
-	childResources []*resourceTree,
-	moduleOutputs map[string]cty.Value,
-	scope *ModuleScope,
-	evalCtx *hcl.EvalContext,
-	data *moduleData,
-	cacheKey *evalCacheKey,
-	inputsKeyOK bool,
-	inputs map[string]cty.Value,
-	effects *evaluationEffects,
-	subtreeVisited *directorySet,
-	instancesBefore int,
-	addr string,
-	chain *callChain,
+	st *chainEvalState,
 ) (*resourceTree, map[string]cty.Value, error) {
-	e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
+	e.installModuleOutputs(ctx, st.evalCtx, st.scope, st.data, st.moduleOutputs)
 
 	rootResources := e.scheduleResources(
-		ctx, resourceBlocks, scope, evalCtx, data, addr, chain,
+		ctx, st.resourceBlocks, st.scope, st.evalCtx, st.data, st.addr, st.chain,
 	)
 
-	scope.Local = evalCtx.Variables["local"]
+	st.scope.Local = st.evalCtx.Variables["local"]
 	for i := range rootResources {
-		rootResources[i].Scope = scope
+		rootResources[i].Scope = st.scope
 	}
-	rootResources = append(rootResources, data.resolved(scope)...)
-	attachDeclarationBodies(rootResources, parsed.declarations)
-	resources := moduleResourceTree(rootResources, childResources)
+	rootResources = append(rootResources, st.data.resolved(st.scope)...)
+	attachDeclarationBodies(rootResources, st.parsed.declarations)
+	resources := moduleResourceTree(rootResources, st.childResources)
 
-	outputs := make(map[string]cty.Value, len(parsed.outputs))
-	for name, expr := range parsed.outputs {
-		outputs[name] = e.evalExpr(expr, evalCtx)
+	outputs := make(map[string]cty.Value, len(st.parsed.outputs))
+	for name, expr := range st.parsed.outputs {
+		outputs[name] = e.evalExpr(expr, st.evalCtx)
 	}
 
 	// A canceled or timed-out scan may have stopped mid-expansion. Do not
 	// memoize that partial tree: a later EvaluateModule on the same Evaluator
 	// would reuse it as a complete result.
 	if err := ctx.Err(); err != nil {
-		e.instances = e.instances[:instancesBefore]
+		e.instances = e.instances[:st.instancesBefore]
 		return nil, nil, err
 	}
 
-	e.cacheEvaluation(
-		cacheKey, inputsKeyOK, inputs, effects, resources,
-		e.instances[instancesBefore:], outputs, subtreeVisited, addr, chain,
-	)
+	e.cacheEvaluation(st, resources, outputs)
 
 	return resources, outputs, nil
-}
-
-// applyModuleOutputs installs the module.* outputs of the module calls and
-// refreshes what reads them.
-func (e *Evaluator) applyModuleOutputs(
-	ctx context.Context,
-	evalCtx *hcl.EvalContext,
-	scope *ModuleScope,
-	data *moduleData,
-	moduleOutputs map[string]cty.Value,
-) {
-	e.installModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 }
 
 // installModuleOutputs publishes module.* and refreshes what reads it: first
@@ -807,48 +776,6 @@ func (e *Evaluator) moduleDirectoryIdentity(ctx context.Context, fsys vfs.FS, di
 	})
 }
 
-func (e *Evaluator) reuseCachedEvaluation(
-	ctx context.Context,
-	key *evalCacheKey,
-	inputsKeyOK bool,
-	addr string,
-	chain *callChain,
-	visiting map[string]bool,
-	allVisited *directorySet,
-) (resources *resourceTree, outputs map[string]cty.Value, hit bool) {
-	if !inputsKeyOK {
-		return nil, nil, false
-	}
-	entry, ok := e.cache[*key]
-	if !ok {
-		return nil, nil, false
-	}
-	// A complete result from another ancestry must not bypass the same cycle
-	// check a fresh traversal would apply to one of its descendants.
-	if !entry.compatible(ctx, visiting) {
-		return nil, nil, false
-	}
-	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
-	return resources, outputs, true
-}
-
-func (e *Evaluator) restoreCachedEvaluation(
-	entry *evalCacheEntry,
-	addr string,
-	chain *callChain,
-	allVisited *directorySet,
-) (resources *resourceTree, outputs map[string]cty.Value) {
-	e.evaluation.effects.entered.include(entry.enteredIdentities)
-	e.evaluation.effects.blocked.include(entry.blockedIdentities)
-	allVisited.include(entry.visitedDirs)
-	for _, stopped := range entry.stoppedDirs {
-		e.evaluation.recordStop(stopped, e.notEvaluatedDirs)
-	}
-	rebased := chainRebaser{entry.baseChain: chain}
-	e.appendInstances(entry.rebaseInstances(addr, chain, rebased))
-	return entry.rebase(addr, chain), entry.outputs
-}
-
 func (e *Evaluator) preinjectResourceRefs(
 	ctx context.Context,
 	resourceBlocks, moduleBlocks []*hclsyntax.Block,
@@ -867,40 +794,6 @@ func (e *Evaluator) preinjectResourceRefs(
 	if data.readsOwnResources() {
 		data.refresh(ctx, evalCtx)
 	}
-}
-
-func (e *Evaluator) cacheEvaluation(
-	key *evalCacheKey,
-	inputsKeyOK bool,
-	inputs map[string]cty.Value,
-	effects *evaluationEffects,
-	resources *resourceTree,
-	instances []ModuleInstance,
-	outputs map[string]cty.Value,
-	subtreeVisited *directorySet,
-	addr string,
-	chain *callChain,
-) {
-	if len(effects.stops) == 0 && !inputsKeyOK {
-		return
-	}
-
-	stoppedDirs := make([]string, 0, len(effects.stops))
-	for stopped := range effects.stops {
-		stoppedDirs = append(stoppedDirs, stopped)
-	}
-	entry := &evalCacheEntry{
-		resources: resources, instances: instances[:len(instances):len(instances)], outputs: outputs,
-		visitedDirs: subtreeVisited, stoppedDirs: stoppedDirs, baseAddr: addr, baseChain: chain,
-	}
-	e.instanceWatermark = max(e.instanceWatermark, len(e.instances))
-	entry.enteredIdentities = effects.entered
-	entry.blockedIdentities = effects.blocked
-	if len(stoppedDirs) > 0 || entry.hasExternalStops() {
-		e.evaluation.rememberPartial(key, inputs, entry)
-		return
-	}
-	e.cache[*key] = entry
 }
 
 func (e *Evaluator) applySiblingModulePrepass(

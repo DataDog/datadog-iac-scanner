@@ -210,3 +210,27 @@ func TestDetectionView_ReleaseSubstringIndex(t *testing.T) {
 	require.Nil(t, view.linesLazy.index)
 	require.Zero(t, view.linesLazy.scans)
 }
+
+func TestFileMetadataWithoutLineInfoViewPreservesAllFields(t *testing.T) {
+	kust := &KustomizeAttribution{RenderRoot: "overlays/prod", Kind: "Deployment"}
+	unrendered := &UnrenderedChart{Chart: "my-chart", Release: "rel", Namespace: "default"}
+	fm := &FileMetadata{
+		ID:               "doc-1",
+		FilePath:         "overlays/prod/deploy.yaml",
+		LineInfoDocument: map[string]interface{}{"k": "v"},
+		Kustomize:        kust,
+		RenderRoot:       "overlays/prod",
+		UnrenderedHelm:   unrendered,
+	}
+	fm.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) {
+		return map[string]interface{}{}, nil
+	})
+
+	view := fm.WithoutLineInfoView()
+	require.NotSame(t, fm, view)
+	require.Nil(t, view.LineInfoDocument)
+	require.Nil(t, view.lineInfo)
+	require.Equal(t, kust, view.Kustomize)
+	require.Equal(t, "overlays/prod", view.RenderRoot)
+	require.Equal(t, unrendered, view.UnrenderedHelm)
+}
