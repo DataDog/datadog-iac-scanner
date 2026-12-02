@@ -66,11 +66,16 @@ func (d *DetectLine) ReportsScannedFile(file *model.FileMetadata) bool {
 // DetectLine will use the correct kindDetectLine according to the files kind
 // if file kind is not in detectors default detect line is called
 func (d *DetectLine) DetectLine(ctx context.Context, file *model.FileMetadata, searchKey string) model.VulnerabilityLines {
+	if file.Kind == model.KindKUSTOMIZE && file.Kustomize != nil && file.Kustomize.Generator != nil {
+		d.source.mu.Lock()
+		defer d.source.mu.Unlock()
+		return generatorLine(ctx, file, &d.source)
+	}
 	if det, ok := d.detectors[file.Kind]; ok {
 		return det.DetectLine(ctx, file, searchKey, d.outputLines)
 	}
 	if file.Kind == model.KindKUSTOMIZE {
-		return sourceFallback(file, 1)
+		return d.detectKustomizeKey(ctx, file, searchKey)
 	}
 	return d.defaultDetector.DetectLine(ctx, file, searchKey, d.outputLines)
 }
