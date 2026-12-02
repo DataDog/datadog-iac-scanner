@@ -8,8 +8,6 @@ package scan
 import (
 	"context"
 	"fmt"
-	"path/filepath"
-	"regexp"
 	"strings"
 
 	consoleHelpers "github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
@@ -17,12 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
-)
-
-var (
-	kuberneterRegex = regexp.MustCompile(`^kuberneter::`)
 )
 
 func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.ExtractedPath, map[string]string, error) {
@@ -32,19 +25,12 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, err
 	}
 
-	regularPaths, kuberneterPaths := extractPathType(c.ScanParams.Path)
-
-	kuberneterExPaths, err := provider.GetKuberneterSources(ctx, kuberneterPaths, c.ScanParams.OutputPath)
+	regularExPaths, err := provider.GetSources(ctx, c.ScanParams.Path, c.ScanParams.OutputPath)
 	if err != nil {
 		return provider.ExtractedPath{}, nil, err
 	}
 
-	regularExPaths, err := provider.GetSources(ctx, regularPaths, c.ScanParams.OutputPath)
-	if err != nil {
-		return provider.ExtractedPath{}, nil, err
-	}
-
-	allPaths := combinePaths(kuberneterExPaths, regularExPaths, queryExPaths, libExPaths)
+	allPaths := combinePaths(regularExPaths, queryExPaths, libExPaths)
 	if len(allPaths.Path) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}
@@ -100,17 +86,13 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	return allPaths, pathTypes.FilePlatform, nil
 }
 
-func combinePaths(kuberneter, regular, query, library provider.ExtractedPath) provider.ExtractedPath {
+func combinePaths(regular, query, library provider.ExtractedPath) provider.ExtractedPath {
 	var combinedPaths provider.ExtractedPath
-	paths := make([]string, 0)
+	paths := make([]string, 0, len(regular.Path))
 	combinedPathsEx := make(map[string]model.ExtractedPathObject)
-	paths = append(paths, kuberneter.Path...)
 	paths = append(paths, regular.Path...)
 	combinedPaths.Path = paths
 	for k, v := range regular.ExtractionMap {
-		combinedPathsEx[k] = v
-	}
-	for k, v := range kuberneter.ExtractionMap {
 		combinedPathsEx[k] = v
 	}
 	for k, v := range query.ExtractionMap {
@@ -232,19 +214,4 @@ func logLoadingQueriesType(ctx context.Context, types []string) {
 	}
 
 	contextLogger.Info().Msgf("Loading queries of type: %s", strings.Join(types, ", "))
-}
-
-func extractPathType(paths []string) (regular, kuberneter []string) {
-	for _, path := range paths {
-		if kuberneterRegex.MatchString(path) {
-			kuberneter = append(kuberneter, kuberneterRegex.ReplaceAllString(path, ""))
-		} else {
-			regular = append(regular, path)
-		}
-	}
-	return
-}
-
-func usingCustomQueries(queriesPath []string) bool {
-	return !utils.ContainsInString(filepath.Join("assets", "queries"), queriesPath)
 }

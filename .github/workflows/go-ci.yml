@@ -70,8 +70,11 @@ jobs:
           exit $result_code
       - name: Test and Generate Report Windows Dev
         if: matrix.os == 'windows-2022'
+        shell: bash
         run: |
           go test -tags dev -v -timeout 2100s $(go list -tags dev ./... | grep -v e2e) -count=1 -coverprofile=cover.out | tee unit-test.log
+          result_code=${PIPESTATUS[0]}
+          exit $result_code
       - name: Archive test logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

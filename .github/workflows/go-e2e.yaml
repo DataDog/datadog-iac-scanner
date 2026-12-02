@@ -27,13 +27,14 @@ jobs:
           go-version: ${{ matrix.go-version }}
       - name: Build datadog-iac-scanner
         run: |
-          CGO_ENABLED=1
+          export CGO_ENABLED=1
+          CONSTANTS_PATH=github.com/DataDog/datadog-iac-scanner/internal/constants
           COMMIT=$(git rev-parse HEAD)
           VERSION=snapshot-$(echo ${COMMIT} | cut -c1-8)
           go build -o bin/datadog-iac-scanner -tags dev -ldflags "-X ${CONSTANTS_PATH}.SCMCommit=${COMMIT} -X ${CONSTANTS_PATH}.Version=${VERSION}" ./cmd/scanner
       - name: Run E2E Tests
         run: |
-          CGO_ENABLED=1
+          export CGO_ENABLED=1
           go test -tags dev -timeout 1500s -json ./e2e > results.json || cat results.json
       - name: Generate E2E Report
         if: always()

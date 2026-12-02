@@ -162,12 +162,6 @@ func (d *DetectKindLine) DetectLine(ctx context.Context, file *model.FileMetadat
 	keyParts := strings.FieldsFunc(normalizedKey, func(r rune) bool {
 		return r == '.' || r == '/'
 	})
-	for i, part := range keyParts {
-		if strings.Contains(part, "$ref") {
-			keyParts = append(keyParts[:i+1], keyParts[i+1:]...)
-			break
-		}
-	}
 
 	lines := file.Lines()
 

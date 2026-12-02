@@ -4,4 +4,3 @@ pkg/engine/mock/*.go
 **/*_mock.go
 pkg/parser/jsonfilter/parser/jsonfilter*
 pkg/parser/bicep/antlr/parser/bicep*
-internal/sentry

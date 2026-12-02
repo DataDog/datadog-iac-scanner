@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,17 +29,7 @@ import (
 const divisor = float32(100000)
 
 var reportGenerators = map[string]func(ctx context.Context, path, filename string, body interface{}, sciInfo *model.SCIInfo) error{
-	"json":        report.PrintJSONReport,
 	"sarif":       report.PrintSarifReport,
-	"html":        report.PrintHTMLReport,
-	"glsast":      report.PrintGitlabSASTReport,
-	"pdf":         report.PrintPdfReport,
-	"sonarqube":   report.PrintSonarQubeReport,
-	"cyclonedx":   report.PrintCycloneDxReport,
-	"junit":       report.PrintJUnitReport,
-	"asff":        report.PrintASFFReport,
-	"csv":         report.PrintCSVReport,
-	"codeclimate": report.PrintCodeClimateReport,
 	"simple-json": report.PrintSimpleJSONReport,
 }
 
@@ -105,7 +96,13 @@ func GenerateReport(ctx context.Context, path, filename string, body interface{}
 			}
 			target = nonSarifBody
 		}
-		if err = reportGenerators[format](ctx, path, filename, target, sciInfo); err != nil {
+		generator, ok := reportGenerators[format]
+		if !ok {
+			err = fmt.Errorf("unsupported report format: %s", format)
+			log.Error().Msgf("Failed to generate %s report: %v", format, err)
+			break
+		}
+		if err = generator(ctx, path, filename, target, sciInfo); err != nil {
 			log.Error().Msgf("Failed to generate %s report", format)
 			break
 		}

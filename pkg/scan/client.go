@@ -44,6 +44,7 @@ func ParseTerraformModules(value string) (TerraformModulesSetting, error) {
 }
 
 const (
+	defaultReportFormat                = "sarif"
 	DefaultRemoteModuleMaxDepth        = 16
 	DefaultRemoteModuleMaxTotalBytes   = tfresolver.DefaultMaxTotalBytes
 	DefaultRemoteModuleMaxPackageBytes = tfresolver.DefaultMaxPackageBytes
@@ -74,8 +75,6 @@ type Parameters struct {
 	Platform                    []string
 	TerraformVarsPath           string
 	LineInfoPayload             bool
-	DisableSecrets              bool
-	SecretsRegexesPath          string
 	ChangedDefaultQueryPath     bool
 	ChangedDefaultLibrariesPath bool
 	ScanID                      string
@@ -202,12 +201,10 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 		PreviewLines:                3,
 		QueriesPath:                 []string{"./assets/queries"},
 		LibrariesPath:               "./assets/libraries",
-		ReportFormats:               []string{"sarif"},
+		ReportFormats:               []string{defaultReportFormat},
 		Platform:                    platforms.Supported,
 		TerraformVarsPath:           "",
 		LineInfoPayload:             false,
-		DisableSecrets:              true,
-		SecretsRegexesPath:          "",
 		ChangedDefaultQueryPath:     false,
 		ChangedDefaultLibrariesPath: false,
 		ScanID:                      "console",

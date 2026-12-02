@@ -36,8 +36,6 @@ messages or pull request descriptions.
   `e2e/README.md`). `test/e2e/` runs end-to-end scans in-process. `test/`
   also holds the helpers and fixtures shared by the tests (see
   `test/README.md`).
-- `rules_generator/`, `frameworks_sync/` and `sync_tools/` are maintenance
-  scripts. Each has its own README.
 
 ## Rules are not in this repository
 

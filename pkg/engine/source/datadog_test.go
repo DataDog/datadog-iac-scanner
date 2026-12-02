@@ -668,38 +668,6 @@ func getDatadogSource(t *testing.T, rules []*datadog.Rule, options ...DatadogSou
 	return source
 }
 
-func TestGetQueryLibraryUsesBackendWithFallback(t *testing.T) {
-	source, err := NewDatadogSource(
-		&fakeDatadogClient{
-			libraries: map[string]datadog.Library{
-				"terraform": {
-					RegoCode:  "backend code",
-					InputData: "backend input",
-				},
-			},
-		},
-		WithLibraryOverride(stubLibrarySource{
-			libraries: map[string]RegoLibraries{
-				"k8s": {
-					LibraryCode:      "fallback code",
-					LibraryInputData: "fallback input",
-				},
-			},
-		}),
-	)
-	require.NoError(t, err)
-
-	terraformLib, err := source.GetQueryLibrary(t.Context(), "terraform")
-	require.NoError(t, err)
-	assert.Equal(t, "backend code", terraformLib.LibraryCode)
-	assert.Equal(t, "backend input", terraformLib.LibraryInputData)
-
-	k8sLib, err := source.GetQueryLibrary(t.Context(), "k8s")
-	require.NoError(t, err)
-	assert.Equal(t, "fallback code", k8sLib.LibraryCode)
-	assert.Equal(t, "fallback input", k8sLib.LibraryInputData)
-}
-
 func TestGetQueryLibraryUsesExplicitLibrarySource(t *testing.T) {
 	source, err := NewDatadogSource(
 		&fakeDatadogClient{

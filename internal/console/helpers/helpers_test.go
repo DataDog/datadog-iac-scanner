@@ -118,77 +118,11 @@ func TestFileAnalyzer_Error_File(t *testing.T) {
 }
 
 func TestHelpers_GenerateReport(t *testing.T) {
-	type args struct {
-		path     string
-		filename string
-		body     interface{}
-		formats  []string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		wantErr bool
-		remove  []string
-	}{
-		{
-			name: "test_generate_report",
-			args: args{
-				path:     ".",
-				filename: "result",
-				body:     "",
-				formats:  []string{"json"},
-			},
-			wantErr: false,
-			remove:  []string{"result.json"},
-		},
-		{
-			name: "test_generate_report_error",
-			args: args{
-				path:     ".",
-				filename: "result",
-				body:     "",
-				formats:  []string{"html"},
-			},
-			wantErr: true,
-			remove:  []string{"result.html"},
-		},
-		{
-			name: "test_generate_report_error",
-			args: args{
-				path:     ".",
-				filename: "result",
-				body:     "",
-				formats:  []string{"sarif"},
-			},
-			wantErr: false,
-			remove:  []string{"result.sarif"},
-		},
-		{
-			name: "test_generate_report_error",
-			args: args{
-				path:     ".",
-				filename: "result",
-				body:     "",
-				formats:  []string{"glsast"},
-			},
-			wantErr: false,
-			remove:  []string{"gl-sast-result.json"},
-		},
-	}
-
+	dir := t.TempDir()
 	ctx := context.Background()
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := GenerateReport(ctx, tt.args.path, tt.args.filename, tt.args.body, tt.args.formats, &model.SCIInfo{})
-			if (err != nil) != tt.wantErr {
-				t.Errorf("GenerateReport() = %v, wantErr = %v", err, tt.wantErr)
-			}
-			for _, file := range tt.remove {
-				err := os.Remove(filepath.Join(tt.args.path, file))
-				require.NoError(t, err)
-			}
-		})
-	}
+
+	require.NoError(t, GenerateReport(ctx, dir, "result", "", []string{"sarif"}, &model.SCIInfo{}))
+	require.FileExists(t, filepath.Join(dir, "result.sarif"))
 }
 
 // TestHelpers_GenerateReport_SimpleJSON covers registry wiring for the simple-json format.
@@ -361,22 +295,16 @@ func TestHelpers_GenerateReport_FiltersSuppressedForNonSarif(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	require.NoError(t, GenerateReport(ctx, tmpDir, "result", summary, []string{"json", "sarif"}, &model.SCIInfo{}))
+	require.NoError(t, GenerateReport(ctx, tmpDir, "result", summary, []string{"simple-json", "sarif"}, &model.SCIInfo{}))
 
-	jsonBytes, err := os.ReadFile(filepath.Join(tmpDir, "result.json"))
+	jsonBytes, err := os.ReadFile(filepath.Join(tmpDir, "result.simple.json"))
 	require.NoError(t, err)
 
-	var parsed model.Summary
-	require.NoError(t, json.Unmarshal(jsonBytes, &parsed))
-
-	for _, q := range parsed.Queries {
-		require.NotEqual(t, "suppressed-rule", q.QueryID,
-			"non-SARIF reports must not contain suppressed rules; got query: %+v", q)
-		for _, f := range q.Files {
-			require.False(t, f.IsSuppressed,
-				"non-SARIF reports must not contain suppressed files; got file: %+v", f)
-		}
-	}
+	var findings []map[string]interface{}
+	require.NoError(t, json.Unmarshal(jsonBytes, &findings))
+	require.Len(t, findings, 1)
+	require.Equal(t, "active-rule", findings[0]["queryID"],
+		"non-SARIF reports must not contain suppressed rules; got findings: %+v", findings)
 
 	sarifBytes, err := os.ReadFile(filepath.Join(tmpDir, "result.sarif"))
 	require.NoError(t, err)

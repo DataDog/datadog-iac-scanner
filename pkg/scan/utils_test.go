@@ -2,7 +2,6 @@ package scan
 
 import (
 	"context"
-	"fmt"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -11,19 +10,8 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/stretchr/testify/require"
 )
-
-func contributionAppeal(customPrint *consolePrinter.Printer, queriesPath []string) {
-	if usingCustomQueries(queriesPath) {
-		msg := "\nAre you using a custom query? If so, feel free to contribute!\n"
-		contributionPage := "Check out how to do it: https://github.com/DataDog/datadog-iac-scanner/blob/master/docs/CONTRIBUTING.md\n"
-
-		output := customPrint.ContributionMessage.Sprintf("%s", msg+contributionPage)
-		fmt.Println(output)
-	}
-}
 
 func Test_GetQueryPath(t *testing.T) {
 	tests := []struct {
@@ -77,48 +65,6 @@ func Test_GetQueryPath(t *testing.T) {
 	}
 }
 
-func Test_ContributionAppeal(t *testing.T) {
-	tests := []struct {
-		name           string
-		consolePrinter *consolePrinter.Printer
-		queriesPath    []string
-		expectedOutput string
-	}{
-		{
-			name:           "test custom query",
-			consolePrinter: consolePrinter.NewPrinter(),
-			queriesPath:    []string{filepath.Join("custom", "query", "path")},
-			expectedOutput: "\nAre you using a custom query? If so, feel free to contribute!\nCheck out how to do it: https://github.com/DataDog/datadog-iac-scanner/blob/master/docs/CONTRIBUTING.md",
-		},
-		{
-			name:           "test non custom query",
-			consolePrinter: consolePrinter.NewPrinter(),
-			queriesPath:    []string{filepath.Join("assets", "queries", "path")},
-			expectedOutput: "",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			rescueStdout := os.Stdout
-			r, w, _ := os.Pipe()
-			os.Stdout = w
-
-			contributionAppeal(tt.consolePrinter, tt.queriesPath)
-
-			_ = w.Close()
-			out, _ := ioutil.ReadAll(r)
-			os.Stdout = rescueStdout
-
-			if tt.expectedOutput != "" {
-				require.Contains(t, string(out), tt.expectedOutput)
-			} else {
-				require.Equal(t, tt.expectedOutput, string(out))
-			}
-		})
-	}
-
-}
-
 func Test_LogLoadingQueriesType(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -162,73 +108,12 @@ func Test_LogLoadingQueriesType(t *testing.T) {
 
 }
 
-func Test_ExtractPathType(t *testing.T) {
-	tests := []struct {
-		name               string
-		paths              []string
-		expectedKuberneter []string
-		expectedPaths      []string
-	}{
-		{
-			name:               "kuberneter",
-			paths:              []string{"kuberneter::*:*:*"},
-			expectedKuberneter: []string{"*:*:*"},
-			expectedPaths:      []string(nil),
-		},
-		{
-			name:               "count progress and utils folder files",
-			paths:              []string{filepath.Join("..", "..", "pkg", "progress"), filepath.Join("..", "..", "pkg", "utils")},
-			expectedKuberneter: []string(nil),
-			expectedPaths:      []string{filepath.Join("..", "..", "pkg", "progress"), filepath.Join("..", "..", "pkg", "utils")},
-		},
-		{
-			name:               "empty",
-			paths:              []string{},
-			expectedKuberneter: []string(nil),
-			expectedPaths:      []string(nil),
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-
-			vPaths, vKuberneter := extractPathType(tt.paths)
-
-			require.Equal(t, tt.expectedKuberneter, vKuberneter)
-			require.Equal(t, tt.expectedPaths, vPaths)
-
-		})
-	}
-}
-
 func Test_CombinePaths(t *testing.T) {
 	tests := []struct {
 		name           string
-		kuberneter     provider.ExtractedPath
 		regular        provider.ExtractedPath
 		expectedOutput provider.ExtractedPath
 	}{
-		{
-			name: "kuberneter ExtractedPath",
-			kuberneter: provider.ExtractedPath{
-				Path: []string{""},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"": {
-						Path:      "",
-						LocalPath: true,
-					},
-				},
-			},
-			regular: provider.ExtractedPath{},
-			expectedOutput: provider.ExtractedPath{
-				Path: []string{""},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"": {
-						Path:      "",
-						LocalPath: true,
-					},
-				},
-			},
-		},
 		{
 			name: "one regular ExtractedPath",
 			regular: provider.ExtractedPath{
@@ -240,7 +125,6 @@ func Test_CombinePaths(t *testing.T) {
 					},
 				},
 			},
-			kuberneter: provider.ExtractedPath{},
 			expectedOutput: provider.ExtractedPath{
 				Path: []string{"kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled"},
 				ExtractionMap: map[string]model.ExtractedPathObject{
@@ -269,8 +153,6 @@ func Test_CombinePaths(t *testing.T) {
 					},
 				},
 			},
-
-			kuberneter: provider.ExtractedPath{},
 			expectedOutput: provider.ExtractedPath{
 				Path: []string{
 					"/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
@@ -295,7 +177,7 @@ func Test_CombinePaths(t *testing.T) {
 				Path:          []string{},
 				ExtractionMap: make(map[string]model.ExtractedPathObject),
 			}
-			v := combinePaths(tt.kuberneter, tt.regular, extPath, extPath)
+			v := combinePaths(tt.regular, extPath, extPath)
 
 			require.Equal(t, tt.expectedOutput, v)
 		})

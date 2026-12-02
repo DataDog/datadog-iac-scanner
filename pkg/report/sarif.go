@@ -25,13 +25,9 @@ func PrintSarifReport(ctx context.Context, path, filename string, body interface
 		}
 
 		sarifReport := reportModel.NewSarifReport()
-		auxGUID := map[string]string{}
 		for idx := range summary.Queries {
-			if cwe, err := sarifReport.BuildSarifIssue(ctx, &summary.Queries[idx], *sciInfo); err != nil {
+			if _, err := sarifReport.BuildSarifIssue(ctx, &summary.Queries[idx], *sciInfo); err != nil {
 				return err
-			} else if cwe != "" {
-				guid := sarifReport.GetGUIDFromRelationships(idx, cwe)
-				auxGUID[cwe] = guid
 			}
 		}
 		if err := sarifReport.AddTags(ctx, &summary, &sciInfo.DiffAware); err != nil {

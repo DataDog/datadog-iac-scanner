@@ -187,16 +187,6 @@ core,github.com/bgentry/go-netrc/netrc,MIT,Copyright © 2010 Fazlul Shahriar <fs
 core,github.com/bigkevmcd/go-configparser,MIT,Copyright (c) 2013-15 Kevin McDermott
 core,github.com/bigkevmcd/go-configparser/chainmap,MIT,Copyright (c) 2013-15 Kevin McDermott
 core,github.com/blang/semver/v4,MIT,Copyright (c) 2014 Benedikt Lang <github at benediktlang.de>
-core,github.com/boombuler/barcode,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/aztec,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/codabar,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/code128,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/code39,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/datamatrix,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/ean,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/qr,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/twooffive,MIT,Copyright (c) 2014 Florian Sundermann
-core,github.com/boombuler/barcode/utils,MIT,Copyright (c) 2014 Florian Sundermann
 core,github.com/cespare/xxhash/v2,MIT,Copyright (c) 2016 Caleb Spare
 core,github.com/chai2010/gettext-go,BSD-3-Clause,Copyright 2013 ChaiShushan <chaishushan{AT}gmail.com>. All rights reserved
 core,github.com/chai2010/gettext-go/mo,BSD-3-Clause,Copyright 2013 ChaiShushan <chaishushan{AT}gmail.com>. All rights reserved
@@ -413,7 +403,6 @@ core,github.com/gobwas/glob/syntax/ast,MIT,Copyright (c) 2016 Sergey Kamardin
 core,github.com/gobwas/glob/syntax/lexer,MIT,Copyright (c) 2016 Sergey Kamardin
 core,github.com/gobwas/glob/util/runes,MIT,Copyright (c) 2016 Sergey Kamardin
 core,github.com/gobwas/glob/util/strings,MIT,Copyright (c) 2016 Sergey Kamardin
-core,github.com/gocarina/gocsv,MIT,Copyright (c) 2014 Jonathan Picques
 core,github.com/goccy/go-json,MIT,Copyright (c) 2020 Masaaki Goshima
 core,github.com/goccy/go-json/internal/decoder,MIT,Copyright (c) 2020 Masaaki Goshima
 core,github.com/goccy/go-json/internal/encoder,MIT,Copyright (c) 2020 Masaaki Goshima
@@ -505,15 +494,7 @@ core,github.com/inconshreveable/mousetrap,Apache-2.0,Copyright 2022 Alan Shreve 
 core,github.com/jbenet/go-context/io,MIT,Copyright (c) 2014 Juan Batiz-Benet
 core,github.com/jmoiron/sqlx,MIT,"Copyright (c) 2013, Jason Moiron"
 core,github.com/jmoiron/sqlx/reflectx,MIT,"Copyright (c) 2013, Jason Moiron"
-core,github.com/johnfercher/maroto/internal,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
-core,github.com/johnfercher/maroto/internal/fpdf,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
-core,github.com/johnfercher/maroto/pkg/color,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
-core,github.com/johnfercher/maroto/pkg/consts,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
-core,github.com/johnfercher/maroto/pkg/pdf,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
-core,github.com/johnfercher/maroto/pkg/props,MIT,Copyright (c) 2019 Johnathan Fercher da Rosa
 core,github.com/json-iterator/go,MIT,Copyright (c) 2016 json-iterator
-core,github.com/jung-kurt/gofpdf,MIT,Copyright (c) 2017 Kurt Jung and contributors acknowledged in the documentation
-core,github.com/jung-kurt/gofpdf/contrib/barcode,MIT,Copyright (c) 2017 Kurt Jung and contributors acknowledged in the documentation
 core,github.com/kevinburke/ssh_config,MIT,"Copyright (c) 2013 - 2017 Thomas Pelletier, Eric Anderton | Copyright (c) 2017 Kevin Burke"
 core,github.com/klauspost/compress,BSD-3-Clause,Copyright (c) 2011 The Snappy-Go Authors. All rights reserved | Copyright (c) 2012 The Go Authors. All rights reserved | Copyright (c) 2015 Klaus Post | Copyright (c) 2019 Klaus Post. All rights reserved | Copyright 2016 The filepathx Authors | Copyright 2016-2017 The New York Times Company
 core,github.com/klauspost/compress/fse,BSD-3-Clause,Copyright (c) 2011 The Snappy-Go Authors. All rights reserved | Copyright (c) 2012 The Go Authors. All rights reserved | Copyright (c) 2015 Klaus Post | Copyright (c) 2019 Klaus Post. All rights reserved | Copyright 2016 The filepathx Authors | Copyright 2016-2017 The New York Times Company
@@ -736,7 +717,6 @@ core,github.com/rs/zerolog/log,MIT,Copyright (c) 2017 Olivier Poitrey
 core,github.com/rubenv/sql-migrate,MIT,Copyright (C) 2014-2021 by Ruben Vermeersch <ruben@rocketeer.be>
 core,github.com/rubenv/sql-migrate/sqlparse,MIT,Copyright (C) 2012-2014 by Liam Staskawicz | Copyright (C) 2014-2017 by Ruben Vermeersch <ruben@rocketeer.be> | Copyright (C) 2014-2021 by Ruben Vermeersch <ruben@rocketeer.be>
 core,github.com/russross/blackfriday/v2,BSD-2-Clause,Copyright © 2011 Russ Ross
-core,github.com/ruudk/golang-pdf417,MIT,Copyright (c) 2018 Ruud Kamphuis
 core,github.com/sagikazarmark/locafero,MIT,Copyright (c) 2023 Márk Sági-Kazár <mark.sagikazar@gmail.com>
 core,github.com/sagikazarmark/locafero/internal/queue,MIT,Copyright (c) 2023 Márk Sági-Kazár <mark.sagikazar@gmail.com>
 core,github.com/samber/lo,MIT,Copyright (c) 2022-2025 Samuel Berthe | Copyright © 2022 [Samuel Berthe](https://github.com/samber)
@@ -788,16 +768,6 @@ core,github.com/stretchr/testify/internal/spew,ISC,"Copyright (c) 2012-2016 Dave
 core,github.com/stretchr/testify/require,MIT,"Copyright (c) 2012-2020 Mat Ryer, Tyler Bunnell and contributors"
 core,github.com/subosito/gotenv,MIT,Copyright (c) 2013 Alif Rachmawadi
 core,github.com/tchap/go-patricia/v2/patricia,MIT,Copyright (c) 2014 The AUTHORS | Ondřej Kupka <ondra.cap@gmail.com> | This is the complete list of go-patricia copyright holders:
-core,github.com/tdewolff/minify/v2,MIT,Copyright (c) 2025 Taco de Wolff
-core,github.com/tdewolff/minify/v2/css,MIT,Copyright (c) 2025 Taco de Wolff
-core,github.com/tdewolff/minify/v2/html,MIT,Copyright (c) 2025 Taco de Wolff
-core,github.com/tdewolff/minify/v2/js,MIT,Copyright (c) 2025 Taco de Wolff
-core,github.com/tdewolff/parse/v2,MIT,Copyright (c) 2015 Taco de Wolff
-core,github.com/tdewolff/parse/v2/buffer,MIT,Copyright (c) 2015 Taco de Wolff
-core,github.com/tdewolff/parse/v2/css,MIT,Copyright (c) 2015 Taco de Wolff
-core,github.com/tdewolff/parse/v2/html,MIT,Copyright (c) 2015 Taco de Wolff
-core,github.com/tdewolff/parse/v2/js,MIT,Copyright (c) 2015 Taco de Wolff
-core,github.com/tdewolff/parse/v2/strconv,MIT,Copyright (c) 2015 Taco de Wolff
 core,github.com/tidwall/gjson,MIT,Copyright (c) 2016 Josh Baker
 core,github.com/tidwall/match,MIT,Copyright (c) 2016 Josh Baker
 core,github.com/tidwall/pretty,MIT,Copyright (c) 2017 Josh Baker
@@ -1635,9 +1605,6 @@ core,oras.land/oras-go/v2/registry/remote/credentials/trace,Apache-2.0,Copyright
 core,oras.land/oras-go/v2/registry/remote/errcode,Apache-2.0,Copyright 2021 ORAS Authors
 core,oras.land/oras-go/v2/registry/remote/internal/errutil,Apache-2.0,Copyright 2021 ORAS Authors
 core,oras.land/oras-go/v2/registry/remote/retry,Apache-2.0,Copyright 2021 ORAS Authors
-core,sigs.k8s.io/controller-runtime/pkg/client,Apache-2.0,Copyright 2017 The Kubernetes Authors.
-core,sigs.k8s.io/controller-runtime/pkg/client/apiutil,Apache-2.0,Copyright 2017 The Kubernetes Authors.
-core,sigs.k8s.io/controller-runtime/pkg/log,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/json,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/json/internal/golang/encoding/json,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/filters/annotations,Apache-2.0,Copyright 2017 The Kubernetes Authors.

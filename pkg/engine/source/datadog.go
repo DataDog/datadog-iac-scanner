@@ -43,13 +43,6 @@ func WithWantedCloudProviders(providers []string) DatadogSourceOption {
 	}
 }
 
-// WithLibraryOverride sets a QueriesSource to use for libraries when the user supplies --libraries-path.
-func WithLibraryOverride(source QueriesSource) DatadogSourceOption {
-	return func(ds *DatadogSource) {
-		ds.libraryOverride = source
-	}
-}
-
 // WithLibrarySource specifies the QueriesSource that should be used for libraries.
 func WithLibrarySource(source QueriesSource) DatadogSourceOption {
 	return func(ds *DatadogSource) {
@@ -60,11 +53,9 @@ func WithLibrarySource(source QueriesSource) DatadogSourceOption {
 type DatadogSourceOption func(source *DatadogSource)
 
 // DatadogSource is a QueriesSource that reads queries and libraries from the Datadog API.
-// An optional local override (WithLibraryOverride) is used only when --libraries-path is specified.
 type DatadogSource struct {
 	client               datadog.Client
 	librarySource        QueriesSource
-	libraryOverride      QueriesSource
 	wantedPlatforms      []string
 	wantedCloudProviders []string
 	mu                   sync.RWMutex
@@ -115,16 +106,10 @@ func (s *DatadogSource) GetQueryLibrary(ctx context.Context, platform string) (R
 	}
 	libs, err := s.loadLibraries(ctx)
 	if err != nil {
-		if s.libraryOverride != nil {
-			return s.libraryOverride.GetQueryLibrary(ctx, platform)
-		}
 		return RegoLibraries{}, err
 	}
 	if lib, ok := libs[strings.ToLower(platform)]; ok {
 		return lib, nil
-	}
-	if s.libraryOverride != nil {
-		return s.libraryOverride.GetQueryLibrary(ctx, platform)
 	}
 	return RegoLibraries{}, fmt.Errorf("library %q not found in backend", platform)
 }

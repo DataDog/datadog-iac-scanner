@@ -9,8 +9,6 @@ import (
 	"context"
 	"path/filepath"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/kuberneter"
-	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
@@ -23,32 +21,6 @@ import (
 type ExtractedPath struct {
 	Path          []string
 	ExtractionMap map[string]model.ExtractedPathObject
-}
-
-// GetKuberneterSources uses Kubernetes API to download runtime resources
-// After downloading, scan the files as normal local files
-func GetKuberneterSources(ctx context.Context, source []string, destinationPath string) (ExtractedPath, error) {
-	contextLogger := logger.FromContext(ctx)
-	extrStruct := ExtractedPath{
-		Path:          []string{},
-		ExtractionMap: make(map[string]model.ExtractedPathObject),
-	}
-
-	for _, path := range source {
-		exportedPath, err := kuberneter.Import(ctx, path, destinationPath)
-		if err != nil {
-			contextLogger.Error().Msgf("failed to import %s: %s", path, err)
-		}
-
-		extrStruct.ExtractionMap[exportedPath] = model.ExtractedPathObject{
-			Path:      exportedPath,
-			LocalPath: true,
-		}
-
-		extrStruct.Path = append(extrStruct.Path, exportedPath)
-	}
-
-	return extrStruct, nil
 }
 
 // GetSources goes through the source slice, and determines the of source type (ex: zip, git, local).
