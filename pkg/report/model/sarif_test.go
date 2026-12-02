@@ -8,7 +8,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
 )
 
