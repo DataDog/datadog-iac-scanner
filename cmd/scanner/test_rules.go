@@ -18,18 +18,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	ansibleConfigParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/config"
-	ansibleHostsParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/hosts"
-	bicepParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/bicep"
-	buildahParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/buildah"
-	dockerParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
-	protoParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/grpc"
-	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
-	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
-	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
-	dockerComposeParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	cli "github.com/urfave/cli/v3"
@@ -470,19 +460,11 @@ var (
 
 func getFixtureParsers(ctx context.Context) ([]*parser.Parser, error) {
 	fixtureParsersOnce.Do(func() {
-		fixtureParsers, fixtureParsersErr = parser.NewBuilder(ctx).
-			Add(&jsonParser.Parser{}).
-			Add(&yamlParser.Parser{}).
-			Add(dockerComposeParser.NewDefaultWithFS(nil)).
-			Add(terraformParser.NewDefault()).
-			Add(&bicepParser.Parser{}).
-			Add(&cicdParser.Parser{}).
-			Add(&dockerParser.Parser{}).
-			Add(&protoParser.Parser{}).
-			Add(&buildahParser.Parser{}).
-			Add(&ansibleConfigParser.Parser{}).
-			Add(&ansibleHostsParser.Parser{}).
-			Build([]string{""}, []string{""})
+		fixtureParsers, fixtureParsersErr = scan.BuildDefaultParsers(ctx, &scan.ParserOptions{
+			IncludeJSON:    true,
+			Types:          []string{""},
+			CloudProviders: []string{""},
+		})
 	})
 	return fixtureParsers, fixtureParsersErr
 }

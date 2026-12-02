@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	consoleHelpers "github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -96,9 +95,7 @@ func printOutput(ctx context.Context, outputPath, filename string, body interfac
 
 	contextLogger.Debug().Msgf("Output formats provided [%v]", strings.Join(formats, ","))
 	contextLogger.Debug().Msgf("SCIInfo: %v", sciInfo)
-	err := consoleHelpers.GenerateReport(ctx, outputPath, filename, body, formats, sciInfo)
-
-	return err
+	return report.GenerateReport(ctx, outputPath, filename, body, formats, sciInfo)
 }
 
 // postScan is responsible for the output results
@@ -184,7 +181,7 @@ func (c *Client) generateMetadata(scanResults *Results, startTime, endTime time.
 	metadata := ScanMetadata{
 		StartTime:      startTime,
 		EndTime:        endTime,
-		CoresAvailable: int(consoleHelpers.GetNumCPU()),
+		CoresAvailable: int(getNumCPU()),
 		DiffAware:      c.ScanParams.SCIInfo.DiffAware.Enabled,
 		Stats:          stats,
 		RuleStats:      ruleStats,

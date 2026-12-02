@@ -14,12 +14,8 @@ import (
 
 // CITracker contains information of how many queries were loaded and executed
 // and how many files were found and executed
-
-var (
-	trackerMu sync.Mutex
-)
-
 type CITracker struct {
+	mu                   sync.Mutex
 	ExecutingQueries     int
 	ExecutedQueries      int
 	FoundFiles           int
@@ -36,7 +32,6 @@ type CITracker struct {
 	FailedFiles          map[string]string
 	EmptyFiles           map[string]bool
 	FailedRenders        map[string]bool
-	syncFileMutex        sync.Mutex
 	FoundResources       int
 	LineInfoLoadFailures int
 }
@@ -62,29 +57,29 @@ func (c *CITracker) GetOutputLines() int {
 
 // TrackQueryLoad adds a loaded query
 func (c *CITracker) TrackQueryLoad(queryAggregation int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.LoadedQueries += queryAggregation
 }
 
 // TrackQueryExecuting adds a executing queries
 func (c *CITracker) TrackQueryExecuting(queryAggregation int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.ExecutingQueries += queryAggregation
 }
 
 // TrackQueryExecution adds a query executed
 func (c *CITracker) TrackQueryExecution(queryAggregation int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.ExecutedQueries += queryAggregation
 }
 
 // TrackFileFound adds a found file to be scanned
 func (c *CITracker) TrackFileFound(path string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	count, value := c.BagOfFilesFound[path]
 	if !value {
 		c.BagOfFilesFound[path] = 1
@@ -96,8 +91,8 @@ func (c *CITracker) TrackFileFound(path string) {
 
 // TrackFileParse adds a successful parsed file to be scanned
 func (c *CITracker) TrackFileParse(path string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	count, value := c.BagOfFilesParse[path]
 	if !value {
 		c.BagOfFilesParse[path] = 1
@@ -110,8 +105,8 @@ func (c *CITracker) TrackFileParse(path string) {
 // TrackTerraformPlanParse adds a file successfully parsed as a Terraform plan.
 // A file is counted once, however often it is tracked.
 func (c *CITracker) TrackTerraformPlanParse(path string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.BagOfTerraformPlans == nil {
 		c.BagOfTerraformPlans = make(map[string]bool)
 	}
@@ -125,8 +120,8 @@ func (c *CITracker) TrackTerraformPlanParse(path string) {
 // Of several reasons for one file, the first in sort order is kept, so the
 // result does not depend on which parser finished first. No counter changes.
 func (c *CITracker) TrackFileFailed(path, reason string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.FailedFiles == nil {
 		c.FailedFiles = make(map[string]string)
 	}
@@ -138,8 +133,8 @@ func (c *CITracker) TrackFileFailed(path, reason string) {
 // TrackFileEmpty records in EmptyFiles a found file that rightly gave no
 // documents, such as a Helm template that renders nothing. No counter changes.
 func (c *CITracker) TrackFileEmpty(path string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.EmptyFiles == nil {
 		c.EmptyFiles = make(map[string]bool)
 	}
@@ -151,8 +146,8 @@ func (c *CITracker) TrackFileEmpty(path string) {
 // another chart, so this outcome is kept apart from theirs. No counter
 // changes.
 func (c *CITracker) TrackRenderFailed(chart string) {
-	c.syncFileMutex.Lock()
-	defer c.syncFileMutex.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.FailedRenders == nil {
 		c.FailedRenders = make(map[string]bool)
 	}
@@ -161,42 +156,42 @@ func (c *CITracker) TrackRenderFailed(chart string) {
 
 // FailedDetectLine - queries that fail to detect line are counted as failed to execute queries
 func (c *CITracker) FailedDetectLine() {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.ExecutedQueries--
 }
 
 // FailedLineInfoDocument counts lazy line-info document load failures.
 func (c *CITracker) FailedLineInfoDocument() {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.LineInfoLoadFailures++
 }
 
 // TrackFileFoundCountLines - information about the lines of the scanned files
 func (c *CITracker) TrackFileFoundCountLines(countLines int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.FoundCountLines += countLines
 }
 
 // TrackFileParseCountLines - information about the lines of the parsed files
 func (c *CITracker) TrackFileParseCountLines(countLines int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.ParsedCountLines += countLines
 }
 
 // TrackFileIgnoreCountLines - information about the lines ignored of the parsed files
 func (c *CITracker) TrackFileIgnoreCountLines(countLines int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.IgnoreCountLines += countLines
 }
 
 // TrackResourceFoundCountLines - information about the resources of the scanned files
 func (c *CITracker) TrackFileFoundCountResources(countResources int) {
-	trackerMu.Lock()
-	defer trackerMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.FoundResources += countResources
 }

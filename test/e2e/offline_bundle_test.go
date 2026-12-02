@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
@@ -171,7 +170,7 @@ func scanWithOfflineBundleOutput(t *testing.T, path, rulePlatform, library strin
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 
-	metadata, err := console.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
+	metadata, err := scan.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
 		func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
 			return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
 		},

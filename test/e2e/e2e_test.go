@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
@@ -93,7 +92,7 @@ func runScan(t *testing.T, testFile string, queriesPaths []string) scan.ScanStat
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	metadata, err := console.ExecuteScan(ctx, params)
+	metadata, err := scan.ExecuteScan(ctx, params)
 	require.NoError(t, err)
 	return metadata.Stats
 }
@@ -195,7 +194,7 @@ func Test_E2EPlanDir(t *testing.T) {
 				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 			}
 
-			metadata, err := console.ExecuteScan(ctx, params)
+			metadata, err := scan.ExecuteScan(ctx, params)
 			require.NoError(t, err)
 			require.Equal(t, tc.files, metadata.Stats.Files)
 		})
@@ -248,7 +247,7 @@ func Test_E2ETerraformPlanFlag(t *testing.T) {
 			DiffAware:            model.DiffAware{Enabled: false},
 			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 		}
-		metadata, err := console.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
+		metadata, err := scan.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
 			func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
 				return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
 			},

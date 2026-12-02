@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
-	"github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
@@ -23,6 +21,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/report"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	git "github.com/go-git/go-git/v5"
 	cli "github.com/urfave/cli/v3"
@@ -207,7 +206,7 @@ func warnIfBundleStale(ctx context.Context, bundleDir string) {
 
 func validateReportFormats(formats []string) error {
 	valid := map[string]struct{}{}
-	validReportFormats := helpers.GetSupportedReportFormats()
+	validReportFormats := report.GetSupportedReportFormats()
 	for _, f := range validReportFormats {
 		valid[f] = struct{}{}
 	}
@@ -442,7 +441,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		}))
 	}
 
-	metadata, err := console.ExecuteScan(ctx, params, opts...)
+	metadata, err := scan.ExecuteScan(ctx, params, opts...)
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("error during IaC scan: %w", err), constants.EngineErrorCode)
 	}

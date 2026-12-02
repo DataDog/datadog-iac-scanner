@@ -2,11 +2,16 @@ package config
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
+	"github.com/BurntSushi/toml"
+	"github.com/hashicorp/hcl"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/viper"
+	"gopkg.in/yaml.v3"
 )
 
 func readLegacyConfiguration(ctx context.Context, rootPath string) (*IacConfig, error) {
@@ -19,7 +24,7 @@ func readLegacyConfiguration(ctx context.Context, rootPath string) (*IacConfig, 
 	configPath := filepath.Join(rootPath, LegacyConfigFileName)
 	v.SetConfigName(LegacyConfigFileName)
 	v.AddConfigPath(rootPath)
-	ext, err := helpers.FileAnalyzer(configPath)
+	ext, err := detectLegacyConfigFormat(configPath)
 	if err != nil {
 		log.Ctx(ctx).Debug().Msgf("Error analyzing config file %s", configPath)
 		return configParams, err
@@ -51,4 +56,30 @@ func readLegacyConfiguration(ctx context.Context, rootPath string) (*IacConfig, 
 	}
 
 	return configParams, nil
+}
+
+// detectLegacyConfigFormat determines the format of a legacy config file by its content.
+func detectLegacyConfigFormat(path string) (string, error) {
+	rc, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	var temp map[string]interface{}
+
+	if err := json.Unmarshal(rc, &temp); err == nil {
+		return "json", nil
+	}
+	if err := yaml.Unmarshal(rc, &temp); err == nil {
+		return "yaml", nil
+	}
+	if _, err := toml.Decode(string(rc), &temp); err == nil {
+		return "toml", nil
+	}
+	if c, err := hcl.Parse(string(rc)); err == nil {
+		if err = hcl.DecodeObject(&temp, c); err == nil {
+			return "hcl", nil
+		}
+	}
+
+	return "", errors.New("invalid configuration file format")
 }

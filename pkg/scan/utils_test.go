@@ -284,3 +284,26 @@ func Test_PreparePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestGetNumCPU(t *testing.T) {
+	require.Greater(t, getNumCPU(), float32(0))
+}
+
+func TestBuildDefaultParsers(t *testing.T) {
+	ctx := context.Background()
+
+	withoutJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
+		IncludeJSON:    false,
+		Types:          []string{""},
+		CloudProviders: []string{""},
+	})
+	require.NoError(t, err)
+
+	withJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
+		IncludeJSON:    true,
+		Types:          []string{""},
+		CloudProviders: []string{""},
+	})
+	require.NoError(t, err)
+	require.Equal(t, len(withoutJSON)+1, len(withJSON))
+}
