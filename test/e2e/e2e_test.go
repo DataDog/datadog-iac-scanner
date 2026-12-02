@@ -1101,4 +1101,60 @@ func Test_E2EKustomize(t *testing.T) {
 		}, true, nil, "k8s_scoped")
 		require.Equal(t, []kustomizeFinding{{"raw/deployment.yaml", "", 4}}, got)
 	})
+
+	t.Run("a base deployed as-is by an in-repo Argo CD Application becomes a root", func(t *testing.T) {
+		identities := []model.KustomizeIdentity{
+			{RenderRoot: "base", ResourceID: "apps/Deployment||web"},
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"},
+		}
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"argo/app.yaml":                   "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: test/url\n    path: base\n",
+		}, true, identities)
+		require.ElementsMatch(t, []kustomizeFinding{
+			{"base/deployment.yaml", "base", 12},
+			{"base/deployment.yaml", "overlays/dev", 12},
+		}, got)
+	})
+
+	t.Run("an Application of another repo does not deploy a base", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            privilegedDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"argo/app.yaml":                   "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n    repoURL: https://github.com/other/repo.git\n    path: base\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+	})
+
+	t.Run("a Flux Kustomization deploys a base only when its GitRepository is this repository", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			url   string
+			roots []string
+		}{
+			"this repository":    {"test/url", []string{"base", "overlays/dev"}},
+			"another repository": {"https://github.com/other/repo.git", []string{"overlays/dev"}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				var identities []model.KustomizeIdentity
+				var want []kustomizeFinding
+				for _, r := range tc.roots {
+					identities = append(identities, model.KustomizeIdentity{RenderRoot: r, ResourceID: "apps/Deployment||web"})
+					want = append(want, kustomizeFinding{"base/deployment.yaml", r, 12})
+				}
+				got, _ := scanKustomize(t, map[string]string{
+					"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+					"base/deployment.yaml":            privilegedDeployment,
+					"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+					"flux/source.yaml": "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: flux-system\n" +
+						"spec:\n  url: " + tc.url + "\n",
+					"flux/sync.yaml": "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: app\n  namespace: flux-system\n" +
+						"spec:\n  path: ./base\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+				}, true, identities)
+				require.ElementsMatch(t, want, got)
+			})
+		}
+	})
 }

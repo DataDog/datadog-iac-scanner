@@ -1099,6 +1099,35 @@ func TestAnalyze_KustomizeRoots(t *testing.T) {
 		analyzeOne(filepath.Join(dir, "a", "kustomization.yaml")))
 }
 
+func TestAnalyze_DeployedBaseCandidates(t *testing.T) {
+	dir := t.TempDir()
+	for p, c := range map[string]string{
+		"argo.yaml":            "apiVersion: argoproj.io/v1alpha1\nkind: Application\n",
+		"flux.yaml":            "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n",
+		"source.yaml":          "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n",
+		"plain.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n",
+		"a/kustomization.yaml": "resources: []\n",
+	} {
+		full := filepath.Join(dir, p)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
+	}
+	analyze := func(collect bool) []string {
+		got, err := Analyze(context.Background(), &Analyzer{
+			RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: -1,
+			CollectKustomizeRoots: collect,
+		})
+		require.NoError(t, err)
+		return got.DeployedBaseCandidates
+	}
+	require.Equal(t, []string{
+		filepath.ToSlash(filepath.Join(dir, "argo.yaml")),
+		filepath.ToSlash(filepath.Join(dir, "flux.yaml")),
+		filepath.ToSlash(filepath.Join(dir, "source.yaml")),
+	}, analyze(true), "only files naming Argo CD or Flux objects, sorted")
+	require.Empty(t, analyze(false), "nothing is collected unless Kustomize roots are")
+}
+
 func TestAnalyze_DockerfileVariants(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{

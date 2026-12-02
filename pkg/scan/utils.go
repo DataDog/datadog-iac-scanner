@@ -90,6 +90,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.chartRoots = pathTypes.ChartRoots
 	c.kustomizeRoots = pathTypes.KustomizeRoots
 	c.kustomizeFileTargets = pathTypes.KustomizeFileTargets
+	c.kustomizeDeployedCandidates = pathTypes.DeployedBaseCandidates
 	c.chartFilter = chartFilter
 	c.contentCache = pathTypes.ContentCache
 

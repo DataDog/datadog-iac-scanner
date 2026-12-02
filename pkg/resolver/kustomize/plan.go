@@ -53,15 +53,18 @@ type PlannedRoot struct {
 
 // Plan picks the top-level roots among dirs (kustomization directories):
 // those no other one references, that are not components and that are not
-// Helm charts. read returns a file's bytes and canonical maps a path to its
-// symlink-free form inside the repository, refusing anything outside, so a
-// dependency reached through a symlink matches the directory discovered by
-// its real path. Output is sorted by directory; each root's Dir keeps the
-// lexicographically smallest input path that maps to its node.
+// Helm charts. deployed lists directories an in-repo Argo CD or Flux object
+// deploys as-is; they are rendered as roots even when referenced. read
+// returns a file's bytes and canonical maps a path to its symlink-free form
+// inside the repository, refusing anything outside, so a dependency reached
+// through a symlink matches the directory discovered by its real path.
+// Output is sorted by directory; each root's Dir keeps the lexicographically
+// smallest input path that maps to its node.
 //
 // A kustomization whose edges cannot be read fails only the roots that reach
 // it: they come back with Skip set, and every other root is planned.
-func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonical func(string) (string, bool)) []PlannedRoot {
+func Plan(dirs, chartRoots, deployed []string, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) []PlannedRoot {
 	known := make(map[string]bool, len(dirs))
 	display := make(map[string]string, len(dirs))
 	for _, d := range dirs {
@@ -87,7 +90,7 @@ func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonica
 		queue = append(queue, d)
 	}
 	discoverDependencies(kusts, queue, read, canonical)
-	return selectRoots(known, display, charts, kusts, canonical)
+	return selectRoots(known, display, charts, kusts, canonical, deployed)
 }
 
 // discoverDependencies follows confined local graph edges through directories
@@ -112,14 +115,21 @@ func discoverDependencies(graph map[string]plannedKustomization, queue []string,
 }
 
 // selectRoots keeps the kustomization directories nothing references, that
-// are not components and that are not Helm charts, and plans each one.
+// are not components and that are not Helm charts, plus the deployed ones, and
+// plans each one.
 func selectRoots(known map[string]bool, display map[string]string, charts map[string]bool,
-	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) []PlannedRoot {
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool), deployed []string) []PlannedRoot {
 	referenced := referencedNodes(known, kusts, canonical)
+	forced := make(map[string]bool, len(deployed))
+	for _, d := range deployed {
+		if node, ok := canonical(d); ok {
+			forced[node] = true
+		}
+	}
 	var out []PlannedRoot
 	for node := range known {
 		kustomization := kusts[node]
-		if referenced[node] || charts[node] || isComponent(kustomization) {
+		if (referenced[node] || charts[node] || isComponent(kustomization)) && !forced[node] {
 			continue
 		}
 		out = append(out, planRoot(node, display[node], kusts, canonical))
