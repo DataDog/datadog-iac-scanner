@@ -1107,6 +1107,37 @@ func TestRenderGeneratorKind(t *testing.T) {
 	}
 }
 
+// TestRenderObjectsMarkGeneratedNames: the render's object index tells which
+// rendered names a generator produced, so a report never shows their digests.
+func TestRenderObjectsMarkGeneratedNames(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\nconfigMapGenerator:\n  - name: settings\n    literals:\n      - A=b\n",
+		"o/app.yaml":           "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n  - name: c\n    image: i\n",
+	})
+	res, err := render(t, dir, "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generated, plain int
+	for _, o := range res.Documents[0].Kustomize.Objects.Objects {
+		switch {
+		case o.Generated:
+			generated++
+			if o.SourceName != "settings" || o.Name == "settings" {
+				t.Fatalf("generated object = %+v, want the rendered name with a digest and source name settings", o)
+			}
+		default:
+			plain++
+			if o.SourceName != "web" {
+				t.Fatalf("plain object = %+v", o)
+			}
+		}
+	}
+	if generated != 1 || plain != 1 {
+		t.Fatalf("generated %d, plain %d", generated, plain)
+	}
+}
+
 // TestRenderSerializationFailureFailsRoot fails the whole root when a
 // rendered resource cannot be serialized (a replacement writing a string
 // into an integer field), rather than dropping that resource.
