@@ -26,7 +26,6 @@ type serviceSlice []*Service
 func PrepareAndScan(
 	ctx context.Context,
 	scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int,
 	services serviceSlice,
 ) error {
@@ -50,7 +49,7 @@ func PrepareAndScan(
 
 	// The disk walk serves every disk scan.
 	if fsp, ok := DiskSourceProvider(services); ok {
-		err := PrepareDiskSources(prepareCtx, fsp, services, scanID, openAPIResolveReferences, maxResolverDepth)
+		err := PrepareDiskSources(prepareCtx, fsp, services, scanID, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {
@@ -66,7 +65,7 @@ func PrepareAndScan(
 	// The in-memory (server) dispatch: one pass over the pushed files, rendering
 	// each pushed Helm chart once.
 	if mp, ok := MemorySourceProvider(services); ok {
-		err := PrepareMemorySources(prepareCtx, mp, services, scanID, openAPIResolveReferences, maxResolverDepth)
+		err := PrepareMemorySources(prepareCtx, mp, services, scanID, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {

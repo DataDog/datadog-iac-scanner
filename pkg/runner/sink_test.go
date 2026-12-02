@@ -390,7 +390,7 @@ func TestSink_ParseFailureLogLevel(t *testing.T) {
 
 	parsers, err := parser.NewBuilder(ctx).
 		Add(&yamlParser.Parser{}).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 	require.NoError(t, err)
 	require.NotEmpty(t, parsers)
 
@@ -490,7 +490,7 @@ func TestSink_ParseFailureRedactsCredentials(t *testing.T) {
 
 			parsers, err := parser.NewBuilder(ctx).
 				Add(&iniHostsParser.Parser{}).
-				Build([]string{"ansible"}, []string{""})
+				Build([]string{"ansible"})
 			require.NoError(t, err)
 			require.NotEmpty(t, parsers)
 
@@ -574,7 +574,7 @@ func sinkFileWith(t *testing.T, add func(*parser.Builder) *parser.Builder, filen
 	t.Helper()
 	ctx := context.Background()
 	parsers, err := add(parser.NewBuilder(ctx)).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 	require.NoError(t, err)
 	require.NotEmpty(t, parsers)
 
@@ -609,7 +609,7 @@ func (noopTracker) TrackRenderFailed(_ string)         {}
 func sinkReader(s *Service, ctx context.Context, filename, scanID string,
 	rc io.Reader, data []byte, openAPIResolveReferences bool, maxResolverDepth int) error {
 	c, err := getContent(rc, data, s.MaxFileSize, filename)
-	return s.sinkContent(ctx, filename, scanID, c, err, openAPIResolveReferences, maxResolverDepth)
+	return s.sinkContent(ctx, filename, scanID, c, err, maxResolverDepth)
 }
 
 // TestSink_planLineInfoRetention checks that a scan keeps a plan's line-info

@@ -657,7 +657,7 @@ func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
 	build := func(doc, name string) model.Vulnerability {
 		v, err := DefaultVulnerabilityBuilder(ctx, qCtx, &tracker.CITracker{}, map[string]interface{}{
 			"documentId": doc, "searchKey": "metadata.name={{app}}", "resourceType": "ConfigMap", "resourceName": name,
-		}, detector.NewDetectLine(3), false, 0)
+		}, detector.NewDetectLine(3), 0)
 		require.NoError(t, err)
 		return *v
 	}

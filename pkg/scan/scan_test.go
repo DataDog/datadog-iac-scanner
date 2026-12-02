@@ -79,7 +79,6 @@ DatadogPolicy contains result if {
 		QueriesPath:             []string{"."},
 		LibrariesPath:           "assets/libraries",
 		PreviewLines:            3,
-		CloudProvider:           []string{"aws"},
 		Platform:                []string{"Terraform"},
 		ChangedDefaultQueryPath: false,
 		MaxFileSizeFlag:         100,
@@ -226,7 +225,7 @@ DatadogPolicy contains result if {
 	}
 	params := Parameters{
 		RepoPath: repo, Path: []string{repo}, QueriesPath: []string{"."},
-		Platform: []string{"Terraform"}, CloudProvider: []string{"aws"},
+		Platform:        []string{"Terraform"},
 		MaxFileSizeFlag: 5, ScanID: "placeholder-test", MaxResolverDepth: 15,
 		PreviewLines:  3,
 		FlagEvaluator: featureflags.NewLocalEvaluator(),
@@ -295,27 +294,24 @@ func Test_CreateQueryFilter(t *testing.T) {
 		{
 			name: "test empty filter",
 			scanParams: Parameters{
-				Config:          config.IacConfig{},
-				InputData:       "",
-				BillOfMaterials: false,
+				Config:    config.IacConfig{},
+				InputData: "",
 			},
 			expectedOutput: source.QueryInspectorParameters{
 				ExcludeQueries: source.QueryFilter{},
 				IncludeQueries: source.QueryFilter{},
 				InputDataPath:  "",
-				BomQueries:     false,
 			},
 		},
 		{
-			name: "test query filter with some fields and BoM",
+			name: "test query filter with some fields",
 			scanParams: Parameters{
 				Config: config.IacConfig{
 					IgnoreRules:      []string{"c065b98e-1515-4991-9dca-b602bd6a2fbb"},
 					IgnoreSeverities: []string{"info"},
 					OnlyCategories:   []string{"Accessibility"},
 				},
-				InputData:       "",
-				BillOfMaterials: true,
+				InputData: "",
 			},
 			expectedOutput: source.QueryInspectorParameters{
 				ExcludeQueries: source.QueryFilter{
@@ -326,7 +322,6 @@ func Test_CreateQueryFilter(t *testing.T) {
 					ByCategories: []string{"Accessibility"},
 				},
 				InputDataPath: "",
-				BomQueries:    true,
 			},
 		},
 	}

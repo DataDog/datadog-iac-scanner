@@ -816,7 +816,7 @@ func TestParser_GitLabDeclarationsOnly(t *testing.T) {
 
 func TestParser_ParseContract(t *testing.T) {
 	ctx := context.Background()
-	parsers, err := parser.NewBuilder(ctx).Add(&Parser{}).Build([]string{"cicd"}, []string{""})
+	parsers, err := parser.NewBuilder(ctx).Add(&Parser{}).Build([]string{"cicd"})
 	require.NoError(t, err)
 	root := parsers[0]
 	content := []byte("on: push\njobs: {build: {steps: [{run: echo literal}]}}\n")
@@ -853,7 +853,7 @@ func TestParser_ParseContract(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tt.provider, provider.Entrypoint(tt.path))
 			require.Equal(t, tt.contract, root.Contract(tt.path))
-			parsed, err := root.ParseContent(ctx, tt.path, content, false, false, 1)
+			parsed, err := root.ParseContent(ctx, tt.path, content, false, 1)
 			require.NoError(t, err)
 			encoded, err := json.Marshal(parsed.Docs)
 			require.NoError(t, err)
@@ -862,7 +862,7 @@ func TestParser_ParseContract(t *testing.T) {
 			} else {
 				require.Contains(t, string(encoded), "_parsed_run", "legacy fallback retains enrichment")
 			}
-			_, err = root.ParseContent(parser.WithLineInfoOnly(ctx), tt.path, content, false, false, 1)
+			_, err = root.ParseContent(parser.WithLineInfoOnly(ctx), tt.path, content, false, 1)
 			require.NoError(t, err)
 		})
 	}
@@ -875,17 +875,15 @@ func TestParser_CILiteralReferences(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			fsys := vfs.NewMemFS(map[string][]byte{"config.yaml": []byte("injected: true\n"),
 				".github/workflows/config.yaml": []byte("injected: true\n")})
-			for _, resolve := range []bool{false, true} {
-				parsers, err := parser.NewBuilder(t.Context()).WithFS(fsys).Add(&Parser{}).Build([]string{"cicd"}, []string{""})
-				require.NoError(t, err)
-				parsed, err := parsers[0].ParseContent(t.Context(), path, content, resolve, false, 15)
-				resolved, docs, files := []byte(parsed.Content), parsed.Docs, parsed.ResolvedFiles
-				require.NoError(t, err)
-				require.Equal(t, content, resolved)
-				require.Empty(t, files)
-				step := docs[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
-				require.Equal(t, "./config.yaml", step["env"].(map[string]interface{})["CONFIG"])
-			}
+			parsers, err := parser.NewBuilder(t.Context()).WithFS(fsys).Add(&Parser{}).Build([]string{"cicd"})
+			require.NoError(t, err)
+			parsed, err := parsers[0].ParseContent(t.Context(), path, content, false, 15)
+			resolved, docs, files := []byte(parsed.Content), parsed.Docs, parsed.ResolvedFiles
+			require.NoError(t, err)
+			require.Equal(t, content, resolved)
+			require.Empty(t, files)
+			step := docs[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
+			require.Equal(t, "./config.yaml", step["env"].(map[string]interface{})["CONFIG"])
 		})
 	}
 }

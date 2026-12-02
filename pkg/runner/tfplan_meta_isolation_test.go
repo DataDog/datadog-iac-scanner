@@ -136,21 +136,16 @@ func TestInspect_TFPlanMetaNotExposedAsFakeResource(t *testing.T) {
 	trk, err := tracker.NewTracker(3)
 	require.NoError(t, err)
 
-	ins, err := engine.NewInspector(
-		ctx,
-		&stubQueriesSource{queries: queries},
-		engine.DefaultVulnerabilityBuilder,
-		trk,
-		&source.QueryInspectorParameters{},
-		nil,
-		".",
-		false,
-		false,
-		1,
-		featureflags.NewLocalEvaluator(),
-		vfs.DiskFS{},
-		false,
-	)
+	ins, err := engine.NewInspector(ctx, &engine.InspectorOptions{
+		QueriesSource: &stubQueriesSource{queries: queries},
+		VulnBuilder:   engine.DefaultVulnerabilityBuilder,
+		Tracker:       trk,
+		QueryParams:   &source.QueryInspectorParameters{},
+		RepoPath:      ".",
+		NumWorkers:    1,
+		FlagEvaluator: featureflags.NewLocalEvaluator(),
+		FS:            vfs.DiskFS{},
+	})
 	require.NoError(t, err)
 
 	vulns, err := ins.Inspect(ctx, "test", model.FileMetadatas{&doc}, []string{"terraform"})

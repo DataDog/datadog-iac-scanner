@@ -122,40 +122,45 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 
 	contextLogger.Info().Msgf("Preparing to inspect query source %v", querySource)
 
+	mergeAllow := append(append([]string{}, c.walkInventory...), remoteModulePaths...)
+	if c.inMemory {
+		mergeAllow = append(append([]string{}, c.inMemoryPaths...), remoteModulePaths...)
+	}
+
 	metrics.Metric.Start("get_queries")
-	inspector, err := engine.NewInspector(ctx,
-		querySource,
-		engine.DefaultVulnerabilityBuilder,
-		c.Tracker,
-		queryFilter,
-		c.ScanParams.Config.RuleConfigs,
-		c.ScanParams.RepoPath,
-		c.ScanParams.UseOldSeverities,
-		true,
-		c.ScanParams.ParallelScanFlag,
-		c.ScanParams.FlagEvaluator,
-		c.fsys,
-		c.ScanParams.UseRulesCache,
-	)
+	inspector, err := engine.NewInspector(ctx, &engine.InspectorOptions{
+		QueriesSource:          querySource,
+		VulnBuilder:            engine.DefaultVulnerabilityBuilder,
+		Tracker:                c.Tracker,
+		QueryParams:            queryFilter,
+		RuleConfigs:            c.ScanParams.Config.RuleConfigs,
+		RepoPath:               c.ScanParams.RepoPath,
+		NeedsLog:               true,
+		NumWorkers:             c.ScanParams.ParallelScanFlag,
+		FlagEvaluator:          c.ScanParams.FlagEvaluator,
+		FS:                     c.fsys,
+		UseRulesCache:          c.ScanParams.UseRulesCache,
+		RemoteModuleDirs:       remoteSourceDirs,
+		RemoteModuleProvenance: remoteModuleProvenance,
+		ExternalModulePaths:    remoteModulePaths,
+		Inventory:              c.inventory.sink(),
+		TerraformRootVars:      terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath),
+		MergeAllow:             mergeAllow,
+		// Drop document maps after the OPA payload is built except for a JSON
+		// payload export that is not in line-info mode. Line-info export reparses
+		// from OriginalData even when Document has been released.
+		ReleaseDocumentsAfterPayload: c.ScanParams.PayloadPath == "" || c.ScanParams.LineInfoPayload,
+		// OriginalData is needed after eval only when the report reparses it for
+		// line-info documents (line-info payload mode). In every other case it can
+		// be dropped once all detectors and line-info reparses have completed.
+		ReleasePostEvalData: !c.ScanParams.LineInfoPayload,
+		// Every finding Inspect returns goes straight to storage.
+		CompactFindingsAtDecode: true,
+	})
 	metrics.Metric.Stop()
 	memwatch.Sample(ctx, memwatch.PhaseGetQueries)
 	if err != nil {
 		return nil, err
-	}
-
-	if len(remoteSourceDirs) > 0 {
-		inspector.SetRemoteModuleDirectories(remoteSourceDirs)
-	}
-	if len(remoteModuleProvenance) > 0 {
-		inspector.SetRemoteModuleProvenance(remoteModuleProvenance)
-	}
-	inspector.SetExternalModulePaths(remoteModulePaths)
-	inspector.SetInventory(c.inventory.sink())
-	inspector.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
-	if c.inMemory {
-		inspector.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), remoteModulePaths...))
-	} else {
-		inspector.SetMergeAllow(append(append([]string{}, c.walkInventory...), remoteModulePaths...))
 	}
 
 	contextLogger.Info().Msgf("Finished inspect query source %v", querySource)
@@ -168,7 +173,6 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		c.Tracker,
 		c.Storage,
 		paramsPlatforms,
-		c.ScanParams.CloudProvider,
 		c.FlagEvaluator,
 		filePlatform,
 		extractedPaths.ExtractionMap,
@@ -197,9 +201,7 @@ func (c *Client) createQuerySource(ctx context.Context, paramsPlatforms []string
 		ctx,
 		c.ScanParams.QueriesPath,
 		paramsPlatforms,
-		c.ScanParams.CloudProvider,
-		c.ScanParams.LibrariesPath,
-		c.ScanParams.ExperimentalQueries)
+		c.ScanParams.LibrariesPath)
 	if c.ScanParams.ChangedDefaultQueryPath {
 		if c.ScanParams.ChangedDefaultLibrariesPath {
 			// Explicit --libraries-path provided: use local libraries from disk.
@@ -214,7 +216,6 @@ func (c *Client) createQuerySource(ctx context.Context, paramsPlatforms []string
 	}
 	options := []source.DatadogSourceOption{
 		source.WithWantedPlatforms(paramsPlatforms),
-		source.WithWantedCloudProviders(c.ScanParams.CloudProvider),
 	}
 	if c.ScanParams.ChangedDefaultLibrariesPath {
 		options = append(options, source.WithLibrarySource(fss))
@@ -243,18 +244,6 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	}
 	ctx = tfmodules.WithLinkPlaceholderPackages(ctx, executeScanParameters.remotePackageRoots)
 
-	// Drop document maps after the OPA payload is built except for a JSON
-	// payload export that is not in line-info mode. Line-info export reparses
-	// from OriginalData even when Document has been released.
-	executeScanParameters.inspector.SetReleaseDocumentsAfterPayload(
-		c.ScanParams.PayloadPath == "" || c.ScanParams.LineInfoPayload)
-	// OriginalData is needed after eval only when the report reparses it for
-	// line-info documents (line-info payload mode). In every other case it can
-	// be dropped once all detectors and line-info reparses have completed.
-	executeScanParameters.inspector.SetReleasePostEvalData(!c.ScanParams.LineInfoPayload)
-	// Every finding Inspect returns goes straight to storage.
-	executeScanParameters.inspector.SetCompactFindingsAtDecode(true)
-
 	if executeScanParameters.moduleCleanup != nil {
 		defer executeScanParameters.moduleCleanup()
 	}
@@ -265,7 +254,7 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 
 	if err = runner.PrepareAndScan(
 		ctx,
-		c.ScanParams.ScanID, c.ScanParams.OpenAPIResolveReferences, c.ScanParams.MaxResolverDepth,
+		c.ScanParams.ScanID, c.ScanParams.MaxResolverDepth,
 		executeScanParameters.services); err != nil {
 		contextLogger.Err(err).Msgf("failed to prepare and scan %v", err)
 		return nil, err
@@ -334,12 +323,10 @@ func (c *Client) createQueryFilter() *source.QueryInspectorParameters {
 	}
 
 	queryFilter := source.QueryInspectorParameters{
-		ExcludeQueries:      excludeQueries,
-		IncludeQueries:      includeQueries,
-		ExperimentalQueries: c.ScanParams.ExperimentalQueries,
-		InputDataPath:       c.ScanParams.InputData,
-		BomQueries:          c.ScanParams.BillOfMaterials,
-		FlagEvaluator:       c.FlagEvaluator,
+		ExcludeQueries: excludeQueries,
+		IncludeQueries: includeQueries,
+		InputDataPath:  c.ScanParams.InputData,
+		FlagEvaluator:  c.FlagEvaluator,
 	}
 
 	return &queryFilter
@@ -353,7 +340,6 @@ func (c *Client) createService(
 	t runner.Tracker,
 	store runner.Storage,
 	types []string,
-	cloudProviders []string,
 	flagEvaluator featureflags.FlagEvaluator,
 	filePlatform map[string]string,
 	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
@@ -394,7 +380,6 @@ func (c *Client) createService(
 		MergeAllow:        mergeAllow,
 		IncludeJSON:       c.ScanParams.ShouldScanTfPlans,
 		Types:             types,
-		CloudProviders:    cloudProviders,
 	})
 	if err != nil {
 		return nil, err

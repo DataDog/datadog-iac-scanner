@@ -134,7 +134,7 @@ func createParserSourceProvider(path string) ([]*parser.Parser,
 		Add(&jsonParser.Parser{}).
 		Add(&yamlParser.Parser{}).
 		Add(terraformParser.NewDefault()).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 
 	mockFilesSource, _ := provider.NewFileSystemSourceProvider(ctx, []string{path}, []string{}, []string{})
 

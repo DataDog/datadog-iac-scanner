@@ -59,7 +59,7 @@ func TestSink_countsParsedTerraformPlans(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			parsers, err := parser.NewBuilder(ctx).Add(&jsonParser.Parser{}).Build([]string{""}, []string{""})
+			parsers, err := parser.NewBuilder(ctx).Add(&jsonParser.Parser{}).Build([]string{""})
 			require.NoError(t, err)
 			tr, err := tracker.NewTracker(3)
 			require.NoError(t, err)

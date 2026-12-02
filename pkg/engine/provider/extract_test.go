@@ -6,7 +6,6 @@
 package provider
 
 import (
-	"context"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/test"
@@ -60,17 +59,12 @@ func TestProvider_GetSources(t *testing.T) {
 		},
 	}
 
-	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := GetSources(ctx, tt.args.source, "")
-			if (err != nil) != tt.wantErr {
-				t.Errorf("GetSources() = %v, wantErr = %v", err, tt.wantErr)
-			}
-			if !tt.wantErr {
-				require.NotNil(t, got.Path)
-				require.NotNil(t, got.ExtractionMap)
-			}
+			got := GetSources(tt.args.source)
+			require.Equal(t, tt.args.source, got.Path)
+			require.NotNil(t, got.ExtractionMap)
+			require.Empty(t, got.ExtractionMap)
 		})
 	}
 }

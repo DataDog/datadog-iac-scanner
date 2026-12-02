@@ -216,7 +216,33 @@ func hashBaseInputData(baseInputData map[string]string) map[string]uint64 {
 
 // VulnerabilityBuilder represents a function that will build a vulnerability
 type VulnerabilityBuilder func(ctx context.Context, qCtx *QueryContext, tracker Tracker, v interface{},
-	detector *detector.DetectLine, useOldSeverities bool, queryDuration time.Duration) (*model.Vulnerability, error)
+	detector *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error)
+
+// InspectorOptions configures an Inspector constructed by NewInspector.
+type InspectorOptions struct {
+	QueriesSource source.QueriesSource
+	VulnBuilder   VulnerabilityBuilder
+	Tracker       Tracker
+	QueryParams   *source.QueryInspectorParameters
+	RuleConfigs   map[string]config.IacRuleConfig
+	RepoPath      string
+	NeedsLog      bool
+	NumWorkers    int
+	FlagEvaluator featureflags.FlagEvaluator
+	FS            vfs.FS
+	UseRulesCache bool
+
+	RemoteModuleDirs             map[string]RemoteModuleDirectory
+	RemoteModuleProvenance       map[string]RemoteModuleProvenance
+	ExternalModulePaths          []string
+	Inventory                    InventorySink
+	TerraformRootVars            map[string]cty.Value
+	MergeAllow                   []string
+	ReleaseDocumentsAfterPayload bool
+	ReleasePostEvalData          bool
+	CompactFindingsAtDecode      bool
+	EvalGcRelief                 bool
+}
 
 // PreparedQuery includes the opaQuery and its metadata
 type PreparedQuery struct {
@@ -242,7 +268,6 @@ type Inspector struct {
 	repoPath             string
 	enableCoverageReport bool
 	coverageReport       cover.Report
-	useOldSeverities     bool
 	numWorkers           int
 	flagEvaluator        featureflags.FlagEvaluator
 	useRulesCache        bool
@@ -430,25 +455,12 @@ var safeCapabilities = sync.OnceValue(func() *ast.Capabilities {
 	return caps
 })
 
-// NewInspector initializes a inspector, compiling and loading queries for scan and its tracker
-func NewInspector(
-	ctx context.Context,
-	queriesSource source.QueriesSource,
-	vb VulnerabilityBuilder,
-	tracker Tracker,
-	queryParameters *source.QueryInspectorParameters,
-	ruleConfigs map[string]config.IacRuleConfig,
-	repoPath string,
-	useOldSeverities bool,
-	needsLog bool,
-	numWorkers int,
-	flagEvaluator featureflags.FlagEvaluator,
-	fsys vfs.FS,
-	useRulesCache bool,
-) (*Inspector, error) {
+// NewInspector initializes an inspector, compiling and loading queries for scan and its tracker.
+func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, error) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("engine.NewInspector()")
 
+	repoPath := opts.RepoPath
 	if repoPath != "" {
 		absolute, err := filepath.Abs(repoPath)
 		if err != nil {
@@ -457,55 +469,84 @@ func NewInspector(
 		repoPath = absolute
 	}
 
+	fsys := opts.FS
 	if fsys == nil {
 		fsys = vfs.DiskFS{}
 	}
 
-	queries, err := queriesSource.GetQueries(ctx, queryParameters)
+	vb := opts.VulnBuilder
+	if vb == nil {
+		vb = DefaultVulnerabilityBuilder
+	}
+
+	queries, err := opts.QueriesSource.GetQueries(ctx, opts.QueryParams)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get queries")
 	}
 
 	contextLogger.Info().Msgf("Queries loaded: %d", len(queries))
 
-	commonLibrary, err := queriesSource.GetQueryLibrary(ctx, "common")
+	commonLibrary, err := opts.QueriesSource.GetQueryLibrary(ctx, "common")
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get library")
 	}
-	platformLibraries := getPlatformLibraries(ctx, queriesSource, queries)
+	platformLibraries := getPlatformLibraries(ctx, opts.QueriesSource, queries)
 
-	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, tracker)
+	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, opts.Tracker)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to prepare queries")
 	}
 
 	failedQueries := make(map[string]error)
 
-	if needsLog {
+	if opts.NeedsLog {
 		contextLogger.Info().
 			Msgf("Inspector initialized, number of queries=%d", queryLoader.querySum)
 	}
 
-	lineDetector := detector.NewDetectLine(tracker.GetOutputLines()).
+	lineDetector := detector.NewDetectLine(opts.Tracker.GetOutputLines()).
 		Add(helm.DetectKindLine{}, model.KindHELM).
 		Add(docker.DetectKindLine{}, model.KindDOCKER).
 		Add(&terraform.DetectKindLine{}, model.KindTerraform).
 		Add(detector.DockerComposeDetectLine{}, model.KindYAML)
 
+	var externalPathRoots map[string]bool
+	if len(opts.ExternalModulePaths) > 0 {
+		externalPathRoots = make(map[string]bool, len(opts.ExternalModulePaths))
+		for _, p := range opts.ExternalModulePaths {
+			externalPathRoots[filepath.Clean(p)] = true
+		}
+	}
+
+	var mergeAllow map[string]struct{}
+	if len(opts.MergeAllow) > 0 {
+		mergeAllow = tfpath.AllowSet(opts.MergeAllow)
+	}
+
 	return &Inspector{
-		QueryLoader:      &queryLoader,
-		queriesSource:    queriesSource,
-		vb:               vb,
-		tracker:          tracker,
-		failedQueries:    failedQueries,
-		ruleConfigs:      ruleConfigs,
-		detector:         lineDetector,
-		repoPath:         repoPath,
-		useOldSeverities: useOldSeverities,
-		numWorkers:       utils.AdjustNumWorkers(numWorkers),
-		flagEvaluator:    flagEvaluator,
-		fsys:             fsys,
-		useRulesCache:    useRulesCache,
+		QueryLoader:                  &queryLoader,
+		queriesSource:                opts.QueriesSource,
+		vb:                           vb,
+		tracker:                      opts.Tracker,
+		failedQueries:                failedQueries,
+		ruleConfigs:                  opts.RuleConfigs,
+		detector:                     lineDetector,
+		repoPath:                     repoPath,
+		numWorkers:                   utils.AdjustNumWorkers(opts.NumWorkers),
+		flagEvaluator:                opts.FlagEvaluator,
+		fsys:                         fsys,
+		useRulesCache:                opts.UseRulesCache,
+		remoteModuleDirs:             opts.RemoteModuleDirs,
+		remoteModuleProvenance:       opts.RemoteModuleProvenance,
+		externalPathRoots:            externalPathRoots,
+		inventory:                    opts.Inventory,
+		terraformRootVars:            maps.Clone(opts.TerraformRootVars),
+		mergeAllow:                   mergeAllow,
+		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
+		releasePostEvalData:          opts.ReleasePostEvalData,
+		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
+		compactFindingsAtDecode:      opts.CompactFindingsAtDecode,
+		evalGcRelief:                 opts.EvalGcRelief,
 	}, nil
 }
 
@@ -1750,7 +1791,7 @@ func resultItems(results rego.ResultSet) ([]interface{}, error) {
 func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Inspector,
 	queryResultItem interface{}, queryDuration time.Duration) (*model.Vulnerability, bool) {
 	contextLogger := logger.FromContext(ctx)
-	vulnerability, err := c.vb(ctx, qCtx, c.tracker, queryResultItem, c.detector, c.useOldSeverities, queryDuration)
+	vulnerability, err := c.vb(ctx, qCtx, c.tracker, queryResultItem, c.detector, queryDuration)
 	if err != nil && err.Error() == ErrNoResult.Error() {
 		// Ignoring bad results
 		return nil, false

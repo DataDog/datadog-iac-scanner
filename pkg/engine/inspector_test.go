@@ -61,17 +61,16 @@ func (s *stubQueriesSource) GetQueryLibrary(_ context.Context, platform string) 
 // with no rules. Set `querySource` to plug in a custom QueriesSource (e.g. a
 // gomock) instead of the default in-memory stub backed by `queries`.
 type inspectorOpts struct {
-	queries          []model.QueryMetadata
-	querySource      source.QueriesSource
-	queryParameters  *source.QueryInspectorParameters
-	repoPath         string
-	useOldSeverities bool
-	needsLog         bool
-	numWorkers       int
-	vb               VulnerabilityBuilder
-	tracker          Tracker
-	flagEvaluator    featureflags.FlagEvaluator
-	useRulesCache    bool
+	queries         []model.QueryMetadata
+	querySource     source.QueriesSource
+	queryParameters *source.QueryInspectorParameters
+	repoPath        string
+	needsLog        bool
+	numWorkers      int
+	vb              VulnerabilityBuilder
+	tracker         Tracker
+	flagEvaluator   featureflags.FlagEvaluator
+	useRulesCache   bool
 }
 
 // newTestInspector runs the real [NewInspector] against a configurable
@@ -94,7 +93,7 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 	}
 	if opts.vb == nil {
 		opts.vb = func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
-			_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+			_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 			return &model.Vulnerability{}, nil
 		}
 	}
@@ -105,21 +104,18 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 		opts.flagEvaluator = featureflags.NewLocalEvaluator()
 	}
 
-	ins, err := NewInspector(
-		context.Background(),
-		opts.querySource,
-		opts.vb,
-		opts.tracker,
-		opts.queryParameters,
-		nil,
-		opts.repoPath,
-		opts.useOldSeverities,
-		opts.needsLog,
-		opts.numWorkers,
-		opts.flagEvaluator,
-		vfs.DiskFS{},
-		opts.useRulesCache,
-	)
+	ins, err := NewInspector(context.Background(), &InspectorOptions{
+		QueriesSource: opts.querySource,
+		VulnBuilder:   opts.vb,
+		Tracker:       opts.tracker,
+		QueryParams:   opts.queryParameters,
+		RepoPath:      opts.repoPath,
+		NeedsLog:      opts.needsLog,
+		NumWorkers:    opts.numWorkers,
+		FlagEvaluator: opts.flagEvaluator,
+		FS:            vfs.DiskFS{},
+		UseRulesCache: opts.useRulesCache,
+	})
 	require.NoError(t, err)
 	return ins
 }
@@ -886,7 +882,7 @@ func TestGetVulnerabilitiesFromQuery_SuppressionPaths(t *testing.T) {
 			built := buildVulnerability()
 			ins := newTestInspector(t, inspectorOpts{
 				vb: func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
-					_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+					_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 					return built, nil
 				},
 			})
@@ -931,7 +927,7 @@ func TestGetVulnerabilitiesFromQuery_SuppressedSurvivesUndetectedLine(t *testing
 
 	ins := newTestInspector(t, inspectorOpts{
 		vb: func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
-			_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+			_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 			return built, nil
 		},
 	})
@@ -976,7 +972,7 @@ func TestGetVulnerabilitiesFromQuery_FirstJustificationWins(t *testing.T) {
 
 	ins := newTestInspector(t, inspectorOpts{
 		vb: func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
-			_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+			_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 			return built, nil
 		},
 	})
@@ -1565,7 +1561,7 @@ func TestInspector_FailedQueriesConcurrentWrites(t *testing.T) {
 		// vb always errors (and never with ErrNoResult), forcing the
 		// worker-side failedQueries write in getVulnerabilitiesFromQuery.
 		vb: func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
-			_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+			_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 			return nil, buildErr
 		},
 	})

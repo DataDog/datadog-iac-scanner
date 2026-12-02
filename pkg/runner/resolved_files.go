@@ -51,7 +51,6 @@ func (s *Service) storeResolvedFiles(
 	resFiles model.ResolvedFiles,
 	kind model.FileKind,
 	scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int) []string {
 	contextLogger := logger.FromContext(ctx)
 	sourceCache := make(map[string]*resolvedSourceData)
@@ -65,7 +64,7 @@ func (s *Service) storeResolvedFiles(
 
 		isMinified := minified.IsMinified(rfile.FileName, rfile.Content)
 		documents, err := s.parseResolvedFile(
-			ctx, rfile.FileName, rfile.Content, kind, openAPIResolveReferences, isMinified, maxResolverDepth)
+			ctx, rfile.FileName, rfile.Content, kind, isMinified, maxResolverDepth)
 		if err != nil {
 			if documents.Kind == "break" {
 				continue
@@ -84,7 +83,7 @@ func (s *Service) storeResolvedFiles(
 		}
 
 		s.setResolvedLineMetadata(ctx, &documents, rfile, sourceCache, kind,
-			openAPIResolveReferences, isMinified, maxResolverDepth)
+			isMinified, maxResolverDepth)
 
 		cached := sourceCache[rfile.FileName]
 		if len(documents.IgnoreLines) > 0 {
@@ -136,7 +135,7 @@ func (s *Service) storeResolvedFiles(
 			if kind == model.KindHELM {
 				file.SetLineInfoLoader(newHelmLineInfoLoader(
 					s.Parser, rfile, ownedRenderedContent, docIdx,
-					openAPIResolveReferences, isMinified, maxResolverDepth))
+					isMinified, maxResolverDepth))
 				file.SetLineInfoOptional()
 			}
 			s.saveToFile(ctx, &file)
@@ -193,7 +192,7 @@ func (s *Service) setResolvedLineMetadata(
 	rfile *model.ResolvedHelm,
 	sourceCache map[string]*resolvedSourceData,
 	kind model.FileKind,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int,
 ) {
 	cached := sourceCache[rfile.FileName]
@@ -214,7 +213,7 @@ func (s *Service) setResolvedLineMetadata(
 	if !cached.ignorePrepared {
 		cached.ignoreLines, cached.ignoreErr = s.getOriginalIgnoreLines(ctx,
 			rfile.FileName, rfile.OriginalData,
-			kind, openAPIResolveReferences, isMinified, maxResolverDepth)
+			kind, isMinified, maxResolverDepth)
 		cached.ignorePrepared = true
 	}
 	if cached.ignoreErr == nil {
@@ -244,15 +243,15 @@ func (s *Service) parseResolvedFile(
 	filename string,
 	content []byte,
 	kind model.FileKind,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int,
 ) (parser.ParsedDocument, error) {
 	if isHelmJSONFile(kind, filename) && s.Parser.Parsers.GetKind() == model.KindYAML {
 		return s.Parser.ParseContent(
-			ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+			ctx, filename, content, isMinified, maxResolverDepth)
 	}
 	return s.Parser.Parse(
-		ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+		ctx, filename, content, isMinified, maxResolverDepth)
 }
 
 func isHelmJSONFile(kind model.FileKind, filename string) bool {
@@ -264,25 +263,23 @@ func newHelmLineInfoLoader(
 	rfile *model.ResolvedHelm,
 	renderedContent string,
 	renderedDocumentIndex int,
-	openAPIResolveReferences bool,
 	isMinified bool,
 	maxResolverDepth int,
 ) func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
 	if rfile.IsCRD {
 		return newOriginalResolvedLineInfoLoader(
 			p, rfile.FileName, rfile.SourceDocumentIndex,
-			openAPIResolveReferences, isMinified, maxResolverDepth)
+			isMinified, maxResolverDepth)
 	}
 	return newResolvedLineInfoLoader(
 		p, rfile.FileName, renderedContent, renderedDocumentIndex,
-		openAPIResolveReferences, isMinified, maxResolverDepth)
+		isMinified, maxResolverDepth)
 }
 
 func newResolvedLineInfoLoader(
 	p *parser.Parser,
 	filename, renderedContent string,
 	docIdx int,
-	openAPIResolveReferences bool,
 	isMinified bool,
 	maxResolverDepth int,
 ) func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
@@ -291,10 +288,10 @@ func newResolvedLineInfoLoader(
 			content := []byte(renderedContent)
 			if isHelmJSONFile(model.KindHELM, filename) && p.Parsers.GetKind() == model.KindYAML {
 				return p.ParseContent(
-					ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+					ctx, filename, content, isMinified, maxResolverDepth)
 			}
 			return p.Parse(
-				ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+				ctx, filename, content, isMinified, maxResolverDepth)
 		})
 }
 
@@ -302,7 +299,6 @@ func newOriginalResolvedLineInfoLoader(
 	p *parser.Parser,
 	filename string,
 	sourceDocumentIndex int,
-	openAPIResolveReferences bool,
 	isMinified bool,
 	maxResolverDepth int,
 ) func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
@@ -311,10 +307,10 @@ func newOriginalResolvedLineInfoLoader(
 			content := []byte(f.OriginalData)
 			if isHelmJSONFile(model.KindHELM, filename) && p.Parsers.GetKind() == model.KindYAML {
 				return p.ParseContent(
-					ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+					ctx, filename, content, isMinified, maxResolverDepth)
 			}
 			return p.Parse(
-				ctx, filename, content, openAPIResolveReferences, isMinified, maxResolverDepth)
+				ctx, filename, content, isMinified, maxResolverDepth)
 		})
 }
 
@@ -452,12 +448,12 @@ func isCommentOnlyContent(content []byte) bool {
 func (s *Service) getOriginalIgnoreLines(ctx context.Context, filename string,
 	originalFile []uint8,
 	kind model.FileKind,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int) (ignoreLines []int, err error) {
 	refactor := blankPlainComments(helmaction.Blank(helmmarker.RemoveIDLines(originalFile)))
 
 	documentsOriginal, err := s.parseResolvedFile(
-		ctx, filename, refactor, kind, openAPIResolveReferences, isMinified, maxResolverDepth)
+		ctx, filename, refactor, kind, isMinified, maxResolverDepth)
 	if err == nil {
 		ignoreLines = documentsOriginal.IgnoreLines
 	}

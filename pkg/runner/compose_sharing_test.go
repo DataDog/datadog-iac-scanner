@@ -49,7 +49,7 @@ func TestSinkComposeIdenticalContentIsolated(t *testing.T) {
 	parsers, err := parser.NewBuilder(ctx).
 		WithFS(fsys).
 		Add(dockerComposeParser.NewDefaultWithFS(fsys)).
-		Build([]string{"dockercompose"}, []string{""})
+		Build([]string{"dockercompose"})
 	require.NoError(t, err)
 
 	svc := &Service{
@@ -70,7 +70,7 @@ func TestSinkComposeIdenticalContentIsolated(t *testing.T) {
 		for _, path := range order {
 			content := append([]byte(nil), base...)
 			require.NoError(t, svc.sinkContent(ctx, path, "scan1",
-				&Content{Content: &content, CountLines: 5}, nil, false, 1))
+				&Content{Content: &content, CountLines: 5}, nil, 1))
 		}
 		svc.filesMu.Lock()
 		files := append([]*model.FileMetadata(nil), svc.files...)
@@ -117,13 +117,13 @@ func TestSinkCICDDeclarationParseIsolation(t *testing.T) {
 	for _, order := range orders {
 		ctx := context.Background()
 		counted := &countingCIParser{Parser: &cicd.Parser{}, calls: make(map[string]int)}
-		parsers, err := parser.NewBuilder(ctx).WithFS(fsys).Add(counted).Build([]string{"cicd"}, []string{""})
+		parsers, err := parser.NewBuilder(ctx).WithFS(fsys).Add(counted).Build([]string{"cicd"})
 		require.NoError(t, err)
 		svc := &Service{Parser: parsers[0], Tracker: noopTracker{}, Storage: nopLineInfoStorage{}, Platforms: []string{"cicd"}}
 		pointers := make(map[string]uintptr)
 		for _, path := range order {
 			data := append([]byte(nil), content...)
-			require.NoError(t, svc.sinkContent(ctx, path, "scan", &Content{Content: &data}, nil, false, 1))
+			require.NoError(t, svc.sinkContent(ctx, path, "scan", &Content{Content: &data}, nil, 1))
 		}
 		require.Len(t, svc.files, len(paths))
 		require.Len(t, svc.parsedShares, 3, "identical bytes share only within their parse contract")

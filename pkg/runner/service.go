@@ -559,7 +559,6 @@ func newLineInfoLoader(
 	p *parser.Parser,
 	filename string,
 	docIdx int,
-	openAPIResolveReferences bool,
 	isMinified bool,
 	maxResolverDepth int,
 	exported bool,
@@ -570,7 +569,7 @@ func newLineInfoLoader(
 			if exported {
 				ctx = parser.WithLineInfoExport(ctx)
 			}
-			return p.Parse(ctx, filename, []byte(f.OriginalData), openAPIResolveReferences, isMinified, maxResolverDepth)
+			return p.Parse(ctx, filename, []byte(f.OriginalData), isMinified, maxResolverDepth)
 		})
 }
 

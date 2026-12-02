@@ -21,11 +21,9 @@ type QueryInspectorParameters struct {
 	// IncludeQueries specifies the queries that will be used
 	IncludeQueries QueryFilter
 	// ExcludeQueries specifies the queries that will not be used
-	ExcludeQueries      QueryFilter
-	ExperimentalQueries bool
-	InputDataPath       string
-	BomQueries          bool
-	FlagEvaluator       featureflags.FlagEvaluator
+	ExcludeQueries QueryFilter
+	InputDataPath  string
+	FlagEvaluator  featureflags.FlagEvaluator
 }
 
 // QueryFilter is a struct that represents the option to exclude queries by ids or by categories

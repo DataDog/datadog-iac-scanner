@@ -359,7 +359,6 @@ func (s *Server) analyze(ctx context.Context, req *analyzeRequest) (*analyzeResp
 	}
 
 	params := &scan.Parameters{
-		CloudProvider:    []string{""},
 		Path:             memfs.Paths(),
 		RepoPath:         "", // no git in server mode
 		PreviewLines:     3,

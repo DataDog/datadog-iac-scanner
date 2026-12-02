@@ -17,9 +17,8 @@ import (
 // NewDatadogSource creates a DatadogSource with the given options.
 func NewDatadogSource(client datadog.Client, options ...DatadogSourceOption) (QueriesSource, error) {
 	out := &DatadogSource{
-		client:               client,
-		wantedPlatforms:      []string{""},
-		wantedCloudProviders: []string{""},
+		client:          client,
+		wantedPlatforms: []string{""},
 	}
 	for _, option := range options {
 		option(out)
@@ -35,14 +34,6 @@ func WithWantedPlatforms(platforms []string) DatadogSourceOption {
 	}
 }
 
-// WithWantedCloudProviders specifies a list of providers to read queries for.
-// If unspecified, all providers will be read.
-func WithWantedCloudProviders(providers []string) DatadogSourceOption {
-	return func(ds *DatadogSource) {
-		ds.wantedCloudProviders = slices.Clone(providers)
-	}
-}
-
 // WithLibrarySource specifies the QueriesSource that should be used for libraries.
 func WithLibrarySource(source QueriesSource) DatadogSourceOption {
 	return func(ds *DatadogSource) {
@@ -54,12 +45,11 @@ type DatadogSourceOption func(source *DatadogSource)
 
 // DatadogSource is a QueriesSource that reads queries and libraries from the Datadog API.
 type DatadogSource struct {
-	client               datadog.Client
-	librarySource        QueriesSource
-	wantedPlatforms      []string
-	wantedCloudProviders []string
-	mu                   sync.RWMutex
-	libraries            map[string]RegoLibraries // nil until a successful fetch; errors are not cached
+	client          datadog.Client
+	librarySource   QueriesSource
+	wantedPlatforms []string
+	mu              sync.RWMutex
+	libraries       map[string]RegoLibraries // nil until a successful fetch; errors are not cached
 }
 
 func (s *DatadogSource) GetQueries(ctx context.Context, querySelection *QueryInspectorParameters) ([]model.QueryMetadata, error) {
@@ -121,13 +111,10 @@ func (s *DatadogSource) filterRules(ruleset *datadog.Ruleset, selection *QueryIn
 		if !rule.IsPublished {
 			continue
 		}
-		if rule.IsTesting && !selection.ExperimentalQueries {
+		if rule.IsTesting {
 			continue
 		}
 		if !s.isWantedPlatform(rule.Platform) {
-			continue
-		}
-		if !s.isWantedCloudProvider(rule.Provider) {
 			continue
 		}
 		if !checkIncluded(rule, selection) || checkExcluded(rule, selection) {
@@ -149,20 +136,6 @@ func (s *DatadogSource) isWantedPlatform(platform string) bool {
 	return isInCaseInsensitiveList(&platform, s.wantedPlatforms)
 }
 
-// isWantedCloudProvider checks if the given provider is in the list of wanted providers.
-func (s *DatadogSource) isWantedCloudProvider(provider *string) bool {
-	if s.wantedCloudProviders[0] == "" {
-		return true
-	}
-	if provider == nil {
-		return false
-	}
-	if strings.EqualFold(*provider, "Common") {
-		return true
-	}
-	return isInCaseInsensitiveList(provider, s.wantedCloudProviders)
-}
-
 func checkExcluded(rule *datadog.Rule, selection *QueryInspectorParameters) bool {
 	for _, ref := range selection.ExcludeQueries.ByIDs {
 		if utils.RuleIDMatches(rule.ID, stringPtrValue(rule.LegacyId), rule.LegacyIds, ref) {
@@ -171,7 +144,7 @@ func checkExcluded(rule *datadog.Rule, selection *QueryInspectorParameters) bool
 	}
 	return isInCaseInsensitiveList(&rule.Category, selection.ExcludeQueries.ByCategories) ||
 		isInCaseInsensitiveList(&rule.Severity, selection.ExcludeQueries.BySeverities) ||
-		(!selection.BomQueries && strings.EqualFold(rule.Severity, model.SeverityTrace))
+		strings.EqualFold(rule.Severity, model.SeverityTrace)
 }
 
 func checkIncluded(rule *datadog.Rule, selection *QueryInspectorParameters) bool {

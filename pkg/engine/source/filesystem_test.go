@@ -28,7 +28,7 @@ func TestFilesystemSource_GetQueryLibrary(t *testing.T) { //nolint
 	ctx := context.Background()
 	for _, platform := range []string{"terraform", "common", "cloudFormation", "ansible", "k8s", "cicd"} {
 		t.Run("get_generic_query_"+strings.ToLower(platform), func(t *testing.T) {
-			s := NewFilesystemSource(ctx, []string{"."}, []string{""}, []string{""}, libDir, false)
+			s := NewFilesystemSource(ctx, []string{"."}, []string{""}, libDir)
 			got, err := s.GetQueryLibrary(ctx, platform)
 			require.NoError(t, err)
 			assert.Contains(t, got.LibraryCode, "generic."+strings.ToLower(platform))
@@ -36,7 +36,7 @@ func TestFilesystemSource_GetQueryLibrary(t *testing.T) { //nolint
 	}
 
 	t.Run("get_generic_query_unknown", func(t *testing.T) {
-		s := NewFilesystemSource(ctx, []string{"."}, []string{""}, []string{""}, libDir, false)
+		s := NewFilesystemSource(ctx, []string{"."}, []string{""}, libDir)
 		_, err := s.GetQueryLibrary(ctx, "unknown")
 		require.Error(t, err)
 	})
@@ -615,7 +615,7 @@ func TestFilesystemSource_localQueryDirs(t *testing.T) {
 			root := t.TempDir()
 			src, want, wantErr := tt.set(t, root)
 
-			source := NewFilesystemSource(ctx, src, []string{""}, []string{""}, "", true)
+			source := NewFilesystemSource(ctx, src, []string{""}, "")
 
 			got, err := source.localQueryDirs(ctx)
 			assert.ElementsMatch(t, normalizePaths(t, want), got)

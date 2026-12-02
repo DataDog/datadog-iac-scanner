@@ -59,7 +59,6 @@ func documentParams(root string) *Parameters {
 		RepoPath:         root,
 		QueriesPath:      []string{"."},
 		PreviewLines:     3,
-		CloudProvider:    []string{""},
 		Platform:         []string{"Kubernetes", "Dockerfile"},
 		ScanID:           "console",
 		MaxFileSizeFlag:  100,

@@ -108,7 +108,6 @@ func (s *Service) recordParseFailure(ctx context.Context, filename string, conte
 // sinkContent parses already-read file content; used when one read feeds several parsers.
 func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	c *Content, getErr error,
-	openAPIResolveReferences bool,
 	maxResolverDepth int) error {
 	s.Tracker.TrackFileFound(filename)
 
@@ -130,13 +129,13 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	if shared := s.lookupSharedParse(contract, *content); shared != nil {
 		fileCommands := s.Parser.CommentsCommands(ctx, filename, *content)
 		return s.sinkSharedParse(ctx, filename, scanID, shared.content, shared,
-			unrendered, fileCommands, c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content)
+			unrendered, fileCommands, c.IsMinified, maxResolverDepth, *content)
 	}
 
 	// Line info is rebuilt on demand (see SetLineInfoLoader below), so the
 	// documents' line markers are never read.
 	documents, err := s.Parser.Parse(iacparser.WithLazyLineInfo(ctx), filename, *content,
-		openAPIResolveReferences, c.IsMinified, maxResolverDepth)
+		c.IsMinified, maxResolverDepth)
 	if err != nil {
 		s.recordParseFailure(ctx, filename, *content, err)
 		return nil
@@ -173,7 +172,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 
 	for docIdx := range documents.Docs {
 		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, shareable,
-			c.IsMinified, openAPIResolveReferences, maxResolverDepth, *content, fileCommands); doc != nil {
+			c.IsMinified, maxResolverDepth, *content, fileCommands); doc != nil {
 			sharedDocs = append(sharedDocs, doc)
 		}
 	}
@@ -202,7 +201,7 @@ func (s *Service) sinkDocument(
 	documents *iacparser.ParsedDocument,
 	docIdx int,
 	unrendered *model.UnrenderedChart,
-	shareable, isMinified, openAPIResolveReferences bool,
+	shareable, isMinified bool,
 	maxResolverDepth int,
 	content []byte,
 	fileCommands model.CommentsCommands,
@@ -263,7 +262,7 @@ func (s *Service) sinkDocument(
 	}
 	file.UnrenderedHelm = unrendered
 	file.SetLineInfoLoader(newLineInfoLoader(
-		s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
+		s.Parser, filename, docIdx, isMinified, maxResolverDepth, s.LineInfoPayload))
 	file.SetLineInfoOptional()
 	if documents.Kind == model.KindTerraformPlan {
 		file.SetLineInfoRetention(s.planLineInfoRetention())
@@ -289,7 +288,7 @@ func (s *Service) sinkSharedParse(
 	shared *sharedParse,
 	unrendered *model.UnrenderedChart,
 	fileCommands model.CommentsCommands,
-	isMinified, openAPIResolveReferences bool,
+	isMinified bool,
 	maxResolverDepth int,
 	content []byte,
 ) error {
@@ -323,7 +322,7 @@ func (s *Service) sinkSharedParse(
 		}
 		file.UnrenderedHelm = unrendered
 		file.SetLineInfoLoader(newLineInfoLoader(
-			s.Parser, filename, docIdx, openAPIResolveReferences, isMinified, maxResolverDepth, s.LineInfoPayload))
+			s.Parser, filename, docIdx, isMinified, maxResolverDepth, s.LineInfoPayload))
 		file.SetLineInfoOptional()
 		file.SetLazyLines()
 		s.saveToFile(ctx, &file)
