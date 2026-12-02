@@ -17,537 +17,201 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type args struct {
-	value *yaml.Node
-}
-
-/*
-=============== TEST CASES ===================
-===================#1=========================
-key: false
-key_object:
-	null_object: null
-	int_object: 24
-	seq_object:
-		- key_seq: key_val
-	  	key_seq_2: key_val_2
-		- second_key: second_val
-      	second_key_2: second_val_2
-
-===================#2=========================
-
-- name: ansible
-ansible_object:
-name: object
-- name: ansible_2
-ansible_object_2:
-name: object_2
-
-===================#3=========================
-
-array:
-	- case1
-	- case2
-	- case3
-
-=============== TEST CASES ===================
-*/
-
-var tests = []struct {
-	name    string
-	m       *Document
-	args    args
-	wantErr bool
-	want    string
-}{
-	{
-		name: "test simple unmarshal",
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.MappingNode,
-				Content: []*yaml.Node{
-					{
-						Kind:  yaml.ScalarNode,
-						Value: "key",
-						Line:  1,
-					},
-					{
-						Kind:  yaml.ScalarNode,
-						Value: "false",
-						Tag:   "!!bool",
-					},
-					{
-						Kind:  yaml.ScalarNode,
-						Value: "key_object",
-						Line:  2,
-					},
-					{
-						Kind: yaml.MappingNode,
-						Content: []*yaml.Node{
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "null_object",
-								Line:  3,
-							},
-							{
-								Kind: yaml.ScalarNode,
-								Tag:  "!!null",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "int_object",
-								Line:  4,
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Tag:   "!!int",
-								Value: "24",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "seq_object",
-								Line:  5,
-							},
-							{
-								Kind: yaml.SequenceNode,
-								Content: []*yaml.Node{
-									{
-										Kind: yaml.MappingNode,
-										Content: []*yaml.Node{
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "key_seq",
-												Line:  6,
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "key_val",
-												Tag:   " !!str",
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "key_seq_2",
-												Line:  7,
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "key_val_2",
-												Tag:   " !!str",
-											},
-										},
-									},
-									{
-										Kind: yaml.MappingNode,
-										Content: []*yaml.Node{
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "second_key",
-												Line:  8,
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "second_val",
-												Tag:   " !!str",
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "second_key_2",
-												Line:  9,
-											},
-											{
-												Kind:  yaml.ScalarNode,
-												Value: "second_val_2",
-												Tag:   " !!str",
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		m:       &Document{},
-		wantErr: false,
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {
-				"_dd_line": 0
-			  },
-			  "_dd_key": {
-				"_dd_line": 1
-			  },
-			  "_dd_key_object": {
-				"_dd_line": 2
-			  }
-			},
-			"key": false,
-			"key_object": {
-			  "_dd_lines": {
-				"_dd__default": {
-				  "_dd_line": 2
-				},
-				"_dd_int_object": {
-				  "_dd_line": 4
-				},
-				"_dd_null_object": {
-				  "_dd_line": 3
-				},
-				"_dd_seq_object": {
-				  "_dd_arr": [
-					{
-					  "_dd__default": {
-						"_dd_line": 6
-					  },
-					  "_dd_key_seq": {
-						"_dd_line": 6
-					  },
-					  "_dd_key_seq_2": {
-						"_dd_line": 7
-					  }
-					},
-					{
-					  "_dd__default": {
-						"_dd_line": 8
-					  },
-					  "_dd_second_key": {
-						"_dd_line": 8
-					  },
-					  "_dd_second_key_2": {
-						"_dd_line": 9
-					  }
-					}
-				  ],
-				  "_dd_line": 5
-				}
-			  },
-			  "int_object": 24,
-			  "null_object": null,
-			  "seq_object": [
-				{
-				  "key_seq": "key_val",
-				  "key_seq_2": "key_val_2"
-				},
-				{
-				  "second_key": "second_val",
-				  "second_key_2": "second_val_2"
-				}
-			  ]
-			}
-		  }
-		  `,
-	},
-	{
-		name: "test playbooks yaml",
-		m:    &Document{},
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.SequenceNode,
-				Content: []*yaml.Node{
-					{
-						Kind: yaml.MappingNode,
-						Content: []*yaml.Node{
-							{
-								Kind:  yaml.ScalarNode,
-								Line:  1,
-								Value: "name",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "ansible",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "ansible_object",
-								Line:  2,
-							},
-							{
-								Kind: yaml.MappingNode,
-								Content: []*yaml.Node{
-									{
-										Kind:  yaml.ScalarNode,
-										Value: "name",
-										Line:  3,
-									},
-									{
-										Kind:  yaml.ScalarNode,
-										Value: "object",
-									},
-								},
-							},
-						},
-					},
-					{
-						Kind: yaml.MappingNode,
-						Content: []*yaml.Node{
-							{
-								Kind:  yaml.ScalarNode,
-								Line:  4,
-								Value: "name",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "ansible_2",
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Value: "ansible_object_2",
-								Line:  5,
-							},
-							{
-								Kind: yaml.MappingNode,
-								Content: []*yaml.Node{
-									{
-										Kind:  yaml.ScalarNode,
-										Value: "name",
-										Line:  6,
-									},
-									{
-										Kind:  yaml.ScalarNode,
-										Value: "object_2",
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-		wantErr: false,
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {
-				"_dd_arr": [
-				  {
-					"_dd__default": {
-					  "_dd_line": 0
-					},
-					"_dd_ansible_object": {
-					  "_dd_line": 2
-					},
-					"_dd_name": {
-					  "_dd_line": 1
-					}
-				  },
-				  {
-					"_dd__default": {
-					  "_dd_line": 0
-					},
-					"_dd_ansible_object_2": {
-					  "_dd_line": 5
-					},
-					"_dd_name": {
-					  "_dd_line": 4
-					}
-				  }
-				],
-				"_dd_line": 0
-			  }
-			},
-			"playbooks": [
-			  {
-				"ansible_object": {
-				  "_dd_lines": {
-					"_dd__default": {
-					  "_dd_line": 2
-					},
-					"_dd_name": {
-					  "_dd_line": 3
-					}
-				  },
-				  "name": "object"
-				},
-				"name": "ansible"
-			  },
-			  {
-				"ansible_object_2": {
-				  "_dd_lines": {
-					"_dd__default": {
-					  "_dd_line": 5
-					},
-					"_dd_name": {
-					  "_dd_line": 6
-					}
-				  },
-				  "name": "object_2"
-				},
-				"name": "ansible_2"
-			  }
-			]
-		  }
-		  `,
-	},
-	{
-		name:    "test array scalar nodes",
-		m:       &Document{},
-		wantErr: false,
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.MappingNode,
-				Content: []*yaml.Node{
-					{
-						Kind:  yaml.ScalarNode,
-						Value: "array",
-						Line:  1,
-					},
-					{
-						Kind: yaml.SequenceNode,
-						Content: []*yaml.Node{
-							{
-								Kind:  yaml.ScalarNode,
-								Tag:   "!!str",
-								Value: "case1",
-								Line:  2,
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Tag:   "!!str",
-								Value: "case2",
-								Line:  3,
-							},
-							{
-								Kind:  yaml.ScalarNode,
-								Tag:   "!!str",
-								Value: "case3",
-								Line:  4,
-							},
-						},
-					},
-				},
-			},
-		},
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {
-				"_dd_line": 0
-			  },
-			  "_dd_array": {
-				"_dd_arr": [
-				  {
-					"_dd__default": {
-					  "_dd_line": 2
-					}
-				  },
-				  {
-					"_dd__default": {
-					  "_dd_line": 3
-					}
-				  },
-				  {
-					"_dd__default": {
-					  "_dd_line": 4
-					}
-				  }
-				],
-				"_dd_line": 1
-			  }
-			},
-			"array": [
-			  "case1",
-			  "case2",
-			  "case3"
-			]
-		  }
-		  `,
-	},
-	{
-		name:    "test scalar integer formats (hex, octal, binary, underscores)",
-		m:       &Document{},
-		wantErr: false,
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.MappingNode,
-				Content: []*yaml.Node{
-					{Kind: yaml.ScalarNode, Value: "hex_int", Line: 1},
-					{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0x1A", Line: 1},
-					{Kind: yaml.ScalarNode, Value: "octal_int", Line: 2},
-					{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0o755", Line: 2},
-					{Kind: yaml.ScalarNode, Value: "binary_int", Line: 3},
-					{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0b1010", Line: 3},
-					{Kind: yaml.ScalarNode, Value: "underscored_int", Line: 4},
-					{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1_000_000", Line: 4},
-				},
-			},
-		},
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {"_dd_line": 0},
-			  "_dd_hex_int": {"_dd_line": 1},
-			  "_dd_octal_int": {"_dd_line": 2},
-			  "_dd_binary_int": {"_dd_line": 3},
-			  "_dd_underscored_int": {"_dd_line": 4}
-			},
-			"hex_int": 26,
-			"octal_int": 493,
-			"binary_int": 10,
-			"underscored_int": 1000000
-		  }`,
-	},
-	{
-		name:    "test float scalar",
-		m:       &Document{},
-		wantErr: false,
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.MappingNode,
-				Content: []*yaml.Node{
-					{Kind: yaml.ScalarNode, Value: "ratio", Line: 1},
-					{Kind: yaml.ScalarNode, Tag: "!!float", Value: "3.14", Line: 1},
-					{Kind: yaml.ScalarNode, Value: "count", Line: 2},
-					{Kind: yaml.ScalarNode, Tag: "!!int", Value: "42", Line: 2},
-				},
-			},
-		},
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {"_dd_line": 0},
-			  "_dd_ratio": {"_dd_line": 1},
-			  "_dd_count": {"_dd_line": 2}
-			},
-			"ratio": 3.14,
-			"count": 42
-		  }`,
-	},
-	{
-		name:    "test bool and null scalars",
-		m:       &Document{},
-		wantErr: false,
-		args: args{
-			value: &yaml.Node{
-				Kind: yaml.MappingNode,
-				Content: []*yaml.Node{
-					{Kind: yaml.ScalarNode, Value: "enabled", Line: 1},
-					{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true", Line: 1},
-					{Kind: yaml.ScalarNode, Value: "disabled", Line: 2},
-					{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "false", Line: 2},
-					{Kind: yaml.ScalarNode, Value: "empty", Line: 3},
-					{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null", Line: 3},
-				},
-			},
-		},
-		want: `{
-			"_dd_lines": {
-			  "_dd__default": {"_dd_line": 0},
-			  "_dd_enabled": {"_dd_line": 1},
-			  "_dd_disabled": {"_dd_line": 2},
-			  "_dd_empty": {"_dd_line": 3}
-			},
-			"enabled": true,
-			"disabled": false,
-			"empty": null
-		  }`,
-	},
-}
-
 func TestDocument_UnmarshalYAML(t *testing.T) {
 	ctx := context.Background()
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "test simple unmarshal",
+			yaml: `key: false
+key_object:
+  null_object: null
+  int_object: 24
+  seq_object:
+    - key_seq: key_val
+      key_seq_2: key_val_2
+    - second_key: second_val
+      second_key_2: second_val_2
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {"_dd_line": 0},
+					"_dd_key": {"_dd_line": 1},
+					"_dd_key_object": {"_dd_line": 2}
+				},
+				"key": false,
+				"key_object": {
+					"_dd_lines": {
+						"_dd__default": {"_dd_line": 2},
+						"_dd_int_object": {"_dd_line": 4},
+						"_dd_null_object": {"_dd_line": 3},
+						"_dd_seq_object": {
+							"_dd_arr": [
+								{
+									"_dd__default": {"_dd_line": 6},
+									"_dd_key_seq": {"_dd_line": 6},
+									"_dd_key_seq_2": {"_dd_line": 7}
+								},
+								{
+									"_dd__default": {"_dd_line": 8},
+									"_dd_second_key": {"_dd_line": 8},
+									"_dd_second_key_2": {"_dd_line": 9}
+								}
+							],
+							"_dd_line": 5
+						}
+					},
+					"int_object": 24,
+					"null_object": null,
+					"seq_object": [
+						{"key_seq": "key_val", "key_seq_2": "key_val_2"},
+						{"second_key": "second_val", "second_key_2": "second_val_2"}
+					]
+				}
+			}`,
+		},
+		{
+			name: "test playbooks yaml",
+			yaml: `- name: ansible
+  ansible_object:
+    name: object
+- name: ansible_2
+  ansible_object_2:
+    name: object_2
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {
+						"_dd_arr": [
+							{
+								"_dd__default": {"_dd_line": 1},
+								"_dd_ansible_object": {"_dd_line": 2},
+								"_dd_name": {"_dd_line": 1}
+							},
+							{
+								"_dd__default": {"_dd_line": 4},
+								"_dd_ansible_object_2": {"_dd_line": 5},
+								"_dd_name": {"_dd_line": 4}
+							}
+						],
+						"_dd_line": 0
+					}
+				},
+				"playbooks": [
+					{
+						"ansible_object": {
+							"_dd_lines": {
+								"_dd__default": {"_dd_line": 2},
+								"_dd_name": {"_dd_line": 3}
+							},
+							"name": "object"
+						},
+						"name": "ansible"
+					},
+					{
+						"ansible_object_2": {
+							"_dd_lines": {
+								"_dd__default": {"_dd_line": 5},
+								"_dd_name": {"_dd_line": 6}
+							},
+							"name": "object_2"
+						},
+						"name": "ansible_2"
+					}
+				]
+			}`,
+		},
+		{
+			name: "test array scalar nodes",
+			yaml: `array:
+  - case1
+  - case2
+  - case3
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {"_dd_line": 0},
+					"_dd_array": {
+						"_dd_arr": [
+							{"_dd__default": {"_dd_line": 2}},
+							{"_dd__default": {"_dd_line": 3}},
+							{"_dd__default": {"_dd_line": 4}}
+						],
+						"_dd_line": 1
+					}
+				},
+				"array": ["case1", "case2", "case3"]
+			}`,
+		},
+		{
+			name: "test scalar integer formats (hex, octal, binary, underscores)",
+			yaml: `hex_int: 0x1A
+octal_int: 0o755
+binary_int: 0b1010
+underscored_int: 1_000_000
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {"_dd_line": 0},
+					"_dd_hex_int": {"_dd_line": 1},
+					"_dd_octal_int": {"_dd_line": 2},
+					"_dd_binary_int": {"_dd_line": 3},
+					"_dd_underscored_int": {"_dd_line": 4}
+				},
+				"hex_int": 26,
+				"octal_int": 493,
+				"binary_int": 10,
+				"underscored_int": 1000000
+			}`,
+		},
+		{
+			name: "test float scalar",
+			yaml: `ratio: 3.14
+count: 42
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {"_dd_line": 0},
+					"_dd_ratio": {"_dd_line": 1},
+					"_dd_count": {"_dd_line": 2}
+				},
+				"ratio": 3.14,
+				"count": 42
+			}`,
+		},
+		{
+			name: "test bool and null scalars",
+			yaml: `enabled: true
+disabled: false
+empty: null
+`,
+			want: `{
+				"_dd_lines": {
+					"_dd__default": {"_dd_line": 0},
+					"_dd_enabled": {"_dd_line": 1},
+					"_dd_disabled": {"_dd_line": 2},
+					"_dd_empty": {"_dd_line": 3}
+				},
+				"enabled": true,
+				"disabled": false,
+				"empty": null
+			}`,
+		},
+	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.m.UnmarshalYAML(ctx, tt.args.value, nil); (err != nil) != tt.wantErr {
-				t.Errorf("Document.UnmarshalYAML() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			compareJSONLine(t, tt.m, tt.want)
+			var root yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(tt.yaml), &root))
+			require.Equal(t, yaml.DocumentNode, root.Kind)
+			require.Len(t, root.Content, 1)
+
+			doc := &Document{}
+			require.NoError(t, doc.UnmarshalYAML(ctx, root.Content[0], nil))
+			compareJSONLine(t, doc, tt.want)
 		})
 	}
 }

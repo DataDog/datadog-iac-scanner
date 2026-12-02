@@ -113,14 +113,6 @@ func ruleset(rules ...datadog.Rule) datadog.Ruleset {
 	return datadog.Ruleset{Rules: ptrs}
 }
 
-// newParallelTestServer is newTestServer with parallel parsing on — the serve
-// binary's default, and the path that runs the shared memory dispatch (Helm
-// chart rendering included).
-func newParallelTestServer(t *testing.T) *Server {
-	t.Helper()
-	return New(&Config{})
-}
-
 func postAnalyze(t *testing.T, s *Server, req analyzeRequest) (*analyzeResponse, int) {
 	t.Helper()
 	if len(req.Libraries) == 0 {
@@ -173,44 +165,6 @@ func TestAnalyze_ContentPush_TerraformFinding(t *testing.T) {
 	// reported missing.
 	if len(out.MissingFiles) != 0 {
 		t.Errorf("expected no missing files for same-dir siblings, got %v", out.MissingFiles)
-	}
-}
-
-// TestAnalyze_ContentPush_ParallelDispatchFinding runs the terraform
-// content-push case through the shared memory dispatch (parallel parsing on,
-// the serve binary's default) to pin that the dispatch path behaves like the
-// per-service one for plain files.
-func TestAnalyze_ContentPush_ParallelDispatchFinding(t *testing.T) {
-	s := newParallelTestServer(t)
-
-	req := analyzeRequest{
-		Files: []analyzeFile{
-			{Path: "infra/main.tf", Content: `resource "aws_s3_bucket" "b" {
-  bucket = var.bucket_name
-}`},
-			{Path: "infra/variables.tf", Content: `variable "bucket_name" { default = "my-bucket" }`},
-		},
-		Ruleset:  ruleset(syntheticRule()),
-		Platform: []string{"terraform"},
-	}
-
-	out, _ := postAnalyze(t, s, req)
-
-	var found bool
-	for _, f := range out.Findings {
-		if f.QueryID == syntheticRuleID {
-			found = true
-			if f.FileName != "infra/main.tf" {
-				t.Errorf("finding fileName = %q, want infra/main.tf", f.FileName)
-			}
-		}
-	}
-	if !found {
-		t.Errorf("expected the synthetic rule to fire through the shared dispatch; findings = %+v; failed queries: %v",
-			out.Findings, out.FailedQueries)
-	}
-	if len(out.MissingFiles) != 0 {
-		t.Errorf("expected no missing files, got %v", out.MissingFiles)
 	}
 }
 

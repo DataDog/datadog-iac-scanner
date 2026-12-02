@@ -393,16 +393,14 @@ DatadogPolicy contains result if {
 				if safe {
 					content = strings.ReplaceAll(content, tc.unsafe, tc.safe)
 				}
-				directory, err := os.MkdirTemp(".", "alias-report-")
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, os.RemoveAll(directory)) })
-				path := filepath.Join(directory, tc.filename)
-				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				directory := t.TempDir()
+				t.Chdir(directory)
+				require.NoError(t, os.WriteFile(tc.filename, []byte(content), 0o600))
 				library := strings.ToLower(tc.platform)
 				if tc.platform == "Kubernetes" {
 					library = "k8s"
 				}
-				_, output := scanWithOfflineBundleOutput(t, path, tc.platform, library, &datadog.Rule{
+				_, output := scanWithOfflineBundleOutput(t, tc.filename, tc.platform, library, &datadog.Rule{
 					ID: "yaml-alias-test", Name: "Alias test", ShortDescription: "Alias test", Platform: tc.platform,
 					Type: "rego", RegoQuery: []byte(tc.query), Severity: "HIGH", IsPublished: true,
 				})
@@ -455,9 +453,8 @@ DatadogPolicy contains result if {
 	} {
 		for _, mode := range []string{"unsafe", "safe", "suppressed"} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, mode), func(t *testing.T) {
-				directory, err := os.MkdirTemp(".", "alias-partial-")
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, os.RemoveAll(directory)) })
+				directory := t.TempDir()
+				t.Chdir(directory)
 				content := tc.source
 				if mode == "safe" {
 					content = strings.ReplaceAll(content, "hostNetwork: true", "hostNetwork: false")
@@ -467,9 +464,8 @@ DatadogPolicy contains result if {
 					content = strings.ReplaceAll(content, "spec: {hostNetwork:", "# dd-iac-scan ignore-line\nspec: {hostNetwork:")
 					line++
 				}
-				path := filepath.Join(directory, "pod.yaml")
-				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-				_, output := scanWithOfflineBundleOutput(t, path, "Kubernetes", "k8s", &datadog.Rule{
+				require.NoError(t, os.WriteFile("pod.yaml", []byte(content), 0o600))
+				_, output := scanWithOfflineBundleOutput(t, "pod.yaml", "Kubernetes", "k8s", &datadog.Rule{
 					ID: "yaml-alias-partial-analysis", Name: "Alias partial analysis", ShortDescription: "Offline scanner test", Platform: "Kubernetes", Type: "rego", Severity: "HIGH", RegoQuery: []byte(query), IsPublished: true,
 				})
 				raw, err := os.ReadFile(filepath.Join(output, "kics-result.sarif"))

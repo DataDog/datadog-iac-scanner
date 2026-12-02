@@ -20,21 +20,18 @@ type ResultsValidation struct {
 }
 
 type args struct {
-	Args                    []cmdArgs    // args to pass to the scanner binary
-	ExpectedOut             []string     // path to file with expected output
-	ExpectedOutputFunc      []Validation // function to verify the output
-	ExpectedPayload         []string
-	ExpectedResult          []ResultsValidation
-	ExpectedAnalyzerResults *ResultsValidation
-	ExpectedLog             LogValidation
-	UseMock                 []bool
+	Args               []cmdArgs    // args to pass to the scanner binary
+	ExpectedOut        []string     // path to file with expected output
+	ExpectedOutputFunc []Validation // function to verify the output
+	ExpectedPayload    []string
+	ExpectedResult     []ResultsValidation
+	ExpectedLog        LogValidation
+	UseMock            []bool
 }
 
 type TestTemplates struct {
-	Help          string
-	ScanHelp      string
-	RemediateHelp string
-	AnalyzeHelp   string
+	Help     string
+	ScanHelp string
 }
 
 type cmdArgs []string

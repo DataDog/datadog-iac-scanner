@@ -17,8 +17,40 @@ const (
 	positiveYaml      = "test/fixtures/test_critical_custom_queries/amazon_mq_broker_encryption_disabled/test/positive1.yaml"
 )
 
-// ChangeCurrentDir gets current working directory and changes to its parent until finds the desired directory
-// or fail
+// RepoRoot walks up from the current working directory until it finds a directory containing go.mod.
+func RepoRoot() (string, error) {
+	startDir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("error getting current directory: %w", err)
+	}
+	currentDir := startDir
+	for {
+		if _, statErr := os.Stat(filepath.Join(currentDir, "go.mod")); statErr == nil {
+			return currentDir, nil
+		}
+		newDir := filepath.Dir(currentDir)
+		if newDir == currentDir || newDir == "." {
+			return "", fmt.Errorf("could not find repository root (go.mod) above `%s`", startDir)
+		}
+		currentDir = newDir
+	}
+}
+
+// ChangeToRepoRoot changes the working directory to the repository root located via go.mod.
+func ChangeToRepoRoot() error {
+	root, err := RepoRoot()
+	if err != nil {
+		return err
+	}
+	if err = os.Chdir(root); err != nil {
+		return fmt.Errorf("could not change working directory to `%s`: %w", root, err)
+	}
+	return nil
+}
+
+// ChangeCurrentDir gets current working directory and changes to its parent until it finds the desired directory
+// or fails. For "datadog-iac-scanner", if no ancestor has that basename (e.g. in a renamed checkout or worktree),
+// it falls back to locating the repository root via go.mod.
 func ChangeCurrentDir(desiredDir string) error {
 	startDir, err := os.Getwd()
 	if err != nil {
@@ -28,6 +60,9 @@ func ChangeCurrentDir(desiredDir string) error {
 	for filepath.Base(currentDir) != desiredDir {
 		newDir := filepath.Dir(currentDir)
 		if newDir == currentDir || newDir == "." {
+			if desiredDir == "datadog-iac-scanner" {
+				return ChangeToRepoRoot()
+			}
 			return fmt.Errorf("could not find a `%s` subdirectory in path `%s`", desiredDir, startDir)
 		}
 		currentDir = newDir

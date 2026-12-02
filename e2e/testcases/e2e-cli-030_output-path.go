@@ -1,7 +1,7 @@
 package testcases
 
 // E2E-CLI-030 - Scan command with --output-path flags
-// should export the result file (default json) to the path provided by this flag.
+// should export the result file (default sarif) to the path provided by this flag.
 func init() { //nolint
 	testSample := TestCase{
 		Name: "should export the result files to provided path [E2E-CLI-030]",

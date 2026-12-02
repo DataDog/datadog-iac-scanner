@@ -39,13 +39,6 @@ func RunCommand(scannerArgs []string) (*CmdOutput, error) {
 
 // DevPathAdapter adapts the path to enable local scanner execution
 func DevPathAdapter(path string) string {
-	// [e2e-029] and [e2e-056] config tests
-	switch path {
-	case "/path/e2e/fixtures/samples/configs/config.json":
-		path = strings.ReplaceAll(path, "config.json", "config-dev.json")
-	case "/path/e2e/fixtures/samples/configs/config.yaml":
-		path = strings.ReplaceAll(path, "config.yaml", "config-dev.yaml")
-	}
 	wd, _ := filepath.Abs(".")
 	regex := regexp.MustCompile(`/path/\w+/`)
 	matches := regex.FindString(path)

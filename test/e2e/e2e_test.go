@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/console"
+	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
@@ -158,86 +160,71 @@ func Test_E2EJSONConfigScannedAsTerraform(t *testing.T) {
 func Test_E2ETerraformPlanFlag(t *testing.T) {
 	fixturesDir := filepath.Join("..", "fixtures", "tfplan_flag_test")
 
-	t.Run("tfplan scanned with flag enabled", func(t *testing.T) {
+	bundleDir := t.TempDir()
+	rulesPath := filepath.Join(bundleDir, "rules.json")
+	librariesPath := filepath.Join(bundleDir, "libraries.json")
+	writeJSON(t, rulesPath, &datadog.Ruleset{
+		ID:   "default-ruleset",
+		Name: "Default",
+		Rules: []*datadog.Rule{
+			{
+				ID:               "terraform-s3-bucket-versioning-disabled",
+				Name:             "s3-bucket-versioning-disabled",
+				ShortDescription: "S3 bucket versioning disabled",
+				Platform:         "Terraform",
+				Type:             "rego",
+				RegoQuery:        []byte(offlineBundleRule),
+				Severity:         "HIGH",
+				IsPublished:      true,
+			},
+		},
+	})
+	writeJSON(t, librariesPath, map[string]datadog.Library{
+		"common":         {ID: "common", RegoCode: "package generic.common\n"},
+		"terraform":      {ID: "terraform", RegoCode: "package generic.terraform\n"},
+		"cloudformation": {ID: "cloudformation", RegoCode: "package generic.cloudformation\n"},
+	})
+	client, err := datadog.NewLocalFileClient(rulesPath, librariesPath)
+	require.NoError(t, err)
+
+	runTfPlanScan := func(t *testing.T, scanPath string, shouldScanTfPlans bool, platforms []string) scan.ScanMetadata {
+		t.Helper()
 		params, ctx := scan.GetDefaultParameters(context.Background(), "")
-		params.Path = []string{filepath.Join(fixturesDir, "tfplan.json")}
+		params.Path = []string{scanPath}
 		params.OutputPath = t.TempDir()
-		params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-		params.ShouldScanTfPlans = true
-		params.Platform = []string{"terraform"}
+		params.ShouldScanTfPlans = shouldScanTfPlans
+		params.Platform = platforms
 		params.FlagEvaluator = featureflags.NewLocalEvaluator()
 		params.SCIInfo = model.SCIInfo{
 			DiffAware:            model.DiffAware{Enabled: false},
 			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 		}
-
-		metadata, err := console.ExecuteScan(ctx, params)
+		metadata, err := console.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
+			func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
+				return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
+			},
+		))
 		require.NoError(t, err)
+		return metadata
+	}
 
-		// Verify that the Terraform plan JSON file was processed
+	t.Run("tfplan scanned with flag enabled", func(t *testing.T) {
+		metadata := runTfPlanScan(t, filepath.Join(fixturesDir, "tfplan.json"), true, []string{"terraform"})
 		require.Greater(t, metadata.Stats.Files, 0, "Terraform plan JSON should be scanned when flag is enabled")
 	})
 
 	t.Run("tfplan not scanned with flag disabled", func(t *testing.T) {
-		params, ctx := scan.GetDefaultParameters(context.Background(), "")
-		params.Path = []string{filepath.Join(fixturesDir, "tfplan.json")}
-		params.OutputPath = t.TempDir()
-		params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-		params.ShouldScanTfPlans = false
-		params.Platform = []string{"terraform"}
-		params.FlagEvaluator = featureflags.NewLocalEvaluator()
-		params.SCIInfo = model.SCIInfo{
-			DiffAware:            model.DiffAware{Enabled: false},
-			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-		}
-
-		metadata, err := console.ExecuteScan(ctx, params)
-		require.NoError(t, err)
-
-		// Verify that the Terraform plan JSON file was NOT processed
+		metadata := runTfPlanScan(t, filepath.Join(fixturesDir, "tfplan.json"), false, []string{"terraform"})
 		require.Equal(t, 0, metadata.Stats.Files, "Terraform plan JSON should not be scanned when flag is disabled")
 	})
 
 	t.Run("cloudformation json not scanned even with flag enabled", func(t *testing.T) {
-		params, ctx := scan.GetDefaultParameters(context.Background(), "")
-		params.Path = []string{filepath.Join(fixturesDir, "cloudformation.json")}
-		params.OutputPath = t.TempDir()
-		params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-		params.ShouldScanTfPlans = true
-		params.Platform = []string{"cloudformation"}
-		params.FlagEvaluator = featureflags.NewLocalEvaluator()
-		params.SCIInfo = model.SCIInfo{
-			DiffAware:            model.DiffAware{Enabled: false},
-			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-		}
-
-		metadata, err := console.ExecuteScan(ctx, params)
-		require.NoError(t, err)
-
-		// CloudFormation JSON files should NOT be processed because the JSON parser
-		// is gated to only process Terraform JSON files
+		metadata := runTfPlanScan(t, filepath.Join(fixturesDir, "cloudformation.json"), true, []string{"cloudformation"})
 		require.Equal(t, 0, metadata.Stats.Files, "CloudFormation JSON should not be scanned (JSON parser only processes Terraform)")
 	})
 
 	t.Run("both files in same scan - only tfplan scanned", func(t *testing.T) {
-		params, ctx := scan.GetDefaultParameters(context.Background(), "")
-		params.Path = []string{fixturesDir}
-		params.OutputPath = t.TempDir()
-		params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-		params.ShouldScanTfPlans = true
-		params.Platform = []string{"terraform", "cloudformation"}
-		params.FlagEvaluator = featureflags.NewLocalEvaluator()
-		params.SCIInfo = model.SCIInfo{
-			DiffAware:            model.DiffAware{Enabled: false},
-			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-		}
-
-		metadata, err := console.ExecuteScan(ctx, params)
-		require.NoError(t, err)
-
-		// Should only process the Terraform plan JSON, not the CloudFormation JSON
-		// The CloudFormation JSON file is filtered out by the analyzer because
-		// it's a JSON file but not a Terraform plan
+		metadata := runTfPlanScan(t, fixturesDir, true, []string{"terraform", "cloudformation"})
 		require.Equal(t, 1, metadata.Stats.Files, "Should scan exactly 1 file (tfplan.json), CloudFormation JSON excluded")
 	})
 }

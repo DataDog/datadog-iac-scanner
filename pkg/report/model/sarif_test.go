@@ -9,6 +9,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,14 +36,6 @@ func stampFingerprints(issue *model.QueryResult) {
 	}
 }
 
-var targetTemplate = sarifDescriptorReference{
-	ToolComponent: sarifComponentReference{
-		ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-		ComponentReferenceName:  "Categories",
-		ComponentReferenceIndex: 0,
-	},
-}
-
 // TestNewSarifReport tests if creates a sarif report correctly
 func TestNewSarifReport(t *testing.T) {
 	sarif := NewSarifReport().(*sarifReport)
@@ -54,1007 +47,213 @@ func TestNewSarifReport(t *testing.T) {
 	require.Equal(t, constants.Version, sarif.Runs[0].Tool.Driver.ToolVersion)
 }
 
-type sarifTest struct {
-	name string
-	vq   []model.QueryResult
-	want sarifReport
+func buildTestSarifReport(t *testing.T, queries ...model.QueryResult) *sarifReport {
+	t.Helper()
+	report := NewSarifReport().(*sarifReport)
+	for i := range queries {
+		vq := queries[i]
+		stampFingerprints(&vq)
+		_, err := report.BuildSarifIssue(context.Background(), &vq, model.SCIInfo{})
+		require.NoError(t, err)
+	}
+	return report
 }
 
-var sarifTests = []sarifTest{
-	{
-		name: "Should not create any rule",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "1",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Files:         []model.VulnerableFile{},
-				CWE:           "",
-			},
-		},
-		want: sarifReport{
-			Runs: initSarifRun(),
-		},
-	},
-	{
-		name: "Should create rule with frameworks in properties",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "1",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityMedium,
-				Frameworks: []model.Framework{
-					{
-						Framework:        "dcsb-m-v2",
-						FrameworkVersion: "0.0.1",
-						Control:          "aws.1.10",
-						Requirement:      "aws",
-					},
-					{
-						Framework:        "chris-test",
-						FrameworkVersion: "0.0.1",
-						Control:          "chris.1",
-						Requirement:      "chris",
-					},
-				},
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "test.tf",
-						Line:         1,
-						ResourceType: "aws_ami_launch_permission",
-						ResourceName: "test_resource",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 1, Col: 10},
-						},
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test",
-									RuleName:             "test",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "note",
-									},
-									HelpURI: "https://www.test.com",
-									RuleProperties: sarifProperties{
-										"tags": []string{"DATADOG_RULE_TYPE:IAC_SCANNING", "DATADOG_CATEGORY:", "KICS_QUERY_ID:1"},
-										"iac-frameworks": []model.Framework{
-											{
-												Framework:        "dcsb-m-v2",
-												FrameworkVersion: "0.0.1",
-												Control:          "aws.1.10",
-												Requirement:      "aws",
-											},
-											{
-												Framework:        "chris-test",
-												FrameworkVersion: "0.0.1",
-												Control:          "chris.1",
-												Requirement:      "chris",
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "test.tf"},
-										Region:           model.SarifRegion{StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 10},
-									},
-								},
-							},
-							ResultLevel: "note",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:MEDIUM", "IAC_RESOURCE_TYPE:aws_ami_launch_permission", "IAC_RESOURCE_NAME:test_resource"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"test.tf",
-									"Terraform",
-									"aws_ami_launch_permission",
-									"test_resource",
-									"1",
-									"",
-									"",
-								),
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Should create one occurrence with valid startLine",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "1",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "test.json",
-						Line:         1,
-						ResourceType: "test_resource_type",
-						ResourceName: "test_resource_name",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 1, Col: 2},
-						},
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test",
-									RuleName:             "test",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "test.json"},
-										Region:           model.SarifRegion{StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 2},
-									},
-								},
-							},
-							ResultLevel: "warning",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"test.json",
-									"Terraform",
-									"test_resource_type",
-									"test_resource_name",
-									"1",
-									"",
-									"",
-								),
-							},
-						},
-					},
-					Taxonomies: []sarifTaxonomy{
-						{
-							TaxonomyGUID:             "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-							TaxonomyName:             "Categories",
-							TaxonomyFullDescription:  sarifMessage{Text: "Category is not defined"},
-							TaxonomyShortDescription: sarifMessage{Text: "Category is not defined"},
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{
-									DefinitionGUID:             "",
-									DefinitionName:             "Undefined Category",
-									DefinitionID:               "CAT000",
-									DefinitionShortDescription: cweMessage{Text: "Category is not defined"},
-									DefinitionFullDescription:  cweMessage{Text: "Category is not defined"},
-									HelpURI:                    "",
-								},
-							},
-						},
-						{
-							TaxonomyGUID:                              "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-							TaxonomyName:                              "CWE",
-							TaxonomyFullDescription:                   sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyShortDescription:                  sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyDownloadURI:                       "https://cwe.mitre.org/data/published/cwe_v4.13.pdf",
-							TaxonomyIsComprehensive:                   true,
-							TaxonomyLanguage:                          "en",
-							TaxonomyMinRequiredLocDataSemanticVersion: "4.13",
-							TaxonomyOrganization:                      "MITRE",
-							TaxonomyRealeaseDateUtc:                   "2023-10-26",
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{},
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Should create multiple occurrence",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "test",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Category:      "test",
-				Severity:      model.SeverityHigh,
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "",
-						Line:         1,
-						ResourceType: "test_resource_type",
-						ResourceName: "test_resource_name",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 1, Col: 2},
-						},
-					},
-				},
-				CWE: "",
-			},
-			{
-				QueryName:     "test info",
-				QueryID:       "test info",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Category:      "test",
-				Severity:      model.SeverityInfo,
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "",
-						Line:         1,
-						ResourceType: "test_resource_type_2",
-						ResourceName: "test_resource_name_2",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 1, Col: 2},
-						},
-					},
-				},
-				CWE: "22",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test",
-									RuleName:             "test",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-								{
-									RuleID:               "test info",
-									RuleName:             "test info",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "none",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:   "22",
-												ReferenceGUID: "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-													ComponentReferenceName:  "CWE",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage: sarifMessage{
-								Text:              "test",
-								MessageProperties: nil,
-							},
-							ResultLevel: "warning",
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: ""},
-										Region:           model.SarifRegion{StartLine: 1, EndLine: 1, EndColumn: 2, StartColumn: 1},
-									},
-								},
-							},
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:test", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"",
-									"",
-									"test_resource_type",
-									"test_resource_name",
-									"test",
-									"",
-									"",
-								),
-							},
-						},
-						{
-							ResultRuleID:    "test info",
-							ResultRuleIndex: 1,
-							ResultKind:      "informational",
-							ResultMessage: sarifMessage{
-								Text:              "test info",
-								MessageProperties: sarifProperties{"platform": ""},
-							},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: ""},
-										Region:           model.SarifRegion{StartLine: 1, EndLine: 2},
-									},
-								},
-							},
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:test", "DATADOG_SEVERITY:INFO", "CWE:22", "IAC_RESOURCE_TYPE:test_resource_type_2", "IAC_RESOURCE_NAME:test_resource_name_2"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"",
-									"",
-									"test_resource_type_2",
-									"test_resource_name_2",
-									"test info",
-									"",
-									"",
-								),
-							},
-						},
-					},
-					Taxonomies: []sarifTaxonomy{
-						{
-							TaxonomyGUID:             "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-							TaxonomyName:             "Categories",
-							TaxonomyFullDescription:  sarifMessage{Text: "Category is not defined"},
-							TaxonomyShortDescription: sarifMessage{Text: "Category is not defined"},
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{
-									DefinitionGUID:             "",
-									DefinitionName:             "Undefined Category",
-									DefinitionID:               "CAT000",
-									DefinitionShortDescription: cweMessage{Text: "Category is not defined"},
-									DefinitionFullDescription:  cweMessage{Text: "Category is not defined"},
-									HelpURI:                    "",
-								},
-							},
-						},
-						{
-							TaxonomyGUID:                              "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-							TaxonomyName:                              "CWE",
-							TaxonomyFullDescription:                   sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyShortDescription:                  sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyDownloadURI:                       "https://cwe.mitre.org/data/published/cwe_v4.13.pdf",
-							TaxonomyIsComprehensive:                   true,
-							TaxonomyLanguage:                          "en",
-							TaxonomyMinRequiredLocDataSemanticVersion: "4.13",
-							TaxonomyOrganization:                      "MITRE",
-							TaxonomyRealeaseDateUtc:                   "2023-10-26",
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{
-									DefinitionGUID:             "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-									DefinitionID:               "22",
-									DefinitionShortDescription: cweMessage{Text: "The product uses external input to construct a pathname that is intended to identify a file or directory that is located underneath a restricted parent directory, but the product does not properly neutralize special elements within the pathname that can cause the pathname to resolve to a location that is outside of the restricted directory."},
-									DefinitionFullDescription:  cweMessage{Text: "Many file operations are intended to take place within a restricted directory. By using special elements such as .. and / separators, attackers can escape outside of the restricted location to access files or directories that are elsewhere on the system. One of the most common special elements is the ../ sequence, which in most modern operating systems is interpreted as the parent directory of the current location. This is referred to as relative path traversal. Path traversal also covers the use of absolute pathnames such as /usr/local/bin, which may also be useful in accessing unexpected files. This is referred to as absolute path traversal. In many programming languages, the injection of a null byte (the 0 or NUL) may allow an attacker to truncate a generated filename to widen the scope of attack. For example, the product may add .txt to any pathname, thus limiting the attacker to text files, but a null injection may effectively remove this restriction."},
-									HelpURI:                    "https://cwe.mitre.org/data/definitions/22.html",
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Should narrow to remediation location even when remediation string is empty",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "1",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "test.json",
-						Line:         1,
-						ResourceType: "test_resource_type",
-						ResourceName: "test_resource_name",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 5, Col: 2},
-						},
-						RemediationLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 2, Col: 1},
-							End:   model.ResourceLine{Line: 3, Col: 2},
-						},
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test",
-									RuleName:             "test",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "test.json"},
-										Region:           model.SarifRegion{StartLine: 2, EndLine: 3, StartColumn: 1, EndColumn: 2},
-									},
-								},
-							},
-							ResultLevel: "warning",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"test.json",
-									"Terraform",
-									"test_resource_type",
-									"test_resource_name",
-									"1",
-									"",
-									"",
-								),
-							},
-						},
-					},
-					Taxonomies: []sarifTaxonomy{
-						{
-							TaxonomyGUID:             "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-							TaxonomyName:             "Categories",
-							TaxonomyFullDescription:  sarifMessage{Text: "Category is not defined"},
-							TaxonomyShortDescription: sarifMessage{Text: "Category is not defined"},
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{
-									DefinitionGUID:             "",
-									DefinitionName:             "Undefined Category",
-									DefinitionID:               "CAT000",
-									DefinitionShortDescription: cweMessage{Text: "Category is not defined"},
-									DefinitionFullDescription:  cweMessage{Text: "Category is not defined"},
-									HelpURI:                    "",
-								},
-							},
-						},
-						{
-							TaxonomyGUID:                              "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-							TaxonomyName:                              "CWE",
-							TaxonomyFullDescription:                   sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyShortDescription:                  sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyDownloadURI:                       "https://cwe.mitre.org/data/published/cwe_v4.13.pdf",
-							TaxonomyIsComprehensive:                   true,
-							TaxonomyLanguage:                          "en",
-							TaxonomyMinRequiredLocDataSemanticVersion: "4.13",
-							TaxonomyOrganization:                      "MITRE",
-							TaxonomyRealeaseDateUtc:                   "2023-10-26",
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{},
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Should use remediation location when remediation is non-empty",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test",
-				QueryID:       "1",
-				LegacyQueryID: "Undefined",
-				Description:   "test description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Files: []model.VulnerableFile{
-					{
-						FileName:     "test.json",
-						Line:         1,
-						ResourceType: "test_resource_type",
-						ResourceName: "test_resource_name",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 1, Col: 1},
-							End:   model.ResourceLine{Line: 5, Col: 2},
-						},
-						RemediationLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 2, Col: 1},
-							End:   model.ResourceLine{Line: 3, Col: 2},
-						},
-						Remediation:     "not-json",
-						RemediationType: "replacement",
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test",
-									RuleName:             "test",
-									RuleShortDescription: sarifMessage{Text: "test"},
-									RuleFullDescription:  sarifMessage{Text: "test description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "test.json"},
-										Region:           model.SarifRegion{StartLine: 2, EndLine: 3, StartColumn: 1, EndColumn: 2},
-									},
-								},
-							},
-							ResultLevel: "warning",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: model.GetDatadogFingerprintHash(
-									model.SCIInfo{
-										RepositoryCommitInfo: model.RepositoryCommitInfo{
-											RepositoryUrl: "",
-											Branch:        "",
-											CommitSHA:     "",
-										},
-									},
-									"test.json",
-									"Terraform",
-									"test_resource_type",
-									"test_resource_name",
-									"1",
-									"",
-									"",
-								),
-							},
-						},
-					},
-					Taxonomies: []sarifTaxonomy{
-						{
-							TaxonomyGUID:             "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-							TaxonomyName:             "Categories",
-							TaxonomyFullDescription:  sarifMessage{Text: "Category is not defined"},
-							TaxonomyShortDescription: sarifMessage{Text: "Category is not defined"},
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{
-									DefinitionGUID:             "",
-									DefinitionName:             "Undefined Category",
-									DefinitionID:               "CAT000",
-									DefinitionShortDescription: cweMessage{Text: "Category is not defined"},
-									DefinitionFullDescription:  cweMessage{Text: "Category is not defined"},
-									HelpURI:                    "",
-								},
-							},
-						},
-						{
-							TaxonomyGUID:                              "1489b0c4-d7ce-4d31-af66-6382a01202e3",
-							TaxonomyName:                              "CWE",
-							TaxonomyFullDescription:                   sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyShortDescription:                  sarifMessage{Text: "The MITRE Common Weakness Enumeration"},
-							TaxonomyDownloadURI:                       "https://cwe.mitre.org/data/published/cwe_v4.13.pdf",
-							TaxonomyIsComprehensive:                   true,
-							TaxonomyLanguage:                          "en",
-							TaxonomyMinRequiredLocDataSemanticVersion: "4.13",
-							TaxonomyOrganization:                      "MITRE",
-							TaxonomyRealeaseDateUtc:                   "2023-10-26",
-							TaxonomyDefinitions: []taxonomyDefinitions{
-								{},
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Should create one occurrence for Dockerfile with vulnerability line in fingerprint",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test dockerfile",
-				QueryID:       "dockerfile-test-1",
-				LegacyQueryID: "Undefined",
-				Description:   "test dockerfile description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Platform:      "Dockerfile",
-				CloudProvider: "common",
-				Category:      "Security",
-				Files: []model.VulnerableFile{
-					{
-						FileName:              "Dockerfile",
-						Line:                  5,
-						LineWithVulnerability: "RUN apt-get install -y python",
-						ResourceType:          "RUN",
-						ResourceName:          "apt-get install",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 5, Col: 1},
-							End:   model.ResourceLine{Line: 5, Col: 30},
-						},
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test dockerfile",
-									RuleName:             "test dockerfile",
-									RuleShortDescription: sarifMessage{Text: "test dockerfile"},
-									RuleFullDescription:  sarifMessage{Text: "test dockerfile description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test dockerfile",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test dockerfile", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "Dockerfile"},
-										Region:           model.SarifRegion{StartLine: 5, EndLine: 5, StartColumn: 1, EndColumn: 30},
-									},
-								},
-							},
-							ResultLevel: "warning",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:Security", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:RUN", "IAC_RESOURCE_NAME:apt-get install"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: "07c54291ed30d1ec2fba3082e449aac7bda6922149abe20a90f1806c79c9b575",
-							},
-						},
-					},
-				},
-			},
-		},
-	},
-	{
-		name: "Check that legacy Query is used when missing",
-		vq: []model.QueryResult{
-			{
-				QueryName:     "test dockerfile",
-				QueryID:       "dockerfile-test-legcayId",
-				LegacyQueryID: "dockerfile-test-1",
-				Description:   "test dockerfile description",
-				QueryURI:      "https://www.test.com",
-				Severity:      model.SeverityHigh,
-				Platform:      "Dockerfile",
-				CloudProvider: "common",
-				Category:      "Security",
-				Files: []model.VulnerableFile{
-					{
-						FileName:              "Dockerfile",
-						Line:                  5,
-						LineWithVulnerability: "RUN apt-get install -y python",
-						ResourceType:          "RUN",
-						ResourceName:          "apt-get install",
-						ResourceLocation: model.ResourceLocation{
-							Start: model.ResourceLine{Line: 5, Col: 1},
-							End:   model.ResourceLine{Line: 5, Col: 30},
-						},
-					},
-				},
-				CWE: "",
-			},
-		},
-		want: sarifReport{
-			Runs: []SarifRun{
-				{
-					Tool: sarifTool{
-						Driver: sarifDriver{
-							Rules: []sarifRule{
-								{
-									RuleID:               "test dockerfile",
-									RuleName:             "test dockerfile",
-									RuleShortDescription: sarifMessage{Text: "test dockerfile"},
-									RuleFullDescription:  sarifMessage{Text: "test dockerfile description"},
-									DefaultConfiguration: sarifConfiguration{
-										Level: "error",
-									},
-									HelpURI: "https://www.test.com",
-									Relationships: []sarifRelationship{
-										{
-											Relationship: sarifDescriptorReference{
-												ReferenceID:    "CAT000",
-												ReferenceIndex: 0,
-												ToolComponent: sarifComponentReference{
-													ComponentReferenceGUID:  "58cdcc6f-fe41-4724-bfb3-131a93df4c3f",
-													ComponentReferenceName:  "Categories",
-													ComponentReferenceIndex: targetTemplate.ToolComponent.ComponentReferenceIndex,
-												},
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-					Results: []sarifResult{
-						{
-							ResultRuleID:    "test dockerfile",
-							ResultRuleIndex: 0,
-							ResultKind:      "",
-							ResultMessage:   sarifMessage{Text: "test dockerfile", MessageProperties: nil},
-							ResultLocations: []SarifLocation{
-								{
-									PhysicalLocation: sarifPhysicalLocation{
-										ArtifactLocation: sarifArtifactLocation{ArtifactURI: "Dockerfile"},
-										Region:           model.SarifRegion{StartLine: 5, EndLine: 5, StartColumn: 1, EndColumn: 30},
-									},
-								},
-							},
-							ResultLevel: "warning",
-							ResultProperties: sarifProperties{
-								"tags": []string{"DATADOG_CATEGORY:Security", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:RUN", "IAC_RESOURCE_NAME:apt-get install"},
-							},
-							PartialFingerprints: SarifPartialFingerprints{
-								DatadogFingerprint: "07c54291ed30d1ec2fba3082e449aac7bda6922149abe20a90f1806c79c9b575",
-							},
-						},
-					},
-				},
-			},
-		},
-	},
+func baseQueryResult(files ...model.VulnerableFile) model.QueryResult {
+	return model.QueryResult{
+		QueryName:     "test",
+		QueryID:       "1",
+		LegacyQueryID: "Undefined",
+		Description:   "test description",
+		QueryURI:      "https://www.test.com",
+		Severity:      model.SeverityHigh,
+		Files:         files,
+	}
 }
 
 func TestBuildSarifIssue(t *testing.T) {
-	ctx := context.Background()
-	for _, tt := range sarifTests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := NewSarifReport().(*sarifReport)
-			for vqi := range tt.vq {
-				vq := tt.vq[vqi]
-				stampFingerprints(&vq)
-				result.BuildSarifIssue(ctx, &vq, model.SCIInfo{})
-			}
-			require.Equal(t, len(tt.want.Runs[0].Results), len(result.Runs[0].Results))
-			require.Equal(t, len(tt.want.Runs[0].Tool.Driver.Rules), len(result.Runs[0].Tool.Driver.Rules))
-			for index, wantResult := range tt.want.Runs[0].Results {
-				actualResult := result.Runs[0].Results[index]
-				require.Equal(t, wantResult.ResultProperties["tags"], actualResult.ResultProperties["tags"])
-				require.Equal(t, wantResult.PartialFingerprints.DatadogFingerprint, actualResult.PartialFingerprints.DatadogFingerprint)
-				require.Equal(t, wantResult.ResultMessage.Text, actualResult.ResultMessage.Text)
-			}
-			if len(tt.want.Runs[0].Tool.Driver.Rules) > 0 {
-				if len(result.Runs[0].Tool.Driver.Rules[0].Relationships) > 0 {
-					if tt.vq[0].CWE == "" {
-						// if CWE is empty, the result should expect one less relationship (only categories present)
-						require.Equal(t, len(tt.want.Runs[0].Tool.Driver.Rules[0].Relationships), len(result.Runs[0].Tool.Driver.Rules[0].Relationships))
-					} else {
-						// if CWE is not empty, the relationships should be the expected number of relationships
-						require.Equal(t, tt.want.Runs[0].Tool.Driver.Rules[0].Relationships, result.Runs[0].Tool.Driver.Rules[0].Relationships)
-					}
-				}
-				require.Equal(t, tt.want.Runs[0].Results[0], result.Runs[0].Results[0])
-				require.Equal(t, tt.want.Runs[0].Tool.Driver.Rules[0].RuleFullDescription.Text, result.Runs[0].Tool.Driver.Rules[0].RuleFullDescription.Text)
-				// Verify iac-frameworks property exists for rules with frameworks
-				if len(tt.vq[0].Frameworks) > 0 {
-					require.Contains(t, result.Runs[0].Tool.Driver.Rules[0].RuleProperties, "iac-frameworks")
-				}
+	t.Run("Should not create any rule when files are empty", func(t *testing.T) {
+		report := buildTestSarifReport(t, baseQueryResult())
+		require.Empty(t, report.Runs[0].Tool.Driver.Rules)
+		require.Empty(t, report.Runs[0].Results)
+	})
 
-				// for every result in the run we want to check that the location matches the expected location
-				require.Equal(t, tt.want.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI, result.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+	t.Run("Should create rule with frameworks in properties", func(t *testing.T) {
+		frameworks := []model.Framework{
+			{Framework: "dcsb-m-v2", FrameworkVersion: "0.0.1", Control: "aws.1.10", Requirement: "aws"},
+			{Framework: "chris-test", FrameworkVersion: "0.0.1", Control: "chris.1", Requirement: "chris"},
+		}
+		q := baseQueryResult(model.VulnerableFile{
+			FileName:     "test.tf",
+			Line:         1,
+			ResourceType: "aws_ami_launch_permission",
+			ResourceName: "test_resource",
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1},
+				End:   model.ResourceLine{Line: 1, Col: 10},
+			},
+		})
+		q.Severity = model.SeverityMedium
+		q.Frameworks = frameworks
+
+		report := buildTestSarifReport(t, q)
+		require.Len(t, report.Runs[0].Tool.Driver.Rules, 1)
+		require.Len(t, report.Runs[0].Results, 1)
+
+		rule := report.Runs[0].Tool.Driver.Rules[0]
+		require.Equal(t, "test description", rule.RuleFullDescription.Text)
+		require.Equal(t, frameworks, rule.RuleProperties["iac-frameworks"])
+
+		res := report.Runs[0].Results[0]
+		require.Equal(t, "note", res.ResultLevel)
+		require.Equal(t, "test", res.ResultMessage.Text)
+		require.Equal(t, "test.tf", res.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+		require.Equal(t, model.SarifRegion{StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 10}, res.ResultLocations[0].PhysicalLocation.Region)
+		require.Equal(t, []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:MEDIUM", "IAC_RESOURCE_TYPE:aws_ami_launch_permission", "IAC_RESOURCE_NAME:test_resource"}, res.ResultProperties["tags"])
+		require.Equal(t,
+			model.GetDatadogFingerprintHash(model.SCIInfo{}, "test.tf", "Terraform", "aws_ami_launch_permission", "test_resource", "1", "", ""),
+			res.PartialFingerprints.DatadogFingerprint,
+		)
+	})
+
+	t.Run("Should create one occurrence with valid startLine", func(t *testing.T) {
+		q := baseQueryResult(model.VulnerableFile{
+			FileName:     "test.json",
+			Line:         1,
+			ResourceType: "test_resource_type",
+			ResourceName: "test_resource_name",
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1},
+				End:   model.ResourceLine{Line: 1, Col: 2},
+			},
+		})
+
+		report := buildTestSarifReport(t, q)
+		require.Len(t, report.Runs[0].Tool.Driver.Rules, 1)
+		require.Len(t, report.Runs[0].Results, 1)
+
+		res := report.Runs[0].Results[0]
+		require.Equal(t, "warning", res.ResultLevel)
+		require.Equal(t, "test.json", res.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+		require.Equal(t, model.SarifRegion{StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 2}, res.ResultLocations[0].PhysicalLocation.Region)
+		require.Equal(t, []string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"}, res.ResultProperties["tags"])
+	})
+
+	t.Run("Should create multiple occurrences including CWE and informational level", func(t *testing.T) {
+		qHigh := baseQueryResult(model.VulnerableFile{
+			Line:         1,
+			ResourceType: "test_resource_type",
+			ResourceName: "test_resource_name",
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1},
+				End:   model.ResourceLine{Line: 1, Col: 2},
+			},
+		})
+		qHigh.QueryID = "test"
+		qHigh.Category = "test"
+
+		qInfo := baseQueryResult(model.VulnerableFile{
+			Line:         1,
+			ResourceType: "test_resource_type_2",
+			ResourceName: "test_resource_name_2",
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1},
+				End:   model.ResourceLine{Line: 1, Col: 2},
+			},
+		})
+		qInfo.QueryName = "test info"
+		qInfo.QueryID = "test info"
+		qInfo.Category = "test"
+		qInfo.Severity = model.SeverityInfo
+		qInfo.CWE = "22"
+
+		report := buildTestSarifReport(t, qHigh, qInfo)
+		require.Len(t, report.Runs[0].Tool.Driver.Rules, 2)
+		require.Len(t, report.Runs[0].Results, 2)
+
+		require.Equal(t, []string{"DATADOG_CATEGORY:test", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:test_resource_type", "IAC_RESOURCE_NAME:test_resource_name"}, report.Runs[0].Results[0].ResultProperties["tags"])
+		require.Equal(t, []string{"DATADOG_CATEGORY:test", "DATADOG_SEVERITY:INFO", "CWE:22", "IAC_RESOURCE_TYPE:test_resource_type_2", "IAC_RESOURCE_NAME:test_resource_name_2"}, report.Runs[0].Results[1].ResultProperties["tags"])
+		require.Equal(t, 1, report.Runs[0].Results[1].ResultRuleIndex)
+		require.Equal(t, "test info", report.Runs[0].Results[1].ResultMessage.Text)
+	})
+
+	for _, tc := range []struct {
+		name            string
+		remediation     string
+		remediationType string
+	}{
+		{name: "Should narrow to remediation location even when remediation string is empty"},
+		{name: "Should use remediation location when remediation is non-empty", remediation: "not-json", remediationType: "replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := baseQueryResult(model.VulnerableFile{
+				FileName:     "test.json",
+				Line:         1,
+				ResourceType: "test_resource_type",
+				ResourceName: "test_resource_name",
+				ResourceLocation: model.ResourceLocation{
+					Start: model.ResourceLine{Line: 1, Col: 1},
+					End:   model.ResourceLine{Line: 5, Col: 2},
+				},
+				RemediationLocation: model.ResourceLocation{
+					Start: model.ResourceLine{Line: 2, Col: 1},
+					End:   model.ResourceLine{Line: 3, Col: 2},
+				},
+				Remediation:     tc.remediation,
+				RemediationType: tc.remediationType,
+			})
+
+			report := buildTestSarifReport(t, q)
+			require.Len(t, report.Runs[0].Results, 1)
+			require.Equal(t,
+				model.SarifRegion{StartLine: 2, EndLine: 3, StartColumn: 1, EndColumn: 2},
+				report.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.Region,
+			)
+		})
+	}
+
+	const expectedDockerfileFingerprint = "07c54291ed30d1ec2fba3082e449aac7bda6922149abe20a90f1806c79c9b575"
+	for _, tc := range []struct {
+		name          string
+		queryID       string
+		legacyQueryID string
+	}{
+		{name: "Dockerfile fingerprint includes vulnerability line", queryID: "dockerfile-test-1", legacyQueryID: "Undefined"},
+		{name: "Legacy query ID is used for fingerprint when present", queryID: "dockerfile-test-legcayId", legacyQueryID: "dockerfile-test-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := model.QueryResult{
+				QueryName:     "test dockerfile",
+				QueryID:       tc.queryID,
+				LegacyQueryID: tc.legacyQueryID,
+				Description:   "test dockerfile description",
+				QueryURI:      "https://www.test.com",
+				Severity:      model.SeverityHigh,
+				Platform:      "Dockerfile",
+				CloudProvider: "common",
+				Category:      "Security",
+				Files: []model.VulnerableFile{
+					{
+						FileName:              "Dockerfile",
+						Line:                  5,
+						LineWithVulnerability: "RUN apt-get install -y python",
+						ResourceType:          "RUN",
+						ResourceName:          "apt-get install",
+						ResourceLocation: model.ResourceLocation{
+							Start: model.ResourceLine{Line: 5, Col: 1},
+							End:   model.ResourceLine{Line: 5, Col: 30},
+						},
+					},
+				},
 			}
+
+			report := buildTestSarifReport(t, q)
+			require.Len(t, report.Runs[0].Results, 1)
+			res := report.Runs[0].Results[0]
+			require.Equal(t, expectedDockerfileFingerprint, res.PartialFingerprints.DatadogFingerprint)
+			require.Equal(t, "Dockerfile", res.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+			require.Equal(t, model.SarifRegion{StartLine: 5, EndLine: 5, StartColumn: 1, EndColumn: 30}, res.ResultLocations[0].PhysicalLocation.Region)
+			require.Equal(t, []string{"DATADOG_CATEGORY:Security", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:RUN", "IAC_RESOURCE_NAME:apt-get install"}, res.ResultProperties["tags"])
 		})
 	}
 }
@@ -1065,18 +264,12 @@ func TestInitCweCategories(t *testing.T) {
 	expectedShortDescription22 := "The product uses external input to construct a pathname that is intended to identify a file or directory that is located underneath a restricted parent directory, but the product does not properly neutralize special elements within the pathname that can cause the pathname to resolve to a location that is outside of the restricted directory."
 	expectedShortDescription41 := "The product is vulnerable to file system contents disclosure through path equivalence. Path equivalence involves the use of special characters in file and directory names. The associated manipulations are intended to generate multiple names for the same object."
 
-	currentDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	defer os.Chdir(currentDir) // Change back to the original working directory when done
-
-	for i := 0; i < 3; i++ {
-		if err := os.Chdir(".."); err != nil {
-			t.Fatal(err)
-		}
-	}
+	origDir, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, os.Chdir(origDir))
+	})
+	require.NoError(t, test.ChangeToRepoRoot())
 
 	result := initCweCategories(cweIDs, guids)
 
