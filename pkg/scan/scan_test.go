@@ -20,7 +20,8 @@ import (
 
 // stubQuerySource serves a fixed query slice and a trivial Rego library.
 type stubQuerySource struct {
-	queries []model.QueryMetadata
+	queries   []model.QueryMetadata
+	libraries map[string]source.RegoLibraries
 }
 
 func (s *stubQuerySource) GetQueries(_ context.Context, _ *source.QueryInspectorParameters) ([]model.QueryMetadata, error) {
@@ -28,6 +29,9 @@ func (s *stubQuerySource) GetQueries(_ context.Context, _ *source.QueryInspector
 }
 
 func (s *stubQuerySource) GetQueryLibrary(_ context.Context, platform string) (source.RegoLibraries, error) {
+	if lib, ok := s.libraries[platform]; ok {
+		return lib, nil
+	}
 	return source.RegoLibraries{
 		LibraryCode:      "package generic." + platform + "\n",
 		LibraryInputData: "{}",

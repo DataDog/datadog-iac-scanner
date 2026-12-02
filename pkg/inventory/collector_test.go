@@ -271,6 +271,40 @@ func TestSchemaAcceptsAFullRow(t *testing.T) {
 	requireValid(t, c.Build(testMetadata()))
 }
 
+func TestVocabularyDoesNotReorderReferenceSuffixes(t *testing.T) {
+	for _, field := range []string{"type", "provider"} {
+		t.Run(field, func(t *testing.T) {
+			c := NewCollector(t.TempDir())
+			for _, original := range []string{"z", "a"} {
+				o := &model.ResourceOccurrence{
+					ResourcePath: "tasks[0]", Platform: platforms.Ansible, ResourceName: "task", File: "tasks.yml",
+					Source: model.ResourceLocation{Start: model.ResourceLine{Line: 1}},
+				}
+				if field == "type" {
+					o.ResourceType = original
+				} else {
+					o.Provider = original
+				}
+				row := ProjectResource(o)
+				projected := map[string]string{"z": "alpha", "a": "zeta"}[original]
+				if field == "type" {
+					row.ResourceType = projected
+				} else {
+					row.Provider = projected
+				}
+				c.AddResource(&row)
+				c.AddFinding(&Finding{Fingerprint: original, Occurrences: []*model.ResourceOccurrence{o}})
+			}
+			inv := c.Build(testMetadata())
+			require.Len(t, inv.Resources, 2)
+			require.ElementsMatch(t, []FindingLink{
+				{ResourceRef: "tasks.yml|tasks[0]", FindingFingerprint: "a"},
+				{ResourceRef: "tasks.yml|tasks[0]#2", FindingFingerprint: "z"},
+			}, inv.FindingLinks)
+		})
+	}
+}
+
 func TestBuildMakesReferencesUnique(t *testing.T) {
 	occurrences := make(map[string]*model.ResourceOccurrence)
 	row := func(file, name string, line, index int, document string) Resource {

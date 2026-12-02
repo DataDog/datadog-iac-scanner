@@ -191,8 +191,9 @@ func TestEncodeIsTheJSONOfTheInventory(t *testing.T) {
 	c.RecordFile("a.tf", "terraform", FileScanned, "")
 	c.RecordFile("b<c>.yaml", "", FileFailed, ReasonParseError)
 	c.AddUnresolvedSource(UnresolvedSource{Platform: "terraform", Source: "git::https://example.invalid/m.git?ref=a&depth=1", Reason: "network"})
-	c.AddResource(&Resource{ResourcePath: "aws_s3_bucket.a", Platform: "terraform", ResourceType: "aws_s3_bucket",
-		ResourceName: "a", File: "a.tf", LineStart: 1, LineEnd: 3, Completeness: CompletenessComplete, ModulePath: `[{"name":"x"}]`})
+	c.AddResource(&Resource{ResourcePath: "google_storage_bucket.a", Platform: "terraform", ResourceType: "google_storage_bucket",
+		ResourceName: "a", Provider: "gcp", File: "a.tf", LineStart: 1, LineEnd: 3,
+		Completeness: CompletenessComplete, ModulePath: `[{"name":"x"}]`})
 	o := &model.ResourceOccurrence{ResourcePath: "v1/Service//web", Platform: "kubernetes", ResourceType: "Service",
 		ResourceName: "web", File: "k.yaml", Source: model.ResourceLocation{Start: model.ResourceLine{Line: 1}}}
 	row := ProjectResource(o)
@@ -200,6 +201,7 @@ func TestEncodeIsTheJSONOfTheInventory(t *testing.T) {
 	c.AddFinding(&Finding{Fingerprint: "f", Occurrences: []*model.ResourceOccurrence{o}})
 	full := c.Build(testMetadata())
 	require.Len(t, full.FindingLinks, 1)
+	requireValid(t, full)
 	for _, inv := range []*Inventory{full, NewCollector(t.TempDir()).Build(testMetadata())} {
 		var want bytes.Buffer
 		enc := json.NewEncoder(&want)

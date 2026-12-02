@@ -55,7 +55,7 @@ resource "aws_s3_bucket" "extra" {
 }
 
 resource "google_storage_bucket" "beta" {
-  provider = google-beta
+  provider = storage.production
   name     = "beta"
 }
 `
@@ -84,12 +84,17 @@ func lineOf(t *testing.T, content, text string) int {
 // scanInventory scans root with the synthetic rule and returns its inventory.
 func scanInventory(t *testing.T, params *Parameters) *inventory.Inventory {
 	t.Helper()
+	return scanInventoryWithSource(t, params, &stubQuerySource{queries: []model.QueryMetadata{inventoryTestQuery}})
+}
+
+func scanInventoryWithSource(t *testing.T, params *Parameters, queries source.QueriesSource) *inventory.Inventory {
+	t.Helper()
 	params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
 	ctx := context.Background()
 	c, err := NewClient(ctx, params, &consolePrinter.Printer{})
 	require.NoError(t, err)
 	c.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
-		return &stubQuerySource{queries: []model.QueryMetadata{inventoryTestQuery}}, nil
+		return queries, nil
 	}
 	metadata, err := c.PerformScan(ctx)
 	require.NoError(t, err)
@@ -173,7 +178,7 @@ resource "aws_s3_bucket" "disabled_by_override" {
 	require.Equal(t, "aws_ami", data.ResourceType)
 	require.Equal(t, "ubuntu", data.ResourceName)
 
-	require.Equal(t, "google-beta", rows["google_storage_bucket.beta"].Provider)
+	require.Equal(t, "gcp", rows["google_storage_bucket.beta"].Provider)
 
 	extra := rows["aws_s3_bucket.extra"]
 	require.Equal(t, inventory.CompletenessInstanceUnresolved, extra.Completeness)

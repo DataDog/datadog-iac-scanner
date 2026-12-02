@@ -8,11 +8,13 @@ package engine
 
 import (
 	"context"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/occurrence"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 )
 
 // documentOccurrenceIndex belongs to one Inspect call. It is only allocated
@@ -33,9 +35,16 @@ func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMeta
 		}
 	}()
 	index = make(documentOccurrenceIndex)
+	loadAnsibleModules := sync.OnceValue(func() ansibleInventoryModules {
+		return c.loadAnsibleInventoryModules(ctx)
+	})
 	occurrence.Documents(ctx, files, func(file *model.FileMetadata, resource *model.ResourceOccurrence) {
 		index[file.ID] = append(index[file.ID], resource)
-		row := inventory.ProjectResource(resource)
+		var ansible ansibleInventoryModules
+		if resource.Platform == platforms.Ansible {
+			ansible = loadAnsibleModules()
+		}
+		row := projectInventoryResource(resource, ansible)
 		c.inventory.AddResource(&row)
 	})
 	return index
