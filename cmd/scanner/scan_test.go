@@ -282,3 +282,34 @@ func TestCreateOutputDirs(t *testing.T) {
 	require.Error(t, createOutputDirs(out, filepath.Join(blocker, "sub", "payload.json")),
 		"a payload directory that cannot be created stops the scan")
 }
+
+func TestGetRepoDir(t *testing.T) {
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "plans", "prod"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "plan.json"), []byte("{}"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "elsewhere"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(repo, "escape")))
+
+	for _, dir := range []string{"plans", "plans/prod/", "./plans/../plans", filepath.Join(repo, "plans")} {
+		got, err := getRepoDir(repo, dir)
+		require.NoError(t, err, dir)
+		assert.Equal(t, filepath.Join(repo, filepath.Clean(strings.TrimPrefix(dir, repo+string(filepath.Separator)))), got, dir)
+	}
+	got, err := getRepoDir(repo, "")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	for name, dir := range map[string]string{
+		"dot-dot":          "../elsewhere",
+		"absolute outside": filepath.Join(root, "elsewhere"),
+		"symlink outside":  "escape",
+		"missing":          "nope",
+		"file":             "plan.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := getRepoDir(repo, dir)
+			require.Error(t, err)
+		})
+	}
+}

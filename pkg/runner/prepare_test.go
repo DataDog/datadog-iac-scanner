@@ -472,6 +472,17 @@ func TestContentLineCountParity(t *testing.T) {
 	}
 }
 
+// TestGetContentNegativeLimitIsUnlimited checks that a negative limit reads the whole file.
+func TestGetContentNegativeLimitIsUnlimited(t *testing.T) {
+	content := bytes.Repeat([]byte("x"), 3*mbConst)
+	c, err := getContent(bytes.NewReader(content), make([]byte, mbConst), -1, "plan.json")
+	require.NoError(t, err)
+	require.Len(t, *c.Content, len(content))
+
+	_, err = getContent(bytes.NewReader(content), make([]byte, mbConst), 1, "plan.json")
+	require.Error(t, err)
+}
+
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))

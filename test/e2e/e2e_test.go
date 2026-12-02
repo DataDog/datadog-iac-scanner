@@ -2,7 +2,10 @@ package test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/console"
@@ -149,6 +152,52 @@ func Test_E2EJSONConfigScannedAsTerraform(t *testing.T) {
 				}
 			}
 			require.True(t, fired, "terraform-aws-team-tag-not-present must fire on %s", fixture)
+		})
+	}
+}
+
+// Test_E2EPlanDir checks that PlanDir lifts the size limit, in the analyzer and the runner, for its files only.
+func Test_E2EPlanDir(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(plan, &doc))
+	// 7 MB passes both the 5 MB analyzer check and the runner's cached-read check.
+	doc["padding"] = strings.Repeat("x", 7<<20)
+	big, err := json.Marshal(doc)
+	require.NoError(t, err)
+
+	repo := t.TempDir()
+	for _, p := range []string{filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("other", "tfplan.json")} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, p), big, 0o600))
+	}
+
+	for name, tc := range map[string]struct {
+		planDir string
+		files   int
+	}{
+		"no plan dir": {planDir: "", files: 0},
+		"plan dir":    {planDir: filepath.Join(repo, "plans"), files: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
+			params.ShouldScanTfPlans = true
+			params.PlanDir = tc.planDir
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				DiffAware:            model.DiffAware{Enabled: false},
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+
+			metadata, err := console.ExecuteScan(ctx, params)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
 		})
 	}
 }

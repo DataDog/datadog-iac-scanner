@@ -62,6 +62,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		GitIgnoreFileName: ".gitignore",
 		ExcludeGitIgnore:  c.ScanParams.ExcludeGitIgnore,
 		MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
+		SizeExemption:     utils.SizeExemptionFromContext(ctx),
 		NumWorkers:        c.ScanParams.ParallelScanFlag,
 	}
 
