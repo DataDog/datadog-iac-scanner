@@ -6,7 +6,7 @@
 
 // Package partial renders Terraform expressions evaluation cannot fully
 // resolve into values rules can read. The parts that resolve keep their value
-// and every part that does not becomes its own "${expr}" text, so a policy
+// and every part that does not becomes its own sentinel text, so a policy
 // interpolating a computed ARN stays a parseable document instead of collapsing
 // to unknown as a whole. Both the plain Terraform parser and module evaluation
 // render through it, so an unresolved value reads the same either way.
@@ -25,9 +25,18 @@ import (
 	ctyconvert "github.com/zclconf/go-cty/cty/convert"
 )
 
+// Open and Close delimit the reference text of an unresolved part in rendered
+// text. They are private-use runes, so configuration text does not contain them
+// by accident, and unknownval turns each delimited group into a marker (or a
+// PartialRune when literal text surrounds it).
+const (
+	Open  = ""
+	Close = ""
+)
+
 // UnknownPlaceholder stands for an unresolved value that has no source text to
-// render. It has the "${...}" shape rules recognize as an unresolved reference.
-const UnknownPlaceholder = "${__dd_unknown__}"
+// render: a sentinel group with empty reference text.
+const UnknownPlaceholder = Open + Close
 
 const templateFileFunc = "templatefile"
 
@@ -117,9 +126,9 @@ func (r *Renderer) RenderUnresolved(expr hclsyntax.Expression) (cty.Value, bool)
 	return r.renderParts(expr)
 }
 
-// Text renders expr as its own "${expr}" text, from Source or else from its
-// traversal. Rules link resources by parsing reference texts such as
-// "${aws_s3_bucket.b.id}".
+// Text renders expr as its own sentinel text (Open, the reference, Close), from
+// Source or else from its traversal. The reference text of
+// "aws_s3_bucket.b.id" is the same whichever path renders it.
 func (r *Renderer) Text(expr hclsyntax.Expression) (string, bool) {
 	if wrap, ok := expr.(*hclsyntax.TemplateWrapExpr); ok {
 		return r.Text(wrap.Wrapped)
@@ -143,9 +152,10 @@ func (r *Renderer) Text(expr hclsyntax.Expression) (string, bool) {
 	return interpolation(text), true
 }
 
-// interpolation wraps text as a template interpolation.
+// interpolation is the sentinel text of an unresolved part whose reference is
+// text: the reference between Open and Close.
 func interpolation(text string) string {
-	return "${" + text + "}"
+	return Open + text + Close
 }
 
 // formatTraversal renders traversal the way it is written in configuration.

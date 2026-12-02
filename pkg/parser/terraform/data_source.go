@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
@@ -398,6 +399,10 @@ func renderLocalData(
 		if attrs == nil {
 			continue
 		}
+		// The values feed the plain parser as variables: legacy text, as before.
+		for name, value := range attrs {
+			attrs[name] = unknownval.Legacy(value)
+		}
 		if out[b.typ] == nil {
 			out[b.typ] = map[string]map[string]string{}
 		}
@@ -440,6 +445,7 @@ func jsonEval(evalCtx *hcl.EvalContext, src []byte) localdata.EvalFunc {
 // renderJSONTemplate renders a JSON string holding a template, keeping the
 // parts that do not resolve as text apart from those that do.
 func renderJSONTemplate(expr hcl.Expression, evalCtx *hcl.EvalContext, src []byte) (cty.Value, bool) {
+	src = unknownval.SanitizeSource(src)
 	r := expr.Range()
 	if r.Start.Byte < 0 || r.End.Byte > len(src) || r.Start.Byte >= r.End.Byte {
 		return cty.NilVal, false
@@ -517,6 +523,7 @@ func bodyReadsData(body *hclsyntax.Body) bool {
 func jsonLocalDataFile(
 	ctx context.Context, src []byte, filename string, wantsData, wantsLocals bool,
 ) (blocks []localDataBlock, locals []localAssignment) {
+	src = unknownval.SanitizeSource(src)
 	parsed, diags := hcljson.Parse(src, filename)
 	if diags.HasErrors() {
 		contextLogger := logger.FromContext(ctx)

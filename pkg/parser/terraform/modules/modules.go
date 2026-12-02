@@ -18,6 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -295,7 +296,7 @@ func extractForContent(cache *sync.Map, content, filePath string) (*fileExtract,
 		cache.Store(key, extract)
 		return extract, nil
 	}
-	hclFile, diags := hclsyntax.ParseConfig([]byte(content), filePath, hcl.Pos{Line: 1, Column: 1})
+	hclFile, diags := hclsyntax.ParseConfig(unknownval.SanitizeSource([]byte(content)), filePath, hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -1241,7 +1242,7 @@ func processEquivalentMapFile(
 		return err
 	}
 
-	hclFile, diag := hclwrite.ParseConfig(contents, "", hcl.InitialPos)
+	hclFile, diag := hclwrite.ParseConfig(unknownval.SanitizeSource(contents), "", hcl.InitialPos)
 	if diag.HasErrors() {
 		parseErr := fmt.Errorf("error parsing input Terraform block in file %s: %s", path, diag.Error())
 		contextLogger.Error().Msg(parseErr.Error())

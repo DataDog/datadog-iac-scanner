@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
@@ -74,7 +75,7 @@ func getInputVariablesFromJSONFile(ctx context.Context, fsys vfs.FS, filename st
 	if err != nil {
 		return nil, err
 	}
-	parsed, diags := hcljson.Parse(src, filename)
+	parsed, diags := hcljson.Parse(unknownval.SanitizeSource(src), filename)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -201,7 +202,7 @@ func extractVarsAndLocalsFromJSON(
 	if err != nil {
 		return nil, nil, err
 	}
-	parsed, diags := hcljson.Parse(src, filename)
+	parsed, diags := hcljson.Parse(unknownval.SanitizeSource(src), filename)
 	if diags.HasErrors() {
 		return nil, nil, diags
 	}

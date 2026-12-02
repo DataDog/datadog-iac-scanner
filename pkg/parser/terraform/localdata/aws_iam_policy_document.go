@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -100,7 +102,9 @@ func policyDocumentAttributes(ctx context.Context, body hcl.Body, eval EvalFunc)
 	if err != nil {
 		return nil
 	}
-	return map[string]string{"json": out, "minified_json": out}
+	// Legacy text while markers are off, as the plain parser always produced it.
+	legacy := unknownval.Legacy(out)
+	return map[string]string{"json": legacy, "minified_json": legacy}
 }
 
 // decodePolicyDocument reads the policy an aws_iam_policy_document body
@@ -501,9 +505,10 @@ func (r *jsonReader) strings(raw json.RawMessage) []string {
 }
 
 // unresolvedTemplate reports whether s is a placeholder the partial renderer
-// leaves when an expression does not resolve.
+// leaves when an expression does not resolve: its sentinel text, or the "${...}"
+// text of a literal interpolation.
 func unresolvedTemplate(s string) bool {
-	return strings.Contains(s, "${")
+	return strings.Contains(s, "${") || strings.Contains(s, partial.Open)
 }
 
 func (r *jsonReader) principal(raw json.RawMessage) map[string][]string {

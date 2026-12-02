@@ -14,6 +14,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -208,7 +209,7 @@ func overrideJSONBlock(block *hclsyntax.Block, sources map[string][]byte, cache 
 	if !tfpath.IsJSONConfig(filename) {
 		return block
 	}
-	src := sources[filename]
+	src := unknownval.SanitizeSource(sources[filename])
 	native, exists := cache[filename]
 	if !exists {
 		if file, diags := hcljson.Parse(src, filename); !diags.HasErrors() {

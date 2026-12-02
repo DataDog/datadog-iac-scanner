@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/file"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -25,6 +26,7 @@ type Parser struct {
 // Resolve - replace or modifies in-memory content before parsing
 func (p *Parser) Resolve(ctx context.Context, fileContent []byte, filename string,
 	resolveReferences bool, maxResolverDepth int) (resolved []byte, resolvedFiles map[string]model.ResolvedFile, err error) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	res := file.NewResolver(p.FS, json.Unmarshal, json.Marshal, p.SupportedExtensions())
 	if !res.MayResolve(ctx, fileContent, filename) {
 		// The resolution would decode, walk and re-encode the whole file to
@@ -50,6 +52,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	out, err := p.ParsePlan(ctx, fileContent, filePath, resolveReferences, maxResolverDepth)
 	return out.Resolved, out.Documents, out.IgnoreLines, out.ResolvedFiles, err
 }
@@ -60,6 +63,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 // KindForContent).
 func (p *Parser) ParsePlan(ctx context.Context, fileContent []byte, filePath string,
 	resolveReferences bool, maxResolverDepth int) (model.ParseOutput, error) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	resolved, resolvedFiles, err := p.Resolve(ctx, fileContent, filePath, resolveReferences, maxResolverDepth)
 	if err != nil {
 		return model.ParseOutput{}, err
@@ -100,6 +104,7 @@ func (p *Parser) ParsePlan(ctx context.Context, fileContent []byte, filePath str
 // ok is false for other content, and for a plan referencing files, whose
 // resolved values only a full parse holds; those are parsed whole.
 func (p *Parser) ParseLineInfo(fileContent []byte, filePath string) (documents []model.Document, ok bool) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	return p.planDocuments(fileContent, filePath, parseTFPlanLineInfo)
 }
 
@@ -107,6 +112,7 @@ func (p *Parser) ParseLineInfo(fileContent []byte, filePath string) (documents [
 // markers, for a scan that rebuilds line info with ParseLineInfo: annotating
 // the plan was most of its parse. ok is false as for ParseLineInfo.
 func (p *Parser) ParseUnannotated(fileContent []byte, filePath string) (documents []model.Document, ok bool) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	return p.planDocuments(fileContent, filePath, parseTFPlanContent)
 }
 
@@ -116,6 +122,7 @@ func (p *Parser) ParseUnannotated(fileContent []byte, filePath string) (document
 // files, whose line-info document comes from a whole parse that holds every
 // section.
 func (p *Parser) ParseLineInfoSection(fileContent []byte, filePath, name string) (annotated interface{}, ok bool) {
+	fileContent = unknownval.SanitizeSource(fileContent)
 	if !slices.Contains(lazyLineInfoSections, name) ||
 		!looksLikeTerraformPlan(fileContent) || p.mayResolve(fileContent, filePath) {
 		return nil, false

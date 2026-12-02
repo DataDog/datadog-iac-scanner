@@ -63,8 +63,9 @@ func TestAttributesToDocumentPreservesUnknownKeys(t *testing.T) {
 	if doc["bucket"] != "my-bucket" {
 		t.Fatalf("bucket = %#v, want my-bucket", doc["bucket"])
 	}
-	if got, ok := doc["acl"]; !ok || got != UnknownAttributePlaceholder {
-		t.Fatalf("unknown attribute acl = %#v, want %q", got, UnknownAttributePlaceholder)
+	// Documents hold the legacy text while markers are off.
+	if got, ok := doc["acl"]; !ok || got != "${__dd_unknown__}" {
+		t.Fatalf("unknown attribute acl = %#v, want %q", got, "${__dd_unknown__}")
 	}
 }
 

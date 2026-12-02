@@ -7,6 +7,7 @@
 package partial
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
@@ -16,6 +17,39 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
+
+// sent turns the "${expr}" spelling an expectation writes for an unresolved part
+// into the sentinel text the renderer emits. The expr may contain braces.
+func sent(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "${")
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		depth := 0
+		end := -1
+		for j := i + 1; j < len(s); j++ {
+			if s[j] == '{' {
+				depth++
+			} else if s[j] == '}' {
+				depth--
+				if depth == 0 {
+					end = j
+					break
+				}
+			}
+		}
+		if end < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		b.WriteString(s[:i])
+		b.WriteString(Open + s[i+2:end] + Close)
+		s = s[end+1:]
+	}
+}
 
 func render(t *testing.T, src string, vars map[string]cty.Value) (string, bool) {
 	t.Helper()
@@ -138,7 +172,12 @@ func TestRender(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, ok := render(t, tt.src, vars)
 			require.True(t, ok)
-			require.Equal(t, tt.want, got)
+			// Directive templates pass through as written, so their "${n}" stays text.
+			want := tt.want
+			if !strings.Contains(want, "%{") {
+				want = sent(want)
+			}
+			require.Equal(t, want, got)
 		})
 	}
 }
@@ -154,7 +193,7 @@ func TestRenderPartlyKnownReference(t *testing.T) {
 	}
 	got, ok := render(t, `module.m`, vars)
 	require.True(t, ok)
-	require.Equal(t, `{"arn":"${module.m.arn}","name":"n"}`, got)
+	require.Equal(t, sent(`{"arn":"${module.m.arn}","name":"n"}`), got)
 }
 
 func TestRenderWithoutContext(t *testing.T) {
@@ -162,7 +201,7 @@ func TestRenderWithoutContext(t *testing.T) {
 	require.False(t, diags.HasErrors())
 	v, ok := (&Renderer{}).Render(expr)
 	require.True(t, ok)
-	require.Equal(t, cty.TupleVal([]cty.Value{cty.StringVal("${aws_s3_bucket.b.arn}"), cty.StringVal("x")}), v)
+	require.Equal(t, cty.TupleVal([]cty.Value{cty.StringVal(sent("${aws_s3_bucket.b.arn}")), cty.StringVal("x")}), v)
 }
 
 func TestWithUnknownRefs(t *testing.T) {
@@ -248,7 +287,7 @@ func TestRenderForReferences(t *testing.T) {
 			}
 			require.True(t, ok)
 			if tc.want == "" {
-				require.Equal(t, "${"+tc.src+"}", value.AsString())
+				require.Equal(t, Open+tc.src+Close, value.AsString())
 			} else {
 				got, err := ctyjson.Marshal(value, value.Type())
 				require.NoError(t, err)
@@ -284,10 +323,10 @@ func TestRendererBindings(t *testing.T) {
 			for _, rd := range []*Renderer{parent, parent.WithBindings(map[string]cty.Value{"local": cty.StringVal("outer")})} {
 				got, ok := rd.WithBindings(vars).Render(expr)
 				require.True(t, ok)
-				require.Equal(t, tc.want, got.AsString())
+				require.Equal(t, sent(tc.want), got.AsString())
 				got, ok = rd.Render(Bind(expr, vars))
 				require.True(t, ok)
-				require.Equal(t, tc.want, got.AsString())
+				require.Equal(t, sent(tc.want), got.AsString())
 			}
 		})
 	}

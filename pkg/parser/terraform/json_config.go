@@ -13,6 +13,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
@@ -38,6 +40,7 @@ var jsonConfigSchema = &hcl.BodySchema{
 }
 
 func parseJSONConfig(src []byte, filename string, inputVars converter.VariableMap) (model.Document, error) {
+	src = unknownval.SanitizeSource(src)
 	file, diags := hcljson.Parse(src, filename)
 	if diags.HasErrors() {
 		return nil, diags
@@ -64,6 +67,7 @@ func parseJSONConfig(src []byte, filename string, inputVars converter.VariableMa
 		nestJSONBlock(out, block, body)
 	}
 	out["_dd_lines"] = ddLines
+	unknownval.Finalize(out)
 	return out, nil
 }
 
@@ -79,7 +83,7 @@ func convertJSONBody(body hcl.Body, evalCtx *hcl.EvalContext, src []byte, defLin
 	}
 	for name, attr := range attrs {
 		ddLines["_dd_"+name] = model.LineObject{Line: attr.NameRange.Start.Line}
-		out[name] = convertJSONExpr(attr.Expr, evalCtx, src, name)
+		out[unknownval.EscapeKey(name)] = convertJSONExpr(attr.Expr, evalCtx, src, name)
 	}
 	out["_dd_lines"] = ddLines
 	return out, false
@@ -137,7 +141,7 @@ func ctyToJSONDocument(v cty.Value) interface{} {
 	case t.IsObjectType() || t.IsMapType():
 		m := make(model.Document, v.LengthInt())
 		for k, ev := range v.AsValueMap() {
-			m[k] = ctyToJSONDocument(ev)
+			m[unknownval.EscapeKey(k)] = ctyToJSONDocument(ev)
 		}
 		return m
 	case t.IsListType() || t.IsTupleType() || t.IsSetType():
@@ -177,7 +181,7 @@ func convertJSONObjectExpr(expr hcl.Expression, evalCtx *hcl.EvalContext, src []
 		if keyDiags.HasErrors() || !ok {
 			continue
 		}
-		out[key] = convertJSONExpr(pair.Value, evalCtx, src, key)
+		out[unknownval.EscapeKey(key)] = convertJSONExpr(pair.Value, evalCtx, src, key)
 	}
 	return out, true
 }
@@ -198,14 +202,42 @@ func convertJSONListExpr(
 
 func wrapJSONRange(r hcl.Range, fallback string, src []byte) string {
 	if r.Start.Byte < 0 || r.End.Byte > len(src) || r.Start.Byte >= r.End.Byte {
-		return "${" + fallback + "}"
+		return partial.Open + fallback + partial.Close
 	}
 	raw := strings.TrimSpace(string(src[r.Start.Byte:r.End.Byte]))
 	if unquoted, err := strconv.Unquote(raw); err == nil {
 		if strings.Contains(unquoted, "${") {
-			return unquoted
+			return sentinelInterpolations(unquoted)
 		}
-		return "${" + unquoted + "}"
+		return partial.Open + unquoted + partial.Close
 	}
-	return "${" + raw + "}"
+	return partial.Open + raw + partial.Close
+}
+
+// sentinelInterpolations writes each "${expr}" interpolation of a JSON template
+// as sentinel text. A "$${" is an escaped dollar, written as text, so it stays.
+// Only the delimiters change: the legacy text of the result is s again.
+func sentinelInterpolations(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "${")
+		if i < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		j := strings.IndexByte(s[i+2:], '}')
+		if j < 0 {
+			b.WriteString(s)
+			return b.String()
+		}
+		if i > 0 && s[i-1] == '$' {
+			// Escaped: keep "$${", and look for the next interpolation after it.
+			b.WriteString(s[:i+2])
+			s = s[i+2:]
+			continue
+		}
+		b.WriteString(s[:i])
+		b.WriteString(partial.Open + s[i+2:i+2+j] + partial.Close)
+		s = s[i+2+j+1:]
+	}
 }

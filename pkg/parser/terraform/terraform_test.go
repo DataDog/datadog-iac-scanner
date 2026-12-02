@@ -16,8 +16,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -737,4 +739,126 @@ resource "aws_s3_bucket" "logs" {
 			cache.Close()
 		}
 	})
+}
+
+// Test_UnknownMarkersAtSource parses unresolved values in both modes. With
+// markers off, the documents keep the legacy "${...}" text; with markers on, a
+// whole unresolved value is a marker, a partly resolved string keeps its literal
+// text, and literal "${...}" text is left alone.
+func Test_UnknownMarkersAtSource(t *testing.T) {
+	const src = `
+resource "aws_s3_bucket" "b" {}
+
+resource "aws_s3_bucket" "c" {
+  bucket = aws_s3_bucket.b.id
+  prefix = "p-${var.n}"
+  x      = "$${shell}"
+}
+`
+	parse := func(t *testing.T, on bool, filename string) model.Document {
+		t.Helper()
+		prev := unknownval.Enabled.Load()
+		unknownval.Enabled.Store(on)
+		t.Cleanup(func() { unknownval.Enabled.Store(prev) })
+		_, document, _, _, err := NewDefault().Parse(context.Background(), []byte(src), filename, true, 15)
+		require.NoError(t, err)
+		require.Len(t, document, 1)
+		return document[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["c"].(model.Document)
+	}
+
+	legacy := parse(t, false, "legacy.tf")
+	require.Equal(t, "${aws_s3_bucket.b.id}", legacy["bucket"])
+	require.Equal(t, "p-${var.n}", legacy["prefix"])
+	require.Equal(t, "${shell}", legacy["x"])
+
+	marked := parse(t, true, "markers.tf")
+	require.Equal(t, map[string]interface{}{"$unknown": true, "not_null": true}, marked["bucket"])
+	require.Equal(t, "p-\uE000", marked["prefix"])
+	require.Equal(t, "${shell}", marked["x"])
+}
+
+// asDoc returns a document map, whichever map type the parser built it with.
+func asDoc(t *testing.T, v interface{}) map[string]interface{} {
+	t.Helper()
+	switch m := v.(type) {
+	case map[string]interface{}:
+		return m
+	case model.Document:
+		return m
+	}
+	t.Fatalf("not a document: %T", v)
+	return nil
+}
+
+// plain returns the Go string of a converter value, which may wrap a cty string.
+func plain(v interface{}) interface{} {
+	if sv, ok := v.(ctyjson.SimpleJSONValue); ok {
+		if str, ok := ctyutil.ConcreteString(sv.Value); ok {
+			return str
+		}
+	}
+	return v
+}
+
+// Test_UserTextSentinelsAreSanitized: runes that mean sentinel text in user
+// configuration (a literal, a tfvars value, a .tf.json file) never become
+// markers, in either mode: they read as U+FFFD. Attribute names and object keys
+// that would collide with our keys are escaped.
+func Test_UserTextSentinelsAreSanitized(t *testing.T) {
+	dir := t.TempDir()
+	mainTF := "variable \"v\" {}\n" +
+		"resource \"aws_s3_bucket\" \"c\" {\n" +
+		"  bucket   = \"a\uE001var.n\uE002\"\n" +
+		"  prefix   = \"x\uE000y\"\n" +
+		"  tagged   = var.v\n" +
+		"  meta     = { \"$unknown\" = \"k\" }\n" +
+		"  _dd_meta = \"m\"\n" +
+		"}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(mainTF), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "terraform.tfvars"),
+		[]byte("v = \"t\uE001var.z\uE002\"\n"), 0o600))
+
+	for _, on := range []bool{true, false} {
+		prev := unknownval.Enabled.Load()
+		unknownval.Enabled.Store(on)
+		t.Cleanup(func() { unknownval.Enabled.Store(prev) })
+		_, document, _, _, err := NewDefault().Parse(context.Background(), []byte(mainTF), filepath.Join(dir, "main.tf"), true, 15)
+		require.NoError(t, err)
+		require.Len(t, document, 1)
+		c := asDoc(t, asDoc(t, asDoc(t, document[0]["resource"])["aws_s3_bucket"])["c"])
+		require.Equal(t, "a\uFFFDvar.n\uFFFD", plain(c["bucket"]), "enabled=%v", on)
+		require.Equal(t, "x\uFFFDy", plain(c["prefix"]), "enabled=%v", on)
+		require.Equal(t, "t\uFFFDvar.z\uFFFD", plain(c["tagged"]), "enabled=%v", on)
+		meta := asDoc(t, c["meta"])
+		require.Len(t, meta, 1, "enabled=%v", on)
+		require.Equal(t, "k", plain(meta["\uFFFD$unknown"]), "enabled=%v", on)
+		require.Equal(t, "m", plain(c["\uFFFD_dd_meta"]), "enabled=%v", on)
+		require.NotContains(t, c, "_dd_meta")
+	}
+}
+
+// Test_UserTextSentinelsAreSanitizedJSON is the .tf.json counterpart, with the
+// runes written both raw and as JSON \u escapes.
+func Test_UserTextSentinelsAreSanitizedJSON(t *testing.T) {
+	src := "{\"resource\":{\"aws_s3_bucket\":{\"j\":{" +
+		"\"bucket\":\"a\\ue001var.n\\ue002\"," +
+		"\"prefix\":\"x\uE000y\"," +
+		"\"meta\":{\"$unknown\":\"k\"}," +
+		"\"_dd_meta\":\"m\"}}}}"
+	for _, on := range []bool{true, false} {
+		prev := unknownval.Enabled.Load()
+		unknownval.Enabled.Store(on)
+		t.Cleanup(func() { unknownval.Enabled.Store(prev) })
+		_, document, _, _, err := NewDefault().Parse(context.Background(), []byte(src), "config.tf.json", true, 15)
+		require.NoError(t, err)
+		require.Len(t, document, 1)
+		j := asDoc(t, asDoc(t, asDoc(t, document[0]["resource"])["aws_s3_bucket"])["j"])
+		require.Equal(t, "a\uFFFDvar.n\uFFFD", plain(j["bucket"]), "enabled=%v", on)
+		require.Equal(t, "x\uFFFDy", plain(j["prefix"]), "enabled=%v", on)
+		meta := asDoc(t, j["meta"])
+		require.Len(t, meta, 1, "enabled=%v", on)
+		require.Equal(t, "k", plain(meta["\uFFFD$unknown"]), "enabled=%v", on)
+		require.Equal(t, "m", plain(j["\uFFFD_dd_meta"]), "enabled=%v", on)
+		require.NotContains(t, j, "_dd_meta")
+	}
 }

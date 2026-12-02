@@ -33,6 +33,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -1452,6 +1453,7 @@ func configModuleSources(src []byte, path string) []string {
 // jsonModuleSources reads the "module" object of a JSON configuration file.
 // Sources with template sequences are not literal, as in native syntax.
 func jsonModuleSources(src []byte) []string {
+	src = unknownval.SanitizeSource(src)
 	var root struct {
 		Module map[string]json.RawMessage `json:"module"`
 	}
@@ -1473,6 +1475,7 @@ func jsonModuleSources(src []byte) []string {
 }
 
 func localModuleSources(src []byte, path string) []string {
+	src = unknownval.SanitizeSource(src)
 	file, diags := hclsyntax.ParseConfig(src, path, hcl.Pos{Line: 1, Column: 1})
 	if diags.HasErrors() {
 		return nil

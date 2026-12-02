@@ -17,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -116,6 +117,9 @@ func (c *converter) convertBody(ctx context.Context, body *hclsyntax.Body, defLi
 		out["_dd_lines"] = ddLines
 	}
 
+	// Sentinel text from unresolved parts becomes legacy text or markers. It runs
+	// per body, which is idempotent, so bodies converted on their own are covered.
+	unknownval.Finalize(out)
 	return out, nil
 }
 
@@ -138,6 +142,7 @@ func (c *converter) convertBodyAttributes(body *hclsyntax.Body, out model.Docume
 		if err != nil {
 			return err
 		}
+		key = unknownval.EscapeKey(key)
 		out[key] = val
 		if ddLines != nil {
 			ddLines["_dd_"+key] = model.LineObject{
@@ -228,7 +233,11 @@ func (c *converter) convertBlock(ctx context.Context, block *hclsyntax.Block, ou
 	if err != nil {
 		return err
 	}
-	return insertBlock(ctx, out, append([]string{block.Type}, block.Labels...), value)
+	path := []string{unknownval.EscapeKey(block.Type)}
+	for _, label := range block.Labels {
+		path = append(path, unknownval.EscapeKey(label))
+	}
+	return insertBlock(ctx, out, path, value)
 }
 
 // convertDynamicBlock adds the blocks a dynamic block generates to out, each
@@ -394,6 +403,7 @@ func (c *converter) objectConsExpr(value *hclsyntax.ObjectConsExpr) (model.Docum
 		if err != nil {
 			return nil, err
 		}
+		key = unknownval.EscapeKey(key)
 		m[key], err = c.convertExpression(item.ValueExpr)
 		if err != nil {
 			return nil, err
@@ -566,7 +576,7 @@ func (c *converter) convertTemplateFor(expr *hclsyntax.ForExpr) (string, error) 
 	return s, nil
 }
 
-// tryEvalExpression renders expr, each unresolved part as its own "${expr}"
+// tryEvalExpression renders expr, each unresolved part as its own sentinel
 // text. An unresolved string stays a plain string.
 func (c *converter) tryEvalExpression(expr hclsyntax.Expression) (interface{}, error) {
 	if val, diags := expr.Value(c.renderer.Ctx); !diags.HasErrors() && val.IsWhollyKnown() {
@@ -590,5 +600,5 @@ func (c *converter) wrapExpr(expr hclsyntax.Expression) (string, error) {
 	if s, ok := c.renderer.Text(expr); ok {
 		return s, nil
 	}
-	return "${" + c.rangeSource(expr.Range()) + "}", nil
+	return partial.Open + c.rangeSource(expr.Range()) + partial.Close, nil
 }

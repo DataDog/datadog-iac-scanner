@@ -9,6 +9,7 @@ package tfmodules
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 )
 
 func extractJSONFile(content []byte) (*fileExtract, error) {
+	content = unknownval.SanitizeSource(content)
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(content, &root); err != nil {
 		return nil, fmt.Errorf("decoding Terraform JSON: %w", err)

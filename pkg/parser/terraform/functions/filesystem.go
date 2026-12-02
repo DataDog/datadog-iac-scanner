@@ -23,6 +23,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
@@ -144,7 +145,8 @@ func readConfinedFile(baseDir, rootDir string, fsys vfs.FS, rel string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	return fsys.ReadFile(full)
+	src, err := fsys.ReadFile(full)
+	return unknownval.SanitizeSource(src), err
 }
 
 // confinePath resolves rel against baseDir and rejects any result that leaves that tree.

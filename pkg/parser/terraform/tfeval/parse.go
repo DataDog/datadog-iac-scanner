@@ -27,6 +27,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -274,6 +275,7 @@ func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot
 }
 
 func parseConfigBody(src []byte, path string) (*hclsyntax.Body, bool) {
+	src = unknownval.SanitizeSource(src)
 	if tfpath.IsJSONConfig(path) {
 		return parseJSONAsHCLBody(src, path)
 	}
@@ -506,6 +508,7 @@ func (e *Evaluator) LoadRootVarsWithContext(ctx context.Context, dir string) map
 // parseVarsFile returns the assignments of a variable definitions file, in
 // native or JSON syntax.
 func parseVarsFile(src []byte, path string) hcl.Attributes {
+	src = unknownval.SanitizeSource(src)
 	var file *hcl.File
 	var diags hcl.Diagnostics
 	if tfpath.IsTFVarsJSON(path) {

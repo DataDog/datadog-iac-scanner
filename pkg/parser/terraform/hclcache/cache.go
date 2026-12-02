@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/cespare/xxhash/v2"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -66,6 +67,7 @@ func FromContext(ctx context.Context) *Cache {
 // ParseConfig parses src as HCL native syntax, reusing a cached *hcl.File when
 // ctx carries an open Cache and the (path, size, content hash) matches.
 func ParseConfig(ctx context.Context, src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+	src = unknownval.SanitizeSource(src)
 	if c := FromContext(ctx); c != nil {
 		return c.ParseConfig(src, filename)
 	}
@@ -128,6 +130,7 @@ func New(maxSourceBytes int) *Cache {
 // parses once. After Close is called, ParseConfig bypasses the cache without
 // retaining ASTs.
 func (c *Cache) ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+	src = unknownval.SanitizeSource(src)
 	if c == nil || c.closed.Load() {
 		return hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 	}

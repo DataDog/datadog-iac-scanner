@@ -21,6 +21,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
@@ -36,7 +37,7 @@ const UnknownAttributePlaceholder = partial.UnknownPlaceholder
 // AttributesToDocument converts a resolved resource's attributes into the
 // map[string]interface{} shape the rule pipeline consumes. Every attribute is
 // always included: the parts of a value evaluation could not resolve are
-// rendered as their "${expr}" text, as the plain parser does, so presence-based
+// rendered as their sentinel text (rewritten by unknownval.Finalize), as the plain parser does, so presence-based
 // rules do not fire false positives on unresolved expressions and a string
 // interpolating an unresolved value still carries the rest of its content.
 func AttributesToDocument(r *ResolvedResource) map[string]interface{} {
@@ -47,6 +48,9 @@ func AttributesToDocument(r *ResolvedResource) map[string]interface{} {
 // any data-source expansion needed to render unresolved document references.
 func AttributesToDocumentWithContext(ctx context.Context, r *ResolvedResource) map[string]interface{} {
 	doc := attributesToDocument(r.Attributes, r.Body, r.DynamicCounts, r.documentScope, newRenderer(ctx, r))
+	// Sentinel text becomes legacy text or markers before anything reads the
+	// document as text, certificate enrichment included.
+	unknownval.Finalize(doc)
 	// Keep the legacy certificate representation for every evaluated resource,
 	// including effective override bodies. Use the expression's own file when
 	// fields come from different configuration files.
@@ -456,7 +460,7 @@ func attributesToDocument(
 	out := make(map[string]interface{}, len(attrs))
 	for key, val := range attrs {
 		src := sourceFor(body, key, dynamic, nil, scope)
-		out[key] = ctyValueToDocument(val, &src, rd)
+		out[unknownval.EscapeKey(key)] = ctyValueToDocument(val, &src, rd)
 	}
 	return out
 }
@@ -628,7 +632,7 @@ func (rd *documentRenderer) renderValue(v cty.Value, src *attrSource) (interface
 	}
 	if canRender {
 		if rendered, ok := rd.RenderUnresolved(src.expr); ok {
-			return ctyValueToDocument(rendered, &attrSource{}, nil), nil, true
+			return renderedToDocument(rendered), nil, true
 		}
 	}
 	return nil, rd, false
@@ -748,7 +752,7 @@ func ctyMapToDocument(v cty.Value, src *attrSource, rd *documentRenderer) map[st
 		case len(src.blocks) > 0:
 			es = labeledBlockSource(src, name)
 		}
-		obj[name] = ctyValueToDocument(ev, &es, rd)
+		obj[unknownval.EscapeKey(name)] = ctyValueToDocument(ev, &es, rd)
 	}
 	return obj
 }
@@ -819,7 +823,50 @@ func unresolvedToDocument(expr hclsyntax.Expression, rd *partial.Renderer) inter
 		rd = &partial.Renderer{}
 	}
 	if v, ok := rd.Render(expr); ok {
-		return ctyValueToDocument(v, &attrSource{}, nil)
+		return renderedToDocument(v)
+	}
+	return UnknownAttributePlaceholder
+}
+
+// renderedToDocument converts a value the renderer produced. Its strings carry
+// sentinel text, which must reach unknownval.Finalize intact, so they are not
+// escaped; literal user text inside a partly unresolved expression is not
+// escaped here either.
+func renderedToDocument(v cty.Value) interface{} {
+	if !v.IsKnown() {
+		return UnknownAttributePlaceholder
+	}
+	if v.IsNull() {
+		return nil
+	}
+	t := v.Type()
+	switch t {
+	case cty.String:
+		return v.AsString()
+	case cty.Bool:
+		return v.True()
+	case cty.Number:
+		return json.Number(v.AsBigFloat().Text('f', -1))
+	}
+	switch {
+	case t.IsTupleType(), t.IsListType(), t.IsSetType():
+		list := make([]interface{}, 0, v.LengthInt())
+		for it := v.ElementIterator(); it.Next(); {
+			_, ev := it.Element()
+			list = append(list, renderedToDocument(ev))
+		}
+		return list
+	case t.IsObjectType(), t.IsMapType():
+		obj := make(map[string]interface{}, v.LengthInt())
+		for it := v.ElementIterator(); it.Next(); {
+			key, ev := it.Element()
+			name, ok := ctyutil.ConcreteString(key)
+			if !ok {
+				continue
+			}
+			obj[unknownval.EscapeKey(name)] = renderedToDocument(ev)
+		}
+		return obj
 	}
 	return UnknownAttributePlaceholder
 }

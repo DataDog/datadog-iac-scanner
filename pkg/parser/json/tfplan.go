@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hcl_plan "github.com/hashicorp/terraform-json"
@@ -386,6 +387,7 @@ type resourceChangeView struct {
 }
 
 func decodePlanView(rawPlan []byte) (*planView, error) {
+	rawPlan = unknownval.SanitizeSource(rawPlan)
 	var plan planView
 	if err := json.Unmarshal(rawPlan, &plan); err != nil {
 		return nil, err
@@ -442,6 +444,7 @@ func parseTFPlan(doc model.Document) (model.Document, error) {
 // when the content is not a plan this way can parse, which is then parsed
 // whole.
 func parseTFPlanContent(content []byte) (doc model.Document, ok bool) {
+	content = unknownval.SanitizeSource(content)
 	sections, ok := topLevelSections(content)
 	if !ok || !sections["planned_values"].IsObject() {
 		return nil, false
@@ -460,6 +463,7 @@ type planSection struct {
 // ok is false for invalid JSON, another root or a repeated key (decoding
 // keeps its last value, gjson its first).
 func topLevelSections(content []byte) (sections map[string]planSection, ok bool) {
+	content = unknownval.SanitizeSource(content)
 	if len(content) == 0 || !json.Valid(content) {
 		return nil, false
 	}
@@ -530,6 +534,8 @@ func annotatedSectionAt(content []byte, key string, section *planSection, valueL
 // setLineInfo, and changes its resource_changes and configuration, which
 // are read as they are.
 func readPlanJSON(states, changes []byte) (model.Document, error) {
+	states = unknownval.SanitizeSource(states)
+	changes = unknownval.SanitizeSource(changes)
 	plan, err := decodePlanView(states)
 	if err != nil {
 		return model.Document{}, err
@@ -567,6 +573,7 @@ func readPlanJSON(states, changes []byte) (model.Document, error) {
 // decodeResourceChangeViews decodes the addresses and actions of the
 // resource_changes of a JSON-encoded plan.
 func decodeResourceChangeViews(rawPlan []byte) ([]resourceChangeView, error) {
+	rawPlan = unknownval.SanitizeSource(rawPlan)
 	var changes []resourceChangeView
 	err := decodeSectionInto(rawPlan, "resource_changes", &changes)
 	return changes, err
@@ -581,6 +588,7 @@ func decodeSection(rawPlan []byte, key string) (any, error) {
 }
 
 func decodeSectionInto(rawPlan []byte, key string, v any) error {
+	rawPlan = unknownval.SanitizeSource(rawPlan)
 	section := jsonView(rawPlan).Get(key)
 	if !section.Exists() {
 		return nil

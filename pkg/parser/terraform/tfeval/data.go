@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -162,6 +163,7 @@ func jsonLocalDataBodies(
 }
 
 func jsonDataBlocks(src []byte, filename string) []*hcl.Block {
+	src = unknownval.SanitizeSource(src)
 	file, diags := hcljson.Parse(src, filename)
 	if diags.HasErrors() {
 		return nil

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	hcljson "github.com/hashicorp/hcl/v2/json"
@@ -29,6 +30,7 @@ var jsonConfigSchema = &hcl.BodySchema{
 }
 
 func parseJSONAsHCLBody(src []byte, filename string) (*hclsyntax.Body, bool) {
+	src = unknownval.SanitizeSource(src)
 	file, diags := hcljson.Parse(src, filename)
 	if diags.HasErrors() {
 		return nil, false
