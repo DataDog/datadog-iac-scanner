@@ -16,10 +16,8 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
@@ -62,8 +60,8 @@ type localDataBlock struct {
 // computes from configuration alone into the data variable, so the resources
 // referencing their attributes read the rendered value.
 func getDataSourcePolicy(
-	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables converter.VariableMap, allow map[string]struct{}, keep string,
-) converter.VariableMap {
+	ctx context.Context, fsys vfs.FS, currentPath string, inputVariables VariableMap, allow map[string]struct{}, keep string,
+) VariableMap {
 	contextLogger := logger.FromContext(ctx)
 	var (
 		blocks []localDataBlock
@@ -384,7 +382,7 @@ func reachesItself(edges map[string][]string, start string) bool {
 }
 
 func renderLocalData(
-	ctx context.Context, blocks []localDataBlock, inputVariables converter.VariableMap,
+	ctx context.Context, blocks []localDataBlock, inputVariables VariableMap,
 ) map[string]map[string]map[string]string {
 	evalCtx := &hcl.EvalContext{Variables: inputVariables, Functions: functions.TerraformFuncs}
 	out := map[string]map[string]map[string]string{}
@@ -467,7 +465,7 @@ func parseLocalDataFile(
 	if tfpath.IsJSONConfig(tfFile) {
 		return jsonLocalDataFile(ctx, content, tfFile, wantsData, wantsLocals)
 	}
-	parsedFile, diags := hclcache.ParseConfig(ctx, content, tfFile)
+	parsedFile, diags := ParseConfig(ctx, content, tfFile)
 	if parsedFile == nil || diags.HasErrors() {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Msgf("Error trying to parse file %s for data source.", tfFile)

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -24,20 +23,20 @@ import (
 type mergeMapsTest struct {
 	name string
 	args struct {
-		baseMap converter.VariableMap
-		newMap  converter.VariableMap
+		baseMap VariableMap
+		newMap  VariableMap
 	}
-	want converter.VariableMap
+	want VariableMap
 }
 
 type inputVarTest struct {
 	name     string
 	filename string
-	want     converter.VariableMap
+	want     VariableMap
 	wantErr  bool
 }
 
-func setInputVariablesDefaultValues(filename string) (converter.VariableMap, error) {
+func setInputVariablesDefaultValues(filename string) (VariableMap, error) {
 	parsedFile, err := readAndParseFile(vfs.DiskFS{}, filename)
 	if err != nil || parsedFile == nil {
 		return nil, err
@@ -51,7 +50,7 @@ func setInputVariablesDefaultValues(filename string) (converter.VariableMap, err
 		},
 	})
 
-	defaultValuesMap := make(converter.VariableMap)
+	defaultValuesMap := make(VariableMap)
 	for _, block := range content.Blocks {
 		if len(block.Labels) == 0 || block.Labels[0] == "" {
 			continue
@@ -73,17 +72,17 @@ func TestMergeMaps(t *testing.T) {
 		{
 			name: "Should merge the second map on the first map",
 			args: struct {
-				baseMap converter.VariableMap
-				newMap  converter.VariableMap
+				baseMap VariableMap
+				newMap  VariableMap
 			}{
-				baseMap: converter.VariableMap{
+				baseMap: VariableMap{
 					"test": cty.StringVal("test"),
 				},
-				newMap: converter.VariableMap{
+				newMap: VariableMap{
 					"new": cty.StringVal("new"),
 				},
 			},
-			want: converter.VariableMap{
+			want: VariableMap{
 				"test": cty.StringVal("test"),
 				"new":  cty.StringVal("new"),
 			},
@@ -103,7 +102,7 @@ func TestSetInputVariablesDefaultValues(t *testing.T) {
 		{
 			name:     "Should get default variable values from tf file",
 			filename: filepath.Join("..", "..", "..", "test", "fixtures", "test_terraform_variables", "test.tf"),
-			want: converter.VariableMap{
+			want: VariableMap{
 				"local_default_var": cty.StringVal("local_default"),
 			},
 			wantErr: false,
@@ -111,7 +110,7 @@ func TestSetInputVariablesDefaultValues(t *testing.T) {
 		{
 			name:     "Should get default variable values from tf file",
 			filename: filepath.Join("..", "..", "..", "test", "fixtures", "test_terraform_variables", "variables.tf"),
-			want: converter.VariableMap{
+			want: VariableMap{
 				"default_var_file": cty.StringVal("default_var_file"),
 			},
 			wantErr: false,
@@ -119,7 +118,7 @@ func TestSetInputVariablesDefaultValues(t *testing.T) {
 		{
 			name:     "Should get empty map from variable blockless file",
 			filename: filepath.Join("..", "..", "..", "test", "fixtures", "test_terraform_variables", "test_without_variables_block.tf"),
-			want:     converter.VariableMap{},
+			want:     VariableMap{},
 			wantErr:  false,
 		},
 		{
@@ -148,7 +147,7 @@ func TestGetInputVariablesFromFile(t *testing.T) {
 		{
 			name:     "Should get variables from file",
 			filename: filepath.Join("..", "..", "..", "test", "fixtures", "test_terraform_variables", "variable_set.auto.tfvars"),
-			want: converter.VariableMap{
+			want: VariableMap{
 				"test1": cty.BoolVal(false),
 				"test2": cty.TupleVal([]cty.Value{cty.BoolVal(false), cty.BoolVal(true)}),
 				"map1": cty.ObjectVal(map[string]cty.Value{
@@ -200,7 +199,7 @@ func TestGetInputVariables(t *testing.T) {
 		{
 			name:     "Should load input variables",
 			filename: filepath.FromSlash("../../../test/fixtures/test_terraform_variables"),
-			want: converter.VariableMap{
+			want: VariableMap{
 				"var": cty.ObjectVal(map[string]cty.Value{
 					"test1": cty.BoolVal(false),
 					"test2": cty.TupleVal([]cty.Value{cty.BoolVal(false), cty.BoolVal(true)}),
@@ -225,7 +224,7 @@ func TestGetInputVariables(t *testing.T) {
 		{
 			name:     "Should load input variables",
 			filename: filepath.FromSlash("../../../test/fixtures/test_terraform_variables/test_variables_comment_path.tf"),
-			want: converter.VariableMap{
+			want: VariableMap{
 				"var": cty.ObjectVal(map[string]cty.Value{
 					"map3": cty.ObjectVal(map[string]cty.Value{
 						"map3Key1": cty.StringVal("givenByVar"),

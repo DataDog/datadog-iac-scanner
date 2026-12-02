@@ -4,7 +4,7 @@
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
 
-package hclcache
+package terraform
 
 import (
 	"bytes"
@@ -17,8 +17,8 @@ import (
 )
 
 func TestCacheReuseContentKeyAndClose(t *testing.T) {
-	c := New(1024)
-	ctx := WithCache(context.Background(), c)
+	c := NewHCLCache(1024)
+	ctx := WithHCLCache(context.Background(), c)
 
 	srcA := []byte(`resource "aws_s3_bucket" "a" {}`)
 	f1, diags1 := ParseConfig(ctx, srcA, "/repo/root/main.tf")
@@ -53,7 +53,7 @@ func TestCacheReuseContentKeyAndClose(t *testing.T) {
 
 func TestCacheEvictionAndOversizedBypass(t *testing.T) {
 	const maxBytes = 2048
-	c := New(maxBytes)
+	c := NewHCLCache(maxBytes)
 
 	// Single entry exceeding maxBytes/4 (512 bytes) bypasses storage without evicting existing entries.
 	small := []byte(`variable "a" { default = "1" }`) // 30 bytes
@@ -87,7 +87,7 @@ func TestCacheEvictionAndOversizedBypass(t *testing.T) {
 
 func TestCacheBoundsEmptyFilesByEntryCount(t *testing.T) {
 	const maxBytes = 4096
-	c := New(maxBytes)
+	c := NewHCLCache(maxBytes)
 
 	for i := range 40 {
 		f, diags := c.ParseConfig(nil, fmt.Sprintf("/repo/empty_%02d.tf", i))
@@ -107,8 +107,8 @@ func TestCacheBoundsEmptyFilesByEntryCount(t *testing.T) {
 }
 
 func TestCacheConcurrentSingleflightAndClose(t *testing.T) {
-	c := New(DefaultMaxSourceBytes)
-	ctx := WithCache(context.Background(), c)
+	c := NewHCLCache(DefaultMaxSourceBytes)
+	ctx := WithHCLCache(context.Background(), c)
 	src := []byte(`
 variable "env" { default = "prod" }
 locals { prefix = "${var.env}-app" }
@@ -160,7 +160,7 @@ resource "aws_s3_bucket" "b" { bucket = local.prefix }
 }
 
 func TestCacheNilSafety(t *testing.T) {
-	var c *Cache
+	var c *HCLCache
 	require.Equal(t, 0, c.Len())
 	require.Equal(t, Stats{}, c.Stats())
 	c.Close()
@@ -169,7 +169,7 @@ func TestCacheNilSafety(t *testing.T) {
 	require.False(t, diags.HasErrors())
 	require.NotNil(t, f)
 
-	ctx := WithCache(context.Background(), nil)
-	require.Nil(t, FromContext(ctx))
-	require.Nil(t, FromContext(context.TODO()))
+	ctx := WithHCLCache(context.Background(), nil)
+	require.Nil(t, HCLCacheFromContext(ctx))
+	require.Nil(t, HCLCacheFromContext(context.TODO()))
 }

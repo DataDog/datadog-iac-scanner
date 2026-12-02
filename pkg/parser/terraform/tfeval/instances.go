@@ -6,7 +6,7 @@
 
 // Package instances resolves Terraform count and for_each expressions into
 // instance plans, without evaluating block bodies.
-package instances
+package tfeval
 
 import (
 	"context"

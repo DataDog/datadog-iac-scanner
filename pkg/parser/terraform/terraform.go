@@ -15,9 +15,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/comment"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
@@ -40,8 +37,8 @@ const (
 type Converter func(
 	ctx context.Context,
 	file *hcl.File,
-	inputVariables converter.VariableMap,
-	opts converter.Options,
+	inputVariables VariableMap,
+	opts Options,
 ) (model.Document, error)
 
 // Parser struct that contains the function to parse file and the number of retries if something goes wrong
@@ -59,7 +56,7 @@ type Parser struct {
 	// dirVarsCache memoizes per-directory variable/locals resolution (O(N²) without
 	// it). A scanned .tf file shadowed by an inventoried .tofu twin gets its own
 	// entry. Scoped to the Parser instance, which is created once per scan.
-	dirVarsCache sync.Map // directory selection -> converter.VariableMap
+	dirVarsCache sync.Map // directory selection -> VariableMap
 	dirVarsSF    singleflight.Group
 
 	// mergeAllow, when set, limits OpenTofu twin-shadowing to these paths.
@@ -82,7 +79,7 @@ func (p *Parser) SetMergeAllow(paths []string) {
 func NewDefault() *Parser {
 	return &Parser{
 		numOfRetries: RetriesDefaultValue,
-		convertFunc:  converter.Convert,
+		convertFunc:  Convert,
 		fsys:         vfs.DiskFS{},
 	}
 }
@@ -101,7 +98,7 @@ func NewDefaultWithParams(fsys vfs.FS, terraformVarsPath string, sciInfo model.S
 // Resolve - replace or modifies in-memory content before parsing
 func (p *Parser) Resolve(ctx context.Context,
 	fileContent []byte,
-	filename string, _ bool, _ int) (resolved []byte, vars converter.VariableMap, err error) {
+	filename string, _ bool, _ int) (resolved []byte, vars VariableMap, err error) {
 	// handle panic during resolve process
 	defer func() {
 		if r := recover(); r != nil {
@@ -121,7 +118,7 @@ func (p *Parser) Resolve(ctx context.Context,
 // memoized per effective directory selection. Files carrying an inline Terraform
 // vars path directive are resolved per-file because their result depends on file
 // content.
-func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileContent []byte) converter.VariableMap {
+func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileContent []byte) VariableMap {
 	if p.terraformVarsPath == "" && strings.Contains(string(fileContent), terraformVarsPathDirective) {
 		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
 		return getDataSourcePolicy(ctx, p.fsys, dir, inputVars, p.mergeAllow, filename)
@@ -132,7 +129,7 @@ func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileC
 		cacheKey += "\x00" + filepath.Base(filename)
 	}
 	if v, ok := p.dirVarsCache.Load(cacheKey); ok {
-		return cloneVariableMap(v.(converter.VariableMap))
+		return cloneVariableMap(v.(VariableMap))
 	}
 	v, _, _ := p.dirVarsSF.Do(cacheKey, func() (interface{}, error) {
 		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
@@ -142,11 +139,11 @@ func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileC
 	})
 	// Callers own the returned map; the cached one must stay unmodified. The
 	// cty.Value entries are immutable and safe to share.
-	return cloneVariableMap(v.(converter.VariableMap))
+	return cloneVariableMap(v.(VariableMap))
 }
 
-func cloneVariableMap(src converter.VariableMap) converter.VariableMap {
-	dst := make(converter.VariableMap, len(src))
+func cloneVariableMap(src VariableMap) VariableMap {
+	dst := make(VariableMap, len(src))
 	for k, v := range src {
 		dst[k] = v
 	}
@@ -269,7 +266,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		return resolved, json, nil, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
 	}
 
-	file, diagnostics := hclcache.ParseConfig(ctx, resolved, path)
+	file, diagnostics := ParseConfig(ctx, resolved, path)
 	defer func() {
 		if r := recover(); r != nil {
 			errMessage := "Recovered from panic during parsing of file " + path
@@ -285,14 +282,14 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	lineInfoOnly := model.IsLineInfoOnly(ctx)
 	var linesToIgnore []int
 	if !lineInfoOnly {
-		ignore, err := comment.ParseComments(resolved, path)
+		ignore, err := ParseComments(resolved, path)
 		if err != nil {
 			contextLogger.Err(err).Msg("failed to parse comments")
 		}
-		linesToIgnore = comment.GetIgnoreLines(ignore, file.Body.(*hclsyntax.Body))
+		linesToIgnore = GetIgnoreLines(ignore, file.Body.(*hclsyntax.Body))
 	}
 
-	fc, parseErr := p.convertFunc(ctx, file, inputVariables, converter.Options{
+	fc, parseErr := p.convertFunc(ctx, file, inputVariables, Options{
 		BaseDir:      filepath.Dir(path),
 		FS:           p.fsys,
 		SkipLineInfo: model.IsLazyLineInfo(ctx),

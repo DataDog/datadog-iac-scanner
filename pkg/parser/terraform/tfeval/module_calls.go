@@ -12,7 +12,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	tfinstances "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/instances"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -100,7 +99,7 @@ func (i moduleInstance) address(parent, label string) string {
 type moduleExpansionPlan struct {
 	mode moduleExpansion
 	base *hcl.EvalContext
-	plan *tfinstances.Plan
+	plan *Plan
 	n    int
 }
 
@@ -115,7 +114,7 @@ func (p moduleExpansionPlan) At(i int) moduleInstance {
 	case expansionNone:
 		return moduleInstance{ctx: p.base}
 	case expansionUnknown:
-		return moduleInstance{unknownKey: true, ctx: instanceContext(p.base, p.plan, tfinstances.Item{})}
+		return moduleInstance{unknownKey: true, ctx: instanceContext(p.base, p.plan, Item{})}
 	}
 	item := p.plan.At(i)
 	return moduleInstance{key: item.Key, ctx: instanceContext(p.base, p.plan, item)}
@@ -124,14 +123,14 @@ func (p moduleExpansionPlan) At(i int) moduleInstance {
 // moduleInstances expands a module call's count or for_each under evalCtx.
 // A canceled ctx stops count and for_each planning before instances are built.
 func moduleInstances(ctx context.Context, mb *hclsyntax.Block, evalCtx *hcl.EvalContext) moduleExpansionPlan {
-	count, forEach := tfinstances.Attributes(mb.Body)
-	plan := tfinstances.Resolve(ctx, count, forEach, evalCtx)
+	count, forEach := Attributes(mb.Body)
+	plan := Resolve(ctx, count, forEach, evalCtx)
 	return modulePlan(ctx, &plan, evalCtx)
 }
 
 // modulePlan adds caller contexts and the module-specific unresolved fallback.
 // Expansion decisions and iteration bindings come from the shared resolver.
-func modulePlan(ctx context.Context, plan *tfinstances.Plan, evalCtx *hcl.EvalContext) moduleExpansionPlan {
+func modulePlan(ctx context.Context, plan *Plan, evalCtx *hcl.EvalContext) moduleExpansionPlan {
 	if plan.Kind == "" {
 		return moduleExpansionPlan{mode: expansionNone, base: evalCtx, n: 1}
 	}
@@ -139,7 +138,7 @@ func modulePlan(ctx context.Context, plan *tfinstances.Plan, evalCtx *hcl.EvalCo
 		return moduleExpansionPlan{mode: expansionUnknown, base: evalCtx, plan: plan, n: 1}
 	}
 	mode := expansionForEach
-	if plan.Kind == tfinstances.KindCount {
+	if plan.Kind == KindCount {
 		mode = expansionCount
 	}
 	n := 0
@@ -149,14 +148,14 @@ func modulePlan(ctx context.Context, plan *tfinstances.Plan, evalCtx *hcl.EvalCo
 	return moduleExpansionPlan{mode: mode, base: evalCtx, plan: plan, n: n}
 }
 
-func instanceContext(ctx *hcl.EvalContext, plan *tfinstances.Plan, item tfinstances.Item) *hcl.EvalContext {
+func instanceContext(ctx *hcl.EvalContext, plan *Plan, item Item) *hcl.EvalContext {
 	name, value := plan.Variable(item)
 	child := ctx.NewChild()
 	child.Variables = map[string]cty.Value{name: value}
 	return child
 }
 
-func isForEachCollection(v cty.Value) bool { return tfinstances.ForEachCollection(v) }
+func isForEachCollection(v cty.Value) bool { return ForEachCollection(v) }
 
 // maxOutputShape bounds the collection an expansion that did not run to
 // completion is materialized as: beyond it, the whole value is unknown instead

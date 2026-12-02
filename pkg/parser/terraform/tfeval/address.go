@@ -5,7 +5,7 @@
  */
 
 // Package address formats Terraform block and instance addresses.
-package address
+package tfeval
 
 import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
