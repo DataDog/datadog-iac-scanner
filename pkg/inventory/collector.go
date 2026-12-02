@@ -289,10 +289,11 @@ func (c *Collector) Build(meta *Metadata) *Inventory {
 	return c.built
 }
 
-// compareResources orders rows by where they are defined, then by identity.
-// Every written field takes part, so that the order does not depend on the
-// order rows were added in.
+// compareResources orders rows by location and identity, using the original
+// type and provider to preserve the assignment of reference suffixes.
 func compareResources(a, b *Resource) int {
+	aType, aProvider := originalTypeAndProvider(a)
+	bType, bProvider := originalTypeAndProvider(b)
 	return cmp.Or(
 		strings.Compare(a.File, b.File),
 		cmp.Compare(a.LineStart, b.LineStart),
@@ -300,7 +301,7 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.ResourceRef, b.ResourceRef),
 		strings.Compare(a.ModuleCall, b.ModuleCall),
 		strings.Compare(a.Platform, b.Platform),
-		strings.Compare(a.ResourceType, b.ResourceType),
+		strings.Compare(aType, bType),
 		strings.Compare(a.ResourceName, b.ResourceName),
 		cmp.Compare(a.LineEnd, b.LineEnd),
 		cmp.Compare(a.ColumnStart, b.ColumnStart),
@@ -308,7 +309,7 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.CallSiteFile, b.CallSiteFile),
 		cmp.Compare(a.CallSiteLineStart, b.CallSiteLineStart),
 		cmp.Compare(a.CallSiteLineEnd, b.CallSiteLineEnd),
-		strings.Compare(a.Provider, b.Provider),
+		strings.Compare(aProvider, bProvider),
 		strings.Compare(a.Completeness, b.Completeness),
 		strings.Compare(a.ModuleSource, b.ModuleSource),
 		strings.Compare(a.ModuleSourceType, b.ModuleSourceType),
@@ -322,6 +323,13 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.OriginTemplate, b.OriginTemplate),
 		compareRowOccurrences(a.occurrence, b.occurrence),
 	)
+}
+
+func originalTypeAndProvider(row *Resource) (resourceType, provider string) {
+	if row.occurrence != nil {
+		return row.occurrence.ResourceType, row.occurrence.Provider
+	}
+	return row.ResourceType, row.Provider
 }
 
 func compareRowOccurrences(a, b *model.ResourceOccurrence) int {

@@ -1228,6 +1228,7 @@ func TestInventoryLinksAnsibleFindings(t *testing.T) {
 		inv, fingerprints := scanLinks(t, params, play)
 		require.Len(t, fingerprints, 1)
 		require.NotEmpty(t, inv.Resources)
+		require.Equal(t, "apt", rowsByPath(inv)["plays[0].tasks[0]"].ResourceType)
 		require.Empty(t, inv.FindingLinks, "a play-level finding belongs to no task, however many the play has")
 		require.Equal(t, 1, inv.Stats.FindingsUnlinked)
 	}

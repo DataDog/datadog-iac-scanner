@@ -167,7 +167,7 @@ func (inv *terraformInventory) addRoot(
 		}
 		seen[address] = true
 		occurrence := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
-		row := inventory.ProjectResource(occurrence)
+		row := projectInventoryResource(occurrence, nil)
 		inv.addModuleFields(&row, occurrence.Terraform.Attribution)
 		inv.sink.AddResource(&row)
 		if inv.documents == nil {
@@ -322,8 +322,8 @@ func (inv *terraformInventory) intern(s string) string {
 	return s
 }
 
-// terraformProvider returns the provider a resource declares with its
-// provider argument, else the provider its type is named after.
+// terraformProvider returns the original provider name for occurrence ordering.
+// It is the local name from the provider argument, or the resource type prefix.
 func terraformProvider(r *tfeval.ResolvedResource) string {
 	if r.Body != nil {
 		if attr, ok := r.Body.Attributes["provider"]; ok {

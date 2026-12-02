@@ -120,12 +120,12 @@
         "resource_path": { "type": "string", "minLength": 1 },
         "platform": { "type": "string", "minLength": 1 },
         "resource_type": {
-          "description": "The type as the source declares it. For Ansible, the module as written in the task (ansible.builtin.shell), which a finding on it can name differently (shell): findings link to rows through finding_links, not through their type.",
+          "description": "The resource type in the rules' vocabulary. Ansible uses the canonical module name from the rules library, or the last segment of the module as written if no match is available. GitHub Actions jobs use github_job and Dockerfiles use dockerfile_container. Finding associations are recorded in finding_links.",
           "type": "string"
         },
         "resource_name": { "type": "string" },
         "provider": {
-          "description": "Terraform: the provider's local name, from the resource's provider argument without its alias, else the prefix of its type. It is not a cloud vendor (a local name can be production) and the alias is not kept. CloudFormation: aws.",
+          "description": "The provider in the rules' vocabulary, omitted when unknown or inapplicable. Terraform uses the type prefix, mapping azurerm, azuread and azapi to azure, and google and google-beta to gcp. CloudFormation uses aws. CI/CD uses github, gitlab or azure_pipelines. Ansible derives aws, azure or gcp from the namespaces of the canonical module's library variants, or from the written namespace if no library match is available.",
           "type": "string"
         },
         "file": { "type": "string", "minLength": 1 },

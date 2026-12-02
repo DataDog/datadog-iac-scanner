@@ -46,6 +46,8 @@ const (
 	FailureTerraformPanic = "terraform_evaluation_panic"
 	// FailureDocumentsPanic marks a panic while listing parsed documents.
 	FailureDocumentsPanic = "documents_panic"
+	// FailureAnsibleCatalog marks an Ansible library that could not be evaluated.
+	FailureAnsibleCatalog = "ansible_catalog_error"
 )
 
 // Reasons a file failed: the scan's parse outcomes (see model.ParseFailure*).
@@ -139,13 +141,12 @@ type Resource struct {
 
 	ResourcePath string `json:"resource_path"`
 	Platform     string `json:"platform"`
-	// ResourceType is the type as the source declares it: for Ansible, the
-	// module as written (ansible.builtin.shell), which findings can name
-	// differently (shell).
+	// ResourceType uses the rules' vocabulary, including canonical Ansible
+	// module names.
 	ResourceType string `json:"resource_type"`
 	ResourceName string `json:"resource_name"`
-	// Provider is, for Terraform, the provider's local name, not a cloud
-	// vendor, without its alias.
+	// Provider uses the rules' vocabulary. Terraform derives it from the type
+	// prefix, with Azure and Google prefixes mapped to azure and gcp.
 	Provider string `json:"provider,omitempty"`
 
 	// File is relative to the repository root, with slash separators.

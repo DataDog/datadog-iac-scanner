@@ -358,13 +358,15 @@ func TestAnsibleTaskPaths(t *testing.T) {
 		Document: model.Document{"playbooks": []interface{}{map[string]interface{}{
 			"hosts": "all",
 			"tasks": []interface{}{
-				map[string]interface{}{"shell": "echo one"},
+				map[string]interface{}{"ansible.builtin.shell": "echo one"},
 				map[string]interface{}{"block": []interface{}{map[string]interface{}{"shell": "echo two"}}},
 			},
 		}}},
 	}
 	rows := collectDocumentResources(model.FileMetadatas{f})
 	require.Len(t, rows, 2)
+	require.Equal(t, "ansible.builtin.shell", rows[0].ResourceType)
+	require.Equal(t, "shell", rows[1].ResourceType)
 	require.Equal(t, model.SourcePath{{Key: "playbooks"}, {Index: 0, IsIndex: true},
 		{Key: "tasks"}, {Index: 0, IsIndex: true}}, rows[0].StructuralPath)
 	require.Equal(t, model.SourcePath{{Key: "playbooks"}, {Index: 0, IsIndex: true},

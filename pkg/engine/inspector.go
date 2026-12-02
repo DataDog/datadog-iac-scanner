@@ -254,6 +254,7 @@ type Inspector struct {
 	remoteModuleProvenance map[string]RemoteModuleProvenance
 	externalPathRoots      map[string]bool
 	inventory              InventorySink
+	queriesSource          source.QueriesSource
 	mergeAllow             map[string]struct{}
 	terraformRootVars      map[string]cty.Value
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
@@ -493,6 +494,7 @@ func NewInspector(
 
 	return &Inspector{
 		QueryLoader:      &queryLoader,
+		queriesSource:    queriesSource,
 		vb:               vb,
 		tracker:          tracker,
 		failedQueries:    failedQueries,

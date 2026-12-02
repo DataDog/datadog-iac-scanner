@@ -8,16 +8,19 @@ package scan
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/xeipuuv/gojsonschema"
+	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
-
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/stretchr/testify/require"
+	"github.com/xeipuuv/gojsonschema"
 )
 
 const inventoryK8sYAML = `apiVersion: apps/v1
@@ -134,7 +137,7 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 		ResourceRef:  "services/api/Dockerfile|Dockerfile",
 		ResourcePath: "Dockerfile",
 		Platform:     "dockerfile",
-		ResourceType: "dockerfile",
+		ResourceType: "dockerfile_container",
 		ResourceName: "Dockerfile",
 		File:         "services/api/Dockerfile",
 		LineStart:    1,
@@ -278,23 +281,23 @@ func TestInventoryKeyedRows(t *testing.T) {
 		// The file spells the merge, not the services: they are at the collection.
 		{"merged/docker-compose.yml|services._parsed_expressions_web", "docker_compose_service", "_parsed_expressions_web", 6, 0},
 		{"merged/docker-compose.yml|services.regular", "docker_compose_service", "regular", 6, 0},
-		{".github/workflows/ci.yml|jobs.build", "github_actions_job", "build", 3, 6},
-		{".github/workflows/ci.yml|jobs.test", "github_actions_job", "test", 7, 10},
+		{".github/workflows/ci.yml|jobs.build", "github_job", "build", 3, 6},
+		{".github/workflows/ci.yml|jobs.test", "github_job", "test", 7, 10},
 		// A job ID can start with an underscore, even like a scanner key.
-		{".github/workflows/ci.yml|jobs._lint", "github_actions_job", "_lint", 11, 14},
-		{".github/workflows/ci.yml|jobs._dd_build", "github_actions_job", "_dd_build", 15, 18},
-		{".github/workflows/ci.yml|jobs._parsed_expressions_release", "github_actions_job", "_parsed_expressions_release", 19, 22},
-		{"site.yml|plays[0].tasks[0]", "ansible.builtin.apt", "Install nginx", 3, 5},
-		{"site.yml|plays[0].tasks[1].block[0]", "ansible.builtin.service", "Start nginx", 7, 9},
-		{"site.yml|plays[0].handlers[0]", "ansible.builtin.service", "restart nginx", 11, 14},
-		{"site.yml|plays[1].tasks[0]", "ansible.builtin.ping", "ansible.builtin.ping", 17, 17},
-		{"roles/web/tasks/main.yml|tasks[0]", "ansible.builtin.copy", "Copy config", 1, 4},
+		{".github/workflows/ci.yml|jobs._lint", "github_job", "_lint", 11, 14},
+		{".github/workflows/ci.yml|jobs._dd_build", "github_job", "_dd_build", 15, 18},
+		{".github/workflows/ci.yml|jobs._parsed_expressions_release", "github_job", "_parsed_expressions_release", 19, 22},
+		{"site.yml|plays[0].tasks[0]", "apt", "Install nginx", 3, 5},
+		{"site.yml|plays[0].tasks[1].block[0]", "service", "Start nginx", 7, 9},
+		{"site.yml|plays[0].handlers[0]", "service", "restart nginx", 11, 14},
+		{"site.yml|plays[1].tasks[0]", "ping", "ansible.builtin.ping", 17, 17},
+		{"roles/web/tasks/main.yml|tasks[0]", "copy", "Copy config", 1, 4},
 		// The module an action or local_action names, not the keyword.
-		{"roles/web/tasks/main.yml|tasks[1]", "ansible.builtin.copy", "Copy by action", 5, 6},
-		{"roles/web/tasks/main.yml|tasks[2]", "ansible.builtin.command", "Echo locally", 7, 8},
-		{"roles/web/tasks/main.yml|tasks[3]", "ansible.builtin.copy", "Copy by mapping", 9, 12},
+		{"roles/web/tasks/main.yml|tasks[1]", "copy", "Copy by action", 5, 6},
+		{"roles/web/tasks/main.yml|tasks[2]", "command", "Echo locally", 7, 8},
+		{"roles/web/tasks/main.yml|tasks[3]", "copy", "Copy by mapping", 9, 12},
 		{"roles/web/tasks/main.yml|tasks[4]", "shell", "Escalate", 13, 15},
-		{"roles/web/tasks/main.yml|tasks[5]", "ansible.builtin.shell", "Escalate fully", 16, 18},
+		{"roles/web/tasks/main.yml|tasks[5]", "shell", "Escalate fully", 16, 18},
 	} {
 		require.Equal(t, w, got[w.ref], w.ref)
 	}
@@ -302,9 +305,140 @@ func TestInventoryKeyedRows(t *testing.T) {
 	require.Contains(t, inv.Files, inventory.File{Path: "data/cities.yml", Platform: "ansible", Status: inventory.FileScanned},
 		"the list is scanned as Ansible, yet gives no row")
 	for _, r := range inv.Resources {
-		if r.Platform == platforms.CloudFormation {
+		switch r.Platform {
+		case platforms.CloudFormation:
 			require.Equal(t, "aws", r.Provider)
+		case platforms.CICD:
+			require.Equal(t, "github", r.Provider)
+		default:
+			require.Empty(t, r.Provider)
 		}
+	}
+}
+
+func TestInventoryAnsibleModuleVocabulary(t *testing.T) {
+	const library = `package generic.ansible
+
+modules := {
+  "s3_bucket": {"variants": {"s3_bucket", "amazon.aws.s3_bucket"}},
+  "autoscaling_group": {"variants": {"autoscaling_group", "ec2_asg", "community.aws.ec2_asg"}},
+  "aks": {"variants": {"aks", "azure.azcollection.aks"}},
+  "gcp_compute_network": {"variants": {"gcp_compute_network", "google.cloud.gcp_compute_network"}},
+  "copy": {"variants": {"copy", "ansible.builtin.copy"}},
+  "z_shared": {"variants": {"shared", "google.cloud.shared"}},
+  "a_shared": {"variants": {"shared", "google.cloud.shared", "azure.azcollection.shared"}},
+}
+`
+	type vocabulary struct{ resourceType, provider string }
+	tests := []struct {
+		module           string
+		loaded, fallback vocabulary
+	}{
+		{"amazon.aws.s3_bucket", vocabulary{"s3_bucket", "aws"}, vocabulary{"s3_bucket", "aws"}},
+		{"s3_bucket", vocabulary{"s3_bucket", "aws"}, vocabulary{"s3_bucket", ""}},
+		{"community.aws.ec2_asg", vocabulary{"autoscaling_group", "aws"}, vocabulary{"ec2_asg", "aws"}},
+		{"ec2_asg", vocabulary{"autoscaling_group", "aws"}, vocabulary{"ec2_asg", ""}},
+		{"aks", vocabulary{"aks", "azure"}, vocabulary{"aks", ""}},
+		{"gcp_compute_network", vocabulary{"gcp_compute_network", "gcp"}, vocabulary{"gcp_compute_network", ""}},
+		{"ansible.builtin.copy", vocabulary{"copy", ""}, vocabulary{"copy", ""}},
+		{"google.cloud.unlisted", vocabulary{"unlisted", "gcp"}, vocabulary{"unlisted", "gcp"}},
+		{"other.collection.s3_bucket", vocabulary{"s3_bucket", ""}, vocabulary{"s3_bucket", ""}},
+		{"shared", vocabulary{"a_shared", "azure"}, vocabulary{"shared", ""}},
+		{"google.cloud.shared", vocabulary{"a_shared", "azure"}, vocabulary{"shared", "gcp"}},
+	}
+	for _, loadLibrary := range []bool{true, false} {
+		t.Run(fmt.Sprint(loadLibrary), func(t *testing.T) {
+			tasks := ""
+			for _, test := range tests {
+				tasks += fmt.Sprintf("- name: %s\n  %s: {}\n", test.module, test.module)
+			}
+			root := writeRepo(t, map[string]string{"roles/web/tasks/main.yml": tasks})
+			params := documentParams(root)
+			params.Platform = []string{"Ansible"}
+			queries := &stubQuerySource{libraries: map[string]source.RegoLibraries{
+				"ansible": {LibraryCode: library, LibraryInputData: "{}"},
+			}}
+			if loadLibrary {
+				queries.queries = []model.QueryMetadata{syntheticQuery("test-ansible-library", "ansible", "Ansible", `
+	i := 0
+	input.document[i].never_present
+	typ := "test"
+	name := "test"
+	key := "test"`)}
+			} else {
+				queries.libraryErrors = map[string]error{"ansible": errors.New("Ansible library unavailable")}
+			}
+			inv := scanInventoryWithSource(t, params, queries)
+			rows := rowsByPath(inv)
+			require.Len(t, rows, len(tests))
+			for i, test := range tests {
+				want := test.fallback
+				if loadLibrary {
+					want = test.loaded
+				}
+				row := rows[fmt.Sprintf("tasks[%d]", i)]
+				require.Equal(t, test.module, row.ResourceName)
+				require.Equal(t, want, vocabulary{row.ResourceType, row.Provider}, test.module)
+			}
+		})
+	}
+}
+
+func TestInventoryAnsibleCatalogueContract(t *testing.T) {
+	// Snapshot of the publicly served Ansible library from rules commit 3d798538.
+	library, err := os.ReadFile(filepath.Join("testdata", "ansible.rego"))
+	require.NoError(t, err)
+
+	const tasks = `- name: Auto Scaling group
+  ec2_asg: {}
+- name: S3 bucket
+  amazon.aws.s3_bucket: {}
+- name: Storage account
+  azure_rm_storageaccount: {}
+- name: Compute disk
+  gcp_compute_disk: {}
+`
+	root := writeRepo(t, map[string]string{
+		"roles/example/tasks/main.yml": tasks,
+		"main.tf":                      "resource \"aws_s3_bucket\" \"example\" {}\n",
+	})
+	ansibleRule := syntheticQuery("test-ansible-catalogue", "ansible", "Ansible", `
+	i := 0
+	input.document[i].never_present
+	typ := "test"
+	name := "test"
+	key := "test"`)
+	want := map[string][2]string{
+		"tasks[0]": {"autoscaling_group", "aws"},
+		"tasks[1]": {"s3_bucket", "aws"},
+		"tasks[2]": {"azure_rm_storageaccount", "azure"},
+		"tasks[3]": {"gcp_compute_disk", "gcp"},
+	}
+	for _, selection := range []struct {
+		name  string
+		rules []model.QueryMetadata
+	}{
+		{"ansible_and_terraform", []model.QueryMetadata{ansibleRule, inventoryTestQuery}},
+		{"terraform_only", []model.QueryMetadata{inventoryTestQuery}},
+	} {
+		t.Run(selection.name, func(t *testing.T) {
+			params := documentParams(root)
+			params.Platform = []string{"Ansible", "Terraform"}
+			queries := &stubQuerySource{
+				queries: selection.rules,
+				libraries: map[string]source.RegoLibraries{
+					"ansible": {LibraryCode: string(library), LibraryInputData: "{}"},
+				},
+			}
+			inv := scanInventoryWithSource(t, params, queries)
+			got := make(map[string][2]string)
+			for _, row := range inv.Resources {
+				if row.Platform == platforms.Ansible {
+					got[row.ResourcePath] = [2]string{row.ResourceType, row.Provider}
+				}
+			}
+			require.Equal(t, want, got)
+		})
 	}
 }
 
@@ -338,6 +472,7 @@ func TestInventoryGitLabDeclaredJobs(t *testing.T) {
 					}
 					for _, row := range inv.Resources {
 						require.Equal(t, "gitlab_ci_job", row.ResourceType)
+						require.Equal(t, "gitlab", row.Provider)
 						require.Equal(t, "cicd", row.Platform)
 						require.Greater(t, row.LineStart, 0)
 						require.Equal(t, row.LineStart, row.LineEnd)
