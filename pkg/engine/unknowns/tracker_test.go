@@ -77,8 +77,8 @@ func sortedKeys(t *testing.T, xs []interface{}) []string {
 	return out
 }
 
-func TestProbes(t *testing.T) {
-	raw, err := os.ReadFile("testdata/probes.json")
+func loadProbes(t *testing.T, file string) []probe {
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,19 +86,59 @@ func TestProbes(t *testing.T) {
 	if err := json.Unmarshal(raw, &probes); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range probes {
+	return probes
+}
+
+func checkKept(t *testing.T, kept, items, want []interface{}) {
+	t.Helper()
+	got, w := sortedKeys(t, kept), sortedKeys(t, want)
+	if len(got) != len(w) {
+		t.Fatalf("kept %v, want %v (plain %v)", got, w, sortedKeys(t, items))
+	}
+	for i := range got {
+		if got[i] != w[i] {
+			t.Fatalf("kept %v, want %v (plain %v)", got, w, sortedKeys(t, items))
+		}
+	}
+}
+
+func runProbes(t *testing.T, file string) {
+	for _, p := range loadProbes(t, file) {
 		t.Run(p.Name, func(t *testing.T) {
 			items, tr := evalTracked(t, "package datadog\n\nimport rego.v1\n\n"+p.Body+"\n", p.Input)
 			kept, _ := tr.Filter("", items)
-			got, want := sortedKeys(t, kept), sortedKeys(t, p.Want)
-			if len(got) != len(want) {
-				t.Fatalf("kept %v, want %v (plain %v)", got, want, sortedKeys(t, items))
-			}
-			for i := range got {
-				if got[i] != want[i] {
-					t.Fatalf("kept %v, want %v (plain %v)", got, want, sortedKeys(t, items))
+			checkKept(t, kept, items, p.Want)
+		})
+	}
+}
+
+func TestProbes(t *testing.T) { runProbes(t, "testdata/probes.json") }
+
+// TestCandidates: counterexamples from the latest review, not yet fixed or
+// confirmed; they move into probes.json once they pass.
+func TestCandidates(t *testing.T) { runProbes(t, "testdata/candidates.json") }
+
+// TestCandidatesReduced runs the scanner's path: trace on the findings'
+// documents first, fall back to the full input on CrossDoc or a finding not
+// derived (as traceFindings does in unknown_findings.go).
+func TestCandidatesReduced(t *testing.T) {
+	for _, p := range loadProbes(t, "testdata/candidates_reduced.json") {
+		t.Run(p.Name, func(t *testing.T) {
+			module := "package datadog\n\nimport rego.v1\n\n" + p.Body + "\n"
+			items, trFull := evalTracked(t, module, p.Input)
+			kept, _ := trFull.Filter("", items)
+			full, _ := ast.InterfaceToValue(p.Input)
+			if red := ReducedPayload(full, items); red != nil {
+				var redInput interface{}
+				if err := ast.As(red, &redInput); err != nil {
+					t.Fatal(err)
+				}
+				_, tr := evalTracked(t, module, redInput)
+				if !tr.CrossDoc() && tr.DerivedAll(items) {
+					kept, _ = tr.Filter("", items)
 				}
 			}
+			checkKept(t, kept, items, p.Want)
 		})
 	}
 }
@@ -127,6 +167,15 @@ func TestCrossDoc(t *testing.T) {
 		{"rule value built from documents, used whole under not",
 			"pabs contains d.pab if { some d in input.document; d.pab }\n\n" +
 				"DatadogPolicy contains d.id if { some d in input.document; d.bucket; not d.bucket in pabs }", true},
+		{"default over documents whose body fails",
+			"default guarded := false\n\nguarded if { some d in input.document; d.guard.on == true }\n\n" +
+				"DatadogPolicy contains d.id if { some d in input.document; d.bucket; guarded == false }", true},
+		{"a document read by position",
+			"DatadogPolicy contains d.id if { some d in input.document; d.bucket; input.document[0].mode != \"strict\" }", true},
+		{"the iterated document read again through its index",
+			"DatadogPolicy contains input.document[i].id if { some i; input.document[i].bucket; not input.document[i].y }", false},
+		{"a document read through an index bound to a constant",
+			"DatadogPolicy contains d.id if { some d in input.document; d.bucket; i := 0; input.document[i].mode != \"strict\" }", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

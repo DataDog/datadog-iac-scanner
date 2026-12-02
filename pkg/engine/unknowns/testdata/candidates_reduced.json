@@ -1,0 +1,80 @@
+[
+ {
+  "name": "XD1 else over documents used positively",
+  "body": "has_key(arn) := true if { some d in input.document; d.key_arn == arn } else := false\n\nDatadogPolicy contains {\"documentId\": d.id} if { some d in input.document; d.kms; has_key(d.kms) == false }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "kms": "k1"
+    },
+    {
+     "id": "k",
+     "key_arn": {
+      "$unknown": true,
+      "not_null": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "XD2 default rule over documents used in helper",
+  "body": "default mode := \"lax\"\n\nmode := \"strict\" if { some d in input.document; d.strict == true }\n\nlax(_) if { mode == \"lax\" }\n\nDatadogPolicy contains {\"documentId\": d.id} if { some d in input.document; d.bucket; lax(d) }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "bucket": true
+    },
+    {
+     "id": "cfg",
+     "strict": {
+      "$unknown": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "XD3 walk over whole input under not",
+  "body": "mentions_logs if { walk(input, [_, v]); v == \"logs\" }\n\nDatadogPolicy contains {\"documentId\": d.id} if { some d in input.document; d.bucket; not mentions_logs }",
+  "input": {
+   "document": [
+    {
+     "id": "a",
+     "bucket": true
+    },
+    {
+     "id": "b",
+     "target": {
+      "$unknown": true
+     }
+    }
+   ]
+  },
+  "want": []
+ },
+ {
+  "name": "XD4 document by position through an alias",
+  "body": "DatadogPolicy contains {\"documentId\": d.id} if { some d in input.document; d.bucket; docs := input.document; docs[0].mode != \"strict\" }",
+  "input": {
+   "document": [
+    {
+     "id": "cfg",
+     "mode": {
+      "$unknown": true
+     }
+    },
+    {
+     "id": "a",
+     "bucket": true,
+     "mode": "lax"
+    }
+   ]
+  },
+  "want": []
+ }
+]

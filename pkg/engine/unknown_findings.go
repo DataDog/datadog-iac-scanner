@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,7 @@ var unknownStats struct {
 	tracedEvals, dropped, kept atomic.Int64
 	tracedNanos                atomic.Int64
 	reducedOK, fullFallback    atomic.Int64
+	traceErrors                atomic.Int64
 }
 
 // traceFindings decides which findings read an unknown value. It traces the
@@ -49,14 +51,21 @@ func traceFindings(ctx context.Context, pq *rego.PreparedEvalQuery, payload ast.
 
 // traceUnknowns evaluates pq a second time with unknown-value tracking, the
 // same way the first pass ran (same input, a fresh identity virtual cache).
-func traceUnknowns(ctx context.Context, pq *rego.PreparedEvalQuery, payload ast.Value) (*unknowns.Tracker, error) {
+func traceUnknowns(ctx context.Context, pq *rego.PreparedEvalQuery, payload ast.Value) (tr *unknowns.Tracker, err error) {
+	// A panic in the tracer must not take down the scan: it becomes an error
+	// for this rule, and the caller keeps today's findings for it.
+	defer func() {
+		if r := recover(); r != nil {
+			tr, err = nil, fmt.Errorf("panic during unknown-value tracing: %v\n%s", r, string(debug.Stack()))
+		}
+	}()
 	start := time.Now()
-	tr := unknowns.NewTracker(payload)
+	tr = unknowns.NewTracker(payload)
 	opts := append([]rego.EvalOption{
 		rego.EvalParsedInput(payload),
 		rego.EvalVirtualCache(newIdentityVirtualCache()),
 	}, tr.Options()...)
-	_, err := pq.Eval(ctx, opts...)
+	_, err = pq.Eval(ctx, opts...)
 	unknownStats.tracedEvals.Add(1)
 	unknownStats.tracedNanos.Add(int64(time.Since(start)))
 	return tr, err
@@ -77,7 +86,11 @@ func dropUnknownFindings(ctx context.Context, pq *rego.PreparedEvalQuery, payloa
 	}
 	kept, dropped, err := traceFindings(ctx, pq, payload, "", items)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		traceFailed(ctx, "", err)
+		return results, nil
 	}
 	unknownStats.dropped.Add(int64(dropped))
 	unknownStats.kept.Add(int64(len(kept)))
@@ -108,11 +121,16 @@ func dropUnknownBatchFindings(ctx context.Context, batch queryBatch, results reg
 			rego.UnsafeBuiltins(unsafeRegoFunctions),
 		).PrepareForEval(ctx)
 		if err != nil {
-			return err
+			traceFailed(ctx, path, err)
+			continue
 		}
 		kept, dropped, err := traceFindings(ctx, &pq, batch.payload, path, items)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			traceFailed(ctx, path, err)
+			continue
 		}
 		unknownStats.dropped.Add(int64(dropped))
 		unknownStats.kept.Add(int64(len(kept)))
@@ -121,20 +139,33 @@ func dropUnknownBatchFindings(ctx context.Context, batch queryBatch, results reg
 	return nil
 }
 
+// traceFailed: tracing a rule failed (an error or a panic, not a cancelled
+// scan). The rule keeps today's findings, unfiltered, so a tracer bug costs
+// precision on one rule, never the rule's findings or the scan.
+func traceFailed(ctx context.Context, path string, err error) {
+	unknownStats.traceErrors.Add(1)
+	contextLogger := logger.FromContext(ctx)
+	contextLogger.Warn().Err(err).Str("rule", path).Msg("unknown-value tracing failed; keeping the rule's findings unfiltered")
+}
+
+// logUnknownStats logs the counters once per scan and resets them, and frees
+// the per-payload marker cache, so a long-lived server keeps nothing across scans.
 func logUnknownStats(ctx context.Context) {
 	unknowns.StopProfile()
+	unknowns.ResetCache()
 	if !unknowns.Enabled {
 		return
 	}
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Info().
 		Str("event", "unknown_values").
-		Int64("tracedEvals", unknownStats.tracedEvals.Load()).
-		Int64("tracedMs", unknownStats.tracedNanos.Load()/int64(time.Millisecond)).
-		Int64("findingsKept", unknownStats.kept.Load()).
-		Int64("findingsDropped", unknownStats.dropped.Load()).
-		Int64("reducedOK", unknownStats.reducedOK.Load()).
-		Int64("fullFallback", unknownStats.fullFallback.Load()).
+		Int64("tracedEvals", unknownStats.tracedEvals.Swap(0)).
+		Int64("tracedMs", unknownStats.tracedNanos.Swap(0)/int64(time.Millisecond)).
+		Int64("findingsKept", unknownStats.kept.Swap(0)).
+		Int64("findingsDropped", unknownStats.dropped.Swap(0)).
+		Int64("reducedOK", unknownStats.reducedOK.Swap(0)).
+		Int64("fullFallback", unknownStats.fullFallback.Swap(0)).
+		Int64("traceErrors", unknownStats.traceErrors.Swap(0)).
 		Msg("unknown-value tracking")
 }
 

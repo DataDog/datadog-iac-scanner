@@ -65,8 +65,10 @@ var (
 	)
 )
 
-// Marker returns the marker for a string the scanner left unresolved ("${...}"
-// text), and false for any other string. Same rules as measure/mark.py: the
+// Marker returns what a string the scanner left unresolved ("${...}" text)
+// becomes: the marker for a wholly unknown value, a partly known string
+// ("serviceAccount:\uE000") when there is literal text around the unknown
+// parts, and false for any other string. Same rules as measure/mark.py: the
 // scanner will later take "known to be set" from cty's not-null refinement.
 func Marker(s string) (ast.Value, bool) {
 	if !strings.Contains(s, "${") || onlyPolicyVariables(s) {
@@ -75,7 +77,14 @@ func Marker(s string) (ast.Value, bool) {
 	t := strings.TrimSpace(s)
 	whole := strings.HasPrefix(t, "${") && strings.HasSuffix(t, "}") && strings.Count(t, "${") == 1
 	if !whole {
-		return notNullMarker, true // literal text around the unknown part
+		// Literal text around the unknown parts: keep the text, replace each
+		// unknown part with UnknownRune (policy variables stay literal).
+		return ast.String(interpolation.ReplaceAllStringFunc(s, func(m string) string {
+			if policyVariable.MatchString(strings.TrimSpace(m[2 : len(m)-1])) {
+				return m
+			}
+			return unknownText
+		})), true
 	}
 	inner := strings.TrimSpace(t[2 : len(t)-1])
 	if hasAnyPrefix(inner, "each.", "count.", "self.") {
@@ -117,6 +126,9 @@ func hasAnyPrefix(s string, prefixes ...string) bool {
 }
 
 var hasMarkerCache sync.Map // ast.Value (payload) -> bool
+
+// ResetCache drops the per-payload cache; called at the end of each scan.
+func ResetCache() { hasMarkerCache.Clear() }
 
 // HasMarker reports whether a payload holds a marker anywhere; cached per payload.
 func HasMarker(v ast.Value) bool {

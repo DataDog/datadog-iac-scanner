@@ -46,20 +46,115 @@ import (
 
 var markerKey = ast.StringTerm("$unknown")
 
+// UnknownRune stands for the unknown parts of a partly known string:
+// "serviceAccount:${google_service_account.ci.email}" reaches rules as
+// "serviceAccount:\uE000". U+E000 is a private-use character, so it never
+// occurs in configuration text. Rules compare such a string as usual; the
+// tracker knows which answers the unknown part could change.
+const UnknownRune = '\uE000'
+
+const unknownText = string(UnknownRune)
+
+// partial: a partly known string.
+func partial(v ast.Value) (string, bool) {
+	s, ok := v.(ast.String)
+	if !ok || !strings.ContainsRune(string(s), UnknownRune) {
+		return "", false
+	}
+	return string(s), true
+}
+
 func isMarker(v ast.Value) bool {
-	o, ok := v.(ast.Object)
-	return ok && o.Get(markerKey) != nil
+	if o, ok := v.(ast.Object); ok {
+		return o.Get(markerKey) != nil
+	}
+	_, ok := partial(v)
+	return ok
 }
 
 // notNull: the scanner knows the value is set (a reference to a resource
 // attribute, a partly known string, ...); only its content is unknown.
 func notNull(v ast.Value) bool {
+	if _, ok := partial(v); ok {
+		return true
+	}
 	o, ok := v.(ast.Object)
 	if !ok {
 		return false
 	}
 	t := o.Get(ast.StringTerm("not_null"))
 	return t != nil && t.Value.Compare(ast.Boolean(true)) == 0
+}
+
+// truthyType: a marker whose type cannot be false (anything but bool).
+func truthyType(m ast.Value) bool {
+	o, ok := m.(ast.Object)
+	if !ok {
+		return false
+	}
+	t := o.Get(ast.StringTerm("type"))
+	if t == nil {
+		return false
+	}
+	s, ok := t.Value.(ast.String)
+	return ok && s != "" && s != "bool" && s != "dynamic"
+}
+
+// knownEnds is the text before the first unknown part and after the last.
+func knownEnds(s string) (prefix, suffix string) {
+	i := strings.IndexRune(s, UnknownRune)
+	j := strings.LastIndex(s, unknownText)
+	return s[:i], s[j+len(unknownText):]
+}
+
+// knownParts is the text between unknown parts.
+func knownParts(s string) []string {
+	return strings.Split(s, unknownText)
+}
+
+// partialDetermined: the answer of op(s, other) is the same whatever the
+// unknown parts of s turn out to be. s is the first argument of startswith,
+// endswith and contains, or either side of == and !=.
+func partialDetermined(op, s, other string, first bool) bool {
+	prefix, suffix := knownEnds(s)
+	switch op {
+	case "startswith":
+		if !first {
+			return false
+		}
+		// Decided within the known prefix: other fits in it, or differs from it.
+		return len(other) <= len(prefix) || !strings.HasPrefix(other, prefix)
+	case "endswith":
+		if !first {
+			return false
+		}
+		return len(other) <= len(suffix) || !strings.HasSuffix(other, suffix)
+	case "contains":
+		if !first {
+			return false
+		}
+		// Only "yes" is decided: other inside one known part.
+		for _, part := range knownParts(s) {
+			if strings.Contains(part, other) {
+				return true
+			}
+		}
+		return false
+	case "equal", "neq":
+		// Only "different" is decided: a known end that other does not share.
+		if strings.ContainsRune(other, UnknownRune) {
+			return false
+		}
+		return !strings.HasPrefix(other, prefix) || !strings.HasSuffix(other, suffix) ||
+			len(other) < len(prefix)+len(suffix)
+	}
+	return false
+}
+
+// Type checks on a partly known string: it is a string, whatever it holds.
+var typeChecks = map[string]bool{
+	"is_string": true, "is_number": true, "is_boolean": true, "is_array": true,
+	"is_object": true, "is_set": true, "is_null": true, "type_name": true,
 }
 
 // exemptUse: reading a marker here cannot change the answer.
@@ -70,7 +165,12 @@ func exemptUse(expr *ast.Expr, operand *ast.Term, m ast.Value, lookup func(ast.V
 	set := notNull(m)
 	switch terms := expr.Terms.(type) {
 	case *ast.Term:
-		return set && terms.Equal(operand)
+		// A bare value is a truthiness test: a partly known string is a
+		// string, so it passes; a marker may be false, so it does not.
+		// The scanner gives the type when Terraform's evaluator knows it (cty
+		// unknowns are typed): a value set and not a bool is always true.
+		_, isPartial := partial(m)
+		return terms.Equal(operand) && (isPartial || (set && truthyType(m)))
 	case []*ast.Term:
 		op, args := opName(terms[0]), terms[1:]
 		if (op == "eq" || op == "assign") && len(args) == 2 {
@@ -93,6 +193,35 @@ func exemptUse(expr *ast.Expr, operand *ast.Term, m ast.Value, lookup func(ast.V
 		}
 		if set && op == "is_null" && len(args) >= 1 && args[0].Equal(operand) {
 			return true
+		}
+		if ps, ok := partial(m); ok {
+			if typeChecks[op] && len(args) >= 1 && args[0].Equal(operand) {
+				return true
+			}
+			// Case changes keep the unknown parts in place, so the result is a
+			// partly known string again, checked where it is used. Decoding JSON
+			// whose unknown parts sit inside string literals (the only place
+			// U+E000 parses) puts them in decoded strings, checked where used;
+			// the scanner decodes policies on the same assumption.
+			if (op == "lower" || op == "upper" || op == "json.unmarshal") && len(args) == 2 && args[0].Equal(operand) {
+				if v, ok := args[1].Value.(ast.Var); ok && lookup(v) == nil {
+					return true
+				}
+			}
+			if (op == "startswith" || op == "endswith" || op == "contains" || op == "equal" || op == "neq") && len(args) >= 2 {
+				for i := 0; i < 2; i++ {
+					if !args[i].Equal(operand) {
+						continue
+					}
+					other := args[1-i].Value
+					if v, ok := other.(ast.Var); ok {
+						other = lookup(v)
+					}
+					if os, ok := other.(ast.String); ok && partialDetermined(op, ps, string(os), i == 0) {
+						return true
+					}
+				}
+			}
 		}
 	}
 	return false
@@ -170,6 +299,14 @@ type segment struct {
 	expr    *ast.Expr
 	touched bool
 	pending bool // a positive call made from here failed after reading a marker
+	// childTouched / childDocs: something evaluated under this step (any body of
+	// a call made from here, succeeded or not) read a marker / looped over the
+	// documents. A default or else value chosen for that call depends on it.
+	childTouched bool
+	childDocs    bool
+	// presentation: the step only computes values for the reported fields
+	// (searchKey, resourceName, ...); its reads are not part of the proof.
+	presentation bool
 }
 
 type tracker struct {
@@ -183,6 +320,15 @@ type tracker struct {
 	ruleOf    map[uint64]string    // query evaluating a rule value (no arguments, not the finding rule)
 	ruleNode  map[uint64]*ast.Rule // the rule of such a query
 	ruleTaint map[string]bool      // rule values that read a marker as a whole
+	// Single-value rules (x := v, x if {...}): the value is certain once one
+	// body succeeded with a clean proof (ruleClean); until then, any marker
+	// read while evaluating it (ruleTried) makes the value, or its absence,
+	// uncertain (ruleUnsure = tried and not clean).
+	ruleTried  map[string]bool
+	ruleClean  map[string]bool
+	ruleUnsure map[string]bool
+	inRecheck  bool // the Exit re-check of a proof step is running
+	keysMemo   map[ast.Value]bool
 	uncertain map[string]map[string]bool // set rules: elements whose presence read a marker
 	varSource map[uint64]map[ast.Var]string // variable bound to a rule value, per query
 	isElse    map[string]bool
@@ -204,6 +350,11 @@ type tracker struct {
 	docTouched map[uint64]bool
 	docRule   map[string]bool
 	funcDocs  map[string]bool
+	// docIter: per query, the variables bound by iterating the documents
+	// (input.document[i] with i unbound). Reading input.document[i] again
+	// with such an i is the same document, not a read by position.
+	docIter   map[uint64]map[ast.Var]bool
+	ruleBody  map[uint64]bool // queries that start a rule or function body (a new variable scope)
 	crossDoc  bool
 	crossWhy  string // the first expression that set crossDoc
 
@@ -221,6 +372,20 @@ type tracker struct {
 	funcDirty  map[string]bool           // function call (path + argument hashes) whose result read a marker
 	funcAny    map[string]bool           // function call whose evaluation read a marker anywhere
 	funcArity  map[string]int
+	// Soundness additions (adversarial review).
+	deepMemo     map[ast.Value]bool       // collection holds a marker somewhere
+	pathMemo     map[pathKey]bool         // loop over a collection reaches a marker along a path
+	presentation map[*ast.Expr]bool       // expressions that only feed the reported fields
+	presDone     map[*ast.Rule]bool
+	callArgs     map[uint64][]ast.Value   // argument values of the last call made from a query
+	termArg      map[*ast.Expr]map[*ast.Term]int
+	refHeads     map[*ast.Expr]map[*ast.Term]bool
+}
+
+type pathKey struct {
+	coll ast.Value
+	rest string
+	bare bool
 }
 
 func funcKey(path string, vals []ast.Value) (string, bool) {
@@ -246,10 +411,42 @@ func (t *tracker) markAny(q uint64) {
 		}
 		t.anyTouched[q] = true
 		s, ok := t.owner[q]
+		if path, isRule := t.ruleOf[q]; isRule {
+			// A marker read while computing a rule value. The value is cached, so
+			// later uses are charged through ruleUnsure / ruleTaint; the use that
+			// triggered this evaluation is charged here when it sits under a
+			// not, comprehension, every or total (a positive use is re-checked
+			// at the Exit of its own proof).
+			if t.singleValue(q) {
+				t.markTried(path)
+			}
+			if ok && s.q != q && t.universal[q] {
+				t.touchSeg(s)
+			}
+		}
 		if !ok || s.q == q {
 			return
 		}
+		s.childTouched = true
 		q = s.q
+	}
+}
+
+// singleValue: q evaluates a rule with one value for its whole path
+// (x := v, x if {...}), not a set or an object built key by key.
+func (t *tracker) singleValue(q uint64) bool {
+	r, ok := t.ruleNode[q]
+	if !ok {
+		return false
+	}
+	ref := r.Head.Ref()
+	return r.Head.RuleKind() == ast.SingleValue && len(ref) > 0 && ast.Ref(ref[1:]).IsGround()
+}
+
+func (t *tracker) markTried(path string) {
+	t.ruleTried[path] = true
+	if !t.ruleClean[path] {
+		t.ruleUnsure[path] = true
 	}
 }
 
@@ -320,10 +517,16 @@ func (t *tracker) markDocs(q uint64) {
 			return
 		}
 		t.docTouched[q] = true
+		if p, ok := t.ruleOf[q]; ok {
+			// Recorded now, not when the rule value succeeds: a default or an
+			// else chosen after a failed loop over documents depends on them too.
+			t.docRule[p] = true
+		}
 		s, ok := t.owner[q]
 		if !ok || s.q == q {
 			return
 		}
+		s.childDocs = true
 		q = s.q
 	}
 }
@@ -356,6 +559,15 @@ func (t *tracker) docRuleUse(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.
 		if universal || len(terms) < 3 {
 			return false
 		}
+		// Moving the value into a variable: the variable's uses are checked
+		// (varSource below), so the assignment itself reasons about nothing.
+		if (op == "eq" || op == "assign") && len(terms) == 3 {
+			for i := 1; i <= 2; i++ {
+				if terms[i] == term && unboundVar(terms[3-i], lookup) {
+					return true
+				}
+			}
+		}
 		switch op {
 		case "internal.member_2":
 			return terms[2] == term && t.value(terms[1], lookup) == nil
@@ -378,8 +590,8 @@ func (t *tracker) docRuleUse(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.
 			// member of it holds data from the documents that produced that
 			// member, which a reduced input keeps.
 			path := t.varSource[q][v]
-			if path == "" || !t.docRule[path] {
-				continue
+			if path == "" || !t.docRule[path] || lookup(v) == nil {
+				continue // not a rule value, or the variable this step binds
 			}
 			used = true
 			if !loopColl(term) {
@@ -531,6 +743,13 @@ func newTracker(input ast.Value) *tracker {
 	t.policyRule = map[*ast.Rule]bool{}
 	t.elseRule = map[*ast.Rule]bool{}
 	t.lookupFn = t.lookupVar
+	t.deepMemo = map[ast.Value]bool{}
+	t.pathMemo = map[pathKey]bool{}
+	t.presentation = map[*ast.Expr]bool{}
+	t.presDone = map[*ast.Rule]bool{}
+	t.callArgs = map[uint64][]ast.Value{}
+	t.termArg = map[*ast.Expr]map[*ast.Term]int{}
+	t.refHeads = map[*ast.Expr]map[*ast.Term]bool{}
 	if obj, ok := input.(ast.Object); ok {
 		if d := obj.Get(ast.StringTerm("document")); d != nil {
 			t.docsVal = d.Value
@@ -543,11 +762,11 @@ func newTrackerFields(input ast.Value) *tracker {
 	return &tracker{
 		input: input, frames: map[uint64][]*segment{}, owner: map[uint64]*segment{},
 		seen: map[uint64]bool{}, universal: map[uint64]bool{}, lastExpr: map[uint64]*ast.Expr{},
-		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{},
+		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{}, ruleTried: map[string]bool{}, ruleClean: map[string]bool{}, ruleUnsure: map[string]bool{}, keysMemo: map[ast.Value]bool{},
 		uncertain: map[string]map[string]bool{}, varSource: map[uint64]map[ast.Var]string{},
 		clean: map[string]interface{}{}, all: map[string]interface{}{}, cleanBy: map[string]map[string]bool{},
 		univCache: map[*ast.Expr]bool{}, dataRefs: map[*ast.Expr][]string{}, termCache: map[*ast.Expr][]*ast.Term{}, memberMemo: map[ast.Value]bool{},
-		docTouched: map[uint64]bool{}, docRule: map[string]bool{}, funcDocs: map[string]bool{}, unboundAt: map[exprAt][]ast.Var{},
+		docTouched: map[uint64]bool{}, docIter: map[uint64]map[ast.Var]bool{}, ruleBody: map[uint64]bool{}, docRule: map[string]bool{}, funcDocs: map[string]bool{}, unboundAt: map[exprAt][]ast.Var{},
 		anyTouched: map[uint64]bool{}, funcDirty: map[string]bool{}, funcAny: map[string]bool{}, funcArity: map[string]int{},
 	}
 }
@@ -622,7 +841,11 @@ func (t *tracker) touchSeg(s *segment) {
 	if r, ok := t.ruleOf[s.q]; ok {
 		// A rule value (a set, a `default`) is computed once and cached; the
 		// taint is recorded on the value and charged to whoever uses it.
-		t.ruleTaint[r] = true
+		if t.singleValue(s.q) {
+			t.markTried(r) // the step is touched, so this body's Exit is dirty
+		} else {
+			t.ruleTaint[r] = true
+		}
 		return
 	}
 	o, ok := t.owner[s.q]
@@ -649,6 +872,11 @@ func jsonKey(v ast.Value) (string, bool) {
 }
 
 func (t *tracker) taintedPath(s string) bool {
+	for p := range t.ruleUnsure {
+		if s == p || strings.HasPrefix(s, p+".") || strings.HasPrefix(s, p+"[") {
+			return true
+		}
+	}
 	for p := range t.ruleTaint {
 		if s == p || strings.HasPrefix(s, p+".") || strings.HasPrefix(s, p+"[") {
 			return true
@@ -659,7 +887,7 @@ func (t *tracker) taintedPath(s string) bool {
 
 // refsTainted: the expression uses a rule value that read a marker as a whole.
 func (t *tracker) refsTainted(x *ast.Expr) bool {
-	if x == nil || len(t.ruleTaint) == 0 {
+	if x == nil || (len(t.ruleTaint) == 0 && len(t.ruleUnsure) == 0) {
 		return false
 	}
 	refs, ok := t.dataRefs[x]
@@ -686,6 +914,10 @@ func (t *tracker) refsTainted(x *ast.Expr) bool {
 func (t *tracker) recordRuleTaint(q uint64, plug func(*ast.Term) *ast.Term) {
 	r, ok := t.ruleNode[q]
 	path := t.ruleOf[q]
+	if t.singleValue(q) {
+		t.markTried(path)
+		return
+	}
 	if ok && r.Head.Key != nil && r.Head.Value == nil {
 		if pk := plug(r.Head.Key); pk != nil {
 			if k, ok := jsonKey(pk.Value); ok {
@@ -750,11 +982,35 @@ func (t *tracker) resolve(r ast.Ref, lookup func(ast.Var) ast.Value) (bool, ast.
 				return false, nil
 			}
 		}
+		if t.unsureKeys(cur) {
+			return true, cur // a key not yet known may be the one looked up
+		}
 		if cur = stepInto(cur, k); cur == nil {
 			return false, nil
 		}
 	}
 	return false, cur
+}
+
+// unsureKeys: an object with a key that holds an unknown part ("\uE000",
+// e.g. a map key interpolated from a variable, or JSON decoded from a partly
+// known string): looking any key up in it, or finding it absent, reads that.
+func (t *tracker) unsureKeys(v ast.Value) bool {
+	o, ok := v.(ast.Object)
+	if !ok {
+		return false
+	}
+	if b, ok := t.keysMemo[v]; ok {
+		return b
+	}
+	found := false
+	o.Foreach(func(k, _ *ast.Term) {
+		if !found && isMarker(k.Value) {
+			found = true
+		}
+	})
+	t.keysMemo[v] = found
+	return found
 }
 
 func (t *tracker) value(term *ast.Term, lookup func(ast.Var) ast.Value) ast.Value {
@@ -799,47 +1055,56 @@ func (t *tracker) prefix(r ast.Ref, lookup func(ast.Var) ast.Value) (ast.Value, 
 
 func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Value, universal bool) bool {
 	hit := false
+	if len(expr.With) > 0 {
+		// `with` replaces input or data for this expression; the tracker
+		// follows the real input, so it cannot tell what was read.
+		return true
+	}
+	terms, isCall := expr.Terms.([]*ast.Term)
+	op := ""
+	var args []*ast.Term
+	if isCall && len(terms) > 0 {
+		op, args = opName(terms[0]), terms[1:]
+	}
+	heads := t.refHeadsOf(expr)
 	for _, term := range t.termsOf(expr) {
+		if heads[term] {
+			continue // the head of a reference: the reference itself is checked
+		}
+		var val ast.Value
 		switch v := term.Value.(type) {
 		case ast.Ref:
-			passed, val := t.resolve(v, lookup)
-			if passed || (val != nil && isMarker(val) && !exemptUse(expr, term, val, lookup)) {
+			passed, landed := t.resolve(v, lookup)
+			if passed {
 				return true
 			}
+			if t.uncertainSetUse(q, term, v, expr, op, args, lookup, universal) {
+				return true
+			}
+			val = landed
 		case ast.Var:
-			if val := lookup(v); val != nil && isMarker(val) && !exemptUse(expr, term, val, lookup) {
+			val = lookup(v)
+			if path := t.varSource[q][v]; path != "" && val != nil && len(t.uncertain[path]) > 0 &&
+				!t.memberColl(expr, term, op, args) && !t.bindsOrLoops(term, expr, op, args, lookup, universal) {
 				return true
 			}
+		}
+		if val == nil {
+			continue
+		}
+		if isMarker(val) {
+			if !exemptUse(expr, term, val, lookup) {
+				return true
+			}
+			continue
+		}
+		if t.deep(val) && !t.deepExempt(expr, term, val, op, args, lookup, universal) {
+			return true
 		}
 	}
 	// Membership in a set rule value whose element read a marker.
-	member := func(op string, args []*ast.Term) {
-		if (op != "internal.member_2" && op != "internal.member_3") || len(args) < 2 {
-			return
-		}
-		coll := args[len(args)-1]
-		path := ""
-		switch c := coll.Value.(type) {
-		case ast.Var:
-			path = t.varSource[q][c]
-		case ast.Ref:
-			if h, ok := c[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
-				path = c.String()
-			}
-		}
-		if path == "" {
-			return
-		}
-		if t.taintedPath(path) {
-			hit = true
-			return
-		}
-		if k, ok := jsonKey(t.value(args[len(args)-2], lookup)); ok && t.uncertain[path][k] {
-			hit = true
-		}
-	}
-	if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) > 0 {
-		member(opName(terms[0]), terms[1:])
+	if t.memberUncertain(q, expr, lookup) {
+		hit = true
 	}
 	if hit || !universal {
 		return hit
@@ -866,12 +1131,22 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 			keysOnly[terms[1]] = true
 		}
 	}
+	_, bare := expr.Terms.(*ast.Term)
 	ast.WalkTerms(expr, func(term *ast.Term) bool {
 		r, ok := term.Value.(ast.Ref)
 		if !ok {
 			return false
 		}
-		if v, stopped := t.prefix(r, lookup); stopped && v != nil && t.hasMarkerMember(v) && (!keysOnly[term] || isSet(v)) {
+		v, at := t.prefixAt(r, lookup)
+		if at < 0 || v == nil {
+			return hit
+		}
+		if keysOnly[term] && !isSet(v) {
+			return hit // only keys or indexes are read, and they are known
+		}
+		// Every member counts here: does any member reach a marker along the
+		// rest of the path (or hold one where the value is used whole)?
+		if t.pathMarked(v, r[at+1:], lookup, bare) {
 			hit = true
 		}
 		return hit
@@ -946,9 +1221,34 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				}
 			}
 		}
+		if _, ok := e.Node.(*ast.Rule); ok {
+			t.ruleBody[e.QueryID] = true
+		}
 		if r, ok := e.Node.(*ast.Rule); ok && len(r.Head.Args) == 0 && !t.isPolicyRule(r) {
 			t.ruleOf[e.QueryID] = t.pathOf(r)
 			t.ruleNode[e.QueryID] = r
+		}
+		if r, ok := e.Node.(*ast.Rule); ok && t.isPolicyRule(r) {
+			t.presentationOf(r)
+		}
+		// A function whose head matches a pattern (f(x, "cpu"), f({"a": x})):
+		// matching an unknown argument against it reads the unknown, and a
+		// failed match emits no event of its own.
+		if r, ok := e.Node.(*ast.Rule); ok && len(r.Head.Args) > 0 {
+			if vals := t.callArgs[e.ParentID]; vals != nil {
+				for i, a := range r.Head.Args {
+					if _, isVar := a.Value.(ast.Var); isVar || i >= len(vals) {
+						continue
+					}
+					if t.hasUnknown(vals[i]) {
+						if o, ok := t.owner[e.QueryID]; ok {
+							t.markAny(o.q)
+							t.touchSeg(o)
+						}
+						break
+					}
+				}
+			}
 		}
 	case topdown.EvalOp, topdown.RedoOp:
 		expr, ok := e.Node.(*ast.Expr)
@@ -959,7 +1259,7 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		if expr.Index >= 0 && expr.Index < len(fs) {
 			fs = fs[:expr.Index]
 		}
-		t.frames[e.QueryID] = append(fs, &segment{q: e.QueryID, expr: expr})
+		t.frames[e.QueryID] = append(fs, &segment{q: e.QueryID, expr: expr, presentation: t.presentation[expr]})
 		t.lastExpr[e.QueryID] = expr
 		if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) == 3 && (opName(terms[0]) == "eq" || opName(terms[0]) == "assign") {
 			for _, j := range [][2]int{{1, 2}, {2, 1}} {
@@ -1006,7 +1306,29 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 				}
 			}
 		}
-		if e.Op == topdown.EvalOp && universal {
+		if e.Op == topdown.EvalOp && t.docsVal != nil && !t.crossDoc && t.positionalDocs(e.QueryID, expr, lookup) {
+			t.crossDoc, t.crossWhy = true, "reads a document by position: "+expr.String()
+		}
+		if e.Op == topdown.EvalOp {
+			if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) > 1 && strings.HasPrefix(opName(terms[0]), "data.") {
+				vals := make([]ast.Value, len(terms)-1)
+				for i, a := range terms[1:] {
+					vals[i] = t.argValue(a, lookup)
+				}
+				t.callArgs[e.QueryID] = vals
+			}
+		}
+		if t.presentation[expr] {
+			// Only computes reported fields: its reads are not part of the
+			// proof. A helper it calls can still fail, and then there is no
+			// finding: a call whose proof read a marker counts (here when OPA
+			// replays it from its cache, at the call's Exit otherwise).
+			if e.Op == topdown.EvalOp && t.cachedCallTainted(expr, lookup, false) {
+				t.touch(e.QueryID)
+			}
+			return
+		}
+		if e.Op == topdown.EvalOp {
 			var unbound []ast.Var
 			for _, term := range t.termsOf(expr) {
 				ast.WalkVars(term, func(v ast.Var) bool {
@@ -1045,7 +1367,40 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 			return
 		}
 		dirty := false
+		// Re-check every step of the proof with the final bindings: a step that
+		// loops and tests in one expression (input.objs[k].public, a = b joins)
+		// was evaluated before its variables were bound.
+		t.ev = e
 		for _, s := range t.frames[e.QueryID] {
+			if s.presentation {
+				if s.touched {
+					dirty = true // a helper computing a reported field failed to be certain
+				}
+				continue
+			}
+			if ub := t.unboundAt[exprAt{e.QueryID, s.expr}]; !s.touched && s.expr != nil && len(ub) > 0 {
+				// Only steps that had unbound variables when evaluated need it.
+				// Variables this step bound as a whole (x := ..., the output of a
+				// call, the element of a loop) are looked up as unbound, so the
+				// step reads as a binding again; loop indexes inside references
+				// keep their final values.
+				t.stale = outputVars(s.expr, ub)
+				t.inRecheck = true
+				hit := t.touches(e.QueryID, s.expr, t.lookupFn, false) || t.cachedCallTainted(s.expr, t.lookupFn, false)
+				t.inRecheck = false
+				t.stale = nil
+				if hit || t.memberUncertain(e.QueryID, s.expr, t.lookupFn) {
+					s.touched = true
+					t.markAny(e.QueryID)
+				}
+			}
+			if t.docsVal != nil && !t.crossDoc && s.expr != nil && t.isPolicyRule(r) {
+				t.stale = outputVars(s.expr, t.unboundAt[exprAt{e.QueryID, s.expr}])
+				if t.docRuleUse(e.QueryID, s.expr, t.lookupFn, false) {
+					t.crossDoc, t.crossWhy = true, "uses a value built from all documents: "+s.expr.String()
+				}
+				t.stale = nil
+			}
 			if s.touched || t.refsTainted(s.expr) {
 				dirty = true
 			}
@@ -1053,6 +1408,21 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		o, hasOwner := t.owner[e.QueryID]
 		if !dirty && hasOwner && o.pending && t.isElseRule(r) {
 			dirty = true
+		}
+		// A default, or an else at any depth, is chosen because the bodies
+		// before it failed; if anything under that call read a marker, the
+		// choice may be wrong.
+		fallback := r.Default || t.isElseRule(r)
+		if !dirty && hasOwner && fallback && o.childTouched {
+			dirty = true
+		}
+		if hasOwner && fallback && o.childDocs {
+			t.markDocs(e.QueryID)
+			// A default or else chosen because no document matched: an answer
+			// about the absence of a match across documents, like a negation.
+			if t.docsVal != nil && !t.crossDoc {
+				t.crossDoc, t.crossWhy = true, "default/else chosen after a loop over documents: "+r.Head.Ref().String()
+			}
 		}
 		if t.debug {
 			fmt.Fprintf(os.Stderr, "EXIT q=%d rule=%v dirty=%v owner=%v\n", e.QueryID, r.Head.Ref(), dirty, hasOwner)
@@ -1087,6 +1457,10 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 		if path, isRuleValue := t.ruleOf[e.QueryID]; isRuleValue {
 			if t.docTouched[e.QueryID] {
 				t.docRule[path] = true
+			}
+			if !dirty && t.singleValue(e.QueryID) {
+				t.ruleClean[path] = true // one clean proof of the value
+				delete(t.ruleUnsure, path)
 			}
 			if dirty {
 				t.recordRuleTaint(e.QueryID, func(term *ast.Term) *ast.Term { return (&e).Plug(term) })
@@ -1129,6 +1503,616 @@ func (t *tracker) TraceEvent(e topdown.Event) {
 	}
 }
 
+// memberUncertain: x in S (or a loop over S, once x is bound) where S is a set
+// rule value whose element x read a marker, or S read one as a whole.
+func (t *tracker) memberUncertain(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Value) bool {
+	terms, ok := expr.Terms.([]*ast.Term)
+	if !ok || len(terms) < 3 {
+		return false
+	}
+	op, args := opName(terms[0]), terms[1:]
+	if op != "internal.member_2" && op != "internal.member_3" {
+		return false
+	}
+	coll := args[len(args)-1]
+	path := ""
+	switch c := coll.Value.(type) {
+	case ast.Var:
+		path = t.varSource[q][c]
+	case ast.Ref:
+		if h, ok := c[0].Value.(ast.Var); ok && h.Equal(ast.DefaultRootDocument.Value) {
+			path = c.String()
+		}
+	}
+	if path == "" {
+		return false
+	}
+	if t.taintedPath(path) {
+		return true
+	}
+	k, ok := jsonKey(t.value(args[len(args)-2], lookup))
+	return ok && t.uncertain[path][k]
+}
+
+// outputVars: the variables of unbound that expr binds as a whole: a side of
+// = or :=, an argument of a call (its output), a loop element.
+func outputVars(expr *ast.Expr, unbound []ast.Var) []ast.Var {
+	if len(unbound) == 0 {
+		return nil
+	}
+	terms, ok := expr.Terms.([]*ast.Term)
+	if !ok {
+		return nil
+	}
+	var out []ast.Var
+	for _, a := range terms[1:] {
+		v, ok := a.Value.(ast.Var)
+		if !ok {
+			continue
+		}
+		for _, u := range unbound {
+			if u.Equal(v) {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// refHeadsOf: the variables that head a reference in expr (r in r.x).
+func (t *tracker) refHeadsOf(expr *ast.Expr) map[*ast.Term]bool {
+	m, ok := t.refHeads[expr]
+	if !ok {
+		m = map[*ast.Term]bool{}
+		ast.WalkTerms(expr, func(term *ast.Term) bool {
+			if r, ok := term.Value.(ast.Ref); ok && len(r) > 0 {
+				m[r[0]] = true
+			}
+			return false
+		})
+		t.refHeads[expr] = m
+	}
+	return m
+}
+
+// argOf: which argument of a call (or side of =) holds term; -1 if none.
+func (t *tracker) argOf(expr *ast.Expr, term *ast.Term) int {
+	m, ok := t.termArg[expr]
+	if !ok {
+		m = map[*ast.Term]int{}
+		if terms, ok := expr.Terms.([]*ast.Term); ok && len(terms) > 1 {
+			for i, a := range terms[1:] {
+				idx := i
+				ast.WalkTerms(a, func(x *ast.Term) bool {
+					m[x] = idx
+					return false
+				})
+			}
+		}
+		t.termArg[expr] = m
+	}
+	if i, ok := m[term]; ok {
+		return i
+	}
+	return -1
+}
+
+// deep: a collection that holds a marker somewhere (not a marker itself).
+func (t *tracker) deep(v ast.Value) bool {
+	switch v.(type) {
+	case *ast.Array, ast.Object, ast.Set:
+	default:
+		return false
+	}
+	if isMarker(v) {
+		return false
+	}
+	b, ok := t.deepMemo[v]
+	if !ok {
+		b = containsMarker(v)
+		t.deepMemo[v] = b
+	}
+	return b
+}
+
+func (t *tracker) hasUnknown(v ast.Value) bool {
+	return v != nil && (isMarker(v) || t.deep(v))
+}
+
+func (t *tracker) argValue(a *ast.Term, lookup func(ast.Var) ast.Value) ast.Value {
+	switch v := a.Value.(type) {
+	case ast.Var, ast.Ref:
+		return t.value(a, lookup)
+	default:
+		_ = v
+		if p := t.ev.Plug(a); p != nil {
+			return p.Value
+		}
+		return a.Value
+	}
+}
+
+func unboundVar(a *ast.Term, lookup func(ast.Var) ast.Value) bool {
+	if isWildcard(a) {
+		return true
+	}
+	v, ok := a.Value.(ast.Var)
+	return ok && lookup(v) == nil
+}
+
+// Builtins that only copy or rearrange their arguments into a new value; the
+// unknown parts end up in the result, which is checked where it is used.
+var structuralOps = map[string]bool{
+	"object.union": true, "object.union_n": true, "object.remove": true, "object.filter": true,
+	"array.concat": true, "array.slice": true, "array.reverse": true,
+}
+
+// deepExempt: using a collection that holds a marker somewhere cannot change
+// the answer here. Everything not listed counts as a read.
+func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op string, args []*ast.Term,
+	lookup func(ast.Var) ast.Value, universal bool) bool {
+	if _, bare := expr.Terms.(*ast.Term); bare {
+		return true // a collection is always true
+	}
+	i := t.argOf(expr, term)
+	if i < 0 {
+		return false
+	}
+	other := func(j int) ast.Value {
+		if j < 0 || j >= len(args) {
+			return nil
+		}
+		return t.argValue(args[j], lookup)
+	}
+	switch op {
+	case "eq", "assign":
+		if len(args) != 2 {
+			return false
+		}
+		if unboundVar(args[1-i], lookup) {
+			return true // the value moves into a variable, checked where it is used
+		}
+		if shapeDiffers(val, other(1-i)) {
+			return true
+		}
+		// Unification of two bound values: a success in a positive context
+		// is sound only if one side is fully known (no marker matched a marker).
+		return !universal && !t.hasUnknown(other(1-i))
+	case "equal", "neq":
+		if len(args) != 2 {
+			return false
+		}
+		if shapeDiffers(val, other(1-i)) {
+			return true // a collection never equals null, a scalar, or a collection of another shape
+		}
+		return op == "equal" && !universal && !t.hasUnknown(other(1-i))
+	case "internal.member_2":
+		if len(args) < 2 {
+			return false
+		}
+		if i == 1 && unboundVar(args[0], lookup) {
+			return true // a loop: each member is checked where it is used
+		}
+		j := 1 - i
+		return !universal && !t.hasUnknown(other(j))
+	case "internal.member_3":
+		if len(args) < 3 {
+			return false
+		}
+		if i == 2 && unboundVar(args[1], lookup) {
+			return true
+		}
+		if i == 2 {
+			return !universal && !t.hasUnknown(other(1))
+		}
+		return !universal && !t.hasUnknown(other(2))
+	case "count", "object.keys":
+		return i == 0 && !isSet(val) // the shape is known; members of a set may merge
+	case "print":
+		return true
+	case "object.get":
+		if i != 0 {
+			return true
+		}
+		return !t.getPassesMarker(val, other(1))
+	}
+	if typeChecks[op] {
+		return true
+	}
+	if structuralOps[op] && len(args) > 0 && unboundVar(args[len(args)-1], lookup) {
+		// object.remove / object.filter: an unknown in the keys to drop or keep
+		// changes which keys the result has; only the object argument may hold one.
+		if (op == "object.remove" || op == "object.filter") && i != 0 {
+			return false
+		}
+		return true
+	}
+	if op == "walk" && !universal && len(args) == 2 {
+		// Each [path, value] pair is checked where it is used. A pair found
+		// inside a marker (a path through it) is not a real value: the Exit
+		// re-check, with the path bound, counts it.
+		if i != 0 {
+			return true
+		}
+		pair, ok := args[1].Value.(*ast.Array)
+		if !ok || pair.Len() != 2 {
+			return false
+		}
+		path := t.argValue(pair.Elem(0), lookup)
+		if path == nil {
+			return !t.inRecheck
+		}
+		return !t.getPassesMarker(val, path)
+	}
+	if strings.HasPrefix(op, "data.") {
+		return true // a user function: its body is traced
+	}
+	return false
+}
+
+// memberColl: term is the collection of x in S.
+func (t *tracker) memberColl(expr *ast.Expr, term *ast.Term, op string, args []*ast.Term) bool {
+	return (op == "internal.member_2" || op == "internal.member_3") && len(args) > 0 && t.argOf(expr, term) == len(args)-1
+}
+
+// shapeDiffers: a collection holding unknowns cannot be equal to other,
+// whatever the unknowns are: other is not a collection of the same kind, or a
+// list of another length, or an object with other keys. other must be known.
+func shapeDiffers(v, other ast.Value) bool {
+	if other == nil || isMarker(other) {
+		return false
+	}
+	switch x := v.(type) {
+	case *ast.Array:
+		o, ok := other.(*ast.Array)
+		return !ok || o.Len() != x.Len()
+	case ast.Object:
+		o, ok := other.(ast.Object)
+		if !ok {
+			return true
+		}
+		if o.Len() != x.Len() {
+			return true
+		}
+		differ := false
+		x.Foreach(func(k, _ *ast.Term) {
+			if o.Get(k) == nil {
+				differ = true
+			}
+		})
+		return differ
+	case ast.Set:
+		_, ok := other.(ast.Set)
+		return !ok
+	}
+	return false
+}
+
+// getPassesMarker: object.get(obj, key, default) would step into a marker on
+// the way to key, and so return the default whatever the unknown is.
+func (t *tracker) getPassesMarker(obj, key ast.Value) bool {
+	var steps []ast.Value
+	if arr, ok := key.(*ast.Array); ok {
+		arr.Foreach(func(x *ast.Term) { steps = append(steps, x.Value) })
+	} else if key != nil {
+		steps = []ast.Value{key}
+	} else {
+		return true
+	}
+	cur := obj
+	for _, k := range steps {
+		if isMarker(cur) {
+			return true
+		}
+		if cur = stepInto(cur, k); cur == nil {
+			return false
+		}
+	}
+	return false
+}
+
+// bindsOrLoops: term (a whole collection) only moves into a variable or is
+// looped over in a positive context.
+func (t *tracker) bindsOrLoops(term *ast.Term, expr *ast.Expr, op string, args []*ast.Term,
+	lookup func(ast.Var) ast.Value, universal bool) bool {
+	i := t.argOf(expr, term)
+	switch op {
+	case "eq", "assign":
+		return len(args) == 2 && i >= 0 && unboundVar(args[1-i], lookup)
+	case "internal.member_2":
+		return !universal && i == 1 && unboundVar(args[0], lookup)
+	case "internal.member_3":
+		return !universal && i == 2 && unboundVar(args[1], lookup)
+	}
+	return false
+}
+
+// uncertainSetUse: a reference to a set rule value some of whose elements
+// are uncertain (their membership read a marker): looking such an element up,
+// looping over the set under a negation, or using the set whole.
+func (t *tracker) uncertainSetUse(q uint64, term *ast.Term, r ast.Ref, expr *ast.Expr, op string, args []*ast.Term,
+	lookup func(ast.Var) ast.Value, universal bool) bool {
+	if len(t.uncertain) == 0 {
+		return false
+	}
+	h, ok := r[0].Value.(ast.Var)
+	if !ok || !h.Equal(ast.DefaultRootDocument.Value) {
+		return false
+	}
+	for i := 1; i <= len(r); i++ {
+		base := r[:i].String()
+		u := t.uncertain[base]
+		if len(u) == 0 {
+			continue
+		}
+		if i == len(r) {
+			if t.memberColl(expr, term, op, args) {
+				return false // x in S: decided per element by memberUncertain
+			}
+			return !t.bindsOrLoops(term, expr, op, args, lookup, universal) // the whole set
+		}
+		k := r[i].Value
+		if v, ok := k.(ast.Var); ok {
+			if k = lookup(v); k == nil {
+				return universal // a loop under a negation: every element counts
+			}
+		}
+		if jk, ok := jsonKey(k); ok && u[jk] {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// prefixAt follows a reference until a variable that is not bound yet and
+// returns the collection there and the index of that step (-1 if none).
+func (t *tracker) prefixAt(r ast.Ref, lookup func(ast.Var) ast.Value) (ast.Value, int) {
+	h, ok := r[0].Value.(ast.Var)
+	if !ok {
+		return nil, -1
+	}
+	var cur ast.Value
+	if h.Equal(ast.InputRootDocument.Value) {
+		cur = t.input
+	} else if h.Equal(ast.DefaultRootDocument.Value) {
+		return nil, -1
+	} else {
+		cur = lookup(h)
+	}
+	for i := 1; i < len(r); i++ {
+		if cur == nil || isMarker(cur) {
+			return nil, -1
+		}
+		k := r[i].Value
+		if v, ok := k.(ast.Var); ok {
+			if k = lookup(v); k == nil {
+				return cur, i
+			}
+		}
+		cur = stepInto(cur, k)
+	}
+	return nil, -1
+}
+
+func members(v ast.Value, f func(ast.Value) bool) bool {
+	stop := false
+	switch x := v.(type) {
+	case *ast.Array:
+		x.Foreach(func(m *ast.Term) {
+			if !stop && f(m.Value) {
+				stop = true
+			}
+		})
+	case ast.Object:
+		x.Foreach(func(_, m *ast.Term) {
+			if !stop && f(m.Value) {
+				stop = true
+			}
+		})
+	case ast.Set:
+		x.Foreach(func(m *ast.Term) {
+			if !stop && f(m.Value) {
+				stop = true
+			}
+		})
+	}
+	return stop
+}
+
+// pathMarked: some member of coll reaches a marker along rest, or holds an
+// unknown where the expression uses the value whole (bare: a truthiness test,
+// for which a collection or a partly known string is always true).
+func (t *tracker) pathMarked(coll ast.Value, rest []*ast.Term, lookup func(ast.Var) ast.Value, bare bool) bool {
+	cacheable := true
+	for _, st := range rest {
+		if _, ok := st.Value.(ast.Var); ok {
+			cacheable = false
+		}
+	}
+	restKey := ""
+	for _, st := range rest {
+		restKey += "/" + st.String()
+	}
+	key := pathKey{coll: coll, rest: restKey, bare: bare}
+	if cacheable {
+		if b, ok := t.pathMemo[key]; ok {
+			return b
+		}
+	}
+	b := members(coll, func(m ast.Value) bool { return t.markedAlong(m, rest, lookup, bare) })
+	if isSet(coll) && t.deep(coll) {
+		b = true // members may merge
+	}
+	if cacheable {
+		t.pathMemo[key] = b
+	}
+	return b
+}
+
+func (t *tracker) markedAlong(v ast.Value, steps []*ast.Term, lookup func(ast.Var) ast.Value, bare bool) bool {
+	for i, st := range steps {
+		if isMarker(v) {
+			return true
+		}
+		k := st.Value
+		if vv, ok := k.(ast.Var); ok {
+			if k = lookup(vv); k == nil {
+				return t.pathMarked(v, steps[i+1:], lookup, bare)
+			}
+		}
+		if v = stepInto(v, k); v == nil {
+			return false
+		}
+	}
+	if isMarker(v) {
+		_, isPartial := partial(v)
+		return !(bare && isPartial)
+	}
+	return t.deep(v) && !bare
+}
+
+// positionalDocs: the expression reads a document by its position, which the
+// reduced input changes: a constant index, or a variable bound to a number by
+// anything other than iterating the documents in this query.
+func (t *tracker) positionalDocs(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Value) bool {
+	found := false
+	ast.WalkRefs(expr, func(r ast.Ref) bool {
+		// input.document[k], or v[k] where v holds the document list.
+		idx := -1
+		if h, ok := r[0].Value.(ast.Var); ok {
+			if len(r) >= 3 && h.Equal(ast.InputRootDocument.Value) && r[1].Equal(ast.StringTerm("document")) {
+				idx = 2
+			} else if len(r) >= 2 && !h.Equal(ast.InputRootDocument.Value) && !h.Equal(ast.DefaultRootDocument.Value) {
+				if v := lookup(h); v != nil && v == t.docsVal {
+					idx = 1
+				}
+			}
+		}
+		if idx > 0 {
+			{
+				switch k := r[idx].Value.(type) {
+				case ast.Number:
+					found = true
+				case ast.Var:
+					v := lookup(k)
+					if v == nil {
+						if t.docIter[q] == nil {
+							t.docIter[q] = map[ast.Var]bool{}
+						}
+						t.docIter[q][k] = true
+					} else if _, isNum := v.(ast.Number); isNum && !t.iterVar(q, k) {
+						found = true
+					}
+				}
+			}
+		}
+		return found
+	})
+	return found
+}
+
+// iterVar: k was bound by iterating the documents in q or in an enclosing
+// query of the same body (a not, comprehension or every inherits the scope;
+// a rule or function body starts a new one).
+func (t *tracker) iterVar(q uint64, k ast.Var) bool {
+	for i := 0; i < 64; i++ {
+		if t.docIter[q][k] {
+			return true
+		}
+		if t.ruleBody[q] {
+			return false
+		}
+		o, ok := t.owner[q]
+		if !ok || o.q == q {
+			return false
+		}
+		q = o.q
+	}
+	return false
+}
+
+var presentationBuiltins = map[string]bool{
+	"sprintf": true, "concat": true, "format_int": true, "json.marshal": true, "lower": true, "upper": true,
+	"trim": true, "trim_space": true, "trim_prefix": true, "trim_suffix": true, "replace": true,
+	"object.get": true, "split": true, "array.concat": true,
+}
+
+// presentationOf: the expressions of a finding rule that only compute values
+// for the reported fields. An expression qualifies when it binds new
+// variables (an assignment, a formatting builtin, a function call) and every
+// variable it binds is used only by the rule head or by such expressions.
+func (t *tracker) presentationOf(r *ast.Rule) {
+	if t.presDone[r] {
+		return
+	}
+	t.presDone[r] = true
+	body := r.Body
+	n := len(body)
+	seen := ast.NewVarSet()
+	defs := make([]ast.VarSet, n)
+	uses := make([]ast.VarSet, n)
+	for i, e := range body {
+		vs := e.Vars(ast.VarVisitorParams{SkipRefCallHead: true})
+		d := ast.NewVarSet()
+		for v := range vs {
+			if !seen.Contains(v) && !v.IsWildcard() {
+				d.Add(v)
+			}
+		}
+		for v := range d {
+			seen.Add(v)
+		}
+		defs[i], uses[i] = d, vs.Diff(d)
+	}
+	head := r.Head.Vars()
+	kind := func(e *ast.Expr) bool {
+		if e.Negated || len(e.With) > 0 {
+			return false
+		}
+		terms, ok := e.Terms.([]*ast.Term)
+		if !ok || len(terms) == 0 {
+			return false
+		}
+		op := opName(terms[0])
+		return op == "eq" || op == "assign" || presentationBuiltins[op] || strings.HasPrefix(op, "data.")
+	}
+	pres := make([]bool, n)
+	for changed := true; changed; {
+		changed = false
+		for i := n - 1; i >= 0; i-- {
+			if pres[i] || len(defs[i]) == 0 || !kind(body[i]) {
+				continue
+			}
+			ok := true
+			for v := range defs[i] {
+				used := head.Contains(v)
+				for j := 0; j < n && ok; j++ {
+					if j == i || !uses[j].Contains(v) {
+						continue
+					}
+					if !pres[j] {
+						ok = false
+					}
+					used = true
+				}
+				if !used {
+					ok = false // bound but never used: it only tests that the value exists
+				}
+			}
+			if ok {
+				pres[i] = true
+				changed = true
+			}
+		}
+	}
+	for i, e := range body {
+		if pres[i] {
+			t.presentation[e] = true
+		}
+	}
+}
+
 func containsMarker(v ast.Value) bool {
 	found := false
 	ast.WalkTerms(ast.NewTerm(v), func(term *ast.Term) bool {
@@ -1140,10 +2124,9 @@ func containsMarker(v ast.Value) bool {
 	return found
 }
 
+// record keeps one finding. Unknown values in the reported fields (a name, a
+// search key) do not make it uncertain: only the proof does.
 func (t *tracker) record(rulePath string, v ast.Value, dirty bool) {
-	if containsMarker(v) {
-		dirty = true
-	}
 	js, err := ast.JSON(v)
 	if err != nil {
 		return
