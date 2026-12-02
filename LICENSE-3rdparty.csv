@@ -305,9 +305,19 @@ core,github.com/envoyproxy/go-control-plane/envoy/type/tracing/v3,Apache-2.0,Cop
 core,github.com/envoyproxy/go-control-plane/envoy/type/v3,Apache-2.0,Copyright 2020 Envoy Project Authors
 core,github.com/envoyproxy/protoc-gen-validate/validate,Apache-2.0,Copyright 2018 Envoy Project
 core,github.com/evanphx/json-patch,BSD-3-Clause,"Copyright (c) 2014, Evan Phoenix"
+core,github.com/evanphx/json-patch/v5,BSD-3-Clause,"Copyright (c) 2014, Evan Phoenix"
+core,github.com/evanphx/json-patch/v5/internal/json,BSD-3-Clause,"Copyright (c) 2014, Evan Phoenix"
 core,github.com/exponent-io/jsonpath,MIT,Copyright (c) 2015 Exponent Labs LLC
 core,github.com/fatih/color,MIT,Copyright (c) 2013 Fatih Arslan
 core,github.com/felixge/httpsnoop,MIT,Copyright (c) 2016 Felix Geisendörfer (felix@debuggable.com)
+core,github.com/fluxcd/pkg/apis/kustomize,Apache-2.0,Copyright 2021 The Flux authors
+core,github.com/fluxcd/pkg/envsubst,Apache-2.0,Copyright (c) 2017 drone.io. | Copyright 2024 The Flux authors
+core,github.com/fluxcd/pkg/envsubst/parse,Apache-2.0,Copyright (c) 2017 drone.io. | Copyright 2024 The Flux authors
+core,github.com/fluxcd/pkg/envsubst/path,Apache-2.0,Copyright 2010 The Go Authors. All rights reserved.
+core,github.com/fluxcd/pkg/kustomize,Apache-2.0,Copyright 2022 The Flux authors
+core,github.com/fluxcd/pkg/kustomize/filesys,Apache-2.0,Copyright 2022 The Flux authors
+core,github.com/fluxcd/pkg/sourceignore,Apache-2.0,Copyright 2021 The Flux authors
+core,github.com/fluxcd/pkg/sourceignore/gitignore,Apache-2.0,Copyright 2026 The Flux authors
 core,github.com/fsnotify/fsnotify,BSD-3-Clause,Copyright (c) 2012 The Go Authors. All rights reserved. | Copyright (c) 2012-2019 fsnotify Authors. All rights reserved.
 core,github.com/fsnotify/fsnotify/internal,BSD-3-Clause,Copyright (c) 2012 The Go Authors. All rights reserved. | Copyright (c) 2012-2019 fsnotify Authors. All rights reserved.
 core,github.com/fxamacker/cbor/v2,MIT,Copyright (c) 2019-present Faye Amacker | Copyright © 2019-2024 [Faye Amacker](https://github.com/fxamacker)
@@ -464,7 +474,6 @@ core,github.com/gookit/color,MIT,Copyright (c) 2016 inhere
 core,github.com/gosuri/uitable,MIT,"Copyright (c) 2015, Greg Osuri"
 core,github.com/gosuri/uitable/util/strutil,MIT,"Copyright (c) 2015, Greg Osuri"
 core,github.com/gosuri/uitable/util/wordwrap,MIT,"Copyright (c) 2014 Mitchell Hashimoto | Copyright (c) 2015, Greg Osuri"
-core,github.com/gregjones/httpcache,MIT,Copyright © 2012 Greg Jones (greg.jones@gmail.com)
 core,github.com/hashicorp/aws-sdk-go-base/v2/endpoints,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/errwrap,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/go-cleanhttp,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
@@ -1266,8 +1275,6 @@ core,k8s.io/api/authorization/v1,Apache-2.0,Copyright 2014 The Kubernetes Author
 core,k8s.io/api/authorization/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/autoscaling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/autoscaling/v2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/api/autoscaling/v2beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/api/autoscaling/v2beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/batch/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/batch/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/certificates/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1302,7 +1309,7 @@ core,k8s.io/api/resource/v1alpha3,Apache-2.0,Copyright 2014 The Kubernetes Autho
 core,k8s.io/api/resource/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/resource/v1beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/scheduling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/api/scheduling/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/api/scheduling/v1alpha2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/scheduling/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/storage/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/api/storage/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1324,6 +1331,7 @@ core,k8s.io/apimachinery/pkg/api/validate/content,Apache-2.0,Copyright 2014 The 
 core,k8s.io/apimachinery/pkg/api/validation,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/api/validation/path,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/apis/meta/internalversion,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/apimachinery/pkg/apis/meta/internalversion/scheme,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/apis/meta/internalversion/validation,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/apis/meta/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/apis/meta/v1/unstructured,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1349,7 +1357,6 @@ core,k8s.io/apimachinery/pkg/selection,Apache-2.0,Copyright 2014 The Kubernetes 
 core,k8s.io/apimachinery/pkg/types,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/util/cache,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/util/diff,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/apimachinery/pkg/util/dump,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/util/duration,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/util/errors,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/apimachinery/pkg/util/framer,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1387,8 +1394,6 @@ core,k8s.io/client-go/applyconfigurations/apps/v1beta1,Apache-2.0,Copyright 2014
 core,k8s.io/client-go/applyconfigurations/apps/v1beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/autoscaling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/autoscaling/v2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/applyconfigurations/autoscaling/v2beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/applyconfigurations/autoscaling/v2beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/batch/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/batch/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/certificates/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1424,7 +1429,7 @@ core,k8s.io/client-go/applyconfigurations/resource/v1alpha3,Apache-2.0,Copyright
 core,k8s.io/client-go/applyconfigurations/resource/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/resource/v1beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/scheduling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/applyconfigurations/scheduling/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/client-go/applyconfigurations/scheduling/v1alpha2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/scheduling/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/storage/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/applyconfigurations/storage/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1452,8 +1457,6 @@ core,k8s.io/client-go/kubernetes/typed/authorization/v1,Apache-2.0,Copyright 201
 core,k8s.io/client-go/kubernetes/typed/authorization/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/autoscaling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/autoscaling/v2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/kubernetes/typed/autoscaling/v2beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/kubernetes/typed/autoscaling/v2beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/batch/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/batch/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/certificates/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1487,12 +1490,13 @@ core,k8s.io/client-go/kubernetes/typed/resource/v1alpha3,Apache-2.0,Copyright 20
 core,k8s.io/client-go/kubernetes/typed/resource/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/resource/v1beta2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/scheduling/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
-core,k8s.io/client-go/kubernetes/typed/scheduling/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/client-go/kubernetes/typed/scheduling/v1alpha2,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/scheduling/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/storage/v1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/storage/v1alpha1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/storage/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/kubernetes/typed/storagemigration/v1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/client-go/metadata,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/openapi,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/openapi/cached,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/openapi3,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1515,6 +1519,7 @@ core,k8s.io/client-go/scale/scheme/extensionsint,Apache-2.0,Copyright 2014 The K
 core,k8s.io/client-go/scale/scheme/extensionsv1beta1,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/testing,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/third_party/forked/golang/template,BSD-3-Clause,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/client-go/third_party/forked/httpcache,MIT,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/tools/auth,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/tools/cache,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/client-go/tools/cache/synctrack,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1546,6 +1551,8 @@ core,k8s.io/klog/v2/internal/dbg,Apache-2.0,Copyright 2014 The Kubernetes Author
 core,k8s.io/klog/v2/internal/serialize,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/klog/v2/internal/severity,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/klog/v2/internal/sloghandler,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/klog/v2/internal/verbosity,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/klog/v2/textlogger,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/kube-openapi/pkg/cached,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/kube-openapi/pkg/common,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/kube-openapi/pkg/handler3,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1567,6 +1574,7 @@ core,k8s.io/kubectl/pkg/util/term,Apache-2.0,Copyright 2014 The Kubernetes Autho
 core,k8s.io/kubectl/pkg/validation,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/utils/buffer,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/utils/clock,Apache-2.0,Copyright 2014 The Kubernetes Authors.
+core,k8s.io/utils/dump,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/utils/exec,Apache-2.0,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/utils/internal/third_party/forked/golang/net,BSD-3-Clause,Copyright 2014 The Kubernetes Authors.
 core,k8s.io/utils/net,Apache-2.0,Copyright 2014 The Kubernetes Authors.
@@ -1605,6 +1613,9 @@ core,oras.land/oras-go/v2/registry/remote/credentials/trace,Apache-2.0,Copyright
 core,oras.land/oras-go/v2/registry/remote/errcode,Apache-2.0,Copyright 2021 ORAS Authors
 core,oras.land/oras-go/v2/registry/remote/internal/errutil,Apache-2.0,Copyright 2021 ORAS Authors
 core,oras.land/oras-go/v2/registry/remote/retry,Apache-2.0,Copyright 2021 ORAS Authors
+core,sigs.k8s.io/controller-runtime/pkg/client,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/controller-runtime/pkg/client/apiutil,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/controller-runtime/pkg/log,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/json,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/json/internal/golang/encoding/json,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/filters/annotations,Apache-2.0,Copyright 2017 The Kubernetes Authors.
@@ -1646,11 +1657,22 @@ core,sigs.k8s.io/kustomize/api/internal/validate,Apache-2.0,Copyright 2017 The K
 core,sigs.k8s.io/kustomize/api/konfig,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/krusty,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/kv,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/api/pkg/loader,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/api/pkg/util,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/provenance,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/provider,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/resmap,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/resource,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/api/types,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/build,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit/add,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit/fix,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit/listbuiltin,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit/remove,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/edit/set,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/internal/kustfile,Apache-2.0,Copyright 2017 The Kubernetes Authors.
+core,sigs.k8s.io/kustomize/kustomize/v5/commands/internal/util,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/kyaml/comments,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/kyaml/errors,Apache-2.0,Copyright 2017 The Kubernetes Authors.
 core,sigs.k8s.io/kustomize/kyaml/ext,Apache-2.0,Copyright 2017 The Kubernetes Authors.

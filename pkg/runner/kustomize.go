@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,7 +47,15 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	// The planner reads through the renderer's confined, regular-file-only,
 	// bounded reader and canonicalizes every path through it: no repository
 	// read bypasses the render's bounds and nothing outside is matched.
-	plan, planErr := renderer.Plan(ctx, dirs, charts)
+	// The Flux artifact's ignore files are read within the phase budget, the
+	// first time a Flux deployment needs them.
+	phaseCtx, cancelPhase := context.WithDeadline(ctx, renderer.PhaseDeadline())
+	defer cancelPhase()
+	artifact := kustomize.NewFluxArtifact(phaseCtx, repo, renderer.Canonical, renderer.DiscoveryRead(), renderer.ListDir)
+	deployed := func(files kustomize.RepoFiles, plain func(string) bool) []kustomize.Deployment {
+		return kustomize.Deployments(repo, settings.DeployedCandidates, settings.RepoURL, files, plain)
+	}
+	plan, planErr := renderer.Plan(ctx, dirs, charts, deployed, artifact)
 	if planErr != nil {
 		contextLogger.Debug().Msgf("Kustomize planning stopped, scanning as written: %v", planErr)
 	}
@@ -55,16 +64,27 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
-	for _, root := range plan {
-		rel := renderRootPath(repo, root.Dir)
+	labels := renderRootLabels(repo, plan)
+	// The directories whose own root rendered: their deployments planned as
+	// fallbacks are not rendered. A directory's own root comes first.
+	renderedDirs := map[string]bool{}
+	for i := range plan {
+		root := &plan[i]
+		rel := labels[i]
+		if root.Fallback && renderedDirs[root.Dir] {
+			continue
+		}
 		renderStart := time.Now()
-		res, resFiles, reads, skip := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope)
+		res, resFiles, reads, skip := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope, artifact)
 		stats.renderNs += time.Since(renderStart)
 		if skip != "" {
 			reasons[skip]++
 			contextLogger.Debug().Msgf("Kustomize root '%s' not rendered: %s", rel, skip)
 			consumed.unrendered(root)
 			continue
+		}
+		if root.Deployed == nil {
+			renderedDirs[root.Dir] = true
 		}
 		stats.rendered++
 		stats.mappingFailures += res.MappingFailures
@@ -124,12 +144,25 @@ func kustomizeInputPaths(settings *provider.KustomizeSettings, chartRoots []stri
 
 // renderPlannedRoot renders one planned root and returns its stored files plus
 // the files the render read; skip is the reason the root was not rendered.
-func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root kustomize.PlannedRoot, rel string,
-	listed map[string]string, scope *provider.PathFilter) (res kustomize.Result, files model.ResolvedFiles, reads []string, skip string) {
+// A Flux deployment is built from its source's artifact: what the artifact
+// lacks is absent for the build, as it is for kustomize-controller.
+func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root *kustomize.PlannedRoot, rel string,
+	listed map[string]string, scope *provider.PathFilter, artifact *kustomize.FluxArtifact) (res kustomize.Result,
+	files model.ResolvedFiles, reads []string, skip string) {
 	if root.Skip != "" {
 		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip
 	}
-	r, err := renderer.Render(ctx, root.Dir, root.Closure)
+	var r *kustomize.Result
+	var err error
+	if root.Deployed != nil {
+		var hidden func(string, bool) bool
+		if root.Deployed.Flux {
+			hidden = artifact.Hidden(root.Deployed.SourceIgnore)
+		}
+		r, err = renderer.RenderDeployed(ctx, root.Dir, root.Closure, &root.Deployed.Edits, hidden)
+	} else {
+		r, err = renderer.Render(ctx, root.Dir, root.Closure)
+	}
 	if err != nil {
 		var re *kustomize.RenderError
 		reason := kustomize.ReasonRenderError
@@ -141,6 +174,53 @@ func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root k
 	res = *r
 	files = rootFileList(&res, rel, listed, scope)
 	return res, files, r.Reads, ""
+}
+
+// renderRootLabels names the planned roots in the results: the directory, with
+// the declaration that deploys it when that changes what the directory builds,
+// as the same directory may be a root of its own too. Two roots never share a
+// label, which is the identity of their documents in storage: roots a
+// declaring file name leaves alike are told apart by the declaring object, then
+// by the object's place in its file.
+func renderRootLabels(repo string, plan []kustomize.PlannedRoot) []string {
+	labels := make([]string, len(plan))
+	count := func(level int) map[string]int {
+		counts := map[string]int{}
+		for i := range plan {
+			counts[renderRootLabel(repo, &plan[i], level)]++
+		}
+		return counts
+	}
+	counts := []map[string]int{count(0), count(1)}
+	for i := range plan {
+		root := &plan[i]
+		labels[i] = renderRootLabel(repo, root, len(counts))
+		for level, c := range counts {
+			if c[renderRootLabel(repo, root, level)] == 1 {
+				labels[i] = renderRootLabel(repo, root, level)
+				break
+			}
+		}
+	}
+	return labels
+}
+
+// renderRootLabel is the label of a root at a level of detail: 0 names the
+// declaring file, 1 adds the declaring object, 2 the object's place in its file.
+func renderRootLabel(repo string, root *kustomize.PlannedRoot, level int) string {
+	rel := renderRootPath(repo, root.Dir)
+	d := root.Deployed
+	if d == nil || (level == 0 && d.Edits.IsZero()) {
+		return rel
+	}
+	by := renderRootPath(repo, d.Declaration)
+	if level >= 1 && d.Object != "" {
+		by += ": " + d.Object
+	}
+	if level >= 2 {
+		by += ", document " + strconv.Itoa(d.Document+1)
+	}
+	return rel + " (deployed by " + by + ")"
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope
@@ -242,7 +322,7 @@ func newConsumption() *consumption {
 
 // unrendered records a root that was not rendered: what it reads stays in the
 // raw scan unless a render delivered it.
-func (c *consumption) unrendered(root kustomize.PlannedRoot) {
+func (c *consumption) unrendered(root *kustomize.PlannedRoot) {
 	c.shared[absPath(root.Dir)] = struct{}{}
 	for dir := range root.Closure {
 		c.shared[absPath(dir)] = struct{}{}

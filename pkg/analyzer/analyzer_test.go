@@ -9,10 +9,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 
@@ -1121,6 +1124,133 @@ func TestAnalyze_KustomizeRoots(t *testing.T) {
 	require.Empty(t, analyzeOne(filepath.Join(dir, "ignored", "kustomization.yaml")))
 	require.Equal(t, []string{filepath.ToSlash(filepath.Join(dir, "a"))},
 		analyzeOne(filepath.Join(dir, "a", "kustomization.yaml")))
+}
+
+func TestAnalyze_DeployedBaseCandidates(t *testing.T) {
+	dir := t.TempDir()
+	for p, c := range map[string]string{
+		"argo.yaml":            "apiVersion: argoproj.io/v1alpha1\nkind: Application\n",
+		"flux.yaml":            "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n",
+		"source.yaml":          "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\n",
+		"plain.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n",
+		"a/kustomization.yaml": "resources: []\n",
+	} {
+		full := filepath.Join(dir, p)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
+	}
+	analyze := func(collect bool) []string {
+		got, err := Analyze(context.Background(), &Analyzer{
+			RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: -1,
+			CollectKustomizeRoots: collect,
+		})
+		require.NoError(t, err)
+		return got.DeployedBaseCandidates
+	}
+	require.Equal(t, []string{
+		filepath.ToSlash(filepath.Join(dir, "argo.yaml")),
+		filepath.ToSlash(filepath.Join(dir, "flux.yaml")),
+		filepath.ToSlash(filepath.Join(dir, "source.yaml")),
+	}, analyze(true), "only files naming Argo CD or Flux objects, sorted")
+	require.Empty(t, analyze(false), "nothing is collected unless Kustomize roots are")
+}
+
+// TestAnalyze_DeployedBaseCandidatesIgnoreOnlyPaths: only-paths selects the
+// files a scan reports, not the declarations that decide which bases are
+// deployed as-is; excluded and oversized files are still left out.
+func TestAnalyze_DeployedBaseCandidatesIgnoreOnlyPaths(t *testing.T) {
+	dir := t.TempDir()
+	const app = "apiVersion: argoproj.io/v1alpha1\nkind: Application\n"
+	for p, c := range map[string]string{
+		"base/kustomization.yaml": "resources: []\n",
+		"argo/app.yaml":           app,
+		"excluded/app.yaml":       app,
+		"big/app.yaml":            app + "# " + strings.Repeat("x", 2<<20) + "\n",
+		"argo/notes.txt":          app,
+		"argo/extensionless":      app,
+		"argo/escaped.json":       `{"apiVersion":"argoproj.io\/v1alpha1","kind":"Application"}`,
+		"argo/unicode.json":       `{"apiVersion":"argoproj.io\u002fv1alpha1","kind":"Application"}`,
+		"argo/other.json":         `{"name":"package","version":"1.0.0"}`,
+		"argo/broken.json":        `{"apiVersion": "argoproj.io/v1alpha1", `,
+		"argo/plain.yaml":         "apiVersion: v1\nkind: ConfigMap\n",
+	} {
+		full := filepath.Join(dir, p)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
+	}
+	analyze := func(collect bool) []string {
+		got, err := Analyze(context.Background(), &Analyzer{
+			RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: 1,
+			CollectKustomizeRoots: collect,
+			Only:                  []string{filepath.Join(dir, "base")},
+			Exc:                   []string{filepath.Join(dir, "excluded")},
+		})
+		require.NoError(t, err)
+		return got.DeployedBaseCandidates
+	}
+	require.Equal(t, []string{
+		filepath.ToSlash(filepath.Join(dir, "argo", "app.yaml")),
+		filepath.ToSlash(filepath.Join(dir, "argo", "broken.json")),
+		filepath.ToSlash(filepath.Join(dir, "argo", "escaped.json")),
+		filepath.ToSlash(filepath.Join(dir, "argo", "unicode.json")),
+	}, analyze(true), "JSON escapes are resolved before looking for the markers")
+	require.Empty(t, analyze(false))
+}
+
+// TestAnalyze_DeployedBaseCandidatesStayInTheRepository: a declaration
+// candidate that is a symlink to a file outside the repository is not read.
+func TestAnalyze_DeployedBaseCandidatesStayInTheRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	dir, outside := t.TempDir(), t.TempDir()
+	const app = "apiVersion: argoproj.io/v1alpha1\nkind: Application\n"
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.yaml"), []byte(app), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "argo"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "argo", "app.yaml"), []byte(app), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret.yaml"), filepath.Join(dir, "argo", "linked.yaml")))
+	require.NoError(t, os.Symlink(filepath.Join(dir, "argo", "app.yaml"), filepath.Join(dir, "argo", "inside.yaml")))
+	got, err := Analyze(context.Background(), &Analyzer{
+		RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: 1, CollectKustomizeRoots: true,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, got.DeployedBaseCandidates, filepath.ToSlash(filepath.Join(dir, "argo", "linked.yaml")))
+	require.Contains(t, got.DeployedBaseCandidates, filepath.ToSlash(filepath.Join(dir, "argo", "app.yaml")))
+
+	// Without a repository path, the scan's path is the repository.
+	got, err = Analyze(context.Background(), &Analyzer{
+		Paths: []string{dir}, Types: []string{""}, MaxFileSize: 1, CollectKustomizeRoots: true,
+	})
+	require.NoError(t, err)
+	require.Contains(t, got.DeployedBaseCandidates, filepath.ToSlash(filepath.Join(dir, "argo", "app.yaml")))
+	require.NotContains(t, got.DeployedBaseCandidates, filepath.ToSlash(filepath.Join(dir, "argo", "linked.yaml")))
+}
+
+// TestAnalyze_DeployedBaseCandidatesSkipAFIFO: a FIFO named like a
+// declaration is not opened, which would block.
+func TestAnalyze_DeployedBaseCandidatesSkipAFIFO(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("FIFOs")
+	}
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "app.yaml")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := readDeclaration(root, dir, fifo, 1<<20)
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		require.False(t, ok)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reading a FIFO blocked")
+	}
 }
 
 func TestAnalyze_DockerfileVariants(t *testing.T) {

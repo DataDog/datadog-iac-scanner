@@ -105,6 +105,11 @@ type Result struct {
 	Documents []model.ResolvedHelm
 	// Reads are the files the render consumed, sorted.
 	Reads []string
+	// Requested are the paths the render asked for as it spelled them, which
+	// differ from Reads where it went through a symlink.
+	Requested []string
+	// RequestedDirs are the directories it looked into, as it spelled them.
+	RequestedDirs []string
 	// LoadedDirs maps each kustomization read to the directories it was loaded
 	// from, which differ from its own when it is a symlink.
 	LoadedDirs map[string][]string
@@ -120,10 +125,14 @@ type Result struct {
 // Renderer renders the kustomizations of one scan. Its methods are safe for
 // concurrent use; renders run one at a time.
 type Renderer struct {
-	fsys             vfs.FS
-	confine          string
-	cache            *sourceCache
-	mu               sync.Mutex
+	fsys    vfs.FS
+	confine string
+	cache   *sourceCache
+	mu      sync.Mutex
+	// renderMu keeps one render, from preparation to mapping, from another's:
+	// a render of a deployed directory shows its amended kustomization to the
+	// mapping through amended.
+	renderMu         sync.Mutex
 	dead             bool
 	safetyNetTripped bool
 	deadline         time.Time
@@ -174,22 +183,75 @@ func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 	}
 }
 
+// DiscoveryRead returns a reader with BoundedRead's limits for the files that
+// say what is deployed: declarations, override and ignore files. They are
+// never served to a build, so they are not kept in the shared cache and are
+// charged to a budget of their own: discovery cannot take the room a render
+// needs.
+func (r *Renderer) DiscoveryRead() func(string) ([]byte, error) {
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	return func(p string) ([]byte, error) {
+		lookup, abs, ok := a.resolveBoth(p)
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return a.loadForDiscovery(abs, lookup)
+	}
+}
+
+// Exists reports whether p exists inside the confinement root.
+func (r *Renderer) Exists(p string) bool {
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	_, info, ok := a.stat(p)
+	return ok && info != nil
+}
+
+// Glob matches a pattern in its last element inside the confinement root.
+func (r *Renderer) Glob(pattern string) ([]string, error) {
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	return a.Glob(pattern)
+}
+
+// ListDir lists a directory inside the confinement root.
+func (r *Renderer) ListDir(p string) ([]fs.DirEntry, error) {
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	lookup, _, ok := a.resolveBoth(p)
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return r.fsys.ReadDir(lookup)
+}
+
 // Plan plans the roots among dirs within the renderer's phase budget, which
 // planning shares with the renders. When the budget or ctx ends first it
 // returns no roots and the error: nothing is rendered, everything is scanned
 // as written. Only the budget tripping, not caller cancellation, trips the
 // safety net.
-func (r *Renderer) Plan(ctx context.Context, dirs, chartRoots []string) ([]PlannedRoot, error) {
+func (r *Renderer) Plan(ctx context.Context, dirs, chartRoots []string,
+	find func(files RepoFiles, plain func(string) bool) []Deployment, artifact *FluxArtifact) ([]PlannedRoot, error) {
 	r.mu.Lock()
 	phase := r.deadline
 	r.mu.Unlock()
 	planCtx, cancel := context.WithDeadline(ctx, phase)
 	defer cancel()
-	roots, err := Plan(planCtx, dirs, chartRoots, r.BoundedRead(), r.Canonical)
+	var deployed *Deployed
+	if find != nil {
+		// The artifact goes in with the files, so the planner bounds the walks
+		// discovery starts by discovery's share of the budget.
+		deployed = &Deployed{Find: find, Files: RepoFiles{Read: r.DiscoveryRead(), Exists: r.Exists, Glob: r.Glob, Artifact: artifact}}
+	}
+	roots, err := Plan(planCtx, dirs, chartRoots, deployed, r.BoundedRead(), r.Canonical)
 	if err != nil && ctx.Err() == nil {
 		r.tripSafetyNet()
 	}
 	return roots, err
+}
+
+// PhaseDeadline is when the render phase, planning included, ends.
+func (r *Renderer) PhaseDeadline() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deadline
 }
 
 // Canonical returns the absolute, symlink-free form of p when it lies inside
@@ -209,10 +271,15 @@ func (r *Renderer) Source(path string) ([]byte, bool) {
 	return b, ok
 }
 
-// Kustomization returns the decoded kustomization file at path, if served.
+// Kustomization returns the decoded kustomization file at path, if served. The
+// root of a deployed directory is the one its render was served: with the
+// deployment's edits applied.
 func (r *Renderer) Kustomization(path string) (*types.Kustomization, bool) {
 	r.cache.mu.Lock()
 	defer r.cache.mu.Unlock()
+	if k, ok := r.cache.amended[path]; ok {
+		return k, true
+	}
 	k, ok := r.cache.kusts[path]
 	return k, ok && k != nil
 }
@@ -269,6 +336,9 @@ func (r *Renderer) prepareAndRun(ctx context.Context, a *adapter, root string, d
 	}
 	start := time.Now()
 	out := run(a, abs)
+	if out.err == nil && a.edits != nil {
+		out.m, out.err = a.edits.applyAfterBuild(out.m)
+	}
 	out.root, out.kustFile, out.runNs = abs, kustFile, time.Since(start)
 	return out
 }
@@ -279,6 +349,23 @@ func (r *Renderer) prepareAndRun(ctx context.Context, a *adapter, root string, d
 // and mapping: a root started near the phase deadline gets only what is left
 // of it, and scan cancellation aborts the render.
 func (r *Renderer) Render(ctx context.Context, root string, closure map[string]Affixes) (*Result, error) {
+	return r.render(ctx, root, closure, nil, nil)
+}
+
+// RenderDeployed renders the kustomization directory root as an Argo CD
+// Application or a Flux Kustomization deploys it: with its kustomization
+// amended by edits. closure must be the plan of that amended kustomization.
+// hidden, when set, is the view of the repository the tool builds from: a path
+// it reports is absent for the build, as a file a Flux artifact leaves out is.
+func (r *Renderer) RenderDeployed(ctx context.Context, root string, closure map[string]Affixes, edits *Edits,
+	hidden func(path string, isDir bool) bool) (*Result, error) {
+	return r.render(ctx, root, closure, edits, hidden)
+}
+
+func (r *Renderer) render(ctx context.Context, root string, closure map[string]Affixes, edits *Edits,
+	hidden func(path string, isDir bool) bool) (*Result, error) {
+	r.renderMu.Lock()
+	defer r.renderMu.Unlock()
 	if ctx.Err() != nil {
 		return nil, &RenderError{Reason: ReasonTimeout}
 	}
@@ -294,10 +381,20 @@ func (r *Renderer) Render(ctx context.Context, root string, closure map[string]A
 		budget = r.timeout
 	}
 	deadline := time.Now().Add(budget)
-	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, edits: edits, hidden: hidden}
 	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
 	if err != nil {
 		return nil, err
+	}
+	if a.rootAmended != nil {
+		r.cache.mu.Lock()
+		r.cache.amended = map[string]*types.Kustomization{a.rootKust: a.rootAmended}
+		r.cache.mu.Unlock()
+		defer func() {
+			r.cache.mu.Lock()
+			r.cache.amended = nil
+			r.cache.mu.Unlock()
+		}()
 	}
 	return r.completeRender(ctx, a, &out, closure, deadline)
 }
@@ -373,7 +470,10 @@ func (r *Renderer) completeRender(
 		}
 		return nil, &RenderError{Reason: reason}
 	}
-	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs}
+	res := &Result{
+		Root: out.root, Reads: sortedKeys(a.reads), Requested: sortedKeys(a.asked), RequestedDirs: sortedKeys(a.askedDirs),
+		LoadedDirs: a.loaded, RunNs: out.runNs,
+	}
 	mapStart := time.Now()
 	if err := r.mapResources(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the
@@ -383,6 +483,13 @@ func (r *Renderer) completeRender(
 			r.kill()
 		}
 		return nil, err
+	}
+	if a.edits != nil {
+		for i := range res.Documents {
+			if k := res.Documents[i].Kustomize; k != nil {
+				k.Writers = a.edits.writtenAfterBuild(k.Writers)
+			}
+		}
 	}
 	res.MapNs = time.Since(mapStart)
 	return res, nil
@@ -436,13 +543,27 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 	if kustFile == "" {
 		return "", &RenderError{Reason: ReasonMissingFile}
 	}
-	content, err := a.load(kustFile, kustLookup, true)
+	// The kustomization on disk is validated unless the tool builds another
+	// one in its place, which is validated instead: Flux's generator drops what
+	// it does not know of the one on disk.
+	replaced := a.edits != nil && len(a.edits.Kustomization) > 0
+	content, err := a.load(kustFile, kustLookup, !replaced)
 	if err != nil {
 		reason := a.reason
 		if reason == "" {
 			reason = ReasonMissingFile
 		}
 		return "", &RenderError{Reason: reason}
+	}
+	if replaced {
+		// The kustomization the tool builds is served in place of the one
+		// on disk, held to the same rules.
+		amended, err := a.edits.kustomization()
+		if err != nil || validateKustomization(amended) != nil {
+			return "", &RenderError{Reason: ReasonValidation}
+		}
+		content = a.edits.Kustomization
+		a.rootAmended = amended
 	}
 	cp := withOriginAnnotations(content)
 	if cp == nil {
@@ -464,6 +585,9 @@ func run(a *adapter, root string) (out runOutcome) {
 	}()
 	opts := krusty.MakeDefaultOptions()
 	opts.LoadRestrictions = types.LoadRestrictionsNone
+	if a.edits != nil && a.edits.RootOnly {
+		opts.LoadRestrictions = types.LoadRestrictionsRootOnly
+	}
 	opts.PluginConfig = types.DisabledPluginConfig()
 	out.m, out.err = krusty.MakeKustomizer(opts).Run(a, root)
 	return out

@@ -62,7 +62,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		return &RenderError{Reason: ReasonTimeout}
 	}
 	mode := r.renameMode(res.Reads)
-	g := r.loadGraph(ctx, res.Root, rootKust, closure)
+	g := r.loadGraph(ctx, res.Root, rootKust, closure, res.Reads)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
 	for _, rs := range m.Resources() {
@@ -429,7 +429,7 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 // siblings: the affixes then come from the same walk as in a scan. A plan that
 // ends early has no closure, so the attribution fails closed to file level.
 func (r *Renderer) planClosure(ctx context.Context, root string) map[string]Affixes {
-	roots, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
+	roots, err := Plan(ctx, []string{root}, nil, nil, r.BoundedRead(), r.Canonical)
 	if err != nil {
 		return nil
 	}
@@ -499,10 +499,27 @@ type loadGraph struct {
 	renamesKnown bool
 }
 
+// readSet is the files a render read; empty, it holds every file, for a graph
+// built without a render.
+type readSet map[string]bool
+
+func newReadSet(reads []string) readSet {
+	set := make(readSet, len(reads))
+	for _, p := range reads {
+		set[p] = true
+	}
+	return set
+}
+
+func (s readSet) has(p string) bool { return len(s) == 0 || s[p] }
+
 // loadGraph walks the kustomizations rootKust loads once, depth first in
 // entry order, then counts paths in topological order. Remote entries never
-// match a local file, and missing ones load nothing.
-func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure map[string]Affixes) *loadGraph {
+// match a local file, and missing ones load nothing. Only a kustomization file
+// the render read counts: Kustomize loads one per directory, and the cache may
+// hold another name of it the render's view did not have.
+func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure map[string]Affixes, reads []string) *loadGraph {
+	read := newReadSet(reads)
 	if closure == nil {
 		closure = r.planClosure(ctx, root)
 	}
@@ -536,6 +553,9 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 			for _, name := range KustomizationFileNames {
 				g.steps++
 				child := r.canonical(filepath.Join(p, name))
+				if !read.has(child) {
+					continue
+				}
 				if _, ok := r.Kustomization(child); !ok {
 					// Probed names that do not exist are no path; a served
 					// file whose kustomization is unknown is unproven.

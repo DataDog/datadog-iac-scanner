@@ -49,9 +49,16 @@ type sourceCache struct {
 	kusts   map[string]*types.Kustomization
 	served  int64
 	maxFile int64
+	// discovered counts the bytes discovery read, charged apart from served,
+	// and discoveredFiles holds them, so a file read again is charged once.
+	discovered      int64
+	discoveredFiles map[string][]byte
 	// resolved caches symlink evaluation: paths do not grow symlinks during
 	// a read-only scan, and EvalSymlinks' syscalls dominate small renders.
 	resolved map[string]string
+	// amended replaces a kustomization in the lookups of the render that
+	// serves it amended.
+	amended map[string]*types.Kustomization
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
@@ -65,7 +72,21 @@ type adapter struct {
 	cache    *sourceCache
 	rootKust string
 	rootCopy []byte
-	reads    map[string]struct{}
+	// edits, when set, amend the root kustomization before it is served, and
+	// rootAmended is the kustomization the render then runs.
+	edits       *Edits
+	rootAmended *types.Kustomization
+	// hidden, when set, reports the paths absent from the view the build
+	// reads, by the path the build spells and whether it is a directory.
+	hidden func(path string, isDir bool) bool
+	reads  map[string]struct{}
+	// asked are the paths the build read, as it spelled them: a symlink is
+	// read at its target, but a Flux artifact has no symlink at all.
+	asked map[string]struct{}
+	// askedDirs are the directories the build looked into, as it spelled
+	// them: Kustomize resolves a directory before it asks for its files, so
+	// those are spelled through the directory's target.
+	askedDirs map[string]struct{}
 	// loaded maps a kustomization to the directories Kustomize loaded it from:
 	// the entries it lists are relative to those, whatever its real location.
 	loaded map[string][]string
@@ -160,18 +181,33 @@ func (a *adapter) statAt(p string) (lookup, abs string, info fs.FileInfo, ok boo
 	info, err := a.fsys.Stat(lookup)
 	if err != nil {
 		// MemFS knows only files; its directories are synthesized from them.
-		if info, ok := vfs.DirInfo(a.fsys, lookup); ok {
+		if info, ok := vfs.DirInfo(a.fsys, lookup); ok && !a.isHidden(p, true) {
 			return lookup, abs, info, true
 		}
 		return "", "", nil, false
 	}
+	if a.isHidden(p, info.IsDir()) {
+		return "", "", nil, false
+	}
 	return lookup, abs, info, true
+}
+
+// isHidden reports whether p is absent from the view the build reads.
+func (a *adapter) isHidden(p string, isDir bool) bool {
+	if a.hidden == nil {
+		return false
+	}
+	abs, err := a.fsys.Abs(p)
+	return err != nil || a.hidden(filepath.Clean(abs), isDir)
 }
 
 func (a *adapter) ReadFile(p string) ([]byte, error) {
 	lookup, abs, ok := a.resolveBoth(p)
 	if !ok {
 		a.refuse(ReasonValidation)
+		return nil, fs.ErrNotExist
+	}
+	if a.isHidden(p, false) {
 		return nil, fs.ErrNotExist
 	}
 	// The role follows the requested name, not the symlink target: a
@@ -183,14 +219,37 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	}
 	if abs == a.rootKust && a.rootCopy != nil {
 		a.reads[abs] = struct{}{}
+		a.ask(p)
 		return a.rootCopy, nil
 	}
 	content, err := a.load(abs, lookup, kust)
 	if err != nil {
+		// A name Kustomize probes and does not find is no input.
 		return nil, err
 	}
 	a.reads[abs] = struct{}{}
+	a.ask(p)
 	return content, nil
+}
+
+// ask records that the build requested p.
+func (a *adapter) ask(p string) {
+	if abs, err := a.fsys.Abs(p); err == nil {
+		if a.asked == nil {
+			a.asked = map[string]struct{}{}
+		}
+		a.asked[filepath.Clean(abs)] = struct{}{}
+	}
+}
+
+// askDir records that the build looked into the directory p.
+func (a *adapter) askDir(p string) {
+	if abs, err := a.fsys.Abs(p); err == nil {
+		if a.askedDirs == nil {
+			a.askedDirs = map[string]struct{}{}
+		}
+		a.askedDirs[filepath.Clean(abs)] = struct{}{}
+	}
 }
 
 func (a *adapter) recordLoadedDir(kustomization, dir string) {
@@ -285,6 +344,51 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 	return content, nil
 }
 
+// loadForDiscovery is loadForPlan for files no build is served: what the
+// cache holds is returned, anything else is read without being kept, within
+// the discovery budget.
+func (a *adapter) loadForDiscovery(abs, lookup string) ([]byte, error) {
+	c := a.cache
+	c.mu.Lock()
+	if content, ok := c.files[abs]; ok {
+		c.mu.Unlock()
+		return content, nil
+	}
+	if content, ok := c.discoveredFiles[abs]; ok {
+		c.mu.Unlock()
+		return content, nil
+	}
+	c.mu.Unlock()
+	info, err := a.fsys.Stat(lookup)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, fs.ErrNotExist
+		}
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > c.maxFile {
+		return nil, errRefused
+	}
+	c.mu.Lock()
+	if c.discovered+info.Size() > maxServedBytes {
+		c.mu.Unlock()
+		return nil, errRefused
+	}
+	c.discovered += info.Size()
+	c.mu.Unlock()
+	content, err := a.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, &planReadError{err: err}
+	}
+	c.mu.Lock()
+	if c.discoveredFiles == nil {
+		c.discoveredFiles = map[string][]byte{}
+	}
+	c.discoveredFiles[abs] = content
+	c.mu.Unlock()
+	return content, nil
+}
+
 func (a *adapter) Open(p string) (filesys.File, error) {
 	content, err := a.ReadFile(p)
 	if err != nil {
@@ -300,7 +404,11 @@ func (a *adapter) Open(p string) (filesys.File, error) {
 
 func (a *adapter) IsDir(p string) bool {
 	_, info, ok := a.stat(p)
-	return ok && info.IsDir()
+	if ok && info.IsDir() {
+		a.askDir(p)
+		return true
+	}
+	return false
 }
 
 func (a *adapter) Exists(p string) bool {
@@ -313,13 +421,16 @@ func (a *adapter) ReadDir(p string) ([]string, error) {
 	if !ok || !info.IsDir() {
 		return nil, fs.ErrNotExist
 	}
+	a.askDir(p)
 	entries, err := a.fsys.ReadDir(lookup)
 	if err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
-		names = append(names, e.Name())
+		if !a.isHidden(filepath.Join(p, e.Name()), e.IsDir()) {
+			names = append(names, e.Name())
+		}
 	}
 	return names, nil
 }
@@ -330,8 +441,10 @@ func (a *adapter) CleanedAbs(p string) (filesys.ConfirmedDir, string, error) {
 		return "", "", fs.ErrNotExist
 	}
 	if info.IsDir() {
+		a.askDir(p)
 		return filesys.ConfirmedDir(abs), "", nil
 	}
+	a.askDir(filepath.Dir(p))
 	return filesys.ConfirmedDir(filepath.Dir(abs)), filepath.Base(abs), nil
 }
 
@@ -346,7 +459,7 @@ func (a *adapter) Glob(pattern string) ([]string, error) {
 	}
 	out := matches[:0]
 	for _, m := range matches {
-		if _, ok := a.resolve(m); ok {
+		if _, ok := a.resolve(m); ok && !a.isHidden(filepath.Join(filepath.Dir(pattern), filepath.Base(m)), false) {
 			out = append(out, filepath.Join(abs, filepath.Base(m)))
 		}
 	}

@@ -313,3 +313,11 @@ github.com/go-jose/go-jose/v4: Copyright 2014 Square Inc.
 github.com/go-jose/go-jose/v4/*: Copyright 2014 Square Inc.
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/*: Copyright 2020 Google LLC
 github.com/spiffe/go-spiffe/v2/*: Copyright SPIFFE Project Contributors
+github.com/fluxcd/pkg/apis/kustomize: Copyright 2021 The Flux authors
+github.com/fluxcd/pkg/envsubst: ["Copyright (c) 2017 drone.io.", "Copyright 2024 The Flux authors"]
+github.com/fluxcd/pkg/envsubst/parse: ["Copyright (c) 2017 drone.io.", "Copyright 2024 The Flux authors"]
+github.com/fluxcd/pkg/envsubst/path: Copyright 2010 The Go Authors. All rights reserved.
+github.com/fluxcd/pkg/kustomize: Copyright 2022 The Flux authors
+github.com/fluxcd/pkg/kustomize/filesys: Copyright 2022 The Flux authors
+github.com/fluxcd/pkg/sourceignore: Copyright 2021 The Flux authors
+github.com/fluxcd/pkg/sourceignore/gitignore: Copyright 2026 The Flux authors

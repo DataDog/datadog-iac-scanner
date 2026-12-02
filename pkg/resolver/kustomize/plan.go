@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
+	"time"
 
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
@@ -23,6 +26,13 @@ type plannedKustomization struct {
 	// whose closure includes the node is then skipped.
 	edgesKnown bool
 	found      bool
+	// unparsable is set for a kustomization that is not even YAML: its edges
+	// are unknown to the planner, but Kustomize can load nothing through it.
+	unparsable bool
+	// inputs are the strings the kustomization holds anywhere (paths of
+	// resources, patches, replacements, generator files, plugins, ...): any
+	// of them may name a file the build consumes.
+	inputs []string
 }
 
 // Affixes are the name prefix and suffix the kustomizations from a render
@@ -40,6 +50,13 @@ type PlannedRoot struct {
 	Dir string
 	// Skip is the reason the root is not rendered, empty when it is.
 	Skip string
+	// Deployed is set for a directory planned as an Argo CD Application or a
+	// Flux Kustomization deploys it, with its kustomization amended.
+	Deployed *Deployment
+	// Fallback marks a deployment of a directory that is a root of the scan:
+	// it is rendered only when that root renders nothing, the directory being
+	// scanned as that root alone otherwise.
+	Fallback bool
 	// Closure maps each kustomization directory the root reaches to the
 	// affixes applied to resources loaded there.
 	Closure map[string]Affixes
@@ -52,13 +69,27 @@ type PlannedRoot struct {
 	steps int
 }
 
+// Deployed finds what the in-repo Argo CD and Flux objects build. Find reads
+// the repository through the files it is given, Files made to stop with the
+// plan, and takes a test for the declaration files that are read as they are.
+type Deployed struct {
+	Find  func(files RepoFiles, plain func(string) bool) []Deployment
+	Files RepoFiles
+}
+
 // Plan picks the top-level roots among dirs (kustomization directories):
 // those no other one references, that are not components and that are not
-// Helm charts. read returns a file's bytes and canonical maps a path to its
-// symlink-free form inside the repository, refusing anything outside, so a
-// dependency reached through a symlink matches the directory discovered by
-// its real path. Output is sorted by directory; each root's Dir keeps the
-// lexicographically smallest input path that maps to its node.
+// Helm charts. deployed, when set, returns what an in-repo Argo CD or Flux
+// object builds, given a test for the declaration files that are read as they
+// are; a directory another kustomization references, or a root that cannot be
+// planned as it is on disk, is planned as it is deployed, with the kustomization
+// the tool builds. Components and Helm charts do not render on
+// their own and are never planned. read returns a file's bytes and canonical
+// maps a path to its symlink-free form inside the repository, refusing
+// anything outside, so a dependency reached through a symlink matches the
+// directory discovered by its real path.
+// Output is sorted by directory; each root's Dir keeps the lexicographically
+// smallest input path that maps to its node.
 //
 // A kustomization whose edges cannot be read fails only the roots that reach
 // it: they come back with Skip set, and every other root is planned.
@@ -66,8 +97,8 @@ type PlannedRoot struct {
 // Planning stops when ctx ends and returns its error with no roots: a partial
 // graph cannot tell which directories are top-level, so nothing is rendered
 // and every file is scanned as written.
-func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]byte, error),
-	canonical func(string) (string, bool)) ([]PlannedRoot, error) {
+func Plan(ctx context.Context, dirs, chartRoots []string, deployed *Deployed,
+	read func(string) ([]byte, error), canonical func(string) (string, bool)) ([]PlannedRoot, error) {
 	read, canonical = stoppable(ctx, read, canonical)
 	known := make(map[string]bool, len(dirs))
 	display := make(map[string]string, len(dirs))
@@ -99,7 +130,303 @@ func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]b
 	if err := discoverDependencies(ctx, kusts, queue, read, canonical); err != nil {
 		return nil, err
 	}
-	return selectRoots(ctx, known, display, charts, kusts, canonical)
+	referenced := referencedNodes(known, kusts, canonical)
+	roots, err := selectRoots(ctx, known, display, charts, kusts, canonical, referenced)
+	if err != nil {
+		return nil, err
+	}
+	if deployed == nil {
+		return roots, nil
+	}
+	return planDiscovered(ctx, deployed, roots, known, display, charts, kusts, read, canonical)
+}
+
+// planDiscovered adds to roots the deployed roots discovery finds. Discovery
+// has a share of what is left of the budget: declarations the scanned
+// repository multiplies may cost it its deployed roots, never the roots planned
+// already, nor the renders their time.
+func planDiscovered(ctx context.Context, deployed *Deployed, roots []PlannedRoot, known map[string]bool,
+	display map[string]string, charts map[string]bool, kusts map[string]plannedKustomization,
+	read func(string) ([]byte, error), canonical func(string) (string, bool)) ([]PlannedRoot, error) {
+	discoveryCtx, cancel := discoveryContext(ctx)
+	defer cancel()
+	files := stoppableFiles(discoveryCtx, deployed.Files)
+	// Telling which declarations are read as they are is discovery's work too.
+	discoveryRead, discoveryCanonical := stoppable(discoveryCtx, read, canonical)
+	found := deployed.Find(files, plainDeclaration(kusts, discoveryRead, discoveryCanonical))
+	// What a deployment adds to the graph is read within discovery's budget,
+	// never the renders' cache.
+	more, err := planDeployments(discoveryCtx, found, roots, known, display, charts, kusts, files, canonical)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err != nil || discoveryCtx.Err() != nil {
+		// The declarations may have been read short: keep the plain roots alone.
+		return roots, nil
+	}
+	roots = append(roots, more...)
+	// A directory's own root stays ahead of how it is deployed.
+	sort.SliceStable(roots, func(i, j int) bool { return roots[i].Dir < roots[j].Dir })
+	return roots, nil
+}
+
+// planDeployments plans each deployment as a root of its own with the
+// kustomization it is built with. One of a directory that is a root of the
+// scan is a fallback, rendered only if that root renders nothing.
+func planDeployments(ctx context.Context, deployments []Deployment, roots []PlannedRoot, known map[string]bool,
+	display map[string]string, charts map[string]bool, kusts map[string]plannedKustomization,
+	files RepoFiles, canonical func(string) (string, bool)) ([]PlannedRoot, error) {
+	scanRoots := make(map[string]bool, len(roots))
+	for i := range roots {
+		if n, ok := canonical(roots[i].Dir); ok {
+			scanRoots[n] = true
+		}
+	}
+	read := files.Read
+	var out []PlannedRoot
+	for i := range deployments {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		d := deployments[i]
+		node, ok := canonical(d.Dir)
+		if !ok || !known[node] || charts[node] || !deployable(&d, kusts[node]) {
+			continue
+		}
+		restore, ok, err := amendGraph(ctx, &d, node, kusts, read, canonical)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		root := planRoot(node, display[node], kusts, canonical)
+		if d.Flux && files.Artifact != nil {
+			root, err = planInArtifact(ctx, &root, node, display[node], kusts, files.Artifact.Hidden(d.SourceIgnore), read, canonical)
+		}
+		restore()
+		if err != nil {
+			return nil, err
+		}
+		root.Deployed = &d
+		// A directory that is a root of the scan is scanned as such: its
+		// deployed variants are rendered only when the root renders nothing,
+		// which may be known at render time alone.
+		root.Fallback = scanRoots[node]
+		out = append(out, root)
+	}
+	return out, nil
+}
+
+// deployable reports whether d can be rendered from base, the kustomization of
+// its directory on disk: not a component, and, when base cannot be rendered,
+// with the kustomization the tool writes, which is held to the same rules
+// (Flux picks its file from the artifact).
+func deployable(d *Deployment, base plannedKustomization) bool {
+	unusable := base.k == nil || base.refused
+	return !isComponent(base) && (!unusable || len(d.Edits.Kustomization) > 0)
+}
+
+// planInArtifact plans a Flux deployment's root again from what its artifact
+// holds when the artifact changes one of the kustomizations the root reaches
+// (a file it leaves out, of two names, or a whole directory): the render reads
+// through the artifact, and the plan must be of the same files. Only then is
+// the graph copied.
+func planInArtifact(ctx context.Context, root *PlannedRoot, node, display string, kusts map[string]plannedKustomization,
+	hidden func(string, bool) bool, read func(string) ([]byte, error), canonical func(string) (string, bool)) (PlannedRoot, error) {
+	artifactRead := func(p string) ([]byte, error) {
+		if hidden(p, false) {
+			return nil, fs.ErrNotExist
+		}
+		return read(p)
+	}
+	// The kustomizations the root reaches in the graph, whether the plan of it
+	// got to them or stopped at one Kustomize refuses on disk.
+	var changed []string
+	seen := map[string]bool{node: true}
+	queue := []string{node}
+	for next := 0; next < len(queue); next++ {
+		if err := ctx.Err(); err != nil {
+			return PlannedRoot{}, err
+		}
+		dir := queue[next]
+		if dir != node && artifactChangesKustomization(dir, hidden, read) {
+			changed = append(changed, dir)
+		}
+		for _, child := range canonicalChildren(dir, kusts[dir], canonical) {
+			if _, inGraph := kusts[child]; inGraph && !seen[child] {
+				seen[child] = true
+				queue = append(queue, child)
+			}
+		}
+	}
+	if len(changed) == 0 {
+		return *root, nil
+	}
+	graph := maps.Clone(kusts)
+	for _, dir := range changed {
+		if loaded := loadKustomization(dir, artifactRead); loaded.found {
+			graph[dir] = loaded
+		} else {
+			delete(graph, dir)
+		}
+	}
+	if err := discoverDependencies(ctx, graph, changed, artifactRead, canonical); err != nil {
+		return PlannedRoot{}, err
+	}
+	return planRoot(node, display, graph, canonical), nil
+}
+
+// artifactChangesKustomization reports whether the artifact leaves out one of
+// the kustomization files dir holds on disk.
+func artifactChangesKustomization(dir string, hidden func(string, bool) bool, read func(string) ([]byte, error)) bool {
+	for _, n := range KustomizationFileNames {
+		p := filepath.Join(dir, n)
+		if _, err := read(p); err == nil && hidden(p, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// amendGraph replaces, in kusts, the kustomization of a deployment's directory
+// with the one the tool builds, and discovers what it adds; restore puts the
+// one on disk back. The graph is shared, not copied, so planning stays linear
+// in the deployments: what discovery adds are directories on disk, the same
+// for every root. It reports false when that kustomization cannot be read.
+func amendGraph(ctx context.Context, d *Deployment, node string, kusts map[string]plannedKustomization,
+	read func(string) ([]byte, error), canonical func(string) (string, bool)) (restore func(), ok bool, err error) {
+	amended, err := d.Edits.kustomization()
+	if err != nil {
+		return nil, false, nil
+	}
+	if amended == nil {
+		return func() {}, true, nil
+	}
+	onDisk := kusts[node]
+	restore = func() { kusts[node] = onDisk }
+	kusts[node] = plannedKustomization{
+		k: amended, refused: validateKustomization(amended) != nil,
+		dependencies: kustomizationDependencies(amended), edgesKnown: true, found: true,
+	}
+	if err := discoverDependencies(ctx, kusts, []string{node}, read, canonical); err != nil {
+		restore()
+		return nil, false, err
+	}
+	return restore, true, nil
+}
+
+// plainDeclaration returns a test for the files Argo CD and Flux read as they
+// are: no kustomization of the repository loads the file as a resource, where
+// a patch or a prefix could rewrite it, and the directory it sits in holds no
+// kustomization, whose build would transform or skip it. A graph with a
+// kustomization whose edges are unknown proves nothing about any file, unless
+// that file is not YAML at all, which loads nothing.
+func plainDeclaration(kusts map[string]plannedKustomization, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) func(string) bool {
+	consumed := map[string]bool{}
+	known := true
+	for dir, node := range kusts {
+		if node.unparsable {
+			// Not YAML: it loads no file, a declaration included.
+			continue
+		}
+		if !node.edgesKnown {
+			known = false
+			continue
+		}
+		for _, child := range canonicalChildren(dir, node, canonical) {
+			consumed[child] = true
+		}
+		for _, spelling := range nodeInputPaths(node) {
+			if !isPlainLocalPath(spelling) {
+				continue
+			}
+			if abs, ok := canonical(filepath.Join(dir, filepath.FromSlash(spelling))); ok {
+				consumed[abs] = true
+			}
+		}
+	}
+	return func(path string) bool {
+		abs, ok := canonical(path)
+		return ok && known && !consumed[abs] && !loadKustomization(filepath.Dir(abs), read).found
+	}
+}
+
+// nodeInputPaths are the strings of a kustomization that may name a file it
+// reads: every string as written, and the path of a generator file entry
+// written key=path. A literal is a value, whatever it holds. A kustomization
+// that cannot be decoded may hold such an entry anywhere, so each of its
+// strings is read both ways.
+func nodeInputPaths(node plannedKustomization) []string {
+	paths := append([]string(nil), node.inputs...)
+	if node.k == nil {
+		for _, input := range node.inputs {
+			if _, keyed, ok := strings.Cut(input, "="); ok {
+				paths = append(paths, keyed)
+			}
+		}
+		return paths
+	}
+	var generators []types.GeneratorArgs
+	for i := range node.k.ConfigMapGenerator {
+		generators = append(generators, node.k.ConfigMapGenerator[i].GeneratorArgs)
+	}
+	for i := range node.k.SecretGenerator {
+		generators = append(generators, node.k.SecretGenerator[i].GeneratorArgs)
+	}
+	for i := range generators {
+		for _, f := range generators[i].FileSources {
+			if _, keyed, ok := strings.Cut(f, "="); ok {
+				paths = append(paths, keyed)
+			}
+		}
+	}
+	return paths
+}
+
+// discoveryShare is the part of the time left to the plan that discovery may
+// take.
+const discoveryShare = 4
+
+// discoveryContext is ctx bounded to discovery's share of the time it has
+// left; without a deadline it is ctx.
+func discoveryContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, time.Now().Add(time.Until(deadline)/discoveryShare))
+}
+
+// stoppableFiles makes the discovery reads stop with the plan, as stoppable
+// does for the planner's.
+func stoppableFiles(ctx context.Context, files RepoFiles) RepoFiles {
+	read := files.Read
+	exists := files.Exists
+	glob := files.Glob
+	return RepoFiles{
+		// The artifact's walks started by discovery end with it too.
+		Artifact: files.Artifact.Within(ctx),
+		Glob: func(p string) ([]string, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if glob == nil {
+				return nil, fs.ErrNotExist
+			}
+			return glob(p)
+		},
+		Read: func(p string) ([]byte, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return read(p)
+		},
+		Exists: func(p string) bool {
+			return ctx.Err() == nil && exists != nil && exists(p)
+		},
+	}
 }
 
 // stoppable makes read and canonical do no filesystem work once ctx has ended.
@@ -151,8 +478,7 @@ func discoverDependencies(ctx context.Context, graph map[string]plannedKustomiza
 // selectRoots keeps the kustomization directories nothing references, that
 // are not components and that are not Helm charts, and plans each one.
 func selectRoots(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
-	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) ([]PlannedRoot, error) {
-	referenced := referencedNodes(known, kusts, canonical)
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool), referenced map[string]bool) ([]PlannedRoot, error) {
 	var out []PlannedRoot
 	for node := range known {
 		kustomization := kusts[node]
@@ -219,15 +545,19 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if k != nil {
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, dependencies: kustomizationDependencies(k), edgesKnown: true, found: true,
+				inputs: contentStrings(content),
 			})
 			continue
 		}
 		dependencies, ok := decodePlanDependencies(content)
 		if !ok {
+			if _, err := yaml.YAMLToJSON(content); err != nil {
+				return plannedKustomization{refused: true, found: true, unparsable: true}
+			}
 			return unknown
 		}
 		files = append(files, plannedKustomization{
-			refused: true, dependencies: dependencies, edgesKnown: true, found: true,
+			refused: true, dependencies: dependencies, edgesKnown: true, found: true, inputs: contentStrings(content),
 		})
 	}
 	switch len(files) {
@@ -239,8 +569,40 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
 	for _, file := range files {
 		combined.dependencies = append(combined.dependencies, file.dependencies...)
+		combined.inputs = append(combined.inputs, file.inputs...)
 	}
 	return combined
+}
+
+// contentStrings returns every string of a YAML document. A kustomization that
+// cannot be decoded for rendering still says which files it names.
+func contentStrings(content []byte) []string {
+	raw, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil
+	}
+	var doc interface{}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch t := v.(type) {
+		case string:
+			out = append(out, t)
+		case []interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(doc)
+	return out
 }
 
 func kustomizationDependencies(k *types.Kustomization) []string {

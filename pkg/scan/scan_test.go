@@ -378,3 +378,34 @@ func Test_CreateQueryFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestKustomizeSettings(t *testing.T) {
+	c := &Client{
+		kustomizeRoots:              []string{"/repo/a"},
+		kustomizeDeployedCandidates: []string{"/repo/argo.yaml"},
+	}
+	c.ScanParams = &Parameters{}
+	c.ScanParams.RepoPath = "/repo"
+	c.ScanParams.MaxFileSizeFlag = 2
+	c.ScanParams.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{
+		RepositoryUrl: "https://github.com/acme/repo",
+	}}
+
+	got, err := c.kustomizeSettings([]string{"/other"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"/repo/a"}, got.Roots)
+	require.Equal(t, "/repo", got.RepoPath, "the repository path wins over the scanned path")
+	require.Equal(t, int64(2<<20), got.MaxFileBytes)
+	require.Equal(t, []string{"/repo/argo.yaml"}, got.DeployedCandidates)
+	require.Equal(t, "https://github.com/acme/repo", got.RepoURL)
+
+	c.ScanParams.RepoPath = ""
+	got, err = c.kustomizeSettings([]string{"/other"})
+	require.NoError(t, err)
+	require.Equal(t, "/other", got.RepoPath, "without a repository path the first scanned path stands in")
+
+	c.ScanParams.MaxFileSizeFlag = 0
+	got, err = c.kustomizeSettings(nil)
+	require.NoError(t, err)
+	require.Zero(t, got.MaxFileBytes, "zero means the same here as in the analyzer")
+}
