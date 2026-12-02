@@ -4120,5 +4120,287 @@
   "want": [
    "r2"
   ]
+ },
+ {
+  "name": "META-P4 not in a set whose marked members differ at a known position (r2 kept, r3 dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not [r.doc, \"security_groups\", r.addr] in input.rows }",
+  "input": {
+   "rows": [
+    [
+     0,
+     "security_groups",
+     "aws_sg.a"
+    ],
+    [
+     1,
+     "security_groups",
+     {
+      "$unknown": true
+     }
+    ],
+    [
+     0,
+     "name",
+     {
+      "$unknown": true
+     }
+    ]
+   ],
+   "objs": {
+    "r1": {
+     "doc": 0,
+     "addr": "aws_sg.a"
+    },
+    "r2": {
+     "doc": 0,
+     "addr": "aws_sg.b"
+    },
+    "r3": {
+     "doc": 1,
+     "addr": "aws_sg.b"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P4 positive membership with marked members that differ (kept)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; [r.doc, \"security_groups\", r.addr] in input.rows }",
+  "input": {
+   "rows": [
+    [
+     0,
+     "security_groups",
+     "aws_sg.a"
+    ],
+    [
+     1,
+     "security_groups",
+     {
+      "$unknown": true
+     }
+    ],
+    [
+     0,
+     "name",
+     {
+      "$unknown": true
+     }
+    ]
+   ],
+   "objs": {
+    "r1": {
+     "doc": 0,
+     "addr": "aws_sg.a"
+    },
+    "r2": {
+     "doc": 0,
+     "addr": "aws_sg.b"
+    },
+    "r3": {
+     "doc": 1,
+     "addr": "aws_sg.b"
+    }
+   }
+  },
+  "want": [
+   "r1"
+  ]
+ },
+ {
+  "name": "META-P4 marked member with a partly known string never proves a difference (dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r.addr in input.names }",
+  "input": {
+   "names": [
+    "aws_sg."
+   ],
+   "objs": {
+    "r1": {
+     "addr": "aws_sg.b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P4 marked keys may merge: an object length proves nothing (dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r.v in input.vals }",
+  "input": {
+   "vals": [
+    {
+     "x": 1,
+     "y": 1
+    }
+   ],
+   "objs": {
+    "r1": {
+     "v": {
+      "xy": 1
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P4 member that is a marker as a whole (dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not r.addr in input.names }",
+  "input": {
+   "names": [
+    "aws_sg.a",
+    {
+     "$unknown": true
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "aws_sg.b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P4 set rule built from a marker in a literal, other attribute, not in (r2 kept)",
+  "body": "rows contains [r.attr, r.address] if { some r in input.refs }\n\nDatadogPolicy contains n if { some n, o in input.objs; rs := rows; not [\"sg\", o.addr] in rs }",
+  "input": {
+   "refs": [
+    {
+     "attr": "name",
+     "address": {
+      "$unknown": true
+     }
+    },
+    {
+     "attr": "sg",
+     "address": "a"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "a"
+    },
+    "r2": {
+     "addr": "b"
+    }
+   }
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-P4 set rule built from a marker in a literal, same attribute, not in (dropped)",
+  "body": "rows contains [r.attr, r.address] if { some r in input.refs }\n\nDatadogPolicy contains n if { some n, o in input.objs; rs := rows; not [\"name\", o.addr] in rs }",
+  "input": {
+   "refs": [
+    {
+     "attr": "name",
+     "address": {
+      "$unknown": true
+     }
+    },
+    {
+     "attr": "sg",
+     "address": "a"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "a"
+    },
+    "r2": {
+     "addr": "b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P4 array literal holding a marker compared under not (dropped)",
+  "body": "DatadogPolicy contains n if { some n, r in input.refs; x := [r.address]; not x == [\"a\"] }",
+  "input": {
+   "refs": [
+    {
+     "attr": "name",
+     "address": {
+      "$unknown": true
+     }
+    },
+    {
+     "attr": "sg",
+     "address": "a"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "a"
+    },
+    "r2": {
+     "addr": "b"
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-P4 pattern variables bound from a member holding a marker, use a known part (kept)",
+  "body": "DatadogPolicy contains a if { some r in input.refs; [a, b] := [r.attr, r.address]; a == \"name\" }",
+  "input": {
+   "refs": [
+    {
+     "attr": "name",
+     "address": {
+      "$unknown": true
+     }
+    },
+    {
+     "attr": "sg",
+     "address": "a"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "a"
+    },
+    "r2": {
+     "addr": "b"
+    }
+   }
+  },
+  "want": [
+   "name"
+  ]
+ },
+ {
+  "name": "META-P4 pattern variables bound from a member holding a marker, use the marker (dropped)",
+  "body": "DatadogPolicy contains a if { some r in input.refs; [a, b] := [r.attr, r.address]; not b == \"x\" }",
+  "input": {
+   "refs": [
+    {
+     "attr": "name",
+     "address": {
+      "$unknown": true
+     }
+    },
+    {
+     "attr": "sg",
+     "address": "a"
+    }
+   ],
+   "objs": {
+    "r1": {
+     "addr": "a"
+    },
+    "r2": {
+     "addr": "b"
+    }
+   }
+  },
+  "want": [
+   "sg"
+  ]
  }
 ]

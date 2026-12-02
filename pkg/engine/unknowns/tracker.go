@@ -363,6 +363,7 @@ type tracker struct {
 	universal map[uint64]bool
 	// ruleKeysUnsure: rule values (objects) with a key that holds a marker.
 	ruleKeysUnsure map[string]bool
+	markedMembers  map[ast.Value][]ast.Value // per collection: its members that hold a marker
 	lastExpr  map[uint64]*ast.Expr
 	ruleOf    map[uint64]string    // query evaluating a rule value (no arguments, not the finding rule)
 	ruleNode  map[uint64]*ast.Rule // the rule of such a query
@@ -865,7 +866,7 @@ func newTracker(input ast.Value) *tracker {
 func newTrackerFields(input ast.Value) *tracker {
 	return &tracker{
 		input: input, frames: map[uint64][]*segment{}, owner: map[uint64]*segment{},
-		seen: map[uint64]bool{}, universal: map[uint64]bool{}, ruleKeysUnsure: map[string]bool{}, lastExpr: map[uint64]*ast.Expr{},
+		seen: map[uint64]bool{}, universal: map[uint64]bool{}, ruleKeysUnsure: map[string]bool{}, markedMembers: map[ast.Value][]ast.Value{}, lastExpr: map[uint64]*ast.Expr{},
 		ruleOf: map[uint64]string{}, ruleNode: map[uint64]*ast.Rule{}, ruleTaint: map[string]bool{}, ruleTried: map[string]bool{}, ruleClean: map[string]bool{}, ruleUnsure: map[string]bool{}, keysMemo: map[ast.Value]bool{}, infos: map[*ast.Expr]*exprInfo{},
 		uncertain: map[string]map[string]bool{}, varSource: map[uint64]map[ast.Var]string{},
 		clean: map[string]interface{}{}, all: map[string]interface{}{}, cleanBy: map[string]map[string]bool{},
@@ -1215,7 +1216,9 @@ func (t *tracker) touches(q uint64, expr *ast.Expr, lookup func(ast.Var) ast.Val
 			continue
 		}
 		if isMarker(val) {
-			if !exemptUse(expr, term, val, lookup) {
+			// A marker nested in a literal that is only moved (x := [m]) is
+			// checked where x is used, as a collection holding one would be.
+			if !exemptUse(expr, term, val, lookup) && !(t.argOf(expr, term) < 0 && t.movedInto(expr, term, lookup)) {
 				return true
 			}
 			continue
@@ -1818,6 +1821,19 @@ func (t *tracker) argValue(a *ast.Term, lookup func(ast.Var) ast.Value) ast.Valu
 	}
 }
 
+// unboundPattern: a variable not bound yet, or an array of them (`[a, b] := ...`).
+func unboundPattern(a *ast.Term, lookup func(ast.Var) ast.Value) bool {
+	if arr, ok := a.Value.(*ast.Array); ok {
+		for i := 0; i < arr.Len(); i++ {
+			if !unboundPattern(arr.Elem(i), lookup) {
+				return false
+			}
+		}
+		return arr.Len() > 0
+	}
+	return unboundVar(a, lookup)
+}
+
 func unboundVar(a *ast.Term, lookup func(ast.Var) ast.Value) bool {
 	if isWildcard(a) {
 		return true
@@ -1872,6 +1888,9 @@ func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var)
 	if j < 0 {
 		return false
 	}
+	if v, ok := term.Value.(ast.Var); ok && t.inRecheck && t.loopVar(v) && !inRef {
+		return true // a variable of a pattern this step bound (`[a, b] = xs[_]`): an output
+	}
 	if inRef {
 		// A key of a reference: the lookup reads it, unless it is a loop index
 		// this step bound itself (the Exit re-check sees its final value).
@@ -1882,7 +1901,7 @@ func (t *tracker) movedInto(expr *ast.Expr, term *ast.Term, lookup func(ast.Var)
 		return true // an argument of a user function: its body is traced
 	}
 	if (op == "eq" || op == "assign") && len(args) == 2 {
-		return unboundVar(args[1-j], lookup)
+		return unboundPattern(args[1-j], lookup) || (t.inRecheck && t.boundHere(args[1-j]))
 	}
 	if structuralOps[op] && unboundVar(args[len(args)-1], lookup) {
 		// object.remove and object.filter read their second argument's keys.
@@ -1901,6 +1920,23 @@ func (t *tracker) failOnly(exempt bool) bool {
 		t.failRead = true
 	}
 	return exempt
+}
+
+// boundHere: during the Exit re-check, a is a variable, or an array of them,
+// that the step being re-checked bound itself.
+func (t *tracker) boundHere(a *ast.Term) bool {
+	switch v := a.Value.(type) {
+	case ast.Var:
+		return t.loopVar(v)
+	case *ast.Array:
+		for i := 0; i < v.Len(); i++ {
+			if !t.boundHere(v.Elem(i)) {
+				return false
+			}
+		}
+		return v.Len() > 0
+	}
+	return false
 }
 
 // loopVar: v was not bound when the step being re-checked was evaluated.
@@ -1961,6 +1997,9 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		}
 		if i == 0 {
 			return false // the element: its content decides the membership
+		}
+		if t.membersDiffer(val, other(0)) {
+			return true
 		}
 		return t.failOnly(!universal && !t.holdsMarker(other(0)))
 	case "internal.member_3":
@@ -2097,6 +2136,9 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		if i == 0 {
 			return false // the element: its metadata decides the membership
 		}
+		if t.membersDiffer(val, other(0)) {
+			return true
+		}
 		return t.failOnly(!u.universal && !t.holdsMarker(other(0)))
 	case "internal.member_3":
 		if len(args) < 3 {
@@ -2224,6 +2266,89 @@ func provablyUnequal(a, b ast.Value) bool {
 		}
 		for i := 0; i < x.Len(); i++ {
 			if provablyUnequal(x.Elem(i).Value, y.Elem(i).Value) {
+				return true
+			}
+		}
+		return false
+	case ast.Set:
+		return false
+	}
+	return ast.Compare(a, b) != 0
+}
+
+// membersDiffer: elem holds no marker and every member of coll that holds one
+// differs from it at a known position, so no substitution of the markers can
+// make elem a member it is not (or stop it being one it is). Used for `elem in
+// coll` with a known element, under a negation as well.
+func (t *tracker) membersDiffer(coll, elem ast.Value) bool {
+	if elem == nil || t.holdsMarker(elem) {
+		return false
+	}
+	marked, ok := t.markedMembers[coll]
+	if !ok {
+		add := func(v *ast.Term) {
+			if t.holdsMarker(v.Value) {
+				marked = append(marked, v.Value)
+			}
+		}
+		switch c := coll.(type) {
+		case ast.Set:
+			c.Foreach(add)
+		case *ast.Array:
+			c.Foreach(add)
+		case ast.Object:
+			c.Foreach(func(_, v *ast.Term) { add(v) })
+		default:
+			return false
+		}
+		t.markedMembers[coll] = marked
+	}
+	for _, m := range marked {
+		if !knownDiffer(m, elem) {
+			return false
+		}
+	}
+	return true
+}
+
+// knownDiffer: a (which may hold markers) differs from b (which holds none) at
+// a position known in a, so they differ under every substitution of a's markers.
+func knownDiffer(a, b ast.Value) bool {
+	if isMarker(a) {
+		return false
+	}
+	switch x := a.(type) {
+	case ast.String:
+		if strings.ContainsRune(string(x), UnknownRune) {
+			return false // a partly known string may become b
+		}
+	case ast.Object:
+		y, ok := b.(ast.Object)
+		if !ok {
+			return true
+		}
+		markedKey := false
+		x.Foreach(func(k, _ *ast.Term) { markedKey = markedKey || containsMarker(k.Value) })
+		if x.Len() != y.Len() && !markedKey {
+			return true // keys holding markers may merge, so the length proves nothing then
+		}
+		differ := false
+		x.Foreach(func(k, v *ast.Term) {
+			if differ || containsMarker(k.Value) {
+				return
+			}
+			if w := y.Get(k); w == nil || knownDiffer(v.Value, w.Value) {
+				differ = true
+			}
+		})
+		return differ
+	case *ast.Array:
+		y, ok := b.(*ast.Array)
+		if !ok || x.Len() != y.Len() {
+			return true
+		}
+		for i := 0; i < x.Len(); i++ {
+			if knownDiffer(x.Elem(i).Value, y.Elem(i).Value) {
 				return true
 			}
 		}
