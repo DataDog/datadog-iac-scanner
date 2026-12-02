@@ -7,8 +7,6 @@
 package tfeval
 
 import (
-	"strings"
-
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/resourcemeta"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/unknownval"
@@ -18,31 +16,28 @@ import (
 // unknownIndex is the partial form of an instance key that is not known.
 var unknownIndex = "[" + string(unknownval.PartialRune) + "]"
 
-// metaTarget describes the instance of r for its _dd_meta object. Module
-// segments and the instance key follow PartialAddress, except that an unknown
-// key is written as the partial rune rather than left out.
+// metaTarget describes the instance of r for its _dd_meta object. The address
+// is local to the declaring module instance: the type, the name and the
+// instance key of the resource. The module call chain is not part of it. An
+// unknown key is written as the partial rune rather than left out.
+//
+// The existence of the instance is unknown when its own count or for_each is
+// unknown, or when an enclosing module call's is. Two callers whose content is
+// equal therefore differ only when that existence differs, which is a
+// difference a rule must see.
 func metaTarget(r *ResolvedResource) resourcemeta.Target {
 	t := resourcemeta.Target{Data: r.Data, Type: r.Type, Name: ResourceBaseName(r.Name)}
-	var module strings.Builder
 	for i := range r.CallChain {
-		call := &r.CallChain[i]
-		if i > 0 {
-			module.WriteByte('.')
-		}
-		module.WriteString("module." + call.ModuleName)
-		if call.InstanceKey != cty.NilVal {
-			if key, ok := address.FormatIndexKey(call.InstanceKey); ok {
-				module.WriteString(key)
-			} else {
-				module.WriteString(unknownIndex)
+		if call := &r.CallChain[i]; call.InstanceKey != cty.NilVal {
+			if _, ok := address.FormatIndexKey(call.InstanceKey); !ok {
 				t.Unknown = true
 			}
 		}
 	}
-	t.Module = module.String()
 	if len(r.CallChain) == 0 && r.ModuleAddress != "" {
-		// The chain is not recorded, so the module is known only by its address.
-		t.Module, t.Unknown = r.ModuleAddress, true
+		// The chain is not recorded, so the enclosing calls cannot be checked
+		// and the instance is taken as unknown.
+		t.Unknown = true
 	}
 	switch {
 	case r.InstanceKey != cty.NilVal:

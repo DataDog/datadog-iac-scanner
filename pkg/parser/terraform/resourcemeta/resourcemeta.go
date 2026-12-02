@@ -5,9 +5,10 @@
  */
 
 // Package resourcemeta builds the "_dd_meta" object of a Terraform resource or
-// data instance: its address, the module it belongs to, its provider and the
-// references its attributes make. Rules join resources through this object
-// instead of reading "${...}" text.
+// data instance: its module-local address, its provider, whether it exists and
+// the references its attributes make. Rules join resources through this object
+// instead of reading "${...}" text. Nothing in it names the module instance
+// that declares the block, so equal module content keeps one shared document.
 //
 // The package has no dependency on the evaluator or on OPA. Callers describe the
 // instance (Target) and hand over the written body; references are read from the
@@ -29,31 +30,30 @@ import (
 )
 
 // Target describes one instance of a resource or data block.
+//
+// The object is shared by every module instance whose content is equal, so
+// nothing in it names the caller: the address is local to the module instance
+// that declares the block, and the module instance path is not written.
 type Target struct {
 	Data bool
 	// Type and Name are the block labels, without any instance key.
 	Type string
 	Name string
-	// Module is the module instance address, "" for the root module. An unknown
-	// key segment is rendered as unknownval.PartialRune.
-	Module string
 	// Index is the formatted instance key of the resource (for example "[0]"),
 	// "" when the block has no count or for_each. An unknown key is rendered as
 	// "[" + unknownval.PartialRune + "]".
 	Index string
 	// Unknown reports that the existence of the instance depends on a count or
-	// for_each that is not known.
+	// for_each that is not known: its own, or one of its enclosing module calls.
 	Unknown bool
 }
 
-// Address returns the Terraform address of the instance.
+// Address returns the module-local Terraform address of the instance, for
+// example "aws_s3_bucket.b[0]" or "data.aws_kms_key.k".
 func Address(t Target) string {
 	addr := t.Type + "." + t.Name + t.Index
 	if t.Data {
 		addr = "data." + addr
-	}
-	if t.Module != "" {
-		addr = t.Module + "." + addr
 	}
 	return addr
 }
@@ -65,15 +65,24 @@ func Build(body *hclsyntax.Body, t Target) map[string]interface{} {
 	if t.Unknown {
 		exists = unknownval.Unknown()
 	}
-	// type and name are the address without its module and instance key, so
-	// they are not written.
 	return map[string]interface{}{
 		"address":    Address(t),
-		"module":     t.Module,
 		"provider":   providerOf(body, t.Type),
 		"exists":     exists,
 		"references": referencesDocument(collectEntries(body)),
 	}
+}
+
+// providerIntern holds one instance of each provider name. Resources repeat the
+// same few provider names, so every _dd_meta shares them.
+var providerIntern sync.Map
+
+func internProvider(s string) string {
+	if v, ok := providerIntern.Load(s); ok {
+		return v.(string)
+	}
+	v, _ := providerIntern.LoadOrStore(s, strings.Clone(s))
+	return v.(string)
 }
 
 // providerOf returns the provider reference the resource uses as written, or
@@ -82,14 +91,14 @@ func providerOf(body *hclsyntax.Body, typ string) string {
 	if body != nil {
 		if attr := body.Attributes["provider"]; attr != nil {
 			if s, ok := literalText(attr.Expr); ok {
-				return s
+				return internProvider(s)
 			}
 		}
 	}
 	if i := strings.IndexByte(typ, '_'); i >= 0 {
-		return typ[:i]
+		return internProvider(typ[:i])
 	}
-	return typ
+	return internProvider(typ)
 }
 
 // literalText is the text of a provider reference written as a traversal

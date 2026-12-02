@@ -296,11 +296,10 @@ func TestProviderAsWritten(t *testing.T) {
 func TestBuildFields(t *testing.T) {
 	body := resourceBody(t, `resource "aws_s3_bucket_logging" "l" { bucket = var.bucket }`)
 	m := Build(body, Target{
-		Type: "aws_s3_bucket_logging", Name: "l", Module: `module.net["a"]`, Index: "[0]",
+		Type: "aws_s3_bucket_logging", Name: "l", Index: "[0]",
 	})
 	checks := map[string]interface{}{
-		"address":  `module.net["a"].aws_s3_bucket_logging.l[0]`,
-		"module":   `module.net["a"]`,
+		"address":  `aws_s3_bucket_logging.l[0]`,
 		"provider": "aws",
 		"exists":   true,
 	}
@@ -309,9 +308,11 @@ func TestBuildFields(t *testing.T) {
 			t.Errorf("%s: got %#v want %#v", k, m[k], want)
 		}
 	}
-	for _, k := range []string{"type", "name"} {
+	// The document is shared by every module instance with equal content, so
+	// nothing that names the caller or repeats the address is written.
+	for _, k := range []string{"type", "name", "module"} {
 		if _, ok := m[k]; ok {
-			t.Errorf("%s must not be written: the address has it", k)
+			t.Errorf("%s must not be written", k)
 		}
 	}
 	refs := m["references"].(map[string]interface{})
@@ -325,11 +326,10 @@ func TestBuildFields(t *testing.T) {
 func TestBuildUnknownExistenceAndPartialAddress(t *testing.T) {
 	m := Build(nil, Target{
 		Data: true, Type: "aws_kms_key", Name: "k",
-		Module:  "module.net[" + string(unknownval.PartialRune) + "]",
 		Index:   "[" + string(unknownval.PartialRune) + "]",
 		Unknown: true,
 	})
-	if m["address"] != "module.net["+string(unknownval.PartialRune)+"].data.aws_kms_key.k["+string(unknownval.PartialRune)+"]" {
+	if m["address"] != "data.aws_kms_key.k["+string(unknownval.PartialRune)+"]" {
 		t.Fatalf("address: %q", m["address"])
 	}
 	if !reflect.DeepEqual(m["exists"], unknownval.Unknown()) {
@@ -345,7 +345,8 @@ func TestAddressPlainForms(t *testing.T) {
 		{Target{Type: "aws_s3_bucket", Name: "b"}, "aws_s3_bucket.b"},
 		{Target{Data: true, Type: "aws_kms_key", Name: "k"}, "data.aws_kms_key.k"},
 		{Target{Type: "aws_s3_bucket", Name: "b", Index: `["k"]`}, `aws_s3_bucket.b["k"]`},
-		{Target{Type: "aws_s3_bucket", Name: "b", Module: "module.m"}, "module.m.aws_s3_bucket.b"},
+		// The module instance is not part of the address.
+		{Target{Type: "aws_s3_bucket", Name: "b", Index: "[0]"}, "aws_s3_bucket.b[0]"},
 	}
 	for _, tt := range tests {
 		if got := Address(tt.t); got != tt.want {
