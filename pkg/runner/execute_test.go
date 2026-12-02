@@ -1,4 +1,9 @@
-package scanner
+/*
+ * Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2.0 License.
+ *
+ * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
+ */
+package runner
 
 import (
 	"context"
@@ -13,15 +18,13 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
-	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
-	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
-	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/stretchr/testify/require"
-
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/stretchr/testify/require"
 )
 
 // emptyQuerySource serves no queries and returns a minimal common library stub.
@@ -35,9 +38,9 @@ func (e *emptyQuerySource) GetQueryLibrary(_ context.Context, _ string) (source.
 	return source.RegoLibraries{LibraryCode: "package generic.common\n", LibraryInputData: "{}"}, nil
 }
 
-// TestScanner_StartScan checks StartScan returns nil on an uncancelled ctx when rules are served by the backend.
-func TestScanner_StartScan(t *testing.T) {
-	services, store, err := createServices([]string{""}, []string{""})
+// TestStartScan checks StartScan returns nil on an uncancelled ctx when rules are served by the backend.
+func TestStartScan(t *testing.T) {
+	services, store, err := createTestServices([]string{""}, []string{""})
 	require.NoError(t, err)
 	require.NoError(t, StartScan(context.Background(), "console", services))
 	require.NotEmpty(t, &store)
@@ -50,11 +53,11 @@ func TestPrepareAndScanWithoutServices(t *testing.T) {
 }
 
 func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
-	tfServices, _, err := createServices([]string{"terraform"}, []string{""})
+	tfServices, _, err := createTestServices([]string{"terraform"}, []string{""})
 	require.NoError(t, err)
 	require.True(t, hasTerraformService(tfServices))
 
-	jsonServices, _, err := createServices([]string{"json"}, []string{""})
+	jsonServices, _, err := createTestServices([]string{"json"}, []string{""})
 	require.NoError(t, err)
 	require.False(t, hasTerraformService(jsonServices))
 
@@ -72,7 +75,7 @@ func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
 	require.Equal(t, 0, cache.Len())
 }
 
-func createServices(types, cloudProviders []string) (serviceSlice, *storage.MemoryStorage, error) {
+func createTestServices(types, cloudProviders []string) (serviceSlice, *storage.MemoryStorage, error) {
 	ctx := context.Background()
 	filesSource, err := provider.NewFileSystemSourceProvider(ctx, []string{filepath.FromSlash("../../test")}, []string{}, []string{})
 	if err != nil {
@@ -113,13 +116,12 @@ func createServices(types, cloudProviders []string) (serviceSlice, *storage.Memo
 
 	store := storage.NewMemoryStorage()
 
-	services := make([]*runner.Service, 0, len(combinedParser))
-
-	for _, parser := range combinedParser {
-		services = append(services, &runner.Service{
+	services := make([]*Service, 0, len(combinedParser))
+	for _, p := range combinedParser {
+		services = append(services, &Service{
 			SourceProvider: filesSource,
 			Storage:        store,
-			Parser:         parser,
+			Parser:         p,
 			Inspector:      inspector,
 			Tracker:        t,
 			Resolver:       combinedResolver,

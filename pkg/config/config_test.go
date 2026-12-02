@@ -1,8 +1,10 @@
 package config
 
 import (
+	"path/filepath"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,4 +161,42 @@ func TestParsePlanScanning(t *testing.T) {
 		_, err := ParseConfig([]byte("schema-version: v1.4\niac:\n  global-config:\n    plan-scanning:\n      enabled: sometimes\n"))
 		require.Error(t, err)
 	})
+}
+
+func TestDetectLegacyConfigFormat(t *testing.T) {
+	if err := test.ChangeToRepoRoot(); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		arg     string
+		want    string
+		wantErr bool
+	}{
+		{"json", "test/fixtures/config_test/kics.json", "json", false},
+		{"json_no_extension", "test/fixtures/config_test/kics.config_json", "json", false},
+		{"yaml", "test/fixtures/config_test/kics.yaml", "yaml", false},
+		{"yaml_no_extension", "test/fixtures/config_test/kics.config_yaml", "yaml", false},
+		{"hcl", "test/fixtures/config_test/kics.hcl", "hcl", false},
+		{"hcl_no_extension", "test/fixtures/config_test/kics.config_hcl", "hcl", false},
+		{"toml", "test/fixtures/config_test/kics.toml", "toml", false},
+		{"toml_no_extension", "test/fixtures/config_test/kics.config_toml", "toml", false},
+		{"js_incorrect", "test/fixtures/config_test/kics.config_js", "", true},
+		{"js_no_extension_incorrect", "test/fixtures/config_test/kics.js", "", true},
+		{"js_wrong_extension", "test/fixtures/config_test/kics_wrong.js", "yaml", false},
+		{"missing_file", filepath.FromSlash("test/fixtures/config_test/kicsNoFileExists.js"), "", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := detectLegacyConfigFormat(tt.arg)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

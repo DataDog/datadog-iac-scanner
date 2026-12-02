@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
@@ -119,7 +118,7 @@ func scanSARIF(t *testing.T, testPath string, queriesPaths []string, workers int
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	_, err := console.ExecuteScan(ctx, params)
+	_, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	sarif, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
 	require.NoError(t, err)

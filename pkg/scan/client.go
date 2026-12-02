@@ -22,6 +22,7 @@ import (
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/report"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog/log"
 )
@@ -44,7 +45,6 @@ func ParseTerraformModules(value string) (TerraformModulesSetting, error) {
 }
 
 const (
-	defaultReportFormat                = "sarif"
 	DefaultRemoteModuleMaxDepth        = 16
 	DefaultRemoteModuleMaxTotalBytes   = tfresolver.DefaultMaxTotalBytes
 	DefaultRemoteModuleMaxPackageBytes = tfresolver.DefaultMaxPackageBytes
@@ -183,8 +183,9 @@ func WithInMemoryScan(paths []string) ClientOption {
 }
 
 func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, context.Context) {
-	// check for config file and load in relevant params if present
-	configParams, logCtx, err := initializeConfig(ctx, rootPath)
+	baseLogger := log.Logger
+	logCtx := baseLogger.WithContext(ctx)
+	configParams, _, err := config.ReadConfiguration(ctx, rootPath)
 	contextLogger := log.Ctx(logCtx)
 	if err != nil {
 		contextLogger.Err(err).Msgf("failed to initialize config %v", err)
@@ -201,7 +202,7 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 		PreviewLines:                3,
 		QueriesPath:                 []string{"./assets/queries"},
 		LibrariesPath:               "./assets/libraries",
-		ReportFormats:               []string{defaultReportFormat},
+		ReportFormats:               []string{report.FormatSarif},
 		Platform:                    platforms.Supported,
 		TerraformVarsPath:           "",
 		LineInfoPayload:             false,

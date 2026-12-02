@@ -119,7 +119,7 @@ func Test_PrintOutput(t *testing.T) {
 		name       string
 		outputPath string
 		filename   string
-		body       interface{}
+		body       model.Summary
 		formats    []string
 	}{
 		{
@@ -258,7 +258,7 @@ func Test_PrintOutput(t *testing.T) {
 			if outputPath != "" {
 				outputPath = t.TempDir()
 			}
-			err := printOutput(ctx, outputPath, tt.filename, tt.body, tt.formats, &model.SCIInfo{})
+			err := printOutput(ctx, outputPath, tt.filename, &tt.body, tt.formats, &model.SCIInfo{})
 			require.NoError(t, err)
 		})
 	}

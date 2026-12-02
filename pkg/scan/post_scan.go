@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	consoleHelpers "github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
 func (c *Client) getSummary(ctx context.Context, results []model.Vulnerability,
@@ -59,7 +59,7 @@ func (c *Client) resolveOutputs(
 	printer *consolePrinter.Printer,
 ) error {
 	contextLogger := logger.FromContext(ctx)
-	contextLogger.Debug().Msg("console.resolveOutputs()")
+	contextLogger.Debug().Msg("scan.resolveOutputs()")
 
 	if err := consolePrinter.PrintResult(ctx, summary, printer, c.ScanParams.SCIInfo); err != nil {
 		return err
@@ -84,21 +84,19 @@ func (c *Client) resolveOutputs(
 	)
 }
 
-func printOutput(ctx context.Context, outputPath, filename string, body interface{}, formats []string, sciInfo *model.SCIInfo) error {
+func printOutput(ctx context.Context, outputPath, filename string, summary *model.Summary, formats []string, sciInfo *model.SCIInfo) error {
 	contextLogger := logger.FromContext(ctx)
-	contextLogger.Debug().Msg("console.printOutput()")
+	contextLogger.Debug().Msg("scan.printOutput()")
 	if outputPath == "" {
 		return nil
 	}
 	if len(formats) == 0 {
-		formats = []string{defaultReportFormat}
+		formats = []string{report.FormatSarif}
 	}
 
 	contextLogger.Debug().Msgf("Output formats provided [%v]", strings.Join(formats, ","))
 	contextLogger.Debug().Msgf("SCIInfo: %v", sciInfo)
-	err := consoleHelpers.GenerateReport(ctx, outputPath, filename, body, formats, sciInfo)
-
-	return err
+	return report.GenerateReport(ctx, outputPath, filename, summary, formats, sciInfo)
 }
 
 // postScan is responsible for the output results
@@ -184,7 +182,7 @@ func (c *Client) generateMetadata(scanResults *Results, startTime, endTime time.
 	metadata := ScanMetadata{
 		StartTime:      startTime,
 		EndTime:        endTime,
-		CoresAvailable: int(consoleHelpers.GetNumCPU()),
+		CoresAvailable: utils.AvailableCPUs(),
 		DiffAware:      c.ScanParams.SCIInfo.DiffAware.Enabled,
 		Stats:          stats,
 		RuleStats:      ruleStats,

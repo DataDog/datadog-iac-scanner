@@ -71,7 +71,7 @@ func TestPrintSarifReportSchema(t *testing.T) {
 				}}
 			}
 			outputDir := t.TempDir()
-			require.NoError(t, PrintSarifReport(context.Background(), outputDir, "schema", &summary, &model.SCIInfo{}))
+			require.NoError(t, printSarifReport(context.Background(), outputDir, "schema", &summary, &model.SCIInfo{}))
 			raw, err := os.ReadFile(filepath.Join(outputDir, "schema.sarif"))
 			require.NoError(t, err)
 			requireValidSarif(t, schema, raw)
@@ -171,7 +171,7 @@ func TestPrintSarifReport(t *testing.T) {
 			if err := os.MkdirAll(sarifTest.caseTest.path, os.ModePerm); err != nil {
 				t.Fatal(err)
 			}
-			err := PrintSarifReport(ctx, sarifTest.caseTest.path, sarifTest.caseTest.filename, sarifTest.caseTest.summary, &model.SCIInfo{})
+			err := printSarifReport(ctx, sarifTest.caseTest.path, sarifTest.caseTest.filename, &sarifTest.caseTest.summary, &model.SCIInfo{})
 			checkFileExists(t, err, &sarifTest, "sarif")
 			jsonResult, err := os.ReadFile(filepath.Join(sarifTest.caseTest.path, sarifTest.caseTest.filename+".sarif"))
 			require.NoError(t, err)
@@ -268,7 +268,7 @@ func TestPrintSarifReportPreservesModuleAttribution(t *testing.T) {
 			}}}
 
 			outputDir := t.TempDir()
-			require.NoError(t, PrintSarifReport(
+			require.NoError(t, printSarifReport(
 				context.Background(), outputDir, "module", &summary, &model.SCIInfo{},
 			))
 

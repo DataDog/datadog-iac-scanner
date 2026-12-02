@@ -23,18 +23,14 @@ type SimpleJSONFinding struct {
 	FingerPrint string `json:"fingerPrint"`
 }
 
-// PrintSimpleJSONReport prints a flat JSON array of findings, one entry per (query × file) pair.
-func PrintSimpleJSONReport(ctx context.Context, path, filename string, body interface{}, sciInfo *model.SCIInfo) error {
+// printSimpleJSONReport prints a flat JSON array of findings, one entry per (query × file) pair.
+func printSimpleJSONReport(ctx context.Context, path, filename string, summary *model.Summary, _ *model.SCIInfo) error {
 	if !strings.HasSuffix(filename, ".simple.json") {
 		filename += ".simple.json"
 	}
 
 	findings := []SimpleJSONFinding{}
-	if body != "" {
-		summary, err := getSummary(body)
-		if err != nil {
-			return err
-		}
+	if summary != nil {
 		for i := range summary.Queries {
 			q := &summary.Queries[i]
 			for j := range q.Files {

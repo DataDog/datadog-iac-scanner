@@ -8,14 +8,22 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	"github.com/stretchr/testify/require"
 )
+
+func executeScan(ctx context.Context, params *scan.Parameters, opts ...scan.ClientOption) (scan.ScanMetadata, error) {
+	client, err := scan.NewClient(ctx, params, printer.NewPrinter(), opts...)
+	if err != nil {
+		return scan.ScanMetadata{}, err
+	}
+	return client.PerformScan(ctx)
+}
 
 func mustAbs(t *testing.T, p string) string {
 	t.Helper()
@@ -93,7 +101,7 @@ func runScan(t *testing.T, testFile string, queriesPaths []string) scan.ScanStat
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	metadata, err := console.ExecuteScan(ctx, params)
+	metadata, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	return metadata.Stats
 }
@@ -195,7 +203,7 @@ func Test_E2EPlanDir(t *testing.T) {
 				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 			}
 
-			metadata, err := console.ExecuteScan(ctx, params)
+			metadata, err := executeScan(ctx, params)
 			require.NoError(t, err)
 			require.Equal(t, tc.files, metadata.Stats.Files)
 		})
@@ -248,7 +256,7 @@ func Test_E2ETerraformPlanFlag(t *testing.T) {
 			DiffAware:            model.DiffAware{Enabled: false},
 			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 		}
-		metadata, err := console.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
+		metadata, err := executeScan(ctx, params, scan.WithQuerySourceFactory(
 			func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
 				return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
 			},

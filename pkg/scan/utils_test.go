@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -283,4 +284,45 @@ func Test_PreparePaths(t *testing.T) {
 
 		})
 	}
+}
+
+func TestBuildDefaultParsers(t *testing.T) {
+	ctx := context.Background()
+
+	expectedBase := []string{
+		"*defaultYaml.Parser",
+		"*dockercompose.Parser",
+		"*terraform.Parser",
+		"*bicep.Parser",
+		"*cicd.Parser",
+		"*docker.Parser",
+		"*grpc.Parser",
+		"*buildah.Parser",
+		"*ansibleconfig.Parser",
+		"*hosts.Parser",
+	}
+
+	withoutJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
+		IncludeJSON:    false,
+		Types:          []string{""},
+		CloudProviders: []string{""},
+	})
+	require.NoError(t, err)
+	gotWithoutJSON := make([]string, len(withoutJSON))
+	for i, p := range withoutJSON {
+		gotWithoutJSON[i] = fmt.Sprintf("%T", p.Parsers)
+	}
+	require.Equal(t, expectedBase, gotWithoutJSON)
+
+	withJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
+		IncludeJSON:    true,
+		Types:          []string{""},
+		CloudProviders: []string{""},
+	})
+	require.NoError(t, err)
+	gotWithJSON := make([]string, len(withJSON))
+	for i, p := range withJSON {
+		gotWithJSON[i] = fmt.Sprintf("%T", p.Parsers)
+	}
+	require.Equal(t, append(expectedBase, "*json.Parser"), gotWithJSON)
 }
