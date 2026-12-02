@@ -2,6 +2,8 @@ package pathutil
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,4 +51,20 @@ func EvalSymlinksCached(ctx context.Context, path string) (string, error) {
 
 func PathEscapesDir(rel string) bool {
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// StatWithin stats path's real location, or errors if it is not under root's real path.
+func StatWithin(root, path string) (fs.FileInfo, error) {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if rel, err := filepath.Rel(resolvedRoot, resolved); err != nil || PathEscapesDir(rel) {
+		return nil, fmt.Errorf("path %q resolves outside %q", path, root)
+	}
+	return os.Stat(resolved)
 }

@@ -366,7 +366,7 @@ func dispatchFile(ctx context.Context,
 	if len(services) == 0 {
 		return nil
 	}
-	c, contentErr, err := src.readContent(ctx, filePath, services[0].MaxFileSize)
+	c, contentErr, err := src.readContent(ctx, filePath, services[0].SizeExemption.MaxFileSize(filePath, services[0].MaxFileSize))
 	if err != nil {
 		return err
 	}

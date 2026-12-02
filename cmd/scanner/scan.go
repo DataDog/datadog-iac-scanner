@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/console"
 	"github.com/DataDog/datadog-iac-scanner/internal/console/helpers"
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
+	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
@@ -64,6 +65,10 @@ var scanAction = &cli.Command{
 			Name:  "max-file-size",
 			Usage: "maximum file size that will be scanned, in MB",
 			Value: 5,
+		},
+		&cli.StringFlag{
+			Name:  "plan-dir",
+			Usage: "directory where Terraform plans are stored, relative to the repository root",
 		},
 		&cli.IntFlag{
 			Name:  "max-resolver-depth",
@@ -320,6 +325,11 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	cfg.OnlyPaths = onlyPaths
 	cfg.IgnoreRules = append(c.StringSlice("exclude-queries"), cfg.IgnoreRules...)
 
+	planDir, err := getRepoDir(repoDir, c.String("plan-dir"))
+	if err != nil {
+		return errorWithExitCode(fmt.Errorf("invalid --plan-dir: %w", err), constants.InvalidConfigErrorCode)
+	}
+
 	for ruleID, rc := range cfg.RuleConfigs {
 		resolvedIgnore, pathErr := getRepoRelativePaths(repoDir, rc.IgnorePaths)
 		if pathErr != nil {
@@ -390,6 +400,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		DisableSecrets:              true,
 		ScanID:                      "console",
 		MaxFileSizeFlag:             c.Int("max-file-size"),
+		PlanDir:                     planDir,
 		MaxResolverDepth:            c.Int("max-resolver-depth"),
 		PayloadPath:                 payloadPath,
 		InventoryPath:               inventoryPath,
@@ -743,6 +754,25 @@ func getAbsolutePaths(paths []string) ([]string, error) {
 		out = append(out, res)
 	}
 	return out, nil
+}
+
+// getRepoDir anchors dir to the repository root and checks that its real path is a directory inside it.
+func getRepoDir(repoDir, dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	out, err := getRepoRelativePaths(repoDir, []string{dir})
+	if err != nil {
+		return "", err
+	}
+	info, err := pathutil.StatWithin(repoDir, out[0])
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q is not a directory", dir)
+	}
+	return out[0], nil
 }
 
 func getRepoRelativePaths(repoDir string, paths []string) ([]string, error) {

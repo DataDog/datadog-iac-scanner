@@ -84,15 +84,17 @@ type Parameters struct {
 	OpenAPIResolveReferences    bool
 	ParallelScanFlag            int
 	MaxFileSizeFlag             int
-	UseOldSeverities            bool
-	MaxResolverDepth            int
-	PreAnalysisExcludePaths     []string
-	SCIInfo                     model.SCIInfo
-	FlagEvaluator               featureflags.FlagEvaluator
-	Config                      config.IacConfig
-	ShouldScanTfPlans           bool
-	UseRulesCache               bool
-	TerraformModules            TerraformModulesSetting
+	// PlanDir is an absolute directory whose files are exempt from MaxFileSizeFlag.
+	PlanDir                 string
+	UseOldSeverities        bool
+	MaxResolverDepth        int
+	PreAnalysisExcludePaths []string
+	SCIInfo                 model.SCIInfo
+	FlagEvaluator           featureflags.FlagEvaluator
+	Config                  config.IacConfig
+	ShouldScanTfPlans       bool
+	UseRulesCache           bool
+	TerraformModules        TerraformModulesSetting
 	// NetworkIsolation disables outbound module fetchers so scans stay offline.
 	NetworkIsolation           bool
 	RemoteModulesManifestPath  string

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 )
@@ -335,4 +336,45 @@ func TestLoadTFFilesFromDirSelectionBeforeAdmission(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadTFFilesFromDirSizeExemption(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(`resource "x" "big" {}`), 0o600))
+	limit := LoadOptions{MaxBytes: 1}
+
+	files, err := LoadTFFilesFromDir(t.Context(), vfs.DiskFS{}, dir, limit)
+	require.NoError(t, err)
+	require.Empty(t, files)
+
+	ctx := utils.WithSizeExemption(t.Context(), utils.NewSizeExemption(dir))
+	files, err = LoadTFFilesFromDir(ctx, vfs.DiskFS{}, dir, limit)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+}
+
+func TestConfigPlaceholderTargetSizeExemption(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(repo, ".git"), 0o755))
+	write := func(rel, content string) string {
+		p := filepath.Join(repo, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		return p
+	}
+	write("plans/shared/main.tf", "inside = true")
+	write("other/target.tf", "outside = true")
+	inPlans := write("plans/stack/main.tf", "../shared/main.tf")
+	outOfPlans := write("plans/stack/out.tf", "../../other/target.tf")
+	limited := WithMaxConfigFileBytes(t.Context(), 5)
+
+	_, err := ReadConfigFile(limited, vfs.DiskFS{}, inPlans, repo)
+	require.ErrorIs(t, err, ErrSkippedLinkPlaceholder)
+
+	ctx := utils.WithSizeExemption(limited, utils.NewSizeExemption(filepath.Join(repo, "plans")))
+	data, err := ReadConfigFile(ctx, vfs.DiskFS{}, inPlans, repo)
+	require.NoError(t, err)
+	require.Equal(t, "inside = true", string(data))
+	_, err = ReadConfigFile(ctx, vfs.DiskFS{}, outOfPlans, repo)
+	require.ErrorIs(t, err, ErrSkippedLinkPlaceholder, "targets outside the plan directory keep the limit")
 }
