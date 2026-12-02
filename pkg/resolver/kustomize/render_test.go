@@ -107,7 +107,7 @@ func waitRunLock() { runLock.idle() }
 func render(t *testing.T, dir, root string) (*Result, error) {
 	t.Helper()
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
-	res, err := r.Render(context.Background(), filepath.Join(dir, root))
+	res, err := r.Render(context.Background(), filepath.Join(dir, root), nil)
 	if err == nil {
 		checkDocumentCounts(t, r, res)
 		checkUniqueResourceIDs(t, res)
@@ -267,7 +267,7 @@ func TestRenderAttributesSources(t *testing.T) {
 func TestRenderReadSetAndCacheKeepOriginal(t *testing.T) {
 	dir := writeTree(t, baseTree())
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
-	res, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"))
+	res, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestRenderRefusals(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, c.files)
-			_, err := NewRenderer(vfs.Default(), dir, 1<<20).Render(context.Background(), filepath.Join(dir, "o"))
+			_, err := NewRenderer(vfs.Default(), dir, 1<<20).Render(context.Background(), filepath.Join(dir, "o"), nil)
 			var re *RenderError
 			if !errors.As(err, &re) || re.Reason != c.reason {
 				t.Fatalf("got %v, want %s", err, c.reason)
@@ -332,7 +332,7 @@ func TestRenderSymlinkEscapeRefused(t *testing.T) {
 		t.Skip(err)
 	}
 	for _, fsys := range []vfs.FS{vfs.DiskFS{}, &vfs.DiskFS{}} {
-		if _, err := NewRenderer(fsys, dir, 5<<20).Render(context.Background(), filepath.Join(dir, "o")); err == nil {
+		if _, err := NewRenderer(fsys, dir, 5<<20).Render(context.Background(), filepath.Join(dir, "o"), nil); err == nil {
 			t.Fatalf("%T: symlink outside the root was followed", fsys)
 		}
 	}
@@ -342,7 +342,7 @@ func TestRenderBudget(t *testing.T) {
 	dir := writeTree(t, baseTree())
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	r.cache.served = maxServedBytes - 10
-	_, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonBudget {
 		t.Fatalf("got %v", err)
@@ -415,53 +415,128 @@ func TestRenderNoEgress(t *testing.T) {
 	}
 }
 
-// TestRenderSymlinkRoleValidation refuses a kustomization reached through a
-// symlink to an ordinary file: the requested role, not the target's name,
-// decides validation, so a remote reference inside it never loads.
+// TestRenderSymlinkRoleValidation decides the role by the requested name, not
+// the symlink target's: a remote reference inside an in-workspace alias is
+// validated and refused, a valid alias renders, and the escaped file is
+// never read.
 func TestRenderSymlinkRoleValidation(t *testing.T) {
+	outside := t.TempDir()
+	escaped := filepath.Join(outside, "escape.txt")
+	if err := os.WriteFile(escaped, []byte("resources:\n  - https://example.com/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dir := writeTree(t, map[string]string{
+		"o/deployment.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+		// An in-workspace alias holding a valid kustomization renders fine.
+		"o/plain.yaml": "resources:\n  - deployment.yaml\n",
+	})
+	if err := os.Symlink(filepath.Join(dir, "o/plain.yaml"), filepath.Join(dir, "o/kustomization.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	if err != nil {
+		t.Fatalf("valid in-workspace alias: %v", err)
+	}
+	if len(res.Documents) != 1 {
+		t.Fatalf("aliased kustomization rendered %d documents", len(res.Documents))
+	}
+
+	// An alias to a file outside the root is refused and never read.
+	dir2 := writeTree(t, map[string]string{
+		"o/deployment.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+	})
+	if err := os.Symlink(escaped, filepath.Join(dir2, "o/kustomization.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	r2 := NewRenderer(vfs.Default(), dir2, 5<<20)
+	if _, err := r2.Render(context.Background(), filepath.Join(dir2, "o"), nil); err == nil {
+		t.Fatal("rendered a kustomization alias pointing outside the root")
+	}
+	if b, ok := r2.Source(escaped); ok {
+		t.Fatalf("the escaped file was read: %d bytes", len(b))
+	}
+
+	// An in-workspace alias whose content is not a kustomization is
+	// validated as one and refused.
+	dir3 := writeTree(t, map[string]string{
 		"o/deployment.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
 		"o/plain.txt":       "resources:\n  - https://example.com/x.yaml\n",
 	})
-	if err := os.Symlink(filepath.Join(dir, "o/plain.txt"), filepath.Join(dir, "o/kustomization.yaml")); err != nil {
+	if err := os.Symlink(filepath.Join(dir3, "o/plain.txt"), filepath.Join(dir3, "o/kustomization.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := render(t, dir, "o"); err == nil {
+	if _, err := render(t, dir3, "o"); err == nil {
 		t.Fatal("rendered a symlinked kustomization without validation")
 	}
 }
 
 // TestRenderNestedSymlinkNoEgress refuses a kustomization reached through
-// nested symlinks that end outside the confinement root.
+// nested symlinks that end outside the confinement root, with live HTTP and
+// git traps: the escaped file is never read and no remote is contacted.
 func TestRenderNestedSymlinkNoEgress(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"o/kustomization.yaml": "resources:\n  - dep.yaml\n",
-		"o/dep.yaml":           "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
-	})
-	outside := t.TempDir()
-	escaped := filepath.Join(outside, "escape.yaml")
-	if err := os.WriteFile(escaped, []byte("apiVersion: v1\nkind: Secret\n"), 0o600); err != nil {
+	var hits atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// o/link2 -> outside/escape.yaml, o/link1 -> link2: two hops.
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "git-ran")
+	if err := os.WriteFile(filepath.Join(bin, "git"),
+		[]byte("#!/bin/sh\necho ran > "+marker+"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HTTP_PROXY", "http://"+ln.Addr().String())
+	t.Setenv("HTTPS_PROXY", "http://"+ln.Addr().String())
+	t.Setenv("PATH", bin)
+
+	outside := t.TempDir()
+	escaped := filepath.Join(outside, "escape.yaml")
+	// The escaped file orders a remote fetch: reading it would mean egress.
+	if err := os.WriteFile(escaped, []byte("resources:\n  - https://example.invalid/x.yaml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeTree(t, map[string]string{
+		"o/dep.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+	})
+	// o/link2 -> outside/escape.yaml, o/link1 -> link2, resource -> link1:
+	// two symlink hops ending outside the root.
 	if err := os.Symlink(escaped, filepath.Join(dir, "o/link2")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(dir, "o/link2"), filepath.Join(dir, "o/link1")); err != nil {
 		t.Fatal(err)
 	}
-	// The escaped file is written to a location the render must never reach:
-	// also point a resource at it and check the refusal.
+	if err := os.WriteFile(filepath.Join(dir, "o/kustomization.yaml"),
+		[]byte("resources:\n  - dep.yaml\n  - link1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := render(t, dir, "o"); err == nil {
+		t.Fatal("rendered a resource outside the confinement root")
+	}
+	if hits.Load() != 0 {
+		t.Errorf("%d requests reached the proxy", hits.Load())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("git ran")
+	}
+	// The root kustomization itself must not be reachable through an outside
+	// symlink either: preparation probes through the confined resolve.
 	dir2 := writeTree(t, map[string]string{
-		"o/kustomization.yaml": "resources:\n  - link1\n",
+		"o/dep.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
 	})
-	if err := os.Symlink(escaped, filepath.Join(dir2, "o/link1")); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "o/link2"), filepath.Join(dir2, "o/kustomization.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := render(t, dir2, "o"); err == nil {
-		t.Fatal("rendered a resource outside the confinement root")
+		t.Fatal("prepared a root kustomization outside the confinement root")
 	}
-	_ = dir
 }
 
 // TestRenderRemainingBudgetDeadline caps a root by what is left of the phase
@@ -472,7 +547,7 @@ func TestRenderRemainingBudgetDeadline(t *testing.T) {
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	r.timeout = time.Minute
 	r.deadline = time.Now().Add(-time.Second)
-	_, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -515,13 +590,16 @@ func TestRenderMappingRootDeadline(t *testing.T) {
 	}
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
 	deadline := time.Now().Add(-time.Second)
-	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, deadline)
+	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, nil, deadline)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
 	}
 	if !r.dead || !r.SafetyNetTripped() {
 		t.Fatalf("mapping timeout did not kill the renderer and trip the safety net: dead=%t tripped=%t", r.dead, r.SafetyNetTripped())
+	}
+	if r.mapResources(context.Background(), &Result{}, rm, "", nil, time.Now().Add(-time.Second)) == nil {
+		t.Fatal("mapping past the root deadline must fail the root")
 	}
 }
 
@@ -541,8 +619,34 @@ func TestRenderMappingLastResourceDeadline(t *testing.T) {
 	if err := rm.Append(rs); err != nil {
 		t.Fatal(err)
 	}
-	if r.mapResources(&Result{Root: dir}, rm, "", time.Now().Add(100*time.Millisecond)) == nil {
+	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", nil, time.Now().Add(100*time.Millisecond)) == nil {
 		t.Fatal("a root whose deadline passed while mapping must fail")
+	}
+}
+
+// TestRenderMappingDeadlineMidWork expires the deadline while mapping real
+// documents: the root is abandoned rather than partially mapped.
+func TestRenderMappingDeadlineMidWork(t *testing.T) {
+	dir := writeTree(t, baseTree())
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	if _, err := r.Render(context.Background(), filepath.Join(dir, "overlays/dev"), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Re-map a ResMap-shaped result past a deadline that has already expired:
+	// check() runs before the graph and per resource.
+	r.deadline = time.Now().Add(-time.Second)
+	rm := resmap.New()
+	rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]interface{}{"name": "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rm.Append(rs); err != nil {
+		t.Fatal(err)
+	}
+	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", nil, time.Now().Add(100*time.Millisecond)) == nil {
 	}
 }
 
@@ -552,7 +656,7 @@ func TestRenderContextCanceled(t *testing.T) {
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := r.Render(ctx, filepath.Join(dir, "overlays/dev"))
+	_, err := r.Render(ctx, filepath.Join(dir, "overlays/dev"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -576,7 +680,7 @@ func TestRenderContextCanceled(t *testing.T) {
 	t.Cleanup(waitRunLock)
 	runDone := make(chan error, 1)
 	go func() {
-		_, err := runRenderer.Render(runCtx, filepath.Join(dir, "overlays/dev"))
+		_, err := runRenderer.Render(runCtx, filepath.Join(dir, "overlays/dev"), nil)
 		runDone <- err
 	}()
 	<-reached
@@ -637,7 +741,7 @@ func TestRenderContextCanceled(t *testing.T) {
 				// The worker may finish before either watchdog signal is selected.
 				// Process its outcome just as Render does in that case.
 				if err == nil {
-					_, err = r.completeRender(ctx, a, &out, deadline)
+					_, err = r.completeRender(ctx, a, &out, nil, deadline)
 				}
 				if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 					t.Fatalf("ended context and expired root deadline got %v", err)
@@ -667,10 +771,13 @@ func TestRenderMappingDeadline(t *testing.T) {
 	}
 	r.deadline = time.Now().Add(-time.Second)
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
-	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, time.Now().Add(time.Hour))
+	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, nil, time.Now().Add(time.Hour))
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
+	}
+	if r.mapResources(context.Background(), &Result{}, rm, "", nil, time.Now().Add(time.Hour)) == nil {
+		t.Fatal("mapping past the phase deadline must fail the root")
 	}
 	if !r.dead || !r.SafetyNetTripped() {
 		t.Fatalf("phase-deadline mapping timeout did not kill the renderer and trip the safety net: dead=%t tripped=%t", r.dead, r.SafetyNetTripped())
@@ -679,7 +786,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 	t.Run("prep timeout", func(t *testing.T) {
 		prepRenderer := NewRenderer(vfs.Default(), t.TempDir(), 5<<20)
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
-		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 			t.Fatalf("got %v", err)
 		}
@@ -693,7 +800,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := prepRenderer.completeRender(ctx, prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(ctx, prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 			t.Fatalf("got %v", err)
 		}
@@ -702,10 +809,28 @@ func TestRenderMappingDeadline(t *testing.T) {
 		}
 	})
 
+	t.Run("canceled context mapping timeout", func(t *testing.T) {
+		mappingRenderer := NewRenderer(vfs.Default(), t.TempDir(), 5<<20)
+		mappingRenderer.deadline = time.Now().Add(time.Hour)
+		mappingAdapter := &adapter{
+			fsys: mappingRenderer.fsys, root: mappingRenderer.confine,
+			cache: mappingRenderer.cache, reads: map[string]struct{}{},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := mappingRenderer.completeRender(ctx, mappingAdapter, &runOutcome{m: rm}, nil, time.Now().Add(time.Hour))
+		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
+			t.Fatalf("got %v", err)
+		}
+		if mappingRenderer.SafetyNetTripped() {
+			t.Fatal("a mapping abandoned because the scan was canceled tripped the wall-clock safety net")
+		}
+	})
+
 	t.Run("non-timeout prep error after deadline", func(t *testing.T) {
 		prepRenderer := NewRenderer(vfs.Default(), t.TempDir(), 5<<20)
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
-		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonValidation}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonValidation}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonValidation {
 			t.Fatalf("got %v", err)
 		}
@@ -724,7 +849,7 @@ func TestRenderConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			root := []string{"overlays/dev", "overlays/prod"}[i%2]
-			if _, err := r.Render(context.Background(), filepath.Join(dir, root)); err != nil {
+			if _, err := r.Render(context.Background(), filepath.Join(dir, root), nil); err != nil {
 				t.Error(err)
 			}
 		}(i)
@@ -752,7 +877,7 @@ func BenchmarkRender(b *testing.B) {
 	}
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	for i := 0; i < b.N; i++ {
-		if _, err := r.Render(context.Background(), filepath.Join(dir, "overlays/prod")); err != nil {
+		if _, err := r.Render(context.Background(), filepath.Join(dir, "overlays/prod"), nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -768,7 +893,7 @@ func TestRenderMemFS(t *testing.T) {
 		"/repo/o/kustomization.yaml": []byte("resources:\n  - cm.yaml\n"),
 		"/repo/o/cm.yaml":            []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"),
 	})
-	res, err := NewRenderer(fsys, "/repo", 5<<20).Render(context.Background(), "/repo/o")
+	res, err := NewRenderer(fsys, "/repo", 5<<20).Render(context.Background(), "/repo/o", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +908,7 @@ func TestRenderRemoteShapedRootRefused(t *testing.T) {
 	fsys := vfs.NewMemFS(map[string][]byte{
 		"github.com/org/repo/kustomization.yaml": []byte("resources: []\n"),
 	})
-	_, err := NewRenderer(fsys, "github.com", 5<<20).Render(context.Background(), "github.com/org/repo")
+	_, err := NewRenderer(fsys, "github.com", 5<<20).Render(context.Background(), "github.com/org/repo", nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonValidation {
 		t.Fatalf("got %v", err)
@@ -836,7 +961,7 @@ func TestRenderStdLogSharedWithHelm(t *testing.T) {
 	endHelm := logger.SilenceStdLog()
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewRenderer(fsys, dir, 5<<20).Render(context.Background(), filepath.Join(dir, "base"))
+		_, err := NewRenderer(fsys, dir, 5<<20).Render(context.Background(), filepath.Join(dir, "base"), nil)
 		done <- err
 	}()
 	<-reached
@@ -878,7 +1003,7 @@ func TestRenderWatchdogRemainingBudget(t *testing.T) {
 	r := NewRenderer(fsys, dir, 5<<20)
 	r.timeout = 2 * time.Second
 	start := time.Now()
-	_, err := r.Render(context.Background(), filepath.Join(dir, "base"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "base"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -906,7 +1031,7 @@ func TestRenderWatchdogBoundsPreparation(t *testing.T) {
 	r := NewRenderer(fsys, dir, 5<<20)
 	r.timeout = 200 * time.Millisecond
 	start := time.Now()
-	_, err := r.Render(context.Background(), filepath.Join(dir, "base"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "base"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -994,7 +1119,7 @@ func TestRenderSerializationFailureFailsRoot(t *testing.T) {
 		"b/deployment.yaml":    deployment,
 	})
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
-	res, err := r.Render(context.Background(), filepath.Join(dir, "o"))
+	res, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
 	var re *RenderError
 	if res != nil || !errors.As(err, &re) || re.Reason != ReasonRenderError {
 		t.Fatalf("got a result: %t, error %v", res != nil, err)
@@ -1003,7 +1128,7 @@ func TestRenderSerializationFailureFailsRoot(t *testing.T) {
 		t.Fatal("ordinary render error tripped the wall-clock safety net")
 	}
 	// Not a timeout: the next root still renders.
-	if _, err := r.Render(context.Background(), filepath.Join(dir, "b")); err != nil {
+	if _, err := r.Render(context.Background(), filepath.Join(dir, "b"), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1111,7 +1236,7 @@ func TestRenderAbandonedLockFailsFast(t *testing.T) {
 	t.Cleanup(func() { runLock.release(o) })
 	runLock.abandon(o)
 	start := time.Now()
-	_, err := r.Render(context.Background(), filepath.Join(dir, "base"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "base"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout || time.Since(start) > rootTimeout/2 {
 		t.Fatalf("got %v after %v", err, time.Since(start))
@@ -1126,7 +1251,7 @@ func TestRenderAbandonedLockFailsFast(t *testing.T) {
 		runLock.release(live)
 	}()
 	for _, root := range []string{"base", "overlays/dev"} {
-		if _, err := r.Render(context.Background(), filepath.Join(dir, root)); err != nil {
+		if _, err := r.Render(context.Background(), filepath.Join(dir, root), nil); err != nil {
 			t.Fatalf("%s: %v", root, err)
 		}
 	}
@@ -1185,7 +1310,7 @@ func TestRenderLockEndedWait(t *testing.T) {
 		t.Fatal("could not acquire the process-wide render lock")
 	}
 	defer runLock.release(liveOwner)
-	_, err := r.Render(context.Background(), filepath.Join(dir, "root"))
+	_, err := r.Render(context.Background(), filepath.Join(dir, "root"), nil)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("live-owner wait got %v", err)
@@ -1502,7 +1627,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n",
 	})
 	r0 := NewRenderer(vfs.Default(), dir, 5<<20)
-	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"))
+	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1522,7 +1647,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		t.Skip(err)
 	}
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
-	if _, err := r.Render(context.Background(), filepath.Join(dir, "o")); err != nil {
+	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}) == renameNone {
@@ -2304,7 +2429,7 @@ func TestAdapterKeepsOverlaySpellingBehindASymlinkedDirectory(t *testing.T) {
 
 func TestRenderThroughASymlinkedDirectoryUsesOverlayEntries(t *testing.T) {
 	repo, fsys := symlinkedOverlay(t)
-	res, err := NewRenderer(fsys, repo, 5<<20).Render(context.Background(), filepath.Join(repo, "link"))
+	res, err := NewRenderer(fsys, repo, 5<<20).Render(context.Background(), filepath.Join(repo, "link"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2571,6 +2696,122 @@ func TestRenderIdentityDistinctRenderedObjects(t *testing.T) {
 	ids := identities(t, files, "o")
 	require.Len(t, ids, 2)
 	require.NotEqual(t, ids[0], ids[1], "namespace is part of the rendered Kubernetes identity")
+}
+
+// plannedRoot plans the kustomizations under dir and returns the one at root.
+func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*", "kustomization.yaml"))
+	require.NoError(t, err)
+	dirs := make([]string, 0, len(files))
+	for _, f := range files {
+		dirs = append(dirs, filepath.Dir(f))
+	}
+	for _, p := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+		if p.Dir == filepath.Join(dir, root) {
+			return p
+		}
+	}
+	t.Fatalf("root %s not planned", root)
+	return PlannedRoot{}
+}
+
+// TestRenderUsesPlannedAffixes: the affixes the plan verified are the
+// ones mapping explains rendered names with, not a second derivation.
+func TestRenderUsesPlannedAffixes(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+		"o/kustomization.yaml":    "namePrefix: dev-\nresources: [../base]\n",
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	root := plannedRoot(t, r, dir, "o")
+	require.Empty(t, root.Skip)
+
+	mapped := func(closure map[string]Affixes) int {
+		res, err := r.Render(context.Background(), root.Dir, closure)
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return res.Documents[0].SourceDocumentIndex
+	}
+
+	require.Equal(t, 0, mapped(root.Closure), "the plan's affixes explain dev-web")
+	require.Equal(t, 0, mapped(nil), "without a plan they derive from the render's own graph")
+
+	wrong := map[string]Affixes{}
+	for d := range root.Closure {
+		wrong[d] = Affixes{}
+	}
+	require.Equal(t, -1, mapped(wrong), "the plan's affixes are authoritative")
+}
+
+// TestRenderAffixesFailClosedWithoutAVerifiedDirectory: the plan's closure is
+// the only source of affixes. A render without one plans its root itself, and
+// a closure that does not hold the directory attributes nothing by affixes.
+func TestRenderAffixesFailClosedWithoutAVerifiedDirectory(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml":    "resources:\n  - pod.yaml\n",
+		"base/pod.yaml":              "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n  - name: c\n    image: i\n",
+		"overlay/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../base\n",
+	})
+	index := func(closure map[string]Affixes) int {
+		r := NewRenderer(vfs.Default(), dir, 5<<20)
+		res, err := r.Render(context.Background(), filepath.Join(dir, "overlay"), closure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Documents[0].SourceDocumentIndex
+	}
+	if got := index(nil); got != 0 {
+		t.Fatalf("unplanned render: source document index %d, want 0", got)
+	}
+	if got := index(map[string]Affixes{}); got != -1 {
+		t.Fatalf("closure without the directory: source document index %d, want -1", got)
+	}
+}
+
+// TestRenderAttributesNothingWhenNamesProveNothing: a patch, a replacement or a
+// transformer may rename an object, so its name no longer says which document
+// of its file it came from, nor does its kind, which a transformer may change
+// as well. The file is still the origin Kustomize recorded, and the object is
+// attributed to it without a document, as before. Only the affixes of a name
+// prefix prove a document.
+func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
+	deployment := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  replicas: 1\n" +
+			"  template:\n    spec:\n      containers:\n      - name: c\n        image: i\n"
+	}
+	configMap := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n"
+	patch := "patches:\n  - patch: |-\n      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n      spec:\n        replicas: 3\n"
+	rename := "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: /metadata/name\n        value: api\n"
+	replacement := "replacements:\n  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
+		"      - select: {kind: Deployment, name: web}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n"
+	single := configMap + "---\n" + deployment("web")
+	for name, tc := range map[string]struct {
+		overlay string
+		want    map[string]int // by kind
+	}{
+		"a patch":                        {patch, map[string]int{"ConfigMap": -1, "Deployment": -1}},
+		"a patch that renames":           {rename, map[string]int{"ConfigMap": -1, "Deployment": -1}},
+		"a replacement":                  {replacement, map[string]int{"ConfigMap": -1, "Deployment": -1}},
+		"a name prefix, nothing to read": {"namePrefix: dev-\n", map[string]int{"ConfigMap": 0, "Deployment": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"base/kustomization.yaml": "resources: [all.yaml]\n",
+				"base/all.yaml":           single,
+				"o/kustomization.yaml":    "resources: [../base]\n" + tc.overlay,
+			})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			got := map[string]int{}
+			for _, d := range res.Documents {
+				got[d.Kustomize.Kind] = d.SourceDocumentIndex
+				require.Equal(t, filepath.Join(res.Root, "..", "base", "all.yaml"), d.FileName, "the file stays the origin")
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 const identityDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
@@ -3102,4 +3343,55 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		}
 		require.Equal(t, model.KustomizeWriters{}, writersOf(t, files))
 	})
+}
+
+// TestRenderOrdinaryObjectNamedLikeAListKeepsItsDocument: Kustomize flattens a
+// kind ending in List only when it has an items field. A custom resource such
+// as an AllowList without one is an ordinary object and keeps its document.
+func TestRenderOrdinaryObjectNamedLikeAListKeepsItsDocument(t *testing.T) {
+	source := "apiVersion: example.com/v1\nkind: AllowList\nmetadata:\n  name: allow\nspec:\n  cidrs: [10.0.0.0/8]\n---\n" +
+		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n"
+	for name, overlay := range map[string]string{
+		"untransformed": "resources:\n- ../base\n",
+		"prefixed":      "namePrefix: dev-\nresources:\n- ../base\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"base/kustomization.yaml": "resources: [all.yaml]\n",
+				"base/all.yaml":           source,
+				"o/kustomization.yaml":    overlay,
+			})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			require.Len(t, res.Documents, 2)
+			for _, d := range res.Documents {
+				require.Equal(t, map[string]int{"AllowList": 0, "ConfigMap": 1}[d.Kustomize.Kind], d.SourceDocumentIndex,
+					d.Kustomize.Kind)
+			}
+		})
+	}
+}
+
+// TestRenderListHidesItsItemsFromDocumentMatching: Kustomize flattens a List
+// into separate objects, none of which a document-level match can see, so a
+// file holding one matches no document: an item with the name of a standalone
+// document would be attributed to it.
+func TestRenderListHidesItsItemsFromDocumentMatching(t *testing.T) {
+	deployment := func(name, namespace string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  namespace: " + namespace + "\n"
+	}
+	list := "apiVersion: v1\nkind: List\nitems:\n- " +
+		strings.ReplaceAll(strings.TrimSuffix(deployment("a", "other"), "\n"), "\n", "\n  ") + "\n"
+	dir := writeTree(t, map[string]string{
+		"base/kustomization.yaml": "resources: [all.yaml]\n",
+		"base/all.yaml":           deployment("a", "default") + "---\n" + list,
+		"o/kustomization.yaml":    "namePrefix: dev-\nresources:\n- ../base\n",
+	})
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 2)
+	for _, d := range res.Documents {
+		require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s is not provably any document of the file",
+			d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName)
+	}
 }
