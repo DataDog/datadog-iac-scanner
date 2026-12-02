@@ -279,9 +279,51 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	g.record(attr, doc.FileName)
+	chain := g.record(attr, doc.FileName)
+	if attr.Generator == nil {
+		attr.Writers = r.fieldWriters(chain, g.count(doc.FileName) == 1)
+	}
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
+}
+
+// fieldWriters summarizes which fields the kustomizations of chain, the ones
+// above a source, may write. An unproven chain, or a source loaded through
+// several, may be written by anything.
+func (r *Renderer) fieldWriters(chain []string, proven bool) model.KustomizeWriters {
+	if chain == nil || !proven {
+		return model.KustomizeWriters{Any: true}
+	}
+	var w model.KustomizeWriters
+	for _, p := range chain {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			w.Any = true
+			continue
+		}
+		w.Any = w.Any || writesAnyField(k)
+		w.Images = w.Images || len(k.Images) > 0
+		w.Replicas = w.Replicas || len(k.Replicas) > 0
+		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != ""
+		w.Namespaces = w.Namespaces || k.Namespace != ""
+		w.Metadata = w.Metadata || writesMetadata(k)
+	}
+	return w
+}
+
+// writesAnyField reports whether k applies a transformer that can write any
+// field of the objects below it.
+func writesAnyField(k *types.Kustomization) bool {
+	return len(k.Patches) > 0 || len(k.PatchesStrategicMerge) > 0 || //nolint:staticcheck // legacy patchesStrategicMerge
+		len(k.PatchesJson6902) > 0 || //nolint:staticcheck // legacy patchesJson6902
+		len(k.Replacements) > 0 || len(k.Components) > 0 || len(k.Configurations) > 0 || len(k.Crds) > 0
+}
+
+// writesMetadata reports whether k sets labels or annotations on the objects
+// below it, selectors included.
+func writesMetadata(k *types.Kustomization) bool {
+	return len(k.CommonLabels) > 0 || //nolint:staticcheck // legacy kustomizations still declare commonLabels
+		len(k.Labels) > 0 || len(k.CommonAnnotations) > 0
 }
 
 // matchGenerator returns the generator entry of genKind in file attr renders.

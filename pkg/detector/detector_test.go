@@ -262,29 +262,190 @@ func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
 	}
 }
 
-func TestKustomizeLegacyFindingUsesSourceFreeFallback(t *testing.T) {
-	detector := NewDetectLine(1)
-	cases := []struct {
-		name, source, key string
-		index             int
+func TestKustomizeDetectLine(t *testing.T) {
+	detector := NewDetectLine(3)
+	base := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+	file := &model.FileMetadata{
+		FilePath: "base/deployment.yaml", OriginalData: base, Kind: model.KindKUSTOMIZE,
+		Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "web", RenderedName: "dev-web",
+			RenderedNamespace: "dev"},
+	}
+	got := detector.DetectLine(context.Background(), file,
+		"metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.securityContext.privileged")
+	if got.Line != 11 || got.SkipInlineSuppression || !strings.Contains((*got.VulnLines)[len(*got.VulnLines)-1].Line+got.LineWithVulnerability, "privileged") {
+		t.Errorf("a search key locates the field in the source it was rendered from: %+v", got)
+	}
+
+	kust := "configMapGenerator:\n  - name: settings\n    literals:\n      - SECRET=canary\n"
+	gen := &model.FileMetadata{
+		FilePath: "overlays/prod/kustomization.yaml", OriginalData: kust, Kind: model.KindKUSTOMIZE,
+		Kustomize: &model.KustomizeAttribution{Kind: "ConfigMap", RenderedName: "settings-abc",
+			Generator: &model.KustomizeGenerator{Kind: "ConfigMapGenerator", Name: "settings"}},
+	}
+	got = detector.DetectLine(context.Background(), gen, "metadata.name={{settings-abc}}.data.SECRET")
+	if got.Line != 2 || got.LineWithVulnerability != "  - name: settings" || len(*got.VulnLines) != 1 {
+		t.Errorf("generator line: %+v", got)
+	}
+
+	// A same-named property elsewhere in the kustomization is not generator
+	// provenance. Report only the matching generator entry line.
+	kust = "metadata:\n  name: settings\nresources:\n  - name: settings\nconfigMapGenerator:\n  - name: other\n    literals:\n      - TOKEN=other-secret\n  - name: settings\n    literals:\n      - TOKEN=generator-secret\n"
+	gen.OriginalData = kust
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.Line != 9 || got.LineWithVulnerability != "  - name: settings" || strings.Contains(got.LineWithVulnerability, "secret") {
+		t.Errorf("generator section attribution: %+v", got)
+	}
+
+	for _, source := range []string{
+		"configMapGenerator:\n  - {name: settings, literals: [TOKEN=inline-secret]}\n",
+	} {
+		gen.OriginalData = source
+		gen.LinesOriginalData = nil
+		got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+		if got.LineWithVulnerability != "" || got.ResourceSource != "" || len(got.FileSource) != 1 || got.FileSource[0] != "" {
+			t.Errorf("unsafe generator entry exposed source text for %q: %+v", source, got)
+		}
+	}
+	gen.OriginalData = "configMapGenerator:\n  - literals:\n      - TOKEN=multiline-secret\n    name: settings\n"
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.Line != 4 || got.LineWithVulnerability != "    name: settings" || strings.Contains(got.LineWithVulnerability, "secret") {
+		t.Errorf("multiline generator name attribution: %+v", got)
+	}
+
+	gen.OriginalData = "metadata:\n  name: settings\nresources:\n  - name: settings\n"
+	gen.LinesOriginalData = nil
+	got = detector.DetectLine(context.Background(), gen, "data.TOKEN")
+	if got.LineWithVulnerability != "" || len(*got.VulnLines) != 1 || (*got.VulnLines)[0].Line != "" {
+		t.Errorf("unproven generator attribution exposed source text: %+v", got)
+	}
+
+	// An entry written on one line is not found: no source text is shown.
+	flow := &model.FileMetadata{
+		FilePath: gen.FilePath, Kind: model.KindKUSTOMIZE, Kustomize: gen.Kustomize,
+		OriginalData: `{"configMapGenerator":[{"name":"settings","literals":["SECRET=canary"]}]}`,
+	}
+	got = detector.DetectLine(context.Background(), flow, "metadata.name={{settings-abc}}.data.SECRET")
+	if strings.Contains(fmt.Sprintf("%+v", got), "canary") {
+		t.Errorf("generator literal leaked: %+v", got)
+	}
+}
+
+// TestKustomizeSearchKeyLocation: a finding raised with a search key is located
+// where the source file says it, searching only the document the object was
+// rendered from, under the names written there. A field a transformer could have
+// written, or one the source does not hold, is reported at the start of the
+// object's document, without source text or inline suppression.
+func TestKustomizeSearchKeyLocation(t *testing.T) {
+	source := strings.Join([]string{
+		"apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: first", // 1-4
+		"---",                                                                 // 5
+		"apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: web", // 6-9
+		"spec:", "  template:", "    spec:", "      containers:", // 10-13
+		"        - name: web", "          securityContext:", "            privileged: true", // 14-16
+		"          image: nginx",                                                // 17
+		"---",                                                                   // 18
+		"apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: other", // 19-22
+		"spec:", "  template:", "    spec:", "      containers:", // 23-26
+		"        - name: web", "          securityContext:", "            privileged: false", // 27-29
+		"",
+	}, "\n")
+	privileged := "metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.securityContext.privileged"
+	image := "metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.image"
+	for name, tc := range map[string]struct {
+		key        string
+		index      int
+		writers    model.KustomizeWriters
+		sourceName string
+		want       int
+		exact      bool
 	}{
-		{name: "ordinary", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
-		{name: "indexed", source: "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: a\n    - name: b\n", key: "spec.containers.1.securityContext.privileged", index: 0},
-		{name: "flow document", source: "--- {apiVersion: v1, kind: Pod, metadata: {name: pod}}\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
-		{name: "malformed source", source: "kind: Pod\nmetadata: [unterminated\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: 0},
-		{name: "unknown source index", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", key: "metadata.name={{pod}}.spec.hostNetwork", index: -1},
+		"unwritten field of the second document":               {privileged, 1, model.KustomizeWriters{}, "web", 16, true},
+		"a field no transformer here can write":                {privileged, 1, model.KustomizeWriters{Images: true, Replicas: true}, "web", 16, true},
+		"a field a patch could have written":                   {privileged, 1, model.KustomizeWriters{Any: true}, "web", 6, false},
+		"the image under an images transformer":                {image, 1, model.KustomizeWriters{Images: true}, "web", 6, false},
+		"a field absent from the source, as a scan reports it": {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{}, "web", 10, true},
+		"a field absent from the source, patched":              {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{Any: true}, "web", 6, false},
+		"the same key in the third document":                   {strings.ReplaceAll(privileged, "dev-web", "dev-other"), 2, model.KustomizeWriters{}, "other", 29, true},
+		"another document's field is never borrowed":           {"metadata.name={{dev-first}}.spec.template.spec.containers.name={{web}}.securityContext.privileged", 0, model.KustomizeWriters{}, "first", 4, true},
+		"object not mapped to a source document":               {privileged, -1, model.KustomizeWriters{}, "web", 1, false},
+		"a name under a name transformer":                      {"metadata.name={{dev-web}}", 1, model.KustomizeWriters{Names: true}, "web", 6, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "base/all.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
+				SourceDocumentIndex: tc.index, Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: tc.sourceName,
+					RenderedName: "dev-" + tc.sourceName, Writers: tc.writers}}
+			got := NewDetectLine(3).DetectLine(context.Background(), file, tc.key)
+			require.Equal(t, tc.want, got.Line)
+			require.Equal(t, "base/all.yaml", got.ResolvedFile)
+			if tc.exact {
+				require.False(t, got.SkipInlineSuppression, "an exact line honors an ignore comment on it")
+				require.NotEmpty(t, *got.VulnLines, "the source excerpt is shown")
+				return
+			}
+			require.True(t, got.SkipInlineSuppression, "a document-level location has no line to ignore")
+			require.Empty(t, got.LineWithVulnerability, "no excerpt is shown for a location that is not the field")
+		})
+	}
+}
+
+// TestKustomizeSearchKeyFallsBackToTheFile: when the source document cannot be
+// identified, the finding is on the file, without source text or suppression.
+func TestKustomizeSearchKeyFallsBackToTheFile(t *testing.T) {
+	cases := []struct {
+		name, source string
+		index        int
+	}{
+		{name: "malformed source", source: "kind: Pod\nmetadata: [unterminated\n", index: 0},
+		{name: "unknown source index", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", index: -1},
+		{name: "index past the documents", source: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod\n", index: 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			file := &model.FileMetadata{FilePath: "pod.yaml", OriginalData: tc.source,
 				Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index,
 				Kustomize: &model.KustomizeAttribution{Kind: "Pod", SourceName: "pod", RenderedName: "prod-pod"}}
-			got := detector.DetectLine(context.Background(), file, tc.key)
-			if got.Line != 1 || !got.SkipInlineSuppression || got.LineWithVulnerability != "" || len(got.FileSource) != 0 {
-				t.Errorf("legacy finding fallback: %+v", got)
-			}
+			got := NewDetectLine(1).DetectLine(context.Background(), file, "metadata.name={{pod}}.spec.hostNetwork")
+			require.Equal(t, 1, got.Line)
+			require.True(t, got.SkipInlineSuppression)
+			require.Empty(t, got.LineWithVulnerability)
+			require.Empty(t, got.FileSource)
 		})
 	}
+}
+
+// TestKustomizeExactPathOnlyWithoutWriters: a written path is exact only
+// when no patch or transformer above the document could have written the field.
+func TestKustomizeExactPathOnlyWithoutWriters(t *testing.T) {
+	source := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n" +
+		"        - name: c\n          securityContext:\n            privileged: false\n"
+	path := model.SourcePath{{Key: "spec"}, {Key: "template"}, {Key: "spec"}, {Key: "containers"},
+		{Index: 0, IsIndex: true}, {Key: "securityContext"}, {Key: "privileged"}}
+	run := func(writers model.KustomizeWriters) model.VulnerabilityLines {
+		t.Helper()
+		file := &model.FileMetadata{FilePath: "deploy.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
+			SourceDocumentIndex: 0, Kustomize: &model.KustomizeAttribution{Kind: "Deployment", Writers: writers}}
+		got, err := NewDetectLine(1).DetectPath(context.Background(), file, path)
+		require.NoError(t, err)
+		return got
+	}
+
+	exact := run(model.KustomizeWriters{})
+	require.Equal(t, 11, exact.Line, "nothing can have changed the field: report where it is written")
+	require.Contains(t, exact.LineWithVulnerability, "privileged: false")
+	require.False(t, exact.SkipInlineSuppression)
+
+	for name, writers := range map[string]model.KustomizeWriters{
+		"patch or json6902 patch": {Any: true},
+	} {
+		patched := run(writers)
+		require.Equal(t, 1, patched.Line, name)
+		require.Empty(t, patched.LineWithVulnerability, "%s: a patched field has no trustworthy source excerpt", name)
+		require.True(t, patched.SkipInlineSuppression, name)
+	}
+	unrelated := run(model.KustomizeWriters{Images: true, Replicas: true})
+	require.Equal(t, 11, unrelated.Line, "an images or replicas transformer cannot write privileged")
 }
 
 // TestDecodeWrittenYAMLIndexesLikeTheParser keeps the written-source document
