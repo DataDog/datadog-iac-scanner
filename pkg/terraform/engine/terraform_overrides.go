@@ -4,17 +4,13 @@
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
 
-package engine
+package tfengine
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"path/filepath"
-	"strconv"
-	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
@@ -292,140 +288,3 @@ func (o *terraformOverrides) sourceFields(
 	}
 }
 
-// terraformFindingSource selects the source file for a finding on an effective
-// block and returns the declaration key for inventory association.
-func terraformFindingSource(
-	file *model.FileMetadata, path model.SourcePath, searchKey string,
-) (*model.TerraformOverrideFinding, model.TerraformBlock) {
-	if len(file.TerraformOverrides) == 0 {
-		return nil, model.TerraformBlock{}
-	}
-	key, field := overrideFindingPath(path, searchKey)
-	source := file.TerraformOverrides[key]
-	if key.Kind == "" {
-		if source != nil {
-			key.Kind = dataRoot
-		} else {
-			key.Kind = terraformResourceBlock
-			source = file.TerraformOverrides[key]
-		}
-	}
-	if source == nil {
-		return nil, model.TerraformBlock{}
-	}
-	sourceID := source.Fields[field]
-	return &model.TerraformOverrideFinding{
-		SourceFileID: sourceID, DeclarationStart: source.DeclarationStart,
-	}, key
-}
-
-func overrideFindingPath(path model.SourcePath, searchKey string) (block model.TerraformBlock, property string) {
-	if len(path) >= 3 && !path[0].IsIndex && !path[1].IsIndex && !path[2].IsIndex {
-		key := model.TerraformBlock{Kind: path[0].Key, Type: path[1].Key, Name: path[2].Key}
-		if len(path) > 3 && !path[3].IsIndex {
-			field := path[3].Key
-			if field == terraformLifecycleBlock && len(path) > 4 && !path[4].IsIndex {
-				field += "." + path[4].Key
-			}
-			return key, field
-		}
-		return key, ""
-	}
-	return legacyOverrideFindingPath(searchKey)
-}
-
-func legacyOverrideFindingPath(searchKey string) (block model.TerraformBlock, property string) {
-	key, kind := searchKey, ""
-	if rest, explicit := strings.CutPrefix(key, "resource."); explicit {
-		kind, key = terraformResourceBlock, rest
-	} else if rest, explicit := strings.CutPrefix(key, "data."); explicit {
-		kind, key = dataRoot, rest
-	}
-	typ, name, tail := legacyTerraformBlockPath(key)
-	tail = strings.TrimLeft(tail, "./")
-	field := tail
-	if end := strings.IndexAny(tail, "[./"); end >= 0 {
-		field = tail[:end]
-		if field == terraformLifecycleBlock {
-			if next := strings.IndexAny(tail[end:], "./"); next >= 0 {
-				member := tail[end+next+1:]
-				if stop := strings.IndexAny(member, "[./"); stop >= 0 {
-					member = member[:stop]
-				}
-				field += "." + member
-			}
-		}
-	}
-	return model.TerraformBlock{Kind: kind, Type: typ, Name: name}, field
-}
-
-// Legacy rules use bracketed or dotted labels, optionally wrapped in {{...}}
-// or quotes. Decode labels here so attribution, overrides, and inventory use
-// the same declaration identity. Structured source paths bypass this parser.
-func legacyTerraformBlockPath(key string) (typ, name, tail string) {
-	end := strings.IndexAny(key, "[./")
-	if end < 0 {
-		return key, "", ""
-	}
-	typ, label := key[:end], key[end+1:]
-	if key[end] == '[' {
-		name, tail, _ = strings.Cut(label, "]")
-	} else if split := strings.IndexAny(label, "[./"); split >= 0 {
-		name, tail = label[:split], label[split:]
-	} else {
-		name = label
-	}
-	name = strings.Trim(name, `"'`)
-	name = strings.Trim(strings.TrimSuffix(strings.TrimPrefix(name, "{{"), "}}"), `"'`)
-	return typ, name, tail
-}
-
-func (q *QueryContext) findingSourceFile(file *model.FileMetadata, override *model.TerraformOverrideFinding) *model.FileMetadata {
-	if override != nil && override.SourceFileID != "" {
-		if written := q.Files[override.SourceFileID]; written != nil {
-			return written
-		}
-	}
-	return file
-}
-
-func (q *QueryContext) locateStructuredFinding(
-	ctx context.Context, file *model.FileMetadata, override *model.TerraformOverrideFinding, path model.SourcePath, d *detector.DetectLine,
-) (model.VulnerabilityLines, error) {
-	if override == nil || override.SourceFileID == "" || !tfpath.IsJSONConfig(file.FilePath) {
-		return q.locateWrittenSource(ctx, file, path, d)
-	}
-	// Use the existing JSON detector when an effective HCL path leads to a
-	// JSON override. The written-path resolver currently supports native HCL.
-	key := terraformLegacyPath(path)
-	if key == "" {
-		// This error deliberately drops the finding because its written location is unknown.
-		return model.VulnerabilityLines{}, errors.New("incomplete Terraform block path")
-	}
-	lines := d.DetectLine(ctx, file, key)
-	if lines.Line < 1 {
-		return lines, errors.New("no written location in the Terraform JSON override")
-	}
-	return lines, nil
-}
-
-func terraformLegacyPath(path model.SourcePath) string {
-	if len(path) < 3 {
-		return ""
-	}
-	var key strings.Builder
-	if path[0].Key == dataRoot {
-		key.WriteString(dataTypePrefix)
-	}
-	key.WriteString(path[1].Key)
-	key.WriteString("[{{" + path[2].Key + "}}]")
-	for _, part := range path[3:] {
-		if part.IsIndex {
-			key.WriteString("[" + strconv.Itoa(part.Index) + "]")
-			continue
-		}
-		key.WriteByte('.')
-		key.WriteString(part.Key)
-	}
-	return key.String()
-}

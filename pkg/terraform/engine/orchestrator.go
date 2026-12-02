@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"context"
@@ -12,7 +12,8 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
-	"github.com/DataDog/datadog-iac-scanner/pkg/config"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
@@ -21,28 +22,10 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// findingRouter transforms a rule's decoded findings into reportable scan
-// findings (e.g. expanding deduplicated module findings to extra callers,
-// attributing external module file findings, resolving call-site locations,
-// and applying caller-level path filters and suppressions).
-type findingRouter interface {
-	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
-	Occurrences(documentID string) []*model.ResourceOccurrence
-}
-
-// platformEvalPlan holds the pre-eval outputs and post-eval finding router
-// produced by platform-specific orchestration for a single Inspect call.
-type platformEvalPlan struct {
-	extraDocs       []model.Document
-	syntheticFiles  []*model.FileMetadata
-	enrichedModules []tfmodules.ParsedModule
-	router          findingRouter
-}
-
-// terraformOrchestrator encapsulates Terraform-specific configuration and
-// pre-/post-eval module orchestration so Inspector.Inspect remains focused on
-// generic Rego evaluation.
-type terraformOrchestrator struct {
+// Orchestrator implements engine.PlatformHook for Terraform, encapsulating
+// module resolution, argument binding, override merging, instance expansion,
+// inventory reporting, and post-eval finding routing/attribution.
+type Orchestrator struct {
 	remoteModuleDirs       map[string]RemoteModuleDirectory
 	remoteModuleProvenance map[string]RemoteModuleProvenance
 	externalPathRoots      map[string]bool
@@ -50,15 +33,21 @@ type terraformOrchestrator struct {
 	rootVars               map[string]cty.Value
 }
 
-func (o *terraformOrchestrator) setRemoteModuleDirectories(sourceToDir map[string]RemoteModuleDirectory) {
+// NewOrchestrator creates a Terraform PlatformHook ready to be configured and
+// attached to an engine.Inspector via SetPlatformHook.
+func NewOrchestrator() *Orchestrator {
+	return &Orchestrator{}
+}
+
+func (o *Orchestrator) SetRemoteModuleDirectories(sourceToDir map[string]RemoteModuleDirectory) {
 	o.remoteModuleDirs = sourceToDir
 }
 
-func (o *terraformOrchestrator) setRemoteModuleProvenance(sourceToProvenance map[string]RemoteModuleProvenance) {
+func (o *Orchestrator) SetRemoteModuleProvenance(sourceToProvenance map[string]RemoteModuleProvenance) {
 	o.remoteModuleProvenance = sourceToProvenance
 }
 
-func (o *terraformOrchestrator) setExternalModulePaths(paths []string) {
+func (o *Orchestrator) SetExternalModulePaths(paths []string) {
 	if len(paths) == 0 {
 		o.externalPathRoots = nil
 		return
@@ -70,15 +59,19 @@ func (o *terraformOrchestrator) setExternalModulePaths(paths []string) {
 	o.externalPathRoots = roots
 }
 
-func (o *terraformOrchestrator) setMergeAllow(paths []string) {
+// SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
+func (o *Orchestrator) SetMergeAllow(paths []string) {
 	o.mergeAllow = tfpath.AllowSet(paths)
 }
 
-func (o *terraformOrchestrator) setRootVars(vars map[string]cty.Value) {
+// SetTerraformRootVars supplies the scan's explicitly selected Terraform inputs.
+func (o *Orchestrator) SetTerraformRootVars(vars map[string]cty.Value) {
 	o.rootVars = maps.Clone(vars)
 }
 
-func (o *terraformOrchestrator) isExternalModulePath(filePath string) bool {
+// IsExternalPath reports whether filePath lies inside a configured external
+// module path root.
+func (o *Orchestrator) IsExternalPath(filePath string) bool {
 	if len(o.externalPathRoots) == 0 {
 		return false
 	}
@@ -94,7 +87,7 @@ func (o *terraformOrchestrator) isExternalModulePath(filePath string) bool {
 	}
 }
 
-func (o *terraformOrchestrator) buildModuleProvenanceLookup() moduleProvenanceLookup {
+func (o *Orchestrator) buildModuleProvenanceLookup() moduleProvenanceLookup {
 	return func(callerRoot, source, version, moduleName string) (RemoteModuleProvenance, bool) {
 		if o.remoteModuleProvenance != nil {
 			for _, key := range []string{
@@ -123,7 +116,7 @@ func (o *terraformOrchestrator) buildModuleProvenanceLookup() moduleProvenanceLo
 	}
 }
 
-func (o *terraformOrchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolver {
+func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolver {
 	if len(o.remoteModuleDirs) == 0 {
 		return nil
 	}
@@ -135,33 +128,30 @@ func (o *terraformOrchestrator) buildRemoteResolver(repoPath string) tfeval.Remo
 	}
 }
 
-func (o *terraformOrchestrator) buildModuleMetadataResolver(repoPath string) tfmodules.RemoteResolver {
+func (o *Orchestrator) buildModuleMetadataResolver(repoPath string) tfmodules.RemoteResolver {
 	if len(o.remoteModuleDirs) == 0 {
 		return nil
 	}
 	return moduleMetadataResolver{dirs: o.remoteModuleDirs, repoPath: repoPath}
 }
 
-// prepareEval runs Terraform-specific pre-eval steps (local/remote module
-// instantiation, HCL module metadata parsing, variable enrichment) and builds
-// the post-eval finding router for one Inspect call.
-func (o *terraformOrchestrator) prepareEval(
-	ctx context.Context,
-	c *Inspector,
-	files model.FileMetadatas,
-	platforms []string,
-	queries []model.QueryMetadata,
-	occurrences documentOccurrenceIndex,
-) (*platformEvalPlan, error) {
+// PrepareEval implements engine.PlatformHook.
+func (o *Orchestrator) PrepareEval(ctx context.Context, req engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	contextLogger := logger.FromContext(ctx)
 
 	var moduleDocs []model.Document
 	var moduleExtras map[string][]extraCallerInfo
 	var moduleFiles map[string]*moduleFileCalls
 	var syntheticFiles []*model.FileMetadata
-	if shouldInstantiateLocalModules(platforms, files) {
-		targets := ruleTargetedResourceTypes(queries, c.terraformRuleLibraries()...)
-		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = c.instantiateLocalModules(ctx, files, targets, occurrences)
+	if shouldInstantiateLocalModules(req.Platforms, req.Files) {
+		var libs []string
+		if req.RuleLibraries != nil {
+			libs = req.RuleLibraries("terraform")
+		}
+		targets := engine.RuleTargetedResourceTypes(req.Queries, libs...)
+		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
+			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, targets, req.Occurrences,
+		)
 		// A canceled scan must not scan the modules that were evaluated only in
 		// part; instantiateLocalModules mutates nothing in that case.
 		if err := ctx.Err(); err != nil {
@@ -173,7 +163,7 @@ func (o *terraformOrchestrator) prepareEval(
 	// Step 1: Parse Terraform modules. A genuine per-file HCL parse failure is
 	// non-fatal (logged, scan continues), but a context cancellation must abort
 	// the scan rather than proceed with partial module data.
-	parsedModules, err := tfmodules.ParseTerraformModules(ctx, c.fsys, files, c.numWorkers)
+	parsedModules, err := tfmodules.ParseTerraformModules(ctx, req.FS, req.Files, req.NumWorkers)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -186,19 +176,29 @@ func (o *terraformOrchestrator) prepareEval(
 	// cancellation must abort the scan rather than proceed with partial module
 	// data; per-module parse failures are non-fatal and handled internally.
 	enrichedModules, err := tfmodules.ParseAllModuleVariables(
-		ctx, c.fsys, parsedModules, c.repoPath, o.buildModuleMetadataResolver(c.repoPath), o.mergeAllow)
+		ctx, req.FS, parsedModules, req.RepoPath, o.buildModuleMetadataResolver(req.RepoPath), o.mergeAllow)
 	if err != nil {
 		return nil, err
 	}
 
-	routing := newFindingRouting(moduleExtras, moduleFiles, files, c.repoPath, o.isExternalModulePath)
-	routing.occurrences = occurrences
+	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
+	routing.occurrences = req.Occurrences
 
-	return &platformEvalPlan{
-		extraDocs:       moduleDocs,
-		syntheticFiles:  syntheticFiles,
-		enrichedModules: enrichedModules,
-		router:          routing,
+	var mergeBaseData engine.BaseDataMerger
+	if enrichedModules != nil {
+		mergeBaseData = func(platform, inputData string) (string, error) {
+			if !strings.EqualFold(platform, "Terraform") {
+				return inputData, nil
+			}
+			return source.MergeModulesData(enrichedModules, inputData)
+		}
+	}
+
+	return &engine.PlatformEvalPlan{
+		ExtraDocs:      moduleDocs,
+		SyntheticFiles: syntheticFiles,
+		MergeBaseData:  mergeBaseData,
+		Router:         routing,
 	}, nil
 }
 

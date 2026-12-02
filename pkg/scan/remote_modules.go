@@ -15,7 +15,7 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -39,8 +39,8 @@ func (c *Client) resolveTerraformModulesForScan(
 ) (
 	moduleCleanup func(),
 	remoteModulePaths []string,
-	remoteSourceDirs map[string]engine.RemoteModuleDirectory,
-	remoteModuleProvenance map[string]engine.RemoteModuleProvenance,
+	remoteSourceDirs map[string]tfengine.RemoteModuleDirectory,
+	remoteModuleProvenance map[string]tfengine.RemoteModuleProvenance,
 	err error,
 ) {
 	if !platformsIncludeTerraform(paramsPlatforms) || !c.shouldPreScanTerraformModules(extractedPaths.Path) {
@@ -95,16 +95,16 @@ func (c *Client) resolveTerraformModulesForScan(
 		}
 	}
 	setModuleDocumentSources(extractedPaths.ExtractionMap, result.Modules, c.ScanParams.RepoPath)
-	remoteSourceDirs = make(map[string]engine.RemoteModuleDirectory, len(result.Modules)*3)
-	remoteModuleProvenance = make(map[string]engine.RemoteModuleProvenance, len(result.Modules)*3)
+	remoteSourceDirs = make(map[string]tfengine.RemoteModuleDirectory, len(result.Modules)*3)
+	remoteModuleProvenance = make(map[string]tfengine.RemoteModuleProvenance, len(result.Modules)*3)
 	for i := range result.Modules {
 		module := &result.Modules[i]
-		directory := engine.RemoteModuleDirectory{
+		directory := tfengine.RemoteModuleDirectory{
 			Path:        module.LocalPath,
 			PackageRoot: module.PackageRoot,
 		}
 		sourceType := resolvedModuleSourceType(module)
-		provenance := engine.RemoteModuleProvenance{
+		provenance := tfengine.RemoteModuleProvenance{
 			Source:          module.Source,
 			ResolvedVersion: module.ResolvedVersion,
 			ResolvedRef:     module.ResolvedRef,
@@ -114,9 +114,9 @@ func (c *Client) resolveTerraformModulesForScan(
 			PackageRoot:     module.PackageRoot,
 		}
 		for _, key := range []string{
-			engine.RemoteModuleKey(module.CallerRoot, module.Source, module.Version),
-			engine.RemoteModuleCallKey(module.CallerRoot, module.Source, module.Version, module.Name),
-			engine.RemoteModuleCallKey(module.CallerRoot, module.Source, "", module.Name),
+			tfengine.RemoteModuleKey(module.CallerRoot, module.Source, module.Version),
+			tfengine.RemoteModuleCallKey(module.CallerRoot, module.Source, module.Version, module.Name),
+			tfengine.RemoteModuleCallKey(module.CallerRoot, module.Source, "", module.Name),
 		} {
 			remoteSourceDirs[key] = directory
 			remoteModuleProvenance[key] = provenance
@@ -204,7 +204,7 @@ func modulePackageCallPaths(modules []modulegraph.ResolvedModule, repoRoot strin
 	return callPaths
 }
 
-func remoteModulePackageRoots(directories map[string]engine.RemoteModuleDirectory) []string {
+func remoteModulePackageRoots(directories map[string]tfengine.RemoteModuleDirectory) []string {
 	roots := make([]string, 0, len(directories))
 	for _, directory := range directories {
 		roots = append(roots, directory.PackageRoot)

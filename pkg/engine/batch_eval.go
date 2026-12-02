@@ -15,7 +15,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
@@ -194,11 +193,11 @@ func (c *Inspector) evalQueryBatch(
 	payloads platformPayloads,
 	queries []model.QueryMetadata,
 	batch queryBatch,
-	modules []tfmodules.ParsedModule,
+	mergeBaseData BaseDataMerger,
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing findingRouter,
+	routing FindingRouter,
 	plans []ruleExecPlan,
 	out []QueryResult,
 ) {
@@ -219,7 +218,7 @@ func (c *Inspector) evalQueryBatch(
 				plan = &plans[qid]
 			}
 			out[qid] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, qid,
-				modules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+				mergeBaseData, baseStores, baseDataHashes, sharedQueries, routing, plan)
 		}
 		return
 	}

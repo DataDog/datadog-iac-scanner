@@ -26,6 +26,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
@@ -143,20 +144,22 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		return nil, err
 	}
 
+	tfHook := tfengine.NewOrchestrator()
 	if len(remoteSourceDirs) > 0 {
-		inspector.SetRemoteModuleDirectories(remoteSourceDirs)
+		tfHook.SetRemoteModuleDirectories(remoteSourceDirs)
 	}
 	if len(remoteModuleProvenance) > 0 {
-		inspector.SetRemoteModuleProvenance(remoteModuleProvenance)
+		tfHook.SetRemoteModuleProvenance(remoteModuleProvenance)
 	}
-	inspector.SetExternalModulePaths(remoteModulePaths)
-	inspector.SetInventory(c.inventory.sink())
-	inspector.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
+	tfHook.SetExternalModulePaths(remoteModulePaths)
+	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
 	if c.inMemory {
-		inspector.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), remoteModulePaths...))
+		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), remoteModulePaths...))
 	} else {
-		inspector.SetMergeAllow(append(append([]string{}, c.walkInventory...), remoteModulePaths...))
+		tfHook.SetMergeAllow(append(append([]string{}, c.walkInventory...), remoteModulePaths...))
 	}
+	inspector.SetPlatformHook(tfHook)
+	inspector.SetInventory(c.inventory.sink())
 
 	contextLogger.Info().Msgf("Finished inspect query source %v", querySource)
 

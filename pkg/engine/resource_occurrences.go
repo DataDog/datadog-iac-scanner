@@ -190,7 +190,7 @@ func cloudFormationCollectionOccurrence(occurrences []*model.ResourceOccurrence,
 }
 
 func terraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
-	block, _ := overrideFindingPath(path, key)
+	block, _ := OverrideFindingPath(path, key)
 	if block.Type == "" || block.Name == "" {
 		return nil
 	}
@@ -254,7 +254,7 @@ func terraformDeclaredOccurrences(
 
 // callerOccurrences rebinds a finding on a shared rule document to the
 // declaration instances of the caller whose document was deduplicated.
-func callerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
+func CallerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
 	var matched []*model.ResourceOccurrence
 	for _, occurrence := range source {
 		for _, candidate := range caller {

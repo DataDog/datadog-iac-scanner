@@ -16,7 +16,7 @@
 //     and resource types no rule targets continue to be scanned where written.
 //   - Unevaluated fallback (pre-scan bug): fetched module files present without
 //     remoteModuleDirs are scanned with parser variable defaults, not caller inputs.
-package engine
+package tfengine
 
 import (
 	"context"

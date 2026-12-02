@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"strings"
@@ -56,7 +56,7 @@ func (m *rootMerge) addRootResources(resources []tfeval.ResolvedResource) int {
 	count := 0
 	for i := range resources {
 		r := &resources[i]
-		if r.ModuleAddress != "" || !m.targets.matches(r.Type) {
+		if r.ModuleAddress != "" || !m.targets.Matches(r.Type) {
 			continue
 		}
 		fm := m.byAbsPath[absPath(r.DefinedIn, m.repoPath)]
@@ -118,7 +118,7 @@ func (m *rootMerge) recordRootDeclarations(blocks []*hclsyntax.Block) {
 	// blocks with count = 0 or an empty for_each. Those have no resource value
 	// to project, but their as-written copy must not produce findings either.
 	for _, block := range blocks {
-		if len(block.Labels) != 2 || !m.targets.matches(block.Labels[0]) {
+		if len(block.Labels) != 2 || !m.targets.Matches(block.Labels[0]) {
 			continue
 		}
 		file := m.byAbsPath[absPath(block.TypeRange.Filename, m.repoPath)]
