@@ -1107,7 +1107,7 @@ func (t *tracker) unsureKeys(v ast.Value) bool {
 	}
 	found := false
 	o.Foreach(func(k, _ *ast.Term) {
-		if !found && isMarker(k.Value) {
+		if !found && containsMarker(k.Value) {
 			found = true
 		}
 	})
@@ -1824,7 +1824,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if unboundVar(args[1-i], lookup) {
 			return true // the value moves into a variable, checked where it is used
 		}
-		if shapeDiffers(val, other(1-i)) {
+		if !t.unsureKeys(val) && !t.unsureKeys(other(1-i)) && shapeDiffers(val, other(1-i)) {
 			return true
 		}
 		// Unification of two bound values: a success in a positive context
@@ -1834,7 +1834,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		if len(args) != 2 {
 			return false
 		}
-		if shapeDiffers(val, other(1-i)) {
+		if !t.unsureKeys(val) && !t.unsureKeys(other(1-i)) && shapeDiffers(val, other(1-i)) {
 			return true // a collection never equals null, a scalar, or a collection of another shape
 		}
 		return op == "equal" && !universal && !t.holdsMarker(other(1-i))
@@ -1859,7 +1859,7 @@ func (t *tracker) deepExempt(expr *ast.Expr, term *ast.Term, val ast.Value, op s
 		}
 		return !universal && !t.holdsMarker(other(2))
 	case "count", "object.keys":
-		return i == 0 && !isSet(val) // the shape is known; members of a set may merge
+		return i == 0 && !isSet(val) && !t.unsureKeys(val) // the shape is known unless a key holds a marker; members of a set may merge
 	case "print":
 		return true
 	case "object.get":
@@ -1958,13 +1958,13 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		if o == nil {
 			return false
 		}
-		if shapeDiffers(val, o) {
+		if !t.unsureKeys(val) && !t.unsureKeys(o) && shapeDiffers(val, o) {
 			return true
 		}
 		if t.holdsMarker(o) {
 			return false // both sides may hold a marker that matches
 		}
-		if provablyUnequal(val, o) {
+		if o.IsGround() && provablyUnequal(val, o) {
 			return true
 		}
 		return !u.universal && u.op != "neq"
@@ -1988,7 +1988,7 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		}
 		return !u.universal && !t.holdsMarker(other(2))
 	case "count", "object.keys":
-		return i == 0 && (!isSet(val) || t.dataKeysDistinct(val))
+		return i == 0 && (!isSet(val) || t.dataKeysDistinct(val)) && !t.unsureKeys(val)
 	case "print":
 		return true
 	case "object.get":
@@ -1997,8 +1997,8 @@ func (t *tracker) metaExempt(u use, val ast.Value) bool {
 		}
 		return !t.getPassesMarker(val, other(1))
 	case "walk":
-		if len(args) != 2 {
-			return false
+		if len(args) != 2 || u.universal {
+			return false // under a not/comprehension, the paths a marker's children would add are seen
 		}
 		if i != 0 {
 			return true
@@ -2590,7 +2590,9 @@ func containsDataMarker(v ast.Value) bool {
 			if found || k.Equal(metaKey) {
 				return
 			}
-			if containsDataMarker(k.Value) || containsDataMarker(e.Value) {
+			// Keys are identity: a marker anywhere in a key (even one holding _dd_meta)
+			// makes the object data-deep.
+			if containsMarker(k.Value) || containsDataMarker(e.Value) {
 				found = true
 			}
 		})

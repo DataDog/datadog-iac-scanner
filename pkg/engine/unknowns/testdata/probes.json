@@ -1445,7 +1445,7 @@
   ]
  },
  {
-  "name": "META a1 walk under not over a resource whose only marker is in _dd_meta (kept)",
+  "name": "META a1 walk under not over a resource whose only marker is in _dd_meta (dropped: conservative, walk under not is charged; see META-REVIEW W1)",
   "body": "has_tags(r) if { walk(r, [p, _]); p == [\"tags\"] }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_tags(r) }",
   "input": {
    "objs": {
@@ -1471,9 +1471,7 @@
     }
    }
   },
-  "want": [
-   "r2"
-  ]
+  "want": []
  },
  {
   "name": "META a2 walk under not binds a metadata marker and reads it (dropped)",
@@ -1943,5 +1941,494 @@
   "want": [
    "two"
   ]
+ },
+ {
+  "name": "META-REVIEW W1 walk under not, path through metadata marker child (r1 dropped: its metadata marker could add the path; r2 has no unknown and is kept, as in the old tracker)",
+  "body": "has_path(r) if { walk(r, [p, _]); p == [\"_dd_meta\",\"exists\",\"x\"] }\n\nDatadogPolicy contains n if { some n, r in input.objs; not has_path(r) }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ],
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "key": "_dd_meta"
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-REVIEW W2b count of walk paths 8",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; ps := [p | walk(r, [p, _])]; count(ps) == 8 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ],
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "key": "_dd_meta"
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW W6 walk filter unknown path keys (r1 dropped; r2 has no unknown and is kept, as in the old tracker)",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; ks := {k | walk(r, [p, _]); k := p[_]}; not \"x\" in ks }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "public",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b",
+      "exists": true
+     }
+    }
+   },
+   "known": [
+    {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": true
+     }
+    }
+   ],
+   "ref": {
+    "acl": "private",
+    "tags": {
+     "Team": "a"
+    },
+    "_dd_meta": {
+     "address": "aws_s3_bucket.a",
+     "exists": true
+    }
+   },
+   "key": "_dd_meta"
+  },
+  "want": [
+   "r2"
+  ]
+ },
+ {
+  "name": "META-REVIEW K1 meta count object keyed by resources",
+  "body": "DatadogPolicy contains \"two\" if { o := {x: 1 | some x in input.objs2}; count(o) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   },
+   "objs2": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW K2 meta not eq object keyed by resource vs literal keyed by ref",
+  "body": "DatadogPolicy contains \"ne\" if { o := {x: 1 | some x in input.objs}; not o == {input.ref: 1} }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   },
+   "objs2": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW K5 meta lookup in object keyed by resource",
+  "body": "DatadogPolicy contains \"miss\" if { o := {x: 1 | some x in input.objs}; not o[input.ref] }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   },
+   "objs2": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW Z3 pattern with named vars, l := r wrapped direct",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not sp(r) }\n\nsp(x) if { {\"acl\": a, \"tags\": b, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}} = x }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW Z6 comprehension named vars",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count([1 | {\"acl\": a, \"tags\": b, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}} = r]) == 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW Z1 pattern with wildcards",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; not sp([r]) }\n\nsp(l) if { some {\"acl\": _, \"tags\": _, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}} in l }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW S9 meta object comprehension keyed by resource then count",
+  "body": "DatadogPolicy contains \"two\" if { o := {x: 1 | some x in input.objs}; count(o) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW Y9 comprehension pattern with unbound var, meta",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count([a | {\"acl\": a, \"tags\": {\"Team\":\"a\"}, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}} = r]) == 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW K6 meta count object keyed by array of resources",
+  "body": "DatadogPolicy contains \"two\" if { o := {[x]: 1 | some x in input.objs2}; count(o) == 2 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   },
+   "objs2": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW K8 meta count object.union of an object keyed by resources",
+  "body": "DatadogPolicy contains \"three\" if { o := object.union({x: 1 | some x in input.objs2}, {\"q\": 1}); count(o) == 3 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    }
+   },
+   "ref": {
+    "acl": "private",
+    "_dd_meta": {
+     "address": "aws_s3_bucket.b"
+    }
+   },
+   "objs2": {
+    "r1": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": {
+       "$unknown": true
+      }
+     }
+    },
+    "r2": {
+     "acl": "private",
+     "_dd_meta": {
+      "address": "aws_s3_bucket.b"
+     }
+    }
+   }
+  },
+  "want": []
+ },
+ {
+  "name": "META-REVIEW Y13 comprehension pattern with the variables on the right",
+  "body": "DatadogPolicy contains n if { some n, r in input.objs; count([a | r = {\"acl\": a, \"tags\": {\"Team\":\"a\"}, \"_dd_meta\": {\"address\":\"aws_s3_bucket.a\",\"exists\":true}}]) == 0 }",
+  "input": {
+   "objs": {
+    "r1": {
+     "acl": "private",
+     "tags": {
+      "Team": "a"
+     },
+     "_dd_meta": {
+      "address": "aws_s3_bucket.a",
+      "exists": {
+       "$unknown": true
+      }
+     }
+    }
+   }
+  },
+  "want": []
  }
 ]
