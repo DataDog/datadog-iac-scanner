@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	formatSarif      = "sarif"
+	// FormatSarif is the SARIF report format identifier.
+	FormatSarif      = "sarif"
 	formatSimpleJSON = "simple-json"
 )
 
-var reportGenerators = map[string]func(ctx context.Context, path, filename string, body interface{}, sciInfo *model.SCIInfo) error{
-	formatSarif:      PrintSarifReport,
-	formatSimpleJSON: PrintSimpleJSONReport,
+var reportGenerators = map[string]func(ctx context.Context, path, filename string, summary *model.Summary, sciInfo *model.SCIInfo) error{
+	FormatSarif:      printSarifReport,
+	formatSimpleJSON: printSimpleJSONReport,
 }
 
 // GetSupportedReportFormats returns the CLI-supported report output formats.
@@ -37,25 +38,24 @@ func GetSupportedReportFormats() []string {
 // Suppressed findings are kept in the Summary so SARIF can emit them under
 // `suppressions[]`; every other report format gets a filtered copy that drops
 // them, matching the CLI counters and avoiding leaks into non-SARIF outputs.
-func GenerateReport(ctx context.Context, path, filename string, body interface{}, formats []string, sciInfo *model.SCIInfo) error {
+func GenerateReport(ctx context.Context, path, filename string, summary *model.Summary, formats []string, sciInfo *model.SCIInfo) error {
 	log.Debug().Msgf("report.GenerateReport()")
 	metrics.Metric.Start("generate_report")
 	defer metrics.Metric.Stop()
 
 	// The filtered copy holds every reported finding again, so it is built
 	// only once a format that reads it is reached.
-	nonSarifBody := body
-	filtered := false
+	var nonSarifSummary *model.Summary
 
 	var err error
 	for _, format := range formats {
 		format = strings.ToLower(format)
-		target := body
-		if format != formatSarif {
-			if summary, ok := body.(*model.Summary); ok && !filtered {
-				nonSarifBody, filtered = summary.WithoutSuppressed(), true
+		target := summary
+		if format != FormatSarif && summary != nil {
+			if nonSarifSummary == nil {
+				nonSarifSummary = summary.WithoutSuppressed()
 			}
-			target = nonSarifBody
+			target = nonSarifSummary
 		}
 		generator, ok := reportGenerators[format]
 		if !ok {

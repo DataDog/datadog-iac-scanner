@@ -13,28 +13,24 @@ import (
 	reportModel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
 )
 
-// PrintSarifReport creates a report file on sarif format, fetching the ID and GUID from relationships to be inputted to taxonomies field
-func PrintSarifReport(ctx context.Context, path, filename string, body interface{}, sciInfo *model.SCIInfo) error {
+// printSarifReport creates a report file on sarif format, fetching the ID and GUID from relationships to be inputted to taxonomies field.
+func printSarifReport(ctx context.Context, path, filename string, summary *model.Summary, sciInfo *model.SCIInfo) error {
 	if !strings.HasSuffix(filename, ".sarif") {
 		filename += ".sarif"
 	}
-	if body != "" {
-		summary, err := getSummary(body)
-		if err != nil {
-			return err
-		}
 
+	var body interface{} = ""
+	if summary != nil {
 		sarifReport := reportModel.NewSarifReport()
 		for idx := range summary.Queries {
 			if err := sarifReport.BuildSarifIssue(ctx, &summary.Queries[idx], *sciInfo); err != nil {
 				return err
 			}
 		}
-		if err := sarifReport.AddTags(ctx, &summary, &sciInfo.DiffAware); err != nil {
+		if err := sarifReport.AddTags(ctx, summary, &sciInfo.DiffAware); err != nil {
 			return err
 		}
 		sarifReport.SortResults()
-
 		body = sarifReport
 	}
 

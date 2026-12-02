@@ -241,7 +241,7 @@ func runV14Scan(t *testing.T, cfg config.IacConfig, scanDirs ...string) scanResu
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
 
-	meta, err := scan.ExecuteScan(ctx, params)
+	meta, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	return scanResult{metadata: meta, sarifDir: outDir, nameMap: sarifRuleIDMap(t)}
 }

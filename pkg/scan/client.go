@@ -8,11 +8,8 @@ package scan
 import (
 	"context"
 	"fmt"
-	"runtime"
-	"strings"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
@@ -25,6 +22,7 @@ import (
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/report"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog/log"
 )
@@ -47,7 +45,6 @@ func ParseTerraformModules(value string) (TerraformModulesSetting, error) {
 }
 
 const (
-	defaultReportFormat                = "sarif"
 	DefaultRemoteModuleMaxDepth        = 16
 	DefaultRemoteModuleMaxTotalBytes   = tfresolver.DefaultMaxTotalBytes
 	DefaultRemoteModuleMaxPackageBytes = tfresolver.DefaultMaxPackageBytes
@@ -205,7 +202,7 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 		PreviewLines:                3,
 		QueriesPath:                 []string{"./assets/queries"},
 		LibrariesPath:               "./assets/libraries",
-		ReportFormats:               []string{defaultReportFormat},
+		ReportFormats:               []string{report.FormatSarif},
 		Platform:                    platforms.Supported,
 		TerraformVarsPath:           "",
 		LineInfoPayload:             false,
@@ -229,32 +226,6 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 		ModuleResolutionTimeout:     DefaultModuleResolutionTimeout,
 		MaxModuleCacheBytes:         DefaultRemoteModuleMaxCacheBytes,
 	}, logCtx
-}
-
-// ExecuteScan logs the scan banner, initializes a Client with a default Printer,
-// and executes the full scan including report generation.
-func ExecuteScan(ctx context.Context, scanParams *Parameters, opts ...ClientOption) (ScanMetadata, error) {
-	versionMsg := fmt.Sprintf("\nScanning with %s\n\n", constants.GetVersion())
-	fmt.Println(versionMsg)
-	log.Info().Msgf("%s", strings.ReplaceAll(versionMsg, "\n", ""))
-	log.Info().Msgf("Operating system: %s", runtime.GOOS)
-	log.Info().Msgf("CPU: %.1f", getNumCPU())
-	log.Info().Msgf("Max file size permitted for scanning: %d MB", scanParams.MaxFileSizeFlag)
-	log.Info().Msgf("Max resolver depth permitted for resolving files: %d", scanParams.MaxResolverDepth)
-
-	client, err := NewClient(ctx, scanParams, consolePrinter.NewPrinter(), opts...)
-	if err != nil {
-		log.Err(err).Msgf("failed to create scan client: %v", err)
-		return ScanMetadata{}, err
-	}
-
-	scanMetadata, err := client.PerformScan(ctx)
-	if err != nil {
-		log.Err(err).Msgf("failed to perform scan: %v", err)
-		return ScanMetadata{}, err
-	}
-
-	return scanMetadata, nil
 }
 
 // NewClient initializes the client with all the required parameters. Optional

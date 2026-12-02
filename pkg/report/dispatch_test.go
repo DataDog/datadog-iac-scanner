@@ -22,7 +22,7 @@ func TestGenerateReport(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
-	require.NoError(t, GenerateReport(ctx, dir, "result", "", []string{"sarif"}, &model.SCIInfo{}))
+	require.NoError(t, GenerateReport(ctx, dir, "result", &model.Summary{}, []string{"sarif"}, &model.SCIInfo{}))
 	require.FileExists(t, filepath.Join(dir, "result.sarif"))
 }
 
@@ -31,7 +31,7 @@ func TestGenerateReport_SimpleJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	ctx := context.Background()
 
-	require.NoError(t, GenerateReport(ctx, tmpDir, "result", test.SummaryMock, []string{"simple-json"}, &model.SCIInfo{}))
+	require.NoError(t, GenerateReport(ctx, tmpDir, "result", &test.SummaryMock, []string{"simple-json"}, &model.SCIInfo{}))
 
 	raw, err := os.ReadFile(filepath.Join(tmpDir, "result.simple.json"))
 	require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestGenerateReport_SimpleJSON_Filenames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.inputFilename, func(t *testing.T) {
 			dir := t.TempDir()
-			require.NoError(t, GenerateReport(ctx, dir, tc.inputFilename, test.SummaryMock, []string{"simple-json"}, &model.SCIInfo{}))
+			require.NoError(t, GenerateReport(ctx, dir, tc.inputFilename, &test.SummaryMock, []string{"simple-json"}, &model.SCIInfo{}))
 			require.FileExists(t, filepath.Join(dir, tc.expectedFilename))
 		})
 	}
@@ -136,7 +136,7 @@ func TestGenerateReport_SimpleJSON_MultiFormat(t *testing.T) {
 	dir := t.TempDir()
 	ctx := context.Background()
 
-	require.NoError(t, GenerateReport(ctx, dir, "result", test.SummaryMock, []string{"sarif", "simple-json"}, &model.SCIInfo{}))
+	require.NoError(t, GenerateReport(ctx, dir, "result", &test.SummaryMock, []string{"sarif", "simple-json"}, &model.SCIInfo{}))
 
 	require.FileExists(t, filepath.Join(dir, "result.sarif"))
 	require.FileExists(t, filepath.Join(dir, "result.simple.json"))

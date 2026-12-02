@@ -118,7 +118,7 @@ func scanSARIF(t *testing.T, testPath string, queriesPaths []string, workers int
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	_, err := scan.ExecuteScan(ctx, params)
+	_, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	sarif, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
 	require.NoError(t, err)

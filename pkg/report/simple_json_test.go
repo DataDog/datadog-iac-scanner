@@ -26,7 +26,7 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 
 	t.Run("single query two findings", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, PrintSimpleJSONReport(ctx, dir, "output", test.SummaryMock, &model.SCIInfo{}))
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", &test.SummaryMock, &model.SCIInfo{}))
 
 		require.FileExists(t, filepath.Join(dir, "output.simple.json"))
 		findings := readFindings(t, dir, "output.simple.json")
@@ -45,7 +45,7 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 
 	t.Run("single critical finding", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, PrintSimpleJSONReport(ctx, dir, "output", test.SummaryMockCritical, &model.SCIInfo{}))
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", &test.SummaryMockCritical, &model.SCIInfo{}))
 
 		require.FileExists(t, filepath.Join(dir, "output.simple.json"))
 		findings := readFindings(t, dir, "output.simple.json")
@@ -60,7 +60,7 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 
 	t.Run("multi-query flattened", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, PrintSimpleJSONReport(ctx, dir, "output", test.ComplexSummaryMock, &model.SCIInfo{}))
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", &test.ComplexSummaryMock, &model.SCIInfo{}))
 
 		require.FileExists(t, filepath.Join(dir, "output.simple.json"))
 		findings := readFindings(t, dir, "output.simple.json")
@@ -91,7 +91,7 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 			},
 		}
 		dir := t.TempDir()
-		require.NoError(t, PrintSimpleJSONReport(ctx, dir, "output", summary, &model.SCIInfo{}))
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", &summary, &model.SCIInfo{}))
 
 		findings := readFindings(t, dir, "output.simple.json")
 		require.Len(t, findings, 1)
@@ -100,9 +100,9 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 		require.Equal(t, "Terraform", findings[0].Platform)
 	})
 
-	t.Run("empty body produces empty array", func(t *testing.T) {
+	t.Run("nil summary produces empty array", func(t *testing.T) {
 		dir := t.TempDir()
-		require.NoError(t, PrintSimpleJSONReport(ctx, dir, "output", "", &model.SCIInfo{}))
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", nil, &model.SCIInfo{}))
 
 		findings := readFindings(t, dir, "output.simple.json")
 		require.Empty(t, findings)

@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"io/ioutil"
 	"os"
 	"path/filepath"
@@ -285,12 +286,21 @@ func Test_PreparePaths(t *testing.T) {
 	}
 }
 
-func TestGetNumCPU(t *testing.T) {
-	require.Greater(t, getNumCPU(), float32(0))
-}
-
 func TestBuildDefaultParsers(t *testing.T) {
 	ctx := context.Background()
+
+	expectedBase := []string{
+		"*defaultYaml.Parser",
+		"*dockercompose.Parser",
+		"*terraform.Parser",
+		"*bicep.Parser",
+		"*cicd.Parser",
+		"*docker.Parser",
+		"*grpc.Parser",
+		"*buildah.Parser",
+		"*ansibleconfig.Parser",
+		"*hosts.Parser",
+	}
 
 	withoutJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
 		IncludeJSON:    false,
@@ -298,6 +308,11 @@ func TestBuildDefaultParsers(t *testing.T) {
 		CloudProviders: []string{""},
 	})
 	require.NoError(t, err)
+	gotWithoutJSON := make([]string, len(withoutJSON))
+	for i, p := range withoutJSON {
+		gotWithoutJSON[i] = fmt.Sprintf("%T", p.Parsers)
+	}
+	require.Equal(t, expectedBase, gotWithoutJSON)
 
 	withJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
 		IncludeJSON:    true,
@@ -305,5 +320,9 @@ func TestBuildDefaultParsers(t *testing.T) {
 		CloudProviders: []string{""},
 	})
 	require.NoError(t, err)
-	require.Equal(t, len(withoutJSON)+1, len(withJSON))
+	gotWithJSON := make([]string, len(withJSON))
+	for i, p := range withJSON {
+		gotWithJSON[i] = fmt.Sprintf("%T", p.Parsers)
+	}
+	require.Equal(t, append(expectedBase, "*json.Parser"), gotWithJSON)
 }

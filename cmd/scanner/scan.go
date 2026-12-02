@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -21,9 +22,12 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	git "github.com/go-git/go-git/v5"
+	"github.com/rs/zerolog/log"
 	cli "github.com/urfave/cli/v3"
 )
 
@@ -170,7 +174,7 @@ var scanAction = &cli.Command{
 		&cli.StringSliceFlag{
 			Name:  "report-format",
 			Usage: "output report formats (valid: sarif, simple-json)",
-			Value: []string{"sarif"},
+			Value: []string{report.FormatSarif},
 		},
 	}, retiredScanFlags()...),
 	Action: runScan,
@@ -441,7 +445,14 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		}))
 	}
 
-	metadata, err := scan.ExecuteScan(ctx, params, opts...)
+	logScanBanner(params)
+
+	client, err := scan.NewClient(ctx, params, printer.NewPrinter(), opts...)
+	if err != nil {
+		return errorWithExitCode(fmt.Errorf("error during IaC scan: %w", err), constants.EngineErrorCode)
+	}
+
+	metadata, err := client.PerformScan(ctx)
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("error during IaC scan: %w", err), constants.EngineErrorCode)
 	}
@@ -664,6 +675,17 @@ func openRepo(repoDir string) (*git.Repository, string, error) {
 		}
 		repoDir = newDir
 	}
+}
+
+// logScanBanner prints the scan startup banner and environment info.
+func logScanBanner(params *scan.Parameters) {
+	versionMsg := fmt.Sprintf("\nScanning with %s\n\n", constants.GetVersion())
+	fmt.Println(versionMsg)
+	log.Info().Msgf("%s", strings.ReplaceAll(versionMsg, "\n", ""))
+	log.Info().Msgf("Operating system: %s", runtime.GOOS)
+	log.Info().Msgf("CPU: %d", utils.AvailableCPUs())
+	log.Info().Msgf("Max file size permitted for scanning: %d MB", params.MaxFileSizeFlag)
+	log.Info().Msgf("Max resolver depth permitted for resolving files: %d", params.MaxResolverDepth)
 }
 
 // reportResult outputs some basic data about the scan

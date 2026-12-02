@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
 const (
@@ -51,27 +50,4 @@ func ExportJSONReport(ctx context.Context, path, filename string, body interface
 	defer closeFile(ctx, fullPath, filename, f)
 
 	return json.NewEncoder(f).Encode(body)
-}
-
-func getSummary(body interface{}) (sum model.Summary, err error) {
-	switch summary := body.(type) {
-	case model.Summary:
-		return summary, nil
-	case *model.Summary:
-		if summary == nil {
-			return model.Summary{}, nil
-		}
-		return *summary, nil
-	}
-
-	var summary model.Summary
-	result, err := json.Marshal(body)
-	if err != nil {
-		return model.Summary{}, err
-	}
-	if err := json.Unmarshal(result, &summary); err != nil {
-		return model.Summary{}, err
-	}
-
-	return summary, nil
 }

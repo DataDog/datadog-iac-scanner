@@ -170,7 +170,7 @@ func scanWithOfflineBundleOutput(t *testing.T, path, rulePlatform, library strin
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 
-	metadata, err := scan.ExecuteScan(ctx, params, scan.WithQuerySourceFactory(
+	metadata, err := executeScan(ctx, params, scan.WithQuerySourceFactory(
 		func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
 			return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
 		},
