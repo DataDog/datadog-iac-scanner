@@ -202,19 +202,30 @@ func finalizeCtyString(s string) (cty.Value, bool) {
 	return cty.StringVal(partialText(s)), true
 }
 
+// unknownMarker is the one marker of a value no static analysis can name. It
+// is shared by every caller and must never be written to.
+var unknownMarker = map[string]interface{}{Key: true}
+
 // Unknown returns the marker of a value no static analysis can name:
-// {"$unknown": true}, with no type and no not_null. Each call returns a new map.
+// {"$unknown": true}, with no type and no not_null. The map is shared, so the
+// caller must treat it as read-only.
 func Unknown() map[string]interface{} {
-	return map[string]interface{}{Key: true}
+	return unknownMarker
 }
+
+// Shared marker maps for the two kinds of unknown value. They are never
+// written, so every value of a kind holds the same map.
+var (
+	markerNullable = map[string]interface{}{Key: true}
+	markerNotNull  = map[string]interface{}{Key: true, NotNullKey: true}
+)
 
 // marker is the marker map of an unknown value with reference text ref.
 func marker(ref string) map[string]interface{} {
-	m := map[string]interface{}{Key: true}
 	if notNull(ref) {
-		m[NotNullKey] = true
+		return markerNotNull
 	}
-	return m
+	return markerNullable
 }
 
 func markerCty(ref string) cty.Value {

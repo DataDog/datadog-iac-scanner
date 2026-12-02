@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
@@ -64,14 +65,14 @@ func Build(body *hclsyntax.Body, t Target) map[string]interface{} {
 	if t.Unknown {
 		exists = unknownval.Unknown()
 	}
+	// type and name are the address without its module and instance key, so
+	// they are not written.
 	return map[string]interface{}{
 		"address":    Address(t),
-		"type":       t.Type,
-		"name":       t.Name,
 		"module":     t.Module,
 		"provider":   providerOf(body, t.Type),
 		"exists":     exists,
-		"references": referencesDocument(Collect(body)),
+		"references": referencesDocument(collectEntries(body)),
 	}
 }
 
@@ -120,20 +121,6 @@ func literalText(e hclsyntax.Expression) (string, bool) {
 	return "", false
 }
 
-// referencesDocument converts Collect's result to the document shape, with
-// lists as []interface{} like every other value of a document.
-func referencesDocument(refs map[string][]map[string]interface{}) map[string]interface{} {
-	out := make(map[string]interface{}, len(refs))
-	for path, entries := range refs {
-		list := make([]interface{}, len(entries))
-		for i, e := range entries {
-			list[i] = e
-		}
-		out[path] = list
-	}
-	return out
-}
-
 // metaArguments are the top-level arguments that are not data joins.
 var metaArguments = map[string]bool{
 	"count": true, "for_each": true, "provider": true, "depends_on": true, "lifecycle": true,
@@ -152,6 +139,21 @@ var reservedRoots = map[string]bool{
 // is an entry with an unknown address, so an absent path means the attribute
 // references nothing. Entries are sorted and distinct.
 func Collect(body *hclsyntax.Body) map[string][]map[string]interface{} {
+	entries := collectEntries(body)
+	out := make(map[string][]map[string]interface{}, len(entries))
+	for path, es := range entries {
+		list := make([]map[string]interface{}, len(es))
+		for i, e := range es {
+			list[i] = e.m
+		}
+		out[path] = list
+	}
+	return out
+}
+
+// collectEntries is Collect with each entry's order key, which the document
+// builder needs to intern equal content.
+func collectEntries(body *hclsyntax.Body) map[string][]entry {
 	w := &walker{entries: make(map[string][]entry), seen: make(map[string]map[string]bool)}
 	if body == nil {
 		w.add("", ref{})
@@ -186,7 +188,6 @@ type walker struct {
 }
 
 func (w *walker) add(path string, r ref) {
-	m := entryMap(r)
 	order := orderKey(r)
 	if w.seen[path] == nil {
 		w.seen[path] = make(map[string]bool)
@@ -195,20 +196,37 @@ func (w *walker) add(path string, r ref) {
 		return
 	}
 	w.seen[path][order] = true
-	w.entries[path] = append(w.entries[path], entry{order: order, m: m})
+	w.entries[path] = append(w.entries[path], entry{order: order, m: internEntry(order, r)})
 }
 
-func (w *walker) result() map[string][]map[string]interface{} {
-	out := make(map[string][]map[string]interface{}, len(w.entries))
-	for path, es := range w.entries {
+func (w *walker) result() map[string][]entry {
+	for _, es := range w.entries {
 		sort.Slice(es, func(i, j int) bool { return es[i].order < es[j].order })
-		list := make([]map[string]interface{}, len(es))
-		for i, e := range es {
-			list[i] = e.m
-		}
-		out[path] = list
 	}
-	return out
+	return w.entries
+}
+
+// Interning. A document has one _dd_meta per resource, and most of its
+// references repeat across resources: the same target, the same attribute, the
+// same unknown. Equal content is built once and shared, so the documents (and
+// the engine's conversion, which memoizes shared nodes) hold one copy. Shared
+// values are read-only; nothing writes to a document after it is built.
+var (
+	// entryIntern: order key -> entry map.
+	entryIntern sync.Map
+	// listIntern: list key -> []interface{} of entry maps, boxed once.
+	listIntern sync.Map
+	// refsIntern: references content key -> references map.
+	refsIntern sync.Map
+)
+
+// internEntry returns the shared entry map for an order key.
+func internEntry(order string, r ref) map[string]interface{} {
+	if v, ok := entryIntern.Load(order); ok {
+		return v.(map[string]interface{})
+	}
+	v, _ := entryIntern.LoadOrStore(order, entryMap(r))
+	return v.(map[string]interface{})
 }
 
 func entryMap(r ref) map[string]interface{} {
@@ -229,6 +247,64 @@ func entryMap(r ref) map[string]interface{} {
 		}
 	}
 	return m
+}
+
+// lengthPrefixed appends s to b with its length, so joined parts never collide.
+func lengthPrefixed(b *strings.Builder, s string) {
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
+}
+
+// listKey is the content key of a reference list.
+func listKey(es []entry) string {
+	var b strings.Builder
+	for _, e := range es {
+		lengthPrefixed(&b, e.order)
+	}
+	return b.String()
+}
+
+// internList returns the shared list of entry maps for the content key key.
+func internList(key string, es []entry) interface{} {
+	if v, ok := listIntern.Load(key); ok {
+		return v
+	}
+	list := make([]interface{}, len(es))
+	for i, e := range es {
+		list[i] = e.m
+	}
+	var boxed interface{} = list
+	v, _ := listIntern.LoadOrStore(key, boxed)
+	return v
+}
+
+// referencesDocument converts the entries to the document shape, with lists as
+// []interface{} like every other value of a document. Equal content is shared.
+func referencesDocument(entries map[string][]entry) map[string]interface{} {
+	paths := make([]string, 0, len(entries))
+	for path := range entries {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	keys := make([]string, len(paths))
+	var b strings.Builder
+	for i, path := range paths {
+		key := listKey(entries[path])
+		keys[i] = key
+		lengthPrefixed(&b, path)
+		lengthPrefixed(&b, key)
+	}
+	content := b.String()
+	if v, ok := refsIntern.Load(content); ok {
+		return v.(map[string]interface{})
+	}
+	out := make(map[string]interface{}, len(paths))
+	for i, path := range paths {
+		out[path] = internList(keys[i], entries[path])
+	}
+	v, _ := refsIntern.LoadOrStore(content, out)
+	return v.(map[string]interface{})
 }
 
 // orderKey sorts and dedupes entries by address, attribute and index text.

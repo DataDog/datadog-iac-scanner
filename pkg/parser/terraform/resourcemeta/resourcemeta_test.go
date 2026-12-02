@@ -300,8 +300,6 @@ func TestBuildFields(t *testing.T) {
 	})
 	checks := map[string]interface{}{
 		"address":  `module.net["a"].aws_s3_bucket_logging.l[0]`,
-		"type":     "aws_s3_bucket_logging",
-		"name":     "l",
 		"module":   `module.net["a"]`,
 		"provider": "aws",
 		"exists":   true,
@@ -309,6 +307,11 @@ func TestBuildFields(t *testing.T) {
 	for k, want := range checks {
 		if !reflect.DeepEqual(m[k], want) {
 			t.Errorf("%s: got %#v want %#v", k, m[k], want)
+		}
+	}
+	for _, k := range []string{"type", "name"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("%s must not be written: the address has it", k)
 		}
 	}
 	refs := m["references"].(map[string]interface{})

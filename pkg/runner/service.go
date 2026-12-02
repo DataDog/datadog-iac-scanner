@@ -693,7 +693,12 @@ func sanitizeScanDocumentValueInPlace(
 		return err
 	}
 
-	delete(bodyType, "_dd_lines")
+	// Documents can share maps (see unknownval and resourcemeta), which other
+	// sanitizers visit concurrently. A write to such a map, even a delete of an
+	// absent key, is a data race, so only a map that holds the key is written.
+	if _, ok := bodyType["_dd_lines"]; ok {
+		delete(bodyType, "_dd_lines")
+	}
 	var filterFields []string
 	if resolveFilters {
 		filterFields = lines[kind]
@@ -977,7 +982,9 @@ func prepareScanDocumentNode(body interface{}, kind model.FileKind, resolveFilte
 }
 
 func prepareScanDocumentValue(bodyType map[string]interface{}, kind model.FileKind, resolveFilters, atDocumentRoot bool) {
-	delete(bodyType, "_dd_lines")
+	if _, ok := bodyType["_dd_lines"]; ok { // shared maps: write only when needed
+		delete(bodyType, "_dd_lines")
+	}
 	for key, v := range bodyType {
 		childResolveFilters := resolveFilters
 		if kind == model.KindTerraformPlan && atDocumentRoot {
