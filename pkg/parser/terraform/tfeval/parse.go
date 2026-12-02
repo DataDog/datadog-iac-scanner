@@ -485,7 +485,6 @@ func (e *Evaluator) LoadRootVarsWithContext(ctx context.Context, dir string) map
 	}
 
 	out := map[string]cty.Value{}
-	emptyCtx := &hcl.EvalContext{}
 	for _, name := range tfpath.AutoloadedVarFiles(names) {
 		p := filepath.Clean(filepath.Join(dir, name))
 		src, err := tfmodules.ReadConfigFile(ctx, fsys, p, "")
@@ -493,7 +492,8 @@ func (e *Evaluator) LoadRootVarsWithContext(ctx context.Context, dir string) map
 			continue
 		}
 		for attrName, attr := range parseVarsFile(src, p) {
-			v, attrDiags := attr.Expr.Value(emptyCtx)
+			// No context, as Terraform: JSON strings stay literal, not templates.
+			v, attrDiags := attr.Expr.Value(nil)
 			if !attrDiags.HasErrors() && v.IsKnown() {
 				out[attrName] = v
 			}

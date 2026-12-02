@@ -81,7 +81,8 @@ func getInputVariablesFromJSONFile(ctx context.Context, fsys vfs.FS, filename st
 	attrs, _ := parsed.Body.JustAttributes()
 	variables := make(converter.VariableMap, len(attrs))
 	for name, attr := range attrs {
-		val, diags := attr.Expr.Value(&hcl.EvalContext{})
+		// No context, as Terraform: JSON strings stay literal, not templates.
+		val, diags := attr.Expr.Value(nil)
 		if !diags.HasErrors() && val.IsKnown() {
 			variables[name] = val
 		}
