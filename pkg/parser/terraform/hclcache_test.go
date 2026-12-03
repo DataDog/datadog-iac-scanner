@@ -4,7 +4,7 @@
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
 
-package hclcache
+package terraform
 
 import (
 	"bytes"
@@ -17,16 +17,16 @@ import (
 )
 
 func TestCacheReuseContentKeyAndClose(t *testing.T) {
-	c := New(1024)
-	ctx := WithCache(context.Background(), c)
+	c := NewHCLCache(1024)
+	ctx := WithHCLCache(context.Background(), c)
 
 	srcA := []byte(`resource "aws_s3_bucket" "a" {}`)
-	f1, diags1 := ParseConfig(ctx, srcA, "/repo/root/main.tf")
+	f1, diags1 := parseConfigCached(ctx, srcA, "/repo/root/main.tf")
 	require.False(t, diags1.HasErrors())
 	require.NotNil(t, f1)
 
 	// Same path (including uncleaned form) + same content returns the identical AST pointer.
-	f2, diags2 := ParseConfig(ctx, srcA, "/repo/root/./main.tf")
+	f2, diags2 := parseConfigCached(ctx, srcA, "/repo/root/./main.tf")
 	require.False(t, diags2.HasErrors())
 	require.Same(t, f1, f2)
 	require.Equal(t, 1, c.Len())
@@ -36,7 +36,7 @@ func TestCacheReuseContentKeyAndClose(t *testing.T) {
 
 	// Modified content at the same path parses fresh without stale ASTs.
 	srcB := []byte(`resource "aws_s3_bucket" "b" {}`)
-	f3, diags3 := ParseConfig(ctx, srcB, "/repo/root/main.tf")
+	f3, diags3 := parseConfigCached(ctx, srcB, "/repo/root/main.tf")
 	require.False(t, diags3.HasErrors())
 	require.NotSame(t, f1, f3)
 	require.Equal(t, 2, c.Len())
@@ -45,7 +45,7 @@ func TestCacheReuseContentKeyAndClose(t *testing.T) {
 	c.Close()
 	require.Equal(t, 0, c.Len())
 	require.Equal(t, 0, c.Stats().SourceBytes)
-	f4, diags4 := ParseConfig(ctx, srcA, "/repo/modules/s3/main.tf")
+	f4, diags4 := parseConfigCached(ctx, srcA, "/repo/modules/s3/main.tf")
 	require.False(t, diags4.HasErrors())
 	require.NotNil(t, f4)
 	require.Equal(t, 0, c.Len())
@@ -53,7 +53,7 @@ func TestCacheReuseContentKeyAndClose(t *testing.T) {
 
 func TestCacheEvictionAndOversizedBypass(t *testing.T) {
 	const maxBytes = 2048
-	c := New(maxBytes)
+	c := NewHCLCache(maxBytes)
 
 	// Single entry exceeding maxBytes/4 (512 bytes) bypasses storage without evicting existing entries.
 	small := []byte(`variable "a" { default = "1" }`) // 30 bytes
@@ -87,7 +87,7 @@ func TestCacheEvictionAndOversizedBypass(t *testing.T) {
 
 func TestCacheBoundsEmptyFilesByEntryCount(t *testing.T) {
 	const maxBytes = 4096
-	c := New(maxBytes)
+	c := NewHCLCache(maxBytes)
 
 	for i := range 40 {
 		f, diags := c.ParseConfig(nil, fmt.Sprintf("/repo/empty_%02d.tf", i))
@@ -107,8 +107,8 @@ func TestCacheBoundsEmptyFilesByEntryCount(t *testing.T) {
 }
 
 func TestCacheConcurrentSingleflightAndClose(t *testing.T) {
-	c := New(DefaultMaxSourceBytes)
-	ctx := WithCache(context.Background(), c)
+	c := NewHCLCache(DefaultHCLCacheMaxSourceBytes)
+	ctx := WithHCLCache(context.Background(), c)
 	src := []byte(`
 variable "env" { default = "prod" }
 locals { prefix = "${var.env}-app" }
@@ -124,7 +124,7 @@ resource "aws_s3_bucket" "b" { bucket = local.prefix }
 		go func(idx int) {
 			defer wg.Done()
 			<-start
-			f, diags := ParseConfig(ctx, src, "/repo/shared/main.tf")
+			f, diags := parseConfigCached(ctx, src, "/repo/shared/main.tf")
 			require.False(t, diags.HasErrors())
 			require.NotNil(t, f)
 			files[idx] = f
@@ -148,7 +148,7 @@ resource "aws_s3_bucket" "b" { bucket = local.prefix }
 			defer raceWG.Done()
 			for j := range 20 {
 				p := fmt.Sprintf("/repo/race/f_%d_%d.tf", idx, j)
-				f, diags := ParseConfig(ctx, src, p)
+				f, diags := parseConfigCached(ctx, src, p)
 				require.False(t, diags.HasErrors())
 				require.NotNil(t, f)
 			}
@@ -160,16 +160,16 @@ resource "aws_s3_bucket" "b" { bucket = local.prefix }
 }
 
 func TestCacheNilSafety(t *testing.T) {
-	var c *Cache
+	var c *HCLCache
 	require.Equal(t, 0, c.Len())
-	require.Equal(t, Stats{}, c.Stats())
+	require.Equal(t, HCLCacheStats{}, c.Stats())
 	c.Close()
 
 	f, diags := c.ParseConfig([]byte(`resource "a" "b" {}`), "/repo/main.tf")
 	require.False(t, diags.HasErrors())
 	require.NotNil(t, f)
 
-	ctx := WithCache(context.Background(), nil)
-	require.Nil(t, FromContext(ctx))
-	require.Nil(t, FromContext(context.TODO()))
+	ctx := WithHCLCache(context.Background(), nil)
+	require.Nil(t, HCLCacheFromContext(ctx))
+	require.Nil(t, HCLCacheFromContext(context.TODO()))
 }

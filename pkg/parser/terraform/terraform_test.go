@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -648,9 +647,9 @@ resource "aws_s3_bucket" "logs" {
 
 	uncached := parseAll(context.Background())
 
-	cache := hclcache.New(0)
+	cache := NewHCLCache(0)
 	defer cache.Close()
-	cached := parseAll(hclcache.WithCache(context.Background(), cache))
+	cached := parseAll(WithHCLCache(context.Background(), cache))
 
 	// Output must be identical with vs without hclcache.
 	require.Equal(t, uncached, cached)
@@ -726,8 +725,8 @@ resource "aws_s3_bucket" "logs" {
 	b.Run("WithHCLCache", func(b *testing.B) {
 		b.ReportAllocs()
 		for range b.N {
-			cache := hclcache.New(0)
-			ctx := hclcache.WithCache(context.Background(), cache)
+			cache := NewHCLCache(0)
+			ctx := WithHCLCache(context.Background(), cache)
 			p := NewDefaultWithParams(memfs, "", model.SCIInfo{})
 			for _, path := range order {
 				if _, _, _, _, err := p.Parse(ctx, files[path], path, 0); err != nil {

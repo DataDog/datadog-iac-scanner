@@ -1725,7 +1725,7 @@ func (m *invariantMemo) readsIteration(expr hclsyntax.Expression, iterators []st
 	reads := false
 	for _, t := range expr.Variables() {
 		root := t.RootName()
-		if root == "each" || root == "count" || slices.Contains(iterators, root) {
+		if root == rootEach || root == metaArgCount || slices.Contains(iterators, root) {
 			reads = true
 			break
 		}

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
@@ -22,7 +21,7 @@ func Test_getDataSourcePolicy(t *testing.T) {
 	type args struct {
 		currentPath  string
 		resourceName string
-		inputVars    converter.VariableMap // nil means empty map
+		inputVars    VariableMap // nil means empty map
 	}
 	tests := []struct {
 		name string
@@ -53,7 +52,7 @@ func Test_getDataSourcePolicy(t *testing.T) {
 			args: args{
 				currentPath:  filepath.Join("..", "..", "..", "test", "fixtures", "test_terraform_data_source_unknown_vars"),
 				resourceName: "partial_unknowns",
-				inputVars:    converter.VariableMap{"var": cty.EmptyObjectVal},
+				inputVars:    VariableMap{"var": cty.EmptyObjectVal},
 			},
 			want: `{"Statement":[{"Actions":["s3:GetObject"],"Effect":"Allow","Resources":["arn:aws:s3:::my-bucket/*"],"Sid":"${var.sid_value}"}],"Version":"2012-10-17"}
 `,
@@ -75,7 +74,7 @@ func Test_getDataSourcePolicy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			inputVars := tt.args.inputVars
 			if inputVars == nil {
-				inputVars = make(converter.VariableMap)
+				inputVars = make(VariableMap)
 			}
 			result := getDataSourcePolicy(ctx, vfs.DiskFS{}, tt.args.currentPath, inputVars, nil, "")
 			data, ok := result["data"]
@@ -111,7 +110,7 @@ func Test_getDataSourcePolicy_JSONConfig(t *testing.T) {
   }
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -137,7 +136,7 @@ func Test_getDataSourcePolicy_JSONConfigChain(t *testing.T) {
   }
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	var awsPolicyMap map[string]map[string]map[string]string
 	require.NoError(t, gocty.FromCtyValue(result["data"], &awsPolicyMap))
 	require.Contains(t, awsPolicyMap["aws_iam_policy_document"]["combined"]["json"], "from-base")
@@ -158,7 +157,7 @@ func Test_getDataSourcePolicy_JSONConfigResourceTraversal(t *testing.T) {
   }
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -175,7 +174,7 @@ func Test_getDataSourcePolicy_TofuJSONShadowsTfJSON(t *testing.T) {
   "data": {"aws_iam_policy_document": {"doc": {"statement": [{"resources": ["arn:aws:s3:::from-tofu/*"]}]}}}
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -203,7 +202,7 @@ data "aws_iam_policy_document" "doc" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -234,7 +233,7 @@ data "aws_iam_policy_document" "doc" {
 `), 0o600))
 
 	allow := map[string]struct{}{filepath.ToSlash(tf): {}}
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), allow, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), allow, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -268,7 +267,7 @@ data "aws_iam_policy_document" "doc" {
 		filepath.ToSlash(tf):   {},
 		filepath.ToSlash(tofu): {},
 	}
-	fromTF := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), allow, tf)
+	fromTF := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), allow, tf)
 	data, ok := fromTF["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -298,7 +297,7 @@ data "aws_iam_policy_document" "doc" {
 }
 `)
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok, "expected a data entry in the variable map")
 
@@ -321,7 +320,7 @@ resource "aws_s3_bucket" "bucket" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	_, ok := result["data"]
 	require.False(t, ok, "no data entry is expected when no data source is rendered")
 }
@@ -345,7 +344,7 @@ resource "aws_glue_resource_policy" "example" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 
@@ -368,7 +367,7 @@ data	"aws_iam_policy_document"	"doc" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 
@@ -390,7 +389,7 @@ func Test_getDataSourcePolicy_escapedLabelInBlockHeader(t *testing.T) {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 
@@ -429,7 +428,7 @@ data "aws_iam_policy_document" "base" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	var data map[string]map[string]map[string]string
 	require.NoError(t, gocty.FromCtyValue(result["data"], &data))
 
@@ -462,7 +461,7 @@ func Test_getDataSourcePolicy_JSONConfigDynamicStatements(t *testing.T) {
   }
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	data, ok := result["data"]
 	require.True(t, ok)
 	var awsPolicyMap map[string]map[string]map[string]string
@@ -496,7 +495,7 @@ data "aws_iam_policy_document" "base" {
 }
 `), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	var data map[string]map[string]map[string]string
 	require.NoError(t, gocty.FromCtyValue(result["data"], &data))
 	require.Contains(t, data["aws_iam_policy_document"]["a"]["json"], `"Sid":"Base"`)
@@ -514,7 +513,7 @@ func Test_getDataSourcePolicy_JSONConfigReadsDataThroughSpacedOrWrappedTemplates
   }
 }`), 0o600))
 
-	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(converter.VariableMap), nil, "")
+	result := getDataSourcePolicy(context.Background(), vfs.DiskFS{}, dir, make(VariableMap), nil, "")
 	var data map[string]map[string]map[string]string
 	require.NoError(t, gocty.FromCtyValue(result["data"], &data))
 	require.Contains(t, data["aws_iam_policy_document"]["outer"]["json"], `"Sid":"Base"`)

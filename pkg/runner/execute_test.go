@@ -20,7 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
+	tfparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -61,7 +61,7 @@ func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, hasTerraformService(jsonServices))
 
-	cache := hclcache.New(0)
+	cache := tfparser.NewHCLCache(0)
 	_, diags := cache.ParseConfig([]byte(`resource "aws_s3_bucket" "b" {}`), "/repo/main.tf")
 	require.False(t, diags.HasErrors())
 	require.Equal(t, 1, cache.Len())

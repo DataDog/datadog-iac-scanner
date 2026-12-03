@@ -17,7 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
+	tfparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 )
 
 type serviceSlice []*Service
@@ -40,11 +40,11 @@ func PrepareAndScan(
 	// file, variable, and data-source parses share ASTs without retaining or
 	// refilling cached ASTs during StartScan/eval peak memory.
 	prepareCtx := ctx
-	var prepareHCLCache *hclcache.Cache
-	if hasTerraformService(services) && hclcache.FromContext(ctx) == nil {
-		prepareHCLCache = hclcache.New(0)
+	var prepareHCLCache *tfparser.HCLCache
+	if hasTerraformService(services) && tfparser.HCLCacheFromContext(ctx) == nil {
+		prepareHCLCache = tfparser.NewHCLCache(0)
 		defer prepareHCLCache.Close()
-		prepareCtx = hclcache.WithCache(ctx, prepareHCLCache)
+		prepareCtx = tfparser.WithHCLCache(ctx, prepareHCLCache)
 	}
 
 	// The disk walk serves every disk scan.
@@ -96,7 +96,7 @@ func hasTerraformService(services serviceSlice) bool {
 
 // releasePrepareState drops the dedup state that only the prepare phase uses,
 // so it is not held through eval.
-func releasePrepareState(services serviceSlice, hclCache *hclcache.Cache) {
+func releasePrepareState(services serviceSlice, hclCache *tfparser.HCLCache) {
 	hclCache.Close()
 	for _, s := range services {
 		s.ClearContentInterner()

@@ -15,9 +15,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -38,7 +36,7 @@ const (
 
 var terraformVarsPathRegex = regexp.MustCompile(`(?m)^\s*// ` + terraformVarsPathDirective + `: ([\w/\\.:-]+)\r?\n`)
 
-func mergeMaps(baseMap, newItems converter.VariableMap) {
+func mergeMaps(baseMap, newItems VariableMap) {
 	for key, value := range newItems {
 		baseMap[key] = value
 	}
@@ -50,7 +48,7 @@ func parseHCLBody(ctx context.Context, fsys vfs.FS, filename string) (*hclsyntax
 		return nil, err
 	}
 
-	parsedFile, diags := hclcache.ParseConfig(ctx, src, filename)
+	parsedFile, diags := parseConfigCached(ctx, src, filename)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -58,7 +56,7 @@ func parseHCLBody(ctx context.Context, fsys vfs.FS, filename string) (*hclsyntax
 	return body, nil
 }
 
-func getInputVariablesFromFile(ctx context.Context, fsys vfs.FS, filename string) (converter.VariableMap, error) {
+func getInputVariablesFromFile(ctx context.Context, fsys vfs.FS, filename string) (VariableMap, error) {
 	if tfpath.IsTFVarsJSON(filename) {
 		return getInputVariablesFromJSONFile(ctx, fsys, filename)
 	}
@@ -69,7 +67,7 @@ func getInputVariablesFromFile(ctx context.Context, fsys vfs.FS, filename string
 	return extractInputVariables(body, filename, variableDefaultMerge{}), nil
 }
 
-func getInputVariablesFromJSONFile(ctx context.Context, fsys vfs.FS, filename string) (converter.VariableMap, error) {
+func getInputVariablesFromJSONFile(ctx context.Context, fsys vfs.FS, filename string) (VariableMap, error) {
 	src, err := tfmodules.ReadConfigFile(ctx, fsys, filename, "")
 	if err != nil {
 		return nil, err
@@ -79,7 +77,7 @@ func getInputVariablesFromJSONFile(ctx context.Context, fsys vfs.FS, filename st
 		return nil, diags
 	}
 	attrs, _ := parsed.Body.JustAttributes()
-	variables := make(converter.VariableMap, len(attrs))
+	variables := make(VariableMap, len(attrs))
 	for name, attr := range attrs {
 		// No context, as Terraform: JSON strings stay literal, not templates.
 		val, diags := attr.Expr.Value(nil)
@@ -98,7 +96,7 @@ var (
 // getInputVariablesAndLocalsFromFile parses filename once for both variables and locals.
 func getInputVariablesAndLocalsFromFile(
 	ctx context.Context, fsys vfs.FS, filename string, merge variableDefaultMerge,
-) (vars, locals converter.VariableMap, err error) {
+) (vars, locals VariableMap, err error) {
 	if tfpath.IsJSONConfig(filename) {
 		return extractVarsAndLocalsFromJSON(ctx, fsys, filename, merge)
 	}
@@ -111,7 +109,7 @@ func getInputVariablesAndLocalsFromFile(
 	if !bytes.Contains(src, variableBlockMarker) && !bytes.Contains(src, localsBlockMarker) {
 		return nil, nil, nil
 	}
-	parsedFile, diags := hclcache.ParseConfig(ctx, src, filename)
+	parsedFile, diags := parseConfigCached(ctx, src, filename)
 	if diags.HasErrors() {
 		return nil, nil, diags
 	}
@@ -127,7 +125,7 @@ type variableDefaultMerge struct {
 }
 
 type fileVariableContext struct {
-	vars, locals converter.VariableMap
+	vars, locals VariableMap
 }
 
 func (m variableDefaultMerge) inheritDefault(name string, hasDefault bool) bool {
@@ -142,8 +140,8 @@ func (m variableDefaultMerge) inheritDefault(name string, hasDefault bool) bool 
 }
 
 // nolint:gocyclo
-func extractInputVariables(body *hclsyntax.Body, filename string, merge variableDefaultMerge) converter.VariableMap {
-	variables := make(converter.VariableMap)
+func extractInputVariables(body *hclsyntax.Body, filename string, merge variableDefaultMerge) VariableMap {
+	variables := make(VariableMap)
 	if body == nil {
 		return variables
 	}
@@ -197,7 +195,7 @@ func extractInputVariables(body *hclsyntax.Body, filename string, merge variable
 
 func extractVarsAndLocalsFromJSON(
 	ctx context.Context, fsys vfs.FS, filename string, merge variableDefaultMerge,
-) (vars, locals converter.VariableMap, err error) {
+) (vars, locals VariableMap, err error) {
 	src, err := tfmodules.ReadConfigFile(ctx, fsys, filename, "")
 	if err != nil {
 		return nil, nil, err
@@ -215,9 +213,9 @@ func extractVarsAndLocalsFromJSON(
 	return vars, locals, nil
 }
 
-func varsAndLocalsFromJSONBlocks(blocks hcl.Blocks, merge variableDefaultMerge) (vars, locals converter.VariableMap) {
-	vars = make(converter.VariableMap)
-	locals = make(converter.VariableMap)
+func varsAndLocalsFromJSONBlocks(blocks hcl.Blocks, merge variableDefaultMerge) (vars, locals VariableMap) {
+	vars = make(VariableMap)
+	locals = make(VariableMap)
 	evalCtx := &hcl.EvalContext{}
 	for _, block := range blocks {
 		switch block.Type {
@@ -248,7 +246,7 @@ func knownDefaultOrUnknown(def *hcl.Attribute, evalCtx *hcl.EvalContext) cty.Val
 	return cty.UnknownVal(cty.DynamicPseudoType)
 }
 
-func mergeKnownAttributes(dst converter.VariableMap, body hcl.Body) {
+func mergeKnownAttributes(dst VariableMap, body hcl.Body) {
 	attrs, _ := body.JustAttributes()
 	assignments := make([]localAssignment, 0, len(attrs))
 	for name, attr := range attrs {
@@ -258,8 +256,8 @@ func mergeKnownAttributes(dst converter.VariableMap, body hcl.Body) {
 	evalLocalPrePass(dst, assignments)
 }
 
-func extractLocals(body *hclsyntax.Body) converter.VariableMap {
-	locals := make(converter.VariableMap)
+func extractLocals(body *hclsyntax.Body) VariableMap {
+	locals := make(VariableMap)
 	if body == nil {
 		return locals
 	}
@@ -271,7 +269,7 @@ func extractLocals(body *hclsyntax.Body) converter.VariableMap {
 // evalLocalPrePass resolves the locals a locals-only context can compute: an
 // assignment waits until it reads only resolved locals, so try and can do not
 // keep a fallback for a value that exists. Nulls are stored like other values.
-func evalLocalPrePass(dst converter.VariableMap, assignments []localAssignment) {
+func evalLocalPrePass(dst VariableMap, assignments []localAssignment) {
 	for pass := 0; pass < len(assignments)+1; pass++ {
 		changed := false
 		for _, item := range assignments {
@@ -303,7 +301,7 @@ func evalLocalPrePass(dst converter.VariableMap, assignments []localAssignment) 
 // already hold a value in resolved. Whole-object reads (local[local.k]) may
 // evaluate once the key they read resolves, except under try or can, which
 // would keep a fallback for a key that appears later.
-func evaluableWithLocalsOnly(expr hcl.Expression, resolved converter.VariableMap) bool {
+func evaluableWithLocalsOnly(expr hcl.Expression, resolved VariableMap) bool {
 	strict := usesTryOrCan(expr)
 	for _, traversal := range expr.Variables() {
 		if traversal.RootName() != blockTypeLocalReference {
@@ -467,7 +465,7 @@ func LocalTraversalName(traversal hcl.Traversal) (string, bool) {
 
 // refreshLocals re-evaluates locals against vars (including data) so try /
 // coalesce fallbacks that succeeded early can pick up chained data sources.
-func refreshLocals(vars converter.VariableMap, assignments []localAssignment) bool {
+func refreshLocals(vars VariableMap, assignments []localAssignment) bool {
 	if len(assignments) == 0 {
 		return false
 	}
@@ -500,8 +498,8 @@ func refreshLocals(vars converter.VariableMap, assignments []localAssignment) bo
 	return changed
 }
 
-func objectValues(v cty.Value) converter.VariableMap {
-	out := make(converter.VariableMap)
+func objectValues(v cty.Value) VariableMap {
+	out := make(VariableMap)
 	if !v.IsKnown() || v.IsNull() || !v.CanIterateElements() || !v.Type().IsObjectType() {
 		return out
 	}
@@ -526,10 +524,10 @@ func sanitizeCtyMap(in map[string]cty.Value) map[string]cty.Value {
 func getInputVariables(
 	ctx context.Context, fsys vfs.FS, currentPath, fileContent, terraformVarsPath string,
 	allow map[string]struct{}, keep string,
-) converter.VariableMap {
+) VariableMap {
 	contextLogger := logger.FromContext(ctx)
-	variablesMap := make(converter.VariableMap)
-	localsMap := make(converter.VariableMap)
+	variablesMap := make(VariableMap)
+	localsMap := make(VariableMap)
 
 	tfFiles := hclConfigFiles(ctx, fsys, currentPath, allow, keep)
 	ordered := tfFiles
@@ -585,7 +583,7 @@ func getInputVariables(
 	cleanVars := sanitizeCtyMap(variablesMap)
 	cleanLocals := sanitizeCtyMap(localsMap)
 
-	result := make(converter.VariableMap)
+	result := make(VariableMap)
 	result["var"] = cty.ObjectVal(cleanVars)
 	result["local"] = cty.ObjectVal(cleanLocals)
 	return result
@@ -593,7 +591,7 @@ func getInputVariables(
 
 // Keep the parser's file order for locals and variables without a unique base.
 func mergeStandaloneValues(
-	files []string, parsed map[string]fileVariableContext, baseCounts map[string]int, vars, locals converter.VariableMap,
+	files []string, parsed map[string]fileVariableContext, baseCounts map[string]int, vars, locals VariableMap,
 ) {
 	for _, path := range files {
 		file := parsed[path]
@@ -620,20 +618,20 @@ func fileVariablePath(dir, content string) string {
 
 // ReadFileVariables loads the variable definitions selected by a file's
 // kics_terraform_vars directive. An explicit scan input supersedes it.
-func ReadFileVariables(ctx context.Context, fsys vfs.FS, filename string, source []byte) converter.VariableMap {
+func ReadFileVariables(ctx context.Context, fsys vfs.FS, filename string, source []byte) VariableMap {
 	return ReadExplicitVariables(ctx, fsys, fileVariablePath(filepath.Dir(filename), string(source)))
 }
 
 // ReadExplicitVariables loads a selected variable definitions file through the scan filesystem.
 // A non-nil map indicates an explicit selection, even when the file is unreadable.
-func ReadExplicitVariables(ctx context.Context, fsys vfs.FS, path string) converter.VariableMap {
+func ReadExplicitVariables(ctx context.Context, fsys vfs.FS, path string) VariableMap {
 	if path == "" {
 		return nil
 	}
 	contextLogger := logger.FromContext(ctx)
 	if _, err := fsys.Stat(path); err != nil {
 		contextLogger.Trace().Msgf("%s file not found", path)
-		return converter.VariableMap{}
+		return VariableMap{}
 	}
 	vars, err := getInputVariablesFromFile(ctx, fsys, path)
 	if err != nil {
@@ -642,7 +640,7 @@ func ReadExplicitVariables(ctx context.Context, fsys vfs.FS, path string) conver
 			event = contextLogger.Debug()
 		}
 		event.Err(err).Msgf("Error getting values from %s", path)
-		return converter.VariableMap{}
+		return VariableMap{}
 	}
 	return vars
 }

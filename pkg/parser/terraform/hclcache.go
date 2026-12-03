@@ -15,7 +15,7 @@
 // once source preparation finishes so evaluation phases (such as tfeval, which
 // manages its own per-root directory cache) neither retain nor refill cached
 // ASTs during peak-memory execution.
-package hclcache
+package terraform
 
 import (
 	"context"
@@ -30,13 +30,13 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// DefaultMaxSourceBytes bounds the total source bytes represented by cached
+// DefaultHCLCacheMaxSourceBytes bounds the total source bytes represented by cached
 // HCL ASTs. Because an hclsyntax AST expands roughly 10-15x over raw source
 // bytes, 1 MiB of source keeps the cache heap tightly bounded (~10-15 MiB)
 // while eliminating redundant parses within the same directory during source
 // preparation.
 const (
-	DefaultMaxSourceBytes = 1 << 20 // 1 MiB of HCL source
+	DefaultHCLCacheMaxSourceBytes = 1 << 20 // 1 MiB of HCL source
 	maxSingleEntryDivisor = 4
 	// Bound entry count too because empty and tiny files use AST memory without
 	// consuming enough source bytes to meaningfully constrain the cache.
@@ -44,36 +44,36 @@ const (
 	evictSampleLimit    = 32
 )
 
-type ctxKey struct{}
+type hclCacheCtxKey struct{}
 
 // WithCache attaches cache to ctx so downstream Terraform parsers share it.
-func WithCache(ctx context.Context, cache *Cache) context.Context {
+func WithHCLCache(ctx context.Context, cache *HCLCache) context.Context {
 	if cache == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, ctxKey{}, cache)
+	return context.WithValue(ctx, hclCacheCtxKey{}, cache)
 }
 
 // FromContext returns the HCL parse cache on ctx, or nil if none.
-func FromContext(ctx context.Context) *Cache {
+func HCLCacheFromContext(ctx context.Context) *HCLCache {
 	if ctx == nil {
 		return nil
 	}
-	c, _ := ctx.Value(ctxKey{}).(*Cache)
+	c, _ := ctx.Value(hclCacheCtxKey{}).(*HCLCache)
 	return c
 }
 
 // ParseConfig parses src as HCL native syntax, reusing a cached *hcl.File when
 // ctx carries an open Cache and the (path, size, content hash) matches.
-func ParseConfig(ctx context.Context, src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
-	if c := FromContext(ctx); c != nil {
+func parseConfigCached(ctx context.Context, src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+	if c := HCLCacheFromContext(ctx); c != nil {
 		return c.ParseConfig(src, filename)
 	}
 	return hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 }
 
 // Stats reports point-in-time cache counters and occupancy.
-type Stats struct {
+type HCLCacheStats struct {
 	Hits        int64
 	Misses      int64
 	Entries     int
@@ -95,7 +95,7 @@ type cacheEntry struct {
 }
 
 // Cache memoizes immutable *hcl.File parses within a bounded source-byte budget.
-type Cache struct {
+type HCLCache struct {
 	maxBytes   int
 	maxEntries int
 	closed     atomic.Bool
@@ -108,16 +108,16 @@ type Cache struct {
 	flight     singleflight.Group
 }
 
-// New creates a Cache bounded by maxSourceBytes (defaults to DefaultMaxSourceBytes).
-func New(maxSourceBytes int) *Cache {
+// New creates a Cache bounded by maxSourceBytes (defaults to DefaultHCLCacheMaxSourceBytes).
+func NewHCLCache(maxSourceBytes int) *HCLCache {
 	if maxSourceBytes <= 0 {
-		maxSourceBytes = DefaultMaxSourceBytes
+		maxSourceBytes = DefaultHCLCacheMaxSourceBytes
 	}
 	maxEntries := maxSourceBytes / minEntryBudgetBytes
 	if maxEntries < 1 {
 		maxEntries = 1
 	}
-	return &Cache{
+	return &HCLCache{
 		maxBytes:   maxSourceBytes,
 		maxEntries: maxEntries,
 		entries:    make(map[cacheKey]*cacheEntry),
@@ -127,7 +127,7 @@ func New(maxSourceBytes int) *Cache {
 // ParseConfig returns a cached parse for (filename, len(src), hash(src)) or
 // parses once. After Close is called, ParseConfig bypasses the cache without
 // retaining ASTs.
-func (c *Cache) ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+func (c *HCLCache) ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 	if c == nil || c.closed.Load() {
 		return hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 	}
@@ -188,7 +188,7 @@ func (c *Cache) ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnos
 	return entry.file, entry.diags
 }
 
-func (c *Cache) store(entry *cacheEntry) {
+func (c *HCLCache) store(entry *cacheEntry) {
 	if c.closed.Load() || entry.sourceBytes > c.maxBytes/maxSingleEntryDivisor {
 		// Never store after Close or let a single huge file evict shared entries.
 		return
@@ -210,7 +210,7 @@ func (c *Cache) store(entry *cacheEntry) {
 
 // evictOneLocked prefers evicting single-hit entries over multi-hit entries to
 // preserve files reused across variable, local-data, and resource parses.
-func (c *Cache) evictOneLocked() {
+func (c *HCLCache) evictOneLocked() {
 	var victim *cacheEntry
 	checked := 0
 	for _, e := range c.entries {
@@ -234,7 +234,7 @@ func (c *Cache) evictOneLocked() {
 
 // Close clears all cached entries and permanently disables further caching so
 // subsequent ParseConfig calls do not retain ASTs in memory.
-func (c *Cache) Close() {
+func (c *HCLCache) Close() {
 	if c == nil {
 		return
 	}
@@ -246,7 +246,7 @@ func (c *Cache) Close() {
 }
 
 // Len returns the number of cached file entries.
-func (c *Cache) Len() int {
+func (c *HCLCache) Len() int {
 	if c == nil {
 		return 0
 	}
@@ -256,15 +256,15 @@ func (c *Cache) Len() int {
 }
 
 // Stats returns point-in-time hit/miss counters and current occupancy.
-func (c *Cache) Stats() Stats {
+func (c *HCLCache) Stats() HCLCacheStats {
 	if c == nil {
-		return Stats{}
+		return HCLCacheStats{}
 	}
 	c.mu.RLock()
 	entries := len(c.entries)
 	sourceBytes := c.totalBytes
 	c.mu.RUnlock()
-	return Stats{
+	return HCLCacheStats{
 		Hits:        c.hits.Load(),
 		Misses:      c.misses.Load(),
 		Entries:     entries,

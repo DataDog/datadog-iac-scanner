@@ -1,11 +1,11 @@
-package converter_test
+package terraform_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
+	converter "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
