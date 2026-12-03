@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -193,19 +194,16 @@ func overrideBySid(base, statements []policyStatement) []policyStatement {
 	return base
 }
 
-func dedupStrings(items []string) []string {
+// setStrings deduplicates and sorts items in descending order, matching
+// terraform-provider-aws's set serialization for IAM policy lists.
+func setStrings(items []string) []string {
 	if len(items) <= 1 {
 		return items
 	}
-	seen := make(map[string]struct{}, len(items))
-	out := make([]string, 0, len(items))
-	for _, s := range items {
-		if _, dup := seen[s]; dup {
-			continue
-		}
-		seen[s] = struct{}{}
-		out = append(out, s)
-	}
+	out := slices.Clone(items)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	slices.Reverse(out)
 	return out
 }
 
@@ -216,10 +214,10 @@ func (d decoder) statement(body hcl.Body) policyStatement {
 	}
 	st := policyStatement{
 		Sid:          d.str(content.Attributes["sid"]),
-		Actions:      dedupStrings(d.list(content.Attributes["actions"])),
-		NotActions:   dedupStrings(d.list(content.Attributes["not_actions"])),
-		Resources:    dedupStrings(d.list(content.Attributes["resources"])),
-		NotResources: dedupStrings(d.list(content.Attributes["not_resources"])),
+		Actions:      setStrings(d.list(content.Attributes["actions"])),
+		NotActions:   setStrings(d.list(content.Attributes["not_actions"])),
+		Resources:    setStrings(d.list(content.Attributes["resources"])),
+		NotResources: setStrings(d.list(content.Attributes["not_resources"])),
 	}
 	// The provider defaults effect when it is omitted or null.
 	if attr := content.Attributes["effect"]; attr == nil {
@@ -261,7 +259,7 @@ func (d decoder) principal(into map[string][]string, body hcl.Body) map[string][
 	if into == nil {
 		into = map[string][]string{}
 	}
-	into[typ] = dedupStrings(append(into[typ], ids...))
+	into[typ] = setStrings(append(into[typ], ids...))
 	return into
 }
 

@@ -401,8 +401,8 @@ statement {
     values   = ["o"]
   }
 }`)["json"]
-	require.Contains(t, got, `"Principal":{"AWS":["a","b"]}`)
-	require.Contains(t, got, `"NotPrincipal":{"Service":["x","y"]}`)
+	require.Contains(t, got, `"Principal":{"AWS":["b","a"]}`)
+	require.Contains(t, got, `"NotPrincipal":{"Service":["y","x"]}`)
 	require.Contains(t, got, `"StringEquals":{"aws:PrincipalOrgID":"o","aws:SourceAccount":["1","2"]}`)
 }
 

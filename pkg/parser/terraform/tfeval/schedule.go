@@ -255,8 +255,6 @@ type resourceSchedule struct {
 	scope              *ModuleScope
 	base               *hcl.EvalContext
 	globals            map[string]cty.Value
-	staticCtx          *hcl.EvalContext
-	staticLocalCount   int
 	data               *moduleData
 	addr               string
 	chain              *callChain
@@ -266,9 +264,32 @@ type resourceSchedule struct {
 	localValues        map[string]cty.Value
 }
 
+// rootPruning is the single source of truth for whether and which root-level
+// schedule units are kept when a target filter is active. It is nil whenever
+// pruning does not apply (child modules, unfiltered runs, or roots with
+// override files where skipping a block could look like zero instances).
+type rootPruning struct {
+	needed     []bool
+	hasOutputs bool
+}
+
+func newRootPruning(parsed *dirParse, scope *ModuleScope, addr string, filter func(string) bool) *rootPruning {
+	if addr != "" || filter == nil || parsed == nil || len(parsed.overrides) > 0 {
+		return nil
+	}
+	return &rootPruning{
+		needed:     neededScheduleUnits(scope.static.resources, scope.fileInputs, filter),
+		hasOutputs: len(parsed.outputs) > 0,
+	}
+}
+
+func (p *rootPruning) keeps(unit int) bool {
+	return p == nil || p.needed[unit]
+}
+
 func (e *Evaluator) scheduleResources(
 	ctx context.Context, blocks []*hclsyntax.Block, scope *ModuleScope, evalCtx *hcl.EvalContext,
-	data *moduleData, addr string, chain *callChain, hasOutputs, allowFilter bool,
+	data *moduleData, addr string, chain *callChain, pruning *rootPruning,
 ) []ResolvedResource {
 	g := scope.static.resources
 	s := &resourceSchedule{
@@ -291,21 +312,12 @@ func (e *Evaluator) scheduleResources(
 			s.localValues[name] = v
 		}
 	}
-	staticVars := maps.Clone(s.globals)
-	staticVars[blockTypeData] = cty.EmptyObjectVal
-	staticVars[rootLocal] = objectOrEmpty(s.localValues)
-	s.staticCtx = &hcl.EvalContext{Variables: staticVars, Functions: evalCtx.Functions}
-	s.staticLocalCount = len(s.localValues)
 
-	var needed []bool
-	if allowFilter && e.rootResourceFilter != nil {
-		needed = neededScheduleUnits(g, scope.fileInputs, e.rootResourceFilter)
-	}
 	for i, c := range g.components {
 		if ctx.Err() != nil {
 			break
 		}
-		if len(needed) > 0 && !needed[c[0]] {
+		if !pruning.keeps(c[0]) {
 			continue
 		}
 		if g.cyclic[i] {
@@ -315,7 +327,7 @@ func (e *Evaluator) scheduleResources(
 		s.evaluate(c[0])
 	}
 	if ctx.Err() == nil {
-		s.finish(hasOutputs, allowFilter, needed)
+		s.finish(pruning)
 	}
 	var resources []ResolvedResource
 	for i := range g.resources {
@@ -411,18 +423,6 @@ func (s *resourceSchedule) reference(unit int) cty.Value {
 	return v
 }
 
-func (s *resourceSchedule) canUseStaticContext(units, locals []int) bool {
-	if len(units) != 0 || s.staticCtx == nil || len(s.localValues) != s.staticLocalCount {
-		return false
-	}
-	for _, v := range locals {
-		if _, ok := s.localValues[s.scope.localGraph.names[v]]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *resourceSchedule) populateContextUnits(ctx *hcl.EvalContext, units []int) {
 	if len(units) == 0 {
 		ctx.Variables[blockTypeData] = cty.EmptyObjectVal
@@ -465,9 +465,6 @@ func (s *resourceSchedule) populateContextUnits(ctx *hcl.EvalContext, units []in
 }
 
 func (s *resourceSchedule) context(units, locals []int) *hcl.EvalContext {
-	if s.canUseStaticContext(units, locals) {
-		return s.staticCtx
-	}
 	ctx := &hcl.EvalContext{Variables: maps.Clone(s.globals), Functions: s.base.Functions}
 	s.populateContextUnits(ctx, units)
 	if len(locals) == 0 {
@@ -568,8 +565,8 @@ func (s *resourceSchedule) cycle(component []int) {
 	}
 }
 
-func (s *resourceSchedule) finish(hasOutputs, allowFilter bool, needed []bool) {
-	needManagedRefs := !allowFilter || hasOutputs || s.graph.data > 0 ||
+func (s *resourceSchedule) finish(pruning *rootPruning) {
+	needManagedRefs := pruning == nil || pruning.hasOutputs || s.graph.data > 0 ||
 		len(s.graph.providerDeps) > 0 || len(s.graph.moduleDeps) > 0
 	if !needManagedRefs {
 		for _, v := range s.scope.localGraph.order {
@@ -583,7 +580,7 @@ func (s *resourceSchedule) finish(hasOutputs, allowFilter bool, needed []bool) {
 	if needManagedRefs {
 		units = make([]int, 0, len(s.graph.blocks))
 		for i := range s.graph.blocks {
-			if len(needed) == 0 || needed[i] {
+			if pruning.keeps(i) {
 				units = append(units, i)
 			}
 		}

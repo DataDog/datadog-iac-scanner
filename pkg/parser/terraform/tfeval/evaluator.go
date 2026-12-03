@@ -584,20 +584,20 @@ func (e *Evaluator) EvaluateDirRootShallow(
 }
 
 // shallowBlocksReadData reports whether any root provider or module block in
-// parsed reads a `data.*` block (directly or through a local), so
-// EvaluateDirRootShallow only evaluates data sources when actually referenced.
+// parsed reads a `data.*` block directly or through a transitive data-reading
+// local, reusing parsed.locals.dataLocals computed once per directory parse.
 func shallowBlocksReadData(parsed *dirParse) bool {
 	if parsed == nil || parsed.locals == nil || len(parsed.locals.dataBlocks) == 0 {
 		return false
 	}
 	for _, mb := range parsed.modules {
-		if bodyReadsData(mb.Body, parsed.localExprs) {
+		if bodyReadsData(mb.Body, parsed.locals.dataLocals) {
 			return true
 		}
 	}
 	for _, body := range parsed.bodies {
 		for _, blk := range body.Blocks {
-			if blk.Type == KindProvider && bodyReadsData(blk.Body, parsed.localExprs) {
+			if blk.Type == KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
 				return true
 			}
 		}
@@ -605,37 +605,13 @@ func shallowBlocksReadData(parsed *dirParse) bool {
 	return false
 }
 
-func bodyReadsData(body *hclsyntax.Body, locals map[string]hclsyntax.Expression) bool {
+func bodyReadsData(body *hclsyntax.Body, dataLocals map[string]bool) bool {
 	for _, trav := range terraform.BodyTraversals(body) {
 		switch trav.RootName() {
 		case blockTypeData:
 			return true
 		case KindLocal:
-			if name, ok := terraform.LocalTraversalName(trav); ok && localExprReadsData(name, locals, nil) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func localExprReadsData(name string, exprs map[string]hclsyntax.Expression, visited map[string]bool) bool {
-	expr, ok := exprs[name]
-	if !ok || visited[name] {
-		return false
-	}
-	if visited == nil {
-		visited = make(map[string]bool)
-	}
-	// Keep visited locals marked across branches to avoid exponential traversal
-	// on diamond/branching local dependency graphs.
-	visited[name] = true
-	for _, trav := range expr.Variables() {
-		switch trav.RootName() {
-		case blockTypeData:
-			return true
-		case KindLocal:
-			if dep, ok := terraform.LocalTraversalName(trav); ok && localExprReadsData(dep, exprs, visited) {
+			if name, ok := terraform.LocalTraversalName(trav); ok && dataLocals[name] {
 				return true
 			}
 		}
@@ -675,7 +651,7 @@ func (e *Evaluator) evaluateFallbackFile(
 	data := newModuleData(e, &dp, "", nil, scope.fileInputs)
 	data.refresh(ctx, evalCtx)
 
-	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil, false, false)
+	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil, nil)
 	scope.Local = evalCtx.Variables["local"]
 	for j := range resources {
 		resources[j].Scope = scope
@@ -956,6 +932,7 @@ func (e *Evaluator) evaluateChain(
 		view:        vfs.ViewID(fsys),
 		inputs:      inputsKey,
 		canSkipRoot: canSkipRoot,
+		filtered:    addr == "" && e.rootResourceFilter != nil,
 	}
 	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, &cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
 		return resources, outputs, nil
@@ -1059,9 +1036,9 @@ func (e *Evaluator) finalizeChainEvaluation(
 ) (*resourceTree, map[string]cty.Value, error) {
 	e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 
-	allowFilter := addr == "" && e.rootResourceFilter != nil && len(parsed.overrides) == 0
+	pruning := newRootPruning(parsed, scope, addr, e.rootResourceFilter)
 	rootResources := e.scheduleResources(
-		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, len(parsed.outputs) > 0, allowFilter,
+		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, pruning,
 	)
 
 	scope.Local = evalCtx.Variables["local"]
