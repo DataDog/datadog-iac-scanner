@@ -46,7 +46,7 @@ resource "aws_acm_certificate" "example" {
 			t.Fatal(err)
 		}
 
-		_, _, _, _, err = parser.Parse(ctx, content, path, true, 15)
+		_, _, _, _, err = parser.Parse(ctx, content, path, 15)
 		if err != nil {
 			t.Fatalf("parse returned error: %v", err)
 		}
@@ -63,7 +63,7 @@ func assertNoRecoveredPanic(t *testing.T, content, path string) {
 	ctx := zerolog.New(&logBuf).WithContext(context.Background())
 	parser := NewDefault()
 
-	_, _, _, _, err := parser.Parse(ctx, []byte(content), path, true, 15)
+	_, _, _, _, err := parser.Parse(ctx, []byte(content), path, 15)
 	if err != nil {
 		t.Fatalf("parse returned error: %v", err)
 	}

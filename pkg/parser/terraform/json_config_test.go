@@ -66,7 +66,7 @@ func TestParser_JSONConfigAndTofuJSON(t *testing.T) {
 	src := []byte(`{"resource":{"aws_s3_bucket":{"b":{"acl":"public-read"}}}}`)
 
 	for _, name := range []string{"main.tf.json", "main.tofu.json"} {
-		_, document, ignore, _, err := parser.Parse(ctx, src, name, true, 15)
+		_, document, ignore, _, err := parser.Parse(ctx, src, name, 15)
 		require.NoError(t, err, name)
 		require.Empty(t, ignore, name)
 		require.Len(t, document, 1, name)
@@ -99,7 +99,7 @@ func TestParser_JSONConfigUsesIAMPolicyDocument(t *testing.T) {
 }`)
 	require.NoError(t, os.WriteFile(main, src, 0o600))
 
-	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, true, 15)
+	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, 15)
 	require.NoError(t, err)
 	policy := document[0]["resource"].(model.Document)["aws_iam_policy"].(model.Document)["p"].(model.Document)["policy"]
 	require.Contains(t, stringifyValue(policy), "s3:GetObject")
@@ -116,7 +116,7 @@ variable "acl" { default = "public-read" }
 	src := []byte(`{"resource":{"aws_s3_bucket":{"b":{"acl":"${var.acl}"}}}}`)
 	require.NoError(t, os.WriteFile(main, src, 0o600))
 
-	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, true, 15)
+	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, 15)
 	require.NoError(t, err)
 	bucket := document[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)
 	require.Equal(t, "public-read", bucket["acl"].(ctyjson.SimpleJSONValue).AsString())
@@ -130,7 +130,7 @@ func TestParser_JSONConfigUsesSiblingJSONVariables(t *testing.T) {
 	src := []byte(`{"resource":{"aws_s3_bucket":{"b":{"acl":"${var.acl}"}}}}`)
 	require.NoError(t, os.WriteFile(main, src, 0o600))
 
-	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, true, 15)
+	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, 15)
 	require.NoError(t, err)
 	bucket := document[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)
 	require.Equal(t, "public-read", bucket["acl"].(ctyjson.SimpleJSONValue).AsString())
@@ -196,7 +196,7 @@ func TestParser_JSONConfigDoesNotTreatResourcesAsVars(t *testing.T) {
 	src := []byte(`{"resource":{"aws_s3_bucket":{"b":{"bucket":"${var.resource}"}}}}`)
 	require.NoError(t, os.WriteFile(main, src, 0o600))
 
-	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, true, 15)
+	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, 15)
 	require.NoError(t, err)
 	bucket := document[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)
 	require.Equal(t, "from-var", bucket["bucket"].(ctyjson.SimpleJSONValue).AsString())
@@ -218,7 +218,7 @@ func TestParser_JSONLocalsResolveAcrossPasses(t *testing.T) {
 }`)
 	require.NoError(t, os.WriteFile(main, src, 0o600))
 
-	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, true, 15)
+	_, document, _, _, err := NewDefault().Parse(context.Background(), src, main, 15)
 	require.NoError(t, err)
 	bucket := document[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)
 	require.Equal(t, "resolved", bucket["bucket"].(ctyjson.SimpleJSONValue).AsString())
@@ -236,13 +236,13 @@ func TestParser_JSONTwinsKeepOwnVars(t *testing.T) {
 	parser := NewDefault()
 	parser.SetMergeAllow([]string{tfJSON, tofuJSON})
 
-	_, tfDoc, _, _, err := parser.Parse(context.Background(), tfSrc, tfJSON, true, 15)
+	_, tfDoc, _, _, err := parser.Parse(context.Background(), tfSrc, tfJSON, 15)
 	require.NoError(t, err)
 	tfBucket := fmtSprintBucket(tfDoc)
 	require.Contains(t, tfBucket, "from-tf")
 	require.NotContains(t, tfBucket, "from-tofu")
 
-	_, tofuDoc, _, _, err := parser.Parse(context.Background(), tofuSrc, tofuJSON, true, 15)
+	_, tofuDoc, _, _, err := parser.Parse(context.Background(), tofuSrc, tofuJSON, 15)
 	require.NoError(t, err)
 	tofuBucket := fmtSprintBucket(tofuDoc)
 	require.Contains(t, tofuBucket, "from-tofu")

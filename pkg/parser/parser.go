@@ -52,7 +52,7 @@ type unannotatedParser interface {
 // the plan kind and still fall back to plain documents, so the kind alone does
 // not tell.
 type planParser interface {
-	ParsePlan(ctx context.Context, fileContent []byte, filename string, _ bool, _ int) (model.ParseOutput, error)
+	ParsePlan(ctx context.Context, fileContent []byte, filename string, maxResolverDepth int) (model.ParseOutput, error)
 }
 
 // directoryDependentParser is an optional parser capability declaring that the
@@ -71,7 +71,7 @@ type kindParser interface {
 	SupportedTypes() map[string]bool
 	Parse(ctx context.Context,
 		fileContent []byte,
-		filename string, _ bool, _ int) ([]byte, []model.Document, []int, map[string]model.ResolvedFile, error)
+		filename string, maxResolverDepth int) ([]byte, []model.Document, []int, map[string]model.ResolvedFile, error)
 	StringifyContent(content []byte) (string, error)
 }
 
@@ -391,10 +391,10 @@ func (c *Parser) parseDocuments(
 		}
 	}
 	if pp, ok := c.Parsers.(planParser); ok {
-		return pp.ParsePlan(ctx, fileContent, filePath, false, maxResolverDepth)
+		return pp.ParsePlan(ctx, fileContent, filePath, maxResolverDepth)
 	}
 	resolved, docs, ignoreLines, resolvedFiles, err := c.Parsers.Parse(
-		ctx, fileContent, filePath, false, maxResolverDepth)
+		ctx, fileContent, filePath, maxResolverDepth)
 	return model.ParseOutput{
 		Resolved: resolved, Documents: docs, IgnoreLines: ignoreLines, ResolvedFiles: resolvedFiles,
 	}, err

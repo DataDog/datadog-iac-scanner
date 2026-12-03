@@ -21,7 +21,7 @@ type Parser struct {
 
 // Parse - parses grpc to Json
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,

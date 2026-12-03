@@ -367,7 +367,7 @@ resources:
 	ctx := context.Background()
 	for idx, tt := range have {
 		t.Run(fmt.Sprintf("test_parse_case_%d", idx), func(t *testing.T) {
-			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", true, 15)
+			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", 15)
 			if want[idx].wantErr {
 				require.Error(t, err)
 			} else {
@@ -414,7 +414,7 @@ func TestModel_TestYamlParser(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parser := Parser{}
-			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", true, 15)
+			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", 15)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -498,7 +498,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			require.NoError(t, os.WriteFile(cert, test.hostBytes, 0600))
 			p := &Parser{FS: test.fsys}
 			for range 2 {
-				_, docs, _, _, err := p.Parse(t.Context(), source, path, false, 0)
+				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)
 				require.Len(t, docs, 1)
 				playbooks := docs[0]["playbooks"].([]interface{})

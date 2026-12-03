@@ -6,8 +6,6 @@
 package provider
 
 import (
-	"slices"
-
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
@@ -17,13 +15,4 @@ import (
 type ExtractedPath struct {
 	Path          []string
 	ExtractionMap map[string]model.ExtractedPathObject
-}
-
-// GetSources wraps local scan paths into an ExtractedPath with an empty
-// ExtractionMap ready for remote module provenance entries.
-func GetSources(source []string) ExtractedPath {
-	return ExtractedPath{
-		Path:          slices.Clone(source),
-		ExtractionMap: make(map[string]model.ExtractedPathObject),
-	}
 }

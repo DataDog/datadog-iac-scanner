@@ -71,7 +71,7 @@ func TestVariableOverrideDefaultParity(t *testing.T) {
 			dir := writeModule(t, t.TempDir(), "module", tc.files)
 
 			parser := terraform.NewDefault()
-			_, vars, err := parser.Resolve(t.Context(), []byte(resource), filepath.Join(dir, "main.tf"), false, 0)
+			_, vars, err := parser.Resolve(t.Context(), []byte(resource), filepath.Join(dir, "main.tf"), 0)
 			require.NoError(t, err)
 			require.True(t, tc.want.RawEquals(vars["var"].GetAttr("value")), "parser default: %#v", vars["var"])
 

@@ -101,7 +101,7 @@ func TestInspect_TFPlanMetaNotExposedAsFakeResource(t *testing.T) {
 	}`)
 
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(ctx, planJSON, "tfplan.json", false, 15)
+	_, docs, _, _, err := p.Parse(ctx, planJSON, "tfplan.json", 15)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 

@@ -363,7 +363,7 @@ resources:
 	ctx := context.Background()
 	for idx, tt := range have {
 		t.Run(fmt.Sprintf("test_parse_case_%d", idx), func(t *testing.T) {
-			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", true, 15)
+			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", 15)
 			if want[idx].wantErr {
 				require.Error(t, err)
 			} else {
@@ -410,7 +410,7 @@ func TestModel_TestYamlParser(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parser := Parser{}
-			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", true, 15)
+			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", 15)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -487,13 +487,13 @@ jobs:
       - run: echo ${{ github.event.issue.title }}
 `)
 
-	_, full, _, _, err := p.Parse(context.Background(), content, "workflow.yml", false, 15)
+	_, full, _, _, err := p.Parse(context.Background(), content, "workflow.yml", 15)
 	require.NoError(t, err)
 	fullStep := full[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
 	require.Contains(t, fullStep, "_parsed_run")
 	require.Contains(t, fullStep, "_parsed_expressions_run")
 
-	_, lineOnly, _, _, err := p.Parse(parser.WithLineInfoOnly(context.Background()), content, "workflow.yml", false, 15)
+	_, lineOnly, _, _, err := p.Parse(parser.WithLineInfoOnly(context.Background()), content, "workflow.yml", 15)
 	require.NoError(t, err)
 	build := lineOnly[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})
 	step := build["steps"].([]interface{})[0].(map[string]interface{})
@@ -519,7 +519,7 @@ func parsedExpressionRaws(t *testing.T, m map[string]interface{}, exprKey string
 func parseWorkflowDocument(t *testing.T, content string) model.Document {
 	t.Helper()
 	p := &Parser{}
-	_, documents, _, _, err := p.Parse(context.Background(), []byte(content), "workflow.yml", false, 15)
+	_, documents, _, _, err := p.Parse(context.Background(), []byte(content), "workflow.yml", 15)
 	require.NoError(t, err)
 	require.Len(t, documents, 1)
 	return documents[0]
@@ -792,7 +792,7 @@ func TestParser_GitLabDeclarationsOnly(t *testing.T) {
 		"ref: !reference [.template]\nvariables: &vars {CHECK: false}\naliased: *base\n" +
 		"script_job: {script: &commands [echo literal]}\nreused_script: {script: *commands, variables: *vars}\n")
 	for _, path := range []string{".gitlab-ci.yml", ".gitlab-ci.yaml"} {
-		resolved, docs, _, files, err := (&Parser{}).Parse(context.Background(), content, path, true, 15)
+		resolved, docs, _, files, err := (&Parser{}).Parse(context.Background(), content, path, 15)
 		require.NoError(t, err)
 		require.Equal(t, content, resolved)
 		require.Empty(t, files)
@@ -810,7 +810,7 @@ func TestParser_GitLabDeclarationsOnly(t *testing.T) {
 			require.NotContains(t, step, "_parsed_run")
 		}
 	}
-	_, _, _, _, err := (&Parser{}).Parse(context.Background(), []byte("build: [\n"), ".gitlab-ci.yml", false, 15)
+	_, _, _, _, err := (&Parser{}).Parse(context.Background(), []byte("build: [\n"), ".gitlab-ci.yml", 15)
 	require.Error(t, err)
 }
 
@@ -913,7 +913,7 @@ func TestParser_GitHubImplicitConditions(t *testing.T) {
 			require.Equal(t, []string{condition}, parsedExpressionRaws(t, steps[0].(map[string]interface{}), "_parsed_expressions_if"))
 		}
 	}
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte("jobs: {if: github.ref, script: echo ok}"), ".gitlab-ci.yml", false, 15)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte("jobs: {if: github.ref, script: echo ok}"), ".gitlab-ci.yml", 15)
 	require.NoError(t, err)
 	require.NotContains(t, docs[0]["jobs"], "_parsed_expressions_if")
 }
@@ -971,7 +971,7 @@ func TestParser_ExpressionDiagnosticLevels(t *testing.T) {
 			var output bytes.Buffer
 			log := zerolog.New(&output).Level(tc.level)
 			content := fmt.Sprintf("on: push\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: %q}]}}", "echo "+tc.expression)
-			_, _, _, _, err := (&Parser{}).Parse(log.WithContext(t.Context()), []byte(content), "ci.yml", false, 15)
+			_, _, _, _, err := (&Parser{}).Parse(log.WithContext(t.Context()), []byte(content), "ci.yml", 15)
 			require.NoError(t, err)
 			if tc.want == "" {
 				require.Empty(t, output.String())

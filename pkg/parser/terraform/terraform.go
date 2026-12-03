@@ -245,14 +245,14 @@ func (p *Parser) addExtraInfo(ctx context.Context, json []model.Document, path s
 
 // Parse execute parser for the content in a file
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
 	contextLogger := logger.FromContext(ctx)
-	resolved, inputVariables, err := p.Resolve(ctx, fileContent, path, resolveReferences, maxResolverDepth)
+	resolved, inputVariables, err := p.Resolve(ctx, fileContent, path, false, maxResolverDepth)
 	if errors.Is(err, tfmodules.ErrSkippedLinkPlaceholder) {
 		return nil, nil, nil, nil, nil
 	}

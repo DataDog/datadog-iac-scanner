@@ -88,7 +88,7 @@ func TestParser_Parse(t *testing.T) {
 	}
 
 	for idx, sampleFile := range sample {
-		_, doc, igLines, _, err := p.Parse(ctx, []byte(sampleFile), "Dockerfile", true, 15)
+		_, doc, igLines, _, err := p.Parse(ctx, []byte(sampleFile), "Dockerfile", 15)
 		switch idx {
 		case 0:
 			require.NoError(t, err)
@@ -233,7 +233,7 @@ func TestParser_Parse_LowercaseFrom(t *testing.T) {
 		"From  alpine:3.19\nEXPOSE 22\n",
 		"FROM\talpine:3.19\nEXPOSE 22\n",
 	} {
-		_, doc, _, _, err := p.Parse(context.Background(), []byte(sample), "Dockerfile", true, 15)
+		_, doc, _, _, err := p.Parse(context.Background(), []byte(sample), "Dockerfile", 15)
 		require.NoError(t, err)
 		require.Len(t, doc, 1)
 		require.Contains(t, doc[0]["command"], "alpine:3.19", "sample %q", sample)
@@ -246,7 +246,7 @@ func TestParser_Parse_LowercaseFrom(t *testing.T) {
 func TestParser_Parse_BareArg(t *testing.T) {
 	p := &Parser{}
 	require.NotPanics(t, func() {
-		_, doc, _, _, err := p.Parse(context.Background(), []byte("FROM ubuntu:22.04\nARG\nRUN echo hi\n"), "Dockerfile", true, 15)
+		_, doc, _, _, err := p.Parse(context.Background(), []byte("FROM ubuntu:22.04\nARG\nRUN echo hi\n"), "Dockerfile", 15)
 		require.NoError(t, err)
 		require.Len(t, doc, 1)
 	})
@@ -255,7 +255,7 @@ func TestParser_Parse_BareArg(t *testing.T) {
 // One ARG instruction may declare several names.
 func TestParser_Parse_ArgDeclaresSeveralNames(t *testing.T) {
 	p := &Parser{}
-	_, doc, _, _, err := p.Parse(context.Background(), []byte("ARG IMAGE=alpine TAG=3.19\nFROM ${IMAGE}:${TAG}\n"), "Dockerfile", true, 15)
+	_, doc, _, _, err := p.Parse(context.Background(), []byte("ARG IMAGE=alpine TAG=3.19\nFROM ${IMAGE}:${TAG}\n"), "Dockerfile", 15)
 	require.NoError(t, err)
 	stage := doc[0]["command"].(map[string]interface{})["${IMAGE}:${TAG}"]
 	require.Equal(t, "alpine:3.19", stage.([]interface{})[0].(map[string]interface{})["Value"].([]interface{})[0])
@@ -268,7 +268,7 @@ func TestParser_Parse_ArgSubstitutionMatchesWholeNames(t *testing.T) {
 	src := []byte("ARG V=1\nARG VERSION=latest\nFROM ubuntu:$VERSION\nENV HOME_DIR=/home\nRUN echo ${HOME_DIR} $HOME_DIRX $UNSET\n")
 	for range 50 {
 		p := &Parser{}
-		_, doc, _, _, err := p.Parse(context.Background(), src, "Dockerfile", true, 15)
+		_, doc, _, _, err := p.Parse(context.Background(), src, "Dockerfile", 15)
 		require.NoError(t, err)
 		stage := doc[0]["command"].(map[string]interface{})["ubuntu:$VERSION"].([]interface{})
 		require.Equal(t, "ubuntu:latest", stage[0].(map[string]interface{})["Value"].([]interface{})[0])
@@ -295,7 +295,7 @@ func TestParser_Parse_ChainedDeclarations(t *testing.T) {
 		{"ENV uses prior scope", "FROM alpine\nENV A=1\nENV A=2 B=$A\nRUN echo $A $B\n", "alpine", 3, []interface{}{"echo 2 1"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			resolved, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(tt.source), "Dockerfile", true, 15)
+			resolved, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(tt.source), "Dockerfile", 15)
 			require.NoError(t, err)
 			require.Equal(t, tt.source, string(resolved))
 			commands := docs[0]["command"].(map[string]interface{})[tt.stage].([]interface{})
@@ -356,7 +356,7 @@ func TestParser_Parse_VariableScopes(t *testing.T) {
 		{"substitution stays single-pass", "FROM alpine\nARG A=$B\nENV B=expanded\nRUN echo $A\n", map[int][]string{4: {"echo $B"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(tt.source), "Dockerfile", false, 0)
+			_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(tt.source), "Dockerfile", 0)
 			require.NoError(t, err)
 			data, err := json.Marshal(docs[0])
 			require.NoError(t, err)
@@ -382,7 +382,7 @@ func resolveArgsAndEnvs(values []string, scope *envNode) []string {
 
 func TestParserVerticalTabStage(t *testing.T) {
 	source := []byte("FROM\valpine AS b\nENV H=hello\nRUN echo $H\n")
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), source, "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), source, "Dockerfile", 0)
 	require.NoError(t, err)
 	commands := docs[0]["command"].(map[string]interface{})
 	require.Contains(t, commands, "alpine AS b")
@@ -393,7 +393,7 @@ func TestParserVerticalTabStage(t *testing.T) {
 
 func TestParser_Parse_LineInfoOnlySkipsExpansion(t *testing.T) {
 	source := []byte("ARG BASE=alpine:3.19\nFROM $BASE\nENV V=hello\nRUN echo $V\n")
-	_, docs, _, _, err := (&Parser{}).Parse(iacparser.WithLineInfoOnly(t.Context()), source, "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(iacparser.WithLineInfoOnly(t.Context()), source, "Dockerfile", 0)
 	require.NoError(t, err)
 	commands := docs[0]["command"].(map[string]interface{})["$BASE"].([]interface{})
 	require.Equal(t, []interface{}{"$BASE"}, commands[0].(map[string]interface{})["Value"])
@@ -414,7 +414,7 @@ func TestParser_Parse_StageChainSharesParentScope(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+		_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 		runtime.ReadMemStats(&after)
 		require.NoError(t, err)
 		lastStage := docs[0]["command"].(map[string]interface{})[fmt.Sprintf("s%d AS s%d", stages-1, stages)].([]interface{})
@@ -455,7 +455,7 @@ func TestParser_Parse_UnreadDoublingChainIsFree(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", false, 0)
+			_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", 0)
 			runtime.ReadMemStats(&after)
 			require.NoError(t, err)
 			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(16<<20))
@@ -486,7 +486,7 @@ func TestParser_Parse_LazyPatternDoesNotAllocatePlaceholderReplacement(t *testin
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", 0)
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 	require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(8<<20),
@@ -506,7 +506,7 @@ func TestParser_Parse_LongDeclarationChain(t *testing.T) {
 		source.WriteString("ARG A=$A\n")
 	}
 	source.WriteString("RUN echo $A\n")
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 	require.NoError(t, err)
 	stage := docs[0]["command"].(map[string]interface{})["scratch"].([]interface{})
 	last := stage[len(stage)-1].(map[string]interface{})
@@ -517,7 +517,7 @@ func TestParser_Parse_LongDeclarationChain(t *testing.T) {
 // word that read it, so the two expansions must not share lexer state.
 func TestParser_Parse_NestedDeclarationsExpandIndependently(t *testing.T) {
 	source := "FROM scratch\nARG A=x\nARG A=$A$A\nARG A=$A$A\nARG A=$A$A\nRUN echo $A\n"
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source), "Dockerfile", 0)
 	require.NoError(t, err)
 	stage := docs[0]["command"].(map[string]interface{})["scratch"].([]interface{})
 	require.Equal(t, []interface{}{"echo xxxxxxxx"}, stage[len(stage)-1].(map[string]interface{})["Value"])
@@ -534,7 +534,7 @@ func TestParser_Parse_LongDeclarationChainUsesBoundedStack(t *testing.T) {
 	source.WriteString("RUN echo $A $B\n")
 	old := debug.SetMaxStack(8 << 20)
 	defer debug.SetMaxStack(old)
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 	require.NoError(t, err)
 	stage := docs[0]["command"].(map[string]interface{})["scratch"].([]interface{})
 	require.Equal(t, []interface{}{"echo x x"}, stage[len(stage)-1].(map[string]interface{})["Value"])
@@ -557,7 +557,7 @@ func TestParser_Parse_ManyDependenciesResolveInOnePass(t *testing.T) {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
-		_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+		_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 		runtime.ReadMemStats(&after)
 		require.NoError(t, err)
 		stage := docs[0]["command"].(map[string]interface{})["scratch"].([]interface{})
@@ -587,7 +587,7 @@ func TestParser_Parse_GrowingChainReleasesIntermediateValues(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 	require.NoError(t, err)
 	runtime.ReadMemStats(&after)
 
@@ -620,7 +620,7 @@ func TestParser_Parse_DeepNestingDoesNotOverflowStack(t *testing.T) {
 	old := debug.SetMaxStack(8 << 20)
 	defer debug.SetMaxStack(old)
 
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", false, 0)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte(source.String()), "Dockerfile", 0)
 	require.NoError(t, err)
 	stage := docs[0]["command"].(map[string]interface{})["alpine"].([]interface{})
 	val := stage[len(stage)-1].(map[string]interface{})["Value"].([]interface{})[0].(string)

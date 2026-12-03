@@ -452,9 +452,9 @@ func TestResolver_ReferenceCancellation(t *testing.T) {
 				r := NewResolver(fsys, json.Unmarshal, json.Marshal, []string{extension})
 				if format == "yaml" {
 					r = NewResolver(fsys, yaml.Unmarshal, yaml.Marshal, []string{extension})
-					require.Empty(t, r.ResolveYAML(ctx, source, "dir/main"+extension, 6, true))
+					require.Empty(t, r.ResolveYAML(ctx, source, "dir/main"+extension, 6))
 				} else {
-					require.Equal(t, source, r.Resolve(ctx, source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{}, true))
+					require.Equal(t, source, r.Resolve(ctx, source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{}))
 				}
 				require.ErrorIs(t, ctx.Err(), context.Canceled)
 				require.Equal(t, wantReads, fsys.totalReads())

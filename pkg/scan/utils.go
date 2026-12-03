@@ -9,6 +9,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -24,7 +25,10 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, err
 	}
 
-	allPaths := provider.GetSources(c.ScanParams.Path)
+	allPaths := provider.ExtractedPath{
+		Path:          slices.Clone(c.ScanParams.Path),
+		ExtractionMap: make(map[string]model.ExtractedPathObject),
+	}
 	if len(allPaths.Path) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}

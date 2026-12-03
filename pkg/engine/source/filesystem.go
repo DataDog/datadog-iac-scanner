@@ -278,7 +278,7 @@ func checkQueryFeatureFlagDisabled(ctx context.Context, metadata map[string]any,
 
 // FilterQueries returns the subset of queries whose metadata passes the
 // include/exclude filters in queryParameters (use-rules, ignore-rules,
-// severity/category filters, TRACE/BoM gating, and feature-flag exclusions),
+// severity/category filters, TRACE exclusion, and feature-flag exclusions),
 // plus the experimental gate. It lets query sources that don't read from disk
 // (e.g. the server's pushed-rule source) apply the same filtering the
 // filesystem source applies via iterateQueryDirs. A nil queryParameters returns

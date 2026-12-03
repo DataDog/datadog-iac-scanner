@@ -66,7 +66,7 @@ metadata:
 	} {
 		t.Run(tt.platform, func(t *testing.T) {
 			source := "{}\n---\n" + tt.first + "---\n{}\n---\n[]\n---\n" + tt.second
-			_, docs, _, _, err := (&yamlparser.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(source), "inventory.yml", false, 0)
+			_, docs, _, _, err := (&yamlparser.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(source), "inventory.yml", 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 3, "empty sequences remain in the runtime document list")
 			var files model.FileMetadatas
@@ -284,7 +284,7 @@ func TestCloudFormationJSONForEachRows(t *testing.T) {
 }
 `
 	p := &jsonparser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(source), "stack.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(source), "stack.json", 1)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	resources, ok := docs[0]["Resources"].(map[string]interface{})
@@ -379,13 +379,13 @@ func lazyCloudFormationFile(t *testing.T, source string) *model.FileMetadata {
 	t.Helper()
 	ctx := context.Background()
 	p := &yamlparser.Parser{}
-	_, docs, _, _, err := p.Parse(model.WithLazyLineInfo(ctx), []byte(source), "stack.yaml", false, 1)
+	_, docs, _, _, err := p.Parse(model.WithLazyLineInfo(ctx), []byte(source), "stack.yaml", 1)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	f := &model.FileMetadata{ID: "stack", FilePath: "stack.yaml", OriginalData: source,
 		Document: docs[0], Kind: model.KindYAML, Platform: platforms.CloudFormation}
 	f.SetLineInfoLoader(func(ctx context.Context, fm *model.FileMetadata) (map[string]interface{}, error) {
-		_, annotated, _, _, err := p.Parse(model.WithLineInfoOnly(ctx), []byte(fm.OriginalData), fm.FilePath, false, 1)
+		_, annotated, _, _, err := p.Parse(model.WithLineInfoOnly(ctx), []byte(fm.OriginalData), fm.FilePath, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -411,7 +411,7 @@ func TestGitLabDeclaredJobOccurrences(t *testing.T) {
 		{"repeated declaration ranges", "build:\n  script: echo first\n\n# another declaration\nbuild:\n  script: echo second\n", []lineRange{{1, 2}, {5, 6}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, docs, _, _, err := (&yamlparser.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(tt.source), ".gitlab-ci.yml", false, 0)
+			_, docs, _, _, err := (&yamlparser.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(tt.source), ".gitlab-ci.yml", 0)
 			require.NoError(t, err)
 			var files model.FileMetadatas
 			for _, doc := range docs {
@@ -437,7 +437,7 @@ func TestGitLabDeclaredJobOccurrences(t *testing.T) {
 		"'build.api[0]': {rules: [{when: never}]}\n" +
 		"scalar: nope\nsequence: []\n" +
 		"---\n# second document\nnext: {script: echo next}\n"
-	_, docs, _, _, err := (&yamlparser.Parser{}).Parse(context.Background(), []byte(content), ".gitlab-ci.yml", false, 0)
+	_, docs, _, _, err := (&yamlparser.Parser{}).Parse(context.Background(), []byte(content), ".gitlab-ci.yml", 0)
 	require.NoError(t, err)
 	var files model.FileMetadatas
 	for _, doc := range docs {
@@ -479,7 +479,7 @@ func TestAzureDoesNotEmitGitHubJobOccurrences(t *testing.T) {
 	} {
 		for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
 			for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context())} {
-				_, docs, _, _, err := (&yamlparser.Parser{}).Parse(ctx, []byte(tc.source), path, false, 0)
+				_, docs, _, _, err := (&yamlparser.Parser{}).Parse(ctx, []byte(tc.source), path, 0)
 				require.NoError(t, err)
 				var files model.FileMetadatas
 				for _, doc := range docs {
@@ -502,7 +502,7 @@ func azureResources(t testing.TB, source string, lazy bool) []model.ResourceOccu
 	if lazy {
 		ctx = model.WithLazyLineInfo(ctx)
 	}
-	_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), "azure-pipelines.yml", false, 0)
+	_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), "azure-pipelines.yml", 0)
 	require.NoError(t, err)
 	before, err := json.Marshal(docs)
 	require.NoError(t, err)
@@ -618,7 +618,7 @@ func BenchmarkAzureWrittenInventory(b *testing.B) {
 				fmt.Fprintf(&s, "- stage: S%d\n  jobs: [{template: ignored.yml}, {job: J%d}, {deployment: D%d}]\n", i, i, i)
 			}
 			source := s.String()
-			_, docs, _, _, err := (&cicd.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(source), "azure-pipelines.yml", false, 0)
+			_, docs, _, _, err := (&cicd.Parser{}).Parse(model.WithLazyLineInfo(context.Background()), []byte(source), "azure-pipelines.yml", 0)
 			require.NoError(b, err)
 			files := model.FileMetadatas{&model.FileMetadata{ID: "bench", FilePath: "azure-pipelines.yml", OriginalData: source, Kind: model.KindYAML, Platform: platforms.CICD, Document: docs[0]}}
 			b.ReportAllocs()
@@ -665,7 +665,7 @@ func TestCIProvidersDocumentOwnershipModes(t *testing.T) {
 					if lazy {
 						ctx = model.WithLazyLineInfo(ctx)
 					}
-					_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, false, 0)
+					_, docs, _, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), path, 0)
 					require.NoError(t, err)
 					var files model.FileMetadatas
 					expectedIDs := []string{}
@@ -705,7 +705,7 @@ func TestCIUnicodeIgnoreLineDoesNotCoverPreviousTextLine(t *testing.T) {
 				ctx = model.WithLazyLineInfo(ctx)
 			}
 			source := "# header" + strings.Repeat("\u2028", 20) + "\n" + tc.body
-			_, docs, ignore, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), tc.path, false, 0)
+			_, docs, ignore, _, err := (&cicd.Parser{}).Parse(ctx, []byte(source), tc.path, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
 			require.Equal(t, 22, metadata.DocumentSourceLine(docs[0]))

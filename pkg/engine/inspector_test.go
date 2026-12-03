@@ -61,16 +61,21 @@ func (s *stubQueriesSource) GetQueryLibrary(_ context.Context, platform string) 
 // with no rules. Set `querySource` to plug in a custom QueriesSource (e.g. a
 // gomock) instead of the default in-memory stub backed by `queries`.
 type inspectorOpts struct {
-	queries         []model.QueryMetadata
-	querySource     source.QueriesSource
-	queryParameters *source.QueryInspectorParameters
-	repoPath        string
-	needsLog        bool
-	numWorkers      int
-	vb              VulnerabilityBuilder
-	tracker         Tracker
-	flagEvaluator   featureflags.FlagEvaluator
-	useRulesCache   bool
+	queries                 []model.QueryMetadata
+	querySource             source.QueriesSource
+	queryParameters         *source.QueryInspectorParameters
+	repoPath                string
+	needsLog                bool
+	numWorkers              int
+	vb                      VulnerabilityBuilder
+	tracker                 Tracker
+	flagEvaluator           featureflags.FlagEvaluator
+	useRulesCache           bool
+	remoteModuleDirs        map[string]RemoteModuleDirectory
+	remoteModuleProvenance  map[string]RemoteModuleProvenance
+	externalModulePaths     []string
+	inventory               InventorySink
+	compactFindingsAtDecode bool
 }
 
 // newTestInspector runs the real [NewInspector] against a configurable
@@ -105,16 +110,21 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 	}
 
 	ins, err := NewInspector(context.Background(), &InspectorOptions{
-		QueriesSource: opts.querySource,
-		VulnBuilder:   opts.vb,
-		Tracker:       opts.tracker,
-		QueryParams:   opts.queryParameters,
-		RepoPath:      opts.repoPath,
-		NeedsLog:      opts.needsLog,
-		NumWorkers:    opts.numWorkers,
-		FlagEvaluator: opts.flagEvaluator,
-		FS:            vfs.DiskFS{},
-		UseRulesCache: opts.useRulesCache,
+		QueriesSource:           opts.querySource,
+		VulnBuilder:             opts.vb,
+		Tracker:                 opts.tracker,
+		QueryParams:             opts.queryParameters,
+		RepoPath:                opts.repoPath,
+		NeedsLog:                opts.needsLog,
+		NumWorkers:              opts.numWorkers,
+		FlagEvaluator:           opts.flagEvaluator,
+		FS:                      vfs.DiskFS{},
+		UseRulesCache:           opts.useRulesCache,
+		RemoteModuleDirs:        opts.remoteModuleDirs,
+		RemoteModuleProvenance:  opts.remoteModuleProvenance,
+		ExternalModulePaths:     opts.externalModulePaths,
+		Inventory:               opts.inventory,
+		CompactFindingsAtDecode: opts.compactFindingsAtDecode,
 	})
 	require.NoError(t, err)
 	return ins
@@ -1726,8 +1736,7 @@ func TestExpandModuleFindings_ClonesPerExtraCaller(t *testing.T) {
 }
 
 func TestInspectorExternalModulePathBypassesRulePathFilter(t *testing.T) {
-	ins := &Inspector{}
-	ins.SetExternalModulePaths([]string{"/tmp/remote-module"})
+	ins := newTestInspector(t, inspectorOpts{externalModulePaths: []string{"/tmp/remote-module"}})
 
 	require.True(t, ins.isExternalModulePath("/tmp/remote-module/main.tf"))
 	require.True(t, rulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))

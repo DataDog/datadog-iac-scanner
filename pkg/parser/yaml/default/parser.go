@@ -21,7 +21,7 @@ type Parser struct {
 
 // Parse parses yaml/yml file and returns it as a Document
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
@@ -32,7 +32,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 		fsys = vfs.DiskFS{}
 	}
 	resolved, documents, ignoreLines, resolvedFiles, err = yamlParser.Parse(
-		ctx, fsys, fileContent, filePath, resolveReferences, maxResolverDepth)
+		ctx, fsys, fileContent, filePath, maxResolverDepth)
 
 	if err != nil {
 		return nil, nil, nil, nil, err

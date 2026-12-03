@@ -374,7 +374,7 @@ func TestDetectDockerLine_LowercaseInstructions(t *testing.T) {
 		{"bracket value", "FROM alpine\nRUN add user --disabled-password app\n", "FROM={{alpine}}.{{add user}}", "RUN add user --disabled-password app", 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, docs, _, _, err := (&dockerparser.Parser{}).Parse(t.Context(), []byte(tt.data), "Dockerfile", false, 0)
+			_, docs, _, _, err := (&dockerparser.Parser{}).Parse(t.Context(), []byte(tt.data), "Dockerfile", 0)
 			require.NoError(t, err)
 			for mode, document := range map[string]model.Document{"parsed": docs[0], "line info": docs[0], "raw": nil, "raw uncached": nil} {
 				t.Run(mode, func(t *testing.T) {

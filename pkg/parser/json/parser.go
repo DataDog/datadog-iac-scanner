@@ -24,7 +24,7 @@ type Parser struct {
 
 // Resolve - replace or modifies in-memory content before parsing
 func (p *Parser) Resolve(ctx context.Context, fileContent []byte, filename string,
-	resolveReferences bool, maxResolverDepth int) (resolved []byte, resolvedFiles map[string]model.ResolvedFile, err error) {
+	maxResolverDepth int) (resolved []byte, resolvedFiles map[string]model.ResolvedFile, err error) {
 	res := file.NewResolver(p.FS, json.Unmarshal, json.Marshal, p.SupportedExtensions())
 	if !res.MayResolve(ctx, fileContent, filename) {
 		// The resolution would decode, walk and re-encode the whole file to
@@ -33,7 +33,7 @@ func (p *Parser) Resolve(ctx context.Context, fileContent []byte, filename strin
 	}
 	// Resolve files passed as arguments with file resolver (e.g. file://)
 	resolvedFilesCache := make(map[string]file.ResolvedFile)
-	resolved = res.Resolve(ctx, fileContent, filename, 0, maxResolverDepth, resolvedFilesCache, resolveReferences)
+	resolved = res.Resolve(ctx, fileContent, filename, 0, maxResolverDepth, resolvedFilesCache)
 
 	if len(res.ResolvedFiles) == 0 {
 		return fileContent, res.ResolvedFiles, nil
@@ -44,13 +44,13 @@ func (p *Parser) Resolve(ctx context.Context, fileContent []byte, filename strin
 
 // Parse parses json file and returns it as a Document
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
-	out, err := p.ParsePlan(ctx, fileContent, filePath, resolveReferences, maxResolverDepth)
+	out, err := p.ParsePlan(ctx, fileContent, filePath, maxResolverDepth)
 	return out.Resolved, out.Documents, out.IgnoreLines, out.ResolvedFiles, err
 }
 
@@ -59,8 +59,8 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 // falls back to a plain JSON document while keeping the plan kind (see
 // KindForContent).
 func (p *Parser) ParsePlan(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (model.ParseOutput, error) {
-	resolved, resolvedFiles, err := p.Resolve(ctx, fileContent, filePath, resolveReferences, maxResolverDepth)
+	maxResolverDepth int) (model.ParseOutput, error) {
+	resolved, resolvedFiles, err := p.Resolve(ctx, fileContent, filePath, maxResolverDepth)
 	if err != nil {
 		return model.ParseOutput{}, err
 	}

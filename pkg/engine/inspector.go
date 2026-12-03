@@ -219,6 +219,7 @@ type VulnerabilityBuilder func(ctx context.Context, qCtx *QueryContext, tracker 
 	detector *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error)
 
 // InspectorOptions configures an Inspector constructed by NewInspector.
+// QueriesSource and Tracker are required.
 type InspectorOptions struct {
 	QueriesSource source.QueriesSource
 	VulnBuilder   VulnerabilityBuilder
@@ -232,16 +233,37 @@ type InspectorOptions struct {
 	FS            vfs.FS
 	UseRulesCache bool
 
-	RemoteModuleDirs             map[string]RemoteModuleDirectory
-	RemoteModuleProvenance       map[string]RemoteModuleProvenance
-	ExternalModulePaths          []string
-	Inventory                    InventorySink
-	TerraformRootVars            map[string]cty.Value
-	MergeAllow                   []string
+	RemoteModuleDirs       map[string]RemoteModuleDirectory
+	RemoteModuleProvenance map[string]RemoteModuleProvenance
+	ExternalModulePaths    []string
+	// Inventory makes the inspector report every Terraform resource and data
+	// source it evaluates to the sink. Reporting changes nothing in the scan.
+	Inventory InventorySink
+	// TerraformRootVars supplies the scan's explicitly selected Terraform inputs.
+	TerraformRootVars map[string]cty.Value
+	// MergeAllow restricts OpenTofu twin-shadowing to inventory paths.
+	MergeAllow []string
+	// ReleaseDocumentsAfterPayload drops each file's Document map once the OPA
+	// payload is built. Set unless the report later consumes Combine output
+	// with lineInfo=false (JSON payload export without line info).
 	ReleaseDocumentsAfterPayload bool
-	ReleasePostEvalData          bool
-	CompactFindingsAtDecode      bool
-	EvalGcRelief                 bool
+	// ReleasePostEvalData drops OriginalData and LinesOriginalData after the
+	// eval+decode phases (see releasePostEvalFileData) and enables per-file
+	// line-info tree discarding during decode. OriginalData stays live
+	// through decode so discarded line-info trees can be rebuilt by reparse.
+	ReleasePostEvalData bool
+	// CompactFindingsAtDecode keeps one finding per identity as each rule's
+	// findings are decoded, so a module instantiated per count/for_each instance
+	// does not have every duplicate instance of its findings held in memory until
+	// storage reduces them at the end of the scan.
+	//
+	// Only a caller that, like storage, keeps the last finding of each identity
+	// and drops the rest should enable this: it must stay off for a caller that
+	// reads Inspect's return value directly, such as the test-rules rule
+	// harness, because identity does not include the line for most platforms and
+	// collapsing at decode would silently drop a second genuine violation of one
+	// rule on one resource (e.g. two ingress blocks in one security group).
+	CompactFindingsAtDecode bool
 }
 
 // PreparedQuery includes the opaQuery and its metadata
@@ -284,7 +306,7 @@ type Inspector struct {
 	terraformRootVars      map[string]cty.Value
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
-	// afterwards (see SetReleaseDocumentsAfterPayload).
+	// afterwards (see InspectorOptions.ReleaseDocumentsAfterPayload).
 	releaseDocumentsAfterPayload bool
 	// releasePostEvalData drops OriginalData and LinesOriginalData after eval,
 	// once detectors and lazy line-info reparses no longer need them.
@@ -293,21 +315,13 @@ type Inspector struct {
 	// detection when releasePostEvalData is enabled (OriginalData stays until
 	// post-eval so the loader can rebuild).
 	discardLineInfoAfterUse bool
-	// evalGcRelief enables the eval-phase forced-GC ticker; the scanner sets it
+	// evalGcRelief enables the eval-phase forced-GC ticker; the runner sets it
 	// from its live-heap gate (see SetEvalGcRelief).
 	evalGcRelief bool
 	// compactFindingsAtDecode keeps one finding per identity as each rule's
 	// findings are decoded (see findingSet) instead of returning every decoded
-	// finding (see SetCompactFindingsAtDecode).
+	// finding (see InspectorOptions.CompactFindingsAtDecode).
 	compactFindingsAtDecode bool
-}
-
-func (c *Inspector) SetRemoteModuleDirectories(sourceToDir map[string]RemoteModuleDirectory) {
-	c.remoteModuleDirs = sourceToDir
-}
-
-func (c *Inspector) SetRemoteModuleProvenance(sourceToProvenance map[string]RemoteModuleProvenance) {
-	c.remoteModuleProvenance = sourceToProvenance
 }
 
 func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
@@ -339,22 +353,7 @@ func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
 	}
 }
 
-// SetReleaseDocumentsAfterPayload: set unless the report later consumes
-// Combine output with lineInfo=false (JSON payload export without line info).
-func (c *Inspector) SetReleaseDocumentsAfterPayload(release bool) {
-	c.releaseDocumentsAfterPayload = release
-}
-
-// SetReleasePostEvalData drops OriginalData and LinesOriginalData after the
-// eval+decode phases (see releasePostEvalFileData) and enables per-file
-// line-info tree discarding during decode. OriginalData must stay live
-// through decode so discarded line-info trees can be rebuilt by reparse.
-func (c *Inspector) SetReleasePostEvalData(release bool) {
-	c.releasePostEvalData = release
-	c.discardLineInfoAfterUse = release
-}
-
-// SetEvalGcRelief enables the eval GC ticker; the scanner sets it from the
+// SetEvalGcRelief enables the eval GC ticker; the runner sets it from the
 // same live-heap measurement that gates the reduced GC percent.
 func (c *Inspector) SetEvalGcRelief(relief bool) {
 	c.evalGcRelief = relief
@@ -364,43 +363,6 @@ func (c *Inspector) SetEvalGcRelief(relief bool) {
 // Queries share the process-wide CPU budget, even with a larger worker pool.
 func (c *Inspector) QueryConcurrency() int {
 	return min(max(c.numWorkers, 1), utils.AvailableCPUs())
-}
-
-// SetCompactFindingsAtDecode keeps one finding per identity as each rule's
-// findings are decoded, so a module instantiated per count/for_each instance
-// does not have every duplicate instance of its findings held in memory until
-// storage reduces them at the end of the scan.
-//
-// Only a caller that, like storage, keeps the last finding of each identity
-// and drops the rest should enable this: it must stay off for a caller that
-// reads Inspect's return value directly, such as the test-rules rule
-// harness, because identity does not include the line for most platforms and
-// collapsing at decode would silently drop a second genuine violation of one
-// rule on one resource (e.g. two ingress blocks in one security group).
-func (c *Inspector) SetCompactFindingsAtDecode(compact bool) {
-	c.compactFindingsAtDecode = compact
-}
-
-func (c *Inspector) SetExternalModulePaths(paths []string) {
-	if len(paths) == 0 {
-		c.externalPathRoots = nil
-		return
-	}
-	roots := make(map[string]bool, len(paths))
-	for _, p := range paths {
-		roots[filepath.Clean(p)] = true
-	}
-	c.externalPathRoots = roots
-}
-
-// SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
-func (c *Inspector) SetMergeAllow(paths []string) {
-	c.mergeAllow = tfpath.AllowSet(paths)
-}
-
-// SetTerraformRootVars supplies the scan's explicitly selected Terraform inputs.
-func (c *Inspector) SetTerraformRootVars(vars map[string]cty.Value) {
-	c.terraformRootVars = maps.Clone(vars)
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -546,7 +508,6 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
 		compactFindingsAtDecode:      opts.CompactFindingsAtDecode,
-		evalGcRelief:                 opts.EvalGcRelief,
 	}, nil
 }
 

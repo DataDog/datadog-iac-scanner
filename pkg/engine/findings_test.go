@@ -265,10 +265,10 @@ func TestInspect_TwoViolationsOnOneResource_CompactedScanPathKeepsOne(t *testing
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       openIngressQueries(),
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
-		flagEvaluator: featureflags.NewLocalEvaluator(),
+		vb:                      DefaultVulnerabilityBuilder,
+		flagEvaluator:           featureflags.NewLocalEvaluator(),
+		compactFindingsAtDecode: true,
 	})
-	ins.SetCompactFindingsAtDecode(true)
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)

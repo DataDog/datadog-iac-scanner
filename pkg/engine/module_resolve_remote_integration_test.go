@@ -102,8 +102,8 @@ func registerRemoteBucket(ins *Inspector, callerRoot, cacheDir string) {
 		dirs[key] = directory
 		provs[key] = provenance
 	}
-	ins.SetRemoteModuleDirectories(dirs)
-	ins.SetRemoteModuleProvenance(provs)
+	ins.remoteModuleDirs = dirs
+	ins.remoteModuleProvenance = provs
 }
 
 func inspectRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPaths []string, rule string) []model.Vulnerability {
@@ -230,10 +230,10 @@ module "bucket" {
 			Metadata: map[string]interface{}{"id": "acl-rule"}, Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-	})
-	ins.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
-		RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-		RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+		remoteModuleDirs: map[string]RemoteModuleDirectory{
+			RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+			RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+		},
 	})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -277,10 +277,10 @@ module "bucket" {
 			Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-	})
-	ins.SetRemoteModuleDirectories(map[string]RemoteModuleDirectory{
-		RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-		RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+		remoteModuleDirs: map[string]RemoteModuleDirectory{
+			RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+			RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
+		},
 	})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -444,9 +444,9 @@ func inspectExternalRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPat
 			},
 		},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+		externalModulePaths: []string{fx.cacheDir},
 	})
 	registerRemoteBucket(ins, fx.callerRoot, fx.cacheDir)
-	ins.SetExternalModulePaths([]string{fx.cacheDir})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)

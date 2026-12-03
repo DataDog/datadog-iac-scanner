@@ -2342,7 +2342,7 @@ func TestParse_tfplanKeepsEverySectionMarker(t *testing.T) {
 		"minified": compactPlan(t),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, docs, _, _, err := (&Parser{}).Parse(context.Background(), content, "plan.json", false, 15)
+			_, docs, _, _, err := (&Parser{}).Parse(context.Background(), content, "plan.json", 15)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
 			require.Equal(t, mustJSON(t, annotatedPlanParse(t, content)), mustJSON(t, docs[0]))
@@ -2498,7 +2498,7 @@ func TestParseLineInfo_tfplanMatchesParseResourceSection(t *testing.T) {
 // resources of child modules have header lines too.
 func TestParse_tfplanHeaderLinesFollowTheirSection(t *testing.T) {
 	content := []byte(sectionsPlan)
-	_, docs, _, _, err := (&Parser{}).Parse(context.Background(), content, "plan.json", false, 15)
+	_, docs, _, _, err := (&Parser{}).Parse(context.Background(), content, "plan.json", 15)
 	require.NoError(t, err)
 	doc := docs[0]
 
@@ -2577,7 +2577,7 @@ func TestTFPlanEvaluationContractMatchesMain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &Parser{}
-			_, annotated, _, _, err := p.Parse(context.Background(), content, "plan.json", false, 15)
+			_, annotated, _, _, err := p.Parse(context.Background(), content, "plan.json", 15)
 			require.NoError(t, err)
 			require.Len(t, annotated, 1)
 			require.JSONEq(t, mustJSON(t, expected[0]), withoutLineMarkers(t, annotated[0]))
@@ -2627,7 +2627,7 @@ func TestLazyDataLineInfoMatchesWholeParse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &Parser{}
-			_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", false, 15)
+			_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", 15)
 			require.NoError(t, err)
 			section, ok := p.ParseLineInfoSection(content, "plan.json", "data")
 			require.True(t, ok)
@@ -2644,7 +2644,7 @@ func TestLazyDataLineInfoMatchesWholeParse(t *testing.T) {
 func TestReducedPlanLineInfoCoversWholeDetectorDocument(t *testing.T) {
 	p := &Parser{}
 	content := []byte(sectionsPlan)
-	_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", false, 15)
+	_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", 15)
 	require.NoError(t, err)
 	reduced, ok := p.ParseLineInfo(content, "plan.json")
 	require.True(t, ok)
@@ -2666,7 +2666,7 @@ func TestLazyDataLineInfoHandlesAbsentValues(t *testing.T) {
 "prior_state":{"format_version":"1.0","values":{"root_module":{"resources":[
 {"address":"data.test.a","mode":"data","type":"test","name":"a"` + suffix + `}]}}}}`)
 			p := &Parser{}
-			_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", false, 15)
+			_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", 15)
 			require.NoError(t, err)
 			section, ok := p.ParseLineInfoSection(content, "plan.json", "data")
 			require.True(t, ok)
@@ -2746,7 +2746,7 @@ func TestParsePlanReportsPlan(t *testing.T) {
 			_, ok := p.ParseUnannotated([]byte(tt.content), "file.json")
 			require.Equal(t, tt.isPlan, ok)
 
-			out, err := p.ParsePlan(context.Background(), []byte(tt.content), "file.json", false, 15)
+			out, err := p.ParsePlan(context.Background(), []byte(tt.content), "file.json", 15)
 			require.NoError(t, err)
 			require.Len(t, out.Documents, 1)
 			require.Equal(t, tt.isPlan, out.TerraformPlan)

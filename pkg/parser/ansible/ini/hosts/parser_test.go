@@ -98,7 +98,7 @@ databases`),
 			p := &Parser{}
 			switch i {
 			case 0:
-				_, got, _, _, err := p.Parse(ctx, tt.args.content, "", true, 15)
+				_, got, _, _, err := p.Parse(ctx, tt.args.content, "", 15)
 				if (err != nil) != tt.wantErr {
 					t.Errorf("Parser() error = %v, wantErr %v", err, tt.wantErr)
 					return

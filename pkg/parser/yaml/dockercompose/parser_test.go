@@ -76,7 +76,7 @@ services:
 				require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(composePath), ".env"), []byte(tt.envContent), 0o600))
 			}
 			p := NewDefaultWithFS(nil)
-			_, docs, _, _, err := p.Parse(context.Background(), []byte(tt.compose), composePath, true, 15)
+			_, docs, _, _, err := p.Parse(context.Background(), []byte(tt.compose), composePath, 15)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
 			// Strip the line-tracking metadata so the JSON comparison stays
@@ -97,7 +97,7 @@ func TestParser_Parse_LineTrackingSurvivesInterpolation(t *testing.T) {
     image: nginx:${TAG}
 `
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(compose), filepath.Join(dir, "compose.yaml"), true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(compose), filepath.Join(dir, "compose.yaml"), 15)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 
@@ -112,7 +112,7 @@ func TestParser_Parse_NoEnvLoadedKeepsDefaults(t *testing.T) {
 	dir := t.TempDir()
 	compose := "services:\n  web:\n    image: nginx:${TAG:-pinned}\n"
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(compose), filepath.Join(dir, "compose.yaml"), true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(compose), filepath.Join(dir, "compose.yaml"), 15)
 	require.NoError(t, err)
 	web := asMap(docs[0]["services"])["web"]
 	require.Equal(t, "nginx:pinned", asMap(web)["image"])

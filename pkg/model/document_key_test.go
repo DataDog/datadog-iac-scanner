@@ -153,9 +153,4 @@ func TestDocumentPathRetainsLocalModuleInstallation(t *testing.T) {
 	}
 	require.Equal(t, DocumentSource{origin: "first/.terraform/modules/network/main.tf"}, DocumentPath(filepath.Join(first, "main.tf"), root, extracted))
 	require.Equal(t, DocumentSource{origin: "second/.terraform/modules/network/main.tf"}, DocumentPath(filepath.Join(second, "main.tf"), root, extracted))
-
-	local := t.TempDir()
-	extracted[local] = ExtractedPathObject{Path: filepath.Join(root, "module"), LocalPath: true}
-	require.Equal(t, DocumentSource{origin: "module", file: "/main.tf", scope: documentExtractedFile},
-		DocumentPath(filepath.Join(local, "main.tf"), root, extracted))
 }

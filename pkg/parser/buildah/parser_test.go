@@ -253,7 +253,7 @@ func TestParser_Parse(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Parser{}
-			_, got, got1, _, err := p.Parse(ctx, tt.args.fileContent, tt.args.in0, true, 15)
+			_, got, got1, _, err := p.Parse(ctx, tt.args.fileContent, tt.args.in0, 15)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Parser.Parse() error = %v, wantErr %v", err, tt.wantErr)
 				return

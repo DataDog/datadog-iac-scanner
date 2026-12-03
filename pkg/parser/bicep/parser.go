@@ -198,7 +198,7 @@ func makeResourcesNestedStructure(jBicep *JSONBicep) []interface{} {
 
 // Parse - parses bicep to BicepVisitor template (json file)
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,

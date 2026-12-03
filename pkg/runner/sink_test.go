@@ -268,7 +268,7 @@ func TestSink_TFPlanExposesAfterUnknownAndConfiguration(t *testing.T) {
 	}`)
 
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(ctx, planJSON, "tfplan.json", false, 15)
+	_, docs, _, _, err := p.Parse(ctx, planJSON, "tfplan.json", 15)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 
@@ -800,7 +800,7 @@ func TestSinkPriorDataAnchoredLinesMatchFullParse(t *testing.T) {
 	exported := sinkFileWith(t, add, "plan.json", plan, func(s *Service) { s.LineInfoPayload = true })
 	payload := model.FileMetadatas{exported}.Combine(ctx, true)
 	require.Len(t, payload.Documents, 1)
-	_, whole, _, _, err := p.Parse(ctx, []byte(exported.OriginalData), "plan.json", false, 15)
+	_, whole, _, _, err := p.Parse(ctx, []byte(exported.OriginalData), "plan.json", 15)
 	require.NoError(t, err)
 	want, err := json.Marshal(whole[0]["data"])
 	require.NoError(t, err)

@@ -67,7 +67,7 @@ func TestParser_Empty(t *testing.T) {
 		t.Errorf("Error building parser: %s", err)
 	}
 	for _, parser := range p {
-		docs, err := parser.Parse(ctx, "test.json", nil, false, 15)
+		docs, err := parser.Parse(ctx, "test.json", nil, 15)
 		require.Nil(t, docs.Docs)
 		require.Equal(t, model.FileKind(""), docs.Kind)
 		require.Error(t, err)
@@ -238,7 +238,7 @@ func TestReferenceFilesystemAuthority(t *testing.T) {
 						specific = &yamlParser.Parser{FS: tc.fsys}
 					}
 					for range 2 {
-						_, docs, _, resolvedFiles, err := specific.Parse(t.Context(), []byte(main), mainPath, true, 15)
+						_, docs, _, resolvedFiles, err := specific.Parse(t.Context(), []byte(main), mainPath, 15)
 						require.NoError(t, err)
 						require.Len(t, resolvedFiles, tc.resolved+1) // Includes the internal reference to mainPath.
 						if tc.want == "" {

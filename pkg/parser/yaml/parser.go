@@ -25,10 +25,10 @@ import (
 // they reference (see file.Resolver.ResolveYAML). It returns no documents
 // when nothing was resolved.
 func resolve(ctx context.Context, fsys vfs.FS, fileContent []byte, filename string,
-	resolveReferences bool, maxResolverDepth int) (resolved []*yaml.Node, resolvedFiles map[string]model.ResolvedFile) {
+	maxResolverDepth int) (resolved []*yaml.Node, resolvedFiles map[string]model.ResolvedFile) {
 	// Resolve files passed as arguments with file resolver (e.g. file://)
 	res := file.NewResolver(fsys, yaml.Unmarshal, yaml.Marshal, SupportedExtensions())
-	resolved = res.ResolveYAML(ctx, fileContent, filename, maxResolverDepth, resolveReferences)
+	resolved = res.ResolveYAML(ctx, fileContent, filename, maxResolverDepth)
 
 	if len(res.ResolvedFiles) == 0 {
 		return nil, res.ResolvedFiles
@@ -39,13 +39,13 @@ func resolve(ctx context.Context, fsys vfs.FS, fileContent []byte, filename stri
 
 // Parse parses yaml/yml file and returns it as a Document
 func Parse(ctx context.Context, fsys vfs.FS, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
-	return ParseWithNodeTransform(ctx, fsys, fileContent, filePath, resolveReferences, maxResolverDepth, nil)
+	return ParseWithNodeTransform(ctx, fsys, fileContent, filePath, maxResolverDepth, nil)
 }
 
 // ParseWithNodeTransform parses like Parse, but applies fn to each
@@ -58,13 +58,13 @@ func Parse(ctx context.Context, fsys vfs.FS, fileContent []byte, filePath string
 // documents only, where the content of a file referenced several times is
 // shared between its references instead of being copied.
 func ParseWithNodeTransform(ctx context.Context, fsys vfs.FS, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int, fn func(node *yaml.Node)) (
+	maxResolverDepth int, fn func(node *yaml.Node)) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
-	resolvedDocs, resolvedFiles := resolve(ctx, fsys, fileContent, filePath, resolveReferences, maxResolverDepth)
+	resolvedDocs, resolvedFiles := resolve(ctx, fsys, fileContent, filePath, maxResolverDepth)
 	if resolvedDocs == nil {
 		documents, ignoreLines, err = parseNodes(ctx, fileContent, filePath, fn, false)
 		return fileContent, documents, ignoreLines, resolvedFiles, err
