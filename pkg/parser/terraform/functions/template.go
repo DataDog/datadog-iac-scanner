@@ -6,6 +6,7 @@
 package functions
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"unicode/utf8"
@@ -75,6 +76,9 @@ func renderTemplateFile(
 	depth int,
 ) (cty.Value, error) {
 	src, err := readConfinedFile(baseDir, rootDir, fsys, rel)
+	if errors.Is(err, errOutsideConfig) {
+		return cty.DynamicVal, nil
+	}
 	if err != nil {
 		return cty.NilVal, err
 	}

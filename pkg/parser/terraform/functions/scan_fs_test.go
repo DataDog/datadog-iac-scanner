@@ -41,12 +41,9 @@ func TestScanFSKeepsConfinementAcrossCalls(t *testing.T) {
 	for call := range 3 {
 		// Each module evaluation builds its own functions over the scan's FS.
 		funcs := EvalFuncs(root, scanFS)
-		if _, err := funcs["file"].Call([]cty.Value{cty.StringVal("escape.txt")}); err == nil {
-			t.Fatalf("call %d: a symlink out of the module must stay rejected once resolved", call)
-		}
-		if _, err := funcs["fileexists"].Call([]cty.Value{cty.StringVal("escape.txt")}); err == nil {
-			t.Fatalf("call %d: fileexists must reject the escaping symlink", call)
-		}
+		// A symlink out of the module stays refused once resolved.
+		requireRefused(t, funcs["file"], cty.StringVal("escape.txt"))
+		requireRefused(t, funcs["fileexists"], cty.StringVal("escape.txt"))
 		for _, name := range []string{"note.txt", "inside.txt"} {
 			got, err := funcs["file"].Call([]cty.Value{cty.StringVal(name)})
 			if err != nil || !got.RawEquals(cty.StringVal("hello")) {
