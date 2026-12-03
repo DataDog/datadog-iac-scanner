@@ -11,7 +11,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/hashicorp/hcl/v2"
 	hcljson "github.com/hashicorp/hcl/v2/json"
@@ -37,7 +36,7 @@ var jsonConfigSchema = &hcl.BodySchema{
 	},
 }
 
-func parseJSONConfig(src []byte, filename string, inputVars converter.VariableMap) (model.Document, error) {
+func parseJSONConfig(src []byte, filename string, inputVars VariableMap) (model.Document, error) {
 	file, diags := hcljson.Parse(src, filename)
 	if diags.HasErrors() {
 		return nil, diags

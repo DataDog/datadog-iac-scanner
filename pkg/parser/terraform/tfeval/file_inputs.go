@@ -54,7 +54,7 @@ func (e *Evaluator) loadRootFileInputs(
 		combined := make(map[string]cty.Value, len(inputs)+len(selected))
 		maps.Copy(combined, inputs)
 		maps.Copy(combined, selected)
-		files[filename] = objectOrEmpty(e.resolveVariables(parsed.varDecls, combined))
+		files[filename] = objectOrEmpty(e.resolveVariables(parsed.varDecls, combined, true))
 	}
 	if len(files) != 0 {
 		scope.fileInputs = &fileInputs{

@@ -10,14 +10,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/comment"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/converter"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
@@ -27,81 +23,58 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/pkg/errors"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
 	// RetriesDefaultValue is default number of times a parser will retry to execute
-	RetriesDefaultValue     = 50
-	terraformDataIdentifier = "data"
+	RetriesDefaultValue = 50
 )
 
 // Converter returns content json, error line, error
 type Converter func(
 	ctx context.Context,
 	file *hcl.File,
-	inputVariables converter.VariableMap,
-	opts converter.Options,
+	inputVariables VariableMap,
+	opts Options,
 ) (model.Document, error)
 
-// Parser struct that contains the function to parse file and the number of retries if something goes wrong
+// Parser parses individual Terraform/OpenTofu HCL and JSON configuration files
+// into structural documents, line metadata, and ignore comments. Directory-wide
+// variable, local, data-source, override, and module evaluation is performed
+// once by tfeval.
 type Parser struct {
-	convertFunc       Converter
-	numOfRetries      int
-	terraformVarsPath string
-	sciInfo           model.SCIInfo
+	convertFunc  Converter
+	numOfRetries int
+	sciInfo      model.SCIInfo
 
-	// fsys is the filesystem used for cross-file resolution (sibling .tf files,
-	// .tfvars, data sources). Defaults to the real disk; the HTTP server injects
-	// an in-memory FS populated from pushed content.
+	// fsys is the filesystem used for link-placeholder and certificate reads.
+	// Defaults to the real disk; the HTTP server injects an in-memory FS.
 	fsys vfs.FS
-
-	// dirVarsCache memoizes per-directory variable/locals resolution (O(N²) without
-	// it). A scanned .tf file shadowed by an inventoried .tofu twin gets its own
-	// entry. Scoped to the Parser instance, which is created once per scan.
-	dirVarsCache sync.Map // directory selection -> converter.VariableMap
-	dirVarsSF    singleflight.Group
-
-	// mergeAllow, when set, limits OpenTofu twin-shadowing to these paths.
-	mergeAllow    map[string]struct{}
-	shadowedFiles map[string]struct{}
-}
-
-// SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
-func (p *Parser) SetMergeAllow(paths []string) {
-	p.mergeAllow = tfpath.AllowSet(paths)
-	shadowed := tfpath.ShadowedByTofu(paths)
-	shadowedPaths := make([]string, 0, len(shadowed))
-	for path := range shadowed {
-		shadowedPaths = append(shadowedPaths, path)
-	}
-	p.shadowedFiles = tfpath.AllowSet(shadowedPaths)
 }
 
 // NewDefault initializes a parser with Parser default values
 func NewDefault() *Parser {
 	return &Parser{
 		numOfRetries: RetriesDefaultValue,
-		convertFunc:  converter.Convert,
+		convertFunc:  Convert,
 		fsys:         vfs.DiskFS{},
 	}
 }
 
 // nolint:gocritic
-func NewDefaultWithParams(fsys vfs.FS, terraformVarsPath string, sciInfo model.SCIInfo) *Parser {
+func NewDefaultWithParams(fsys vfs.FS, sciInfo model.SCIInfo) *Parser {
 	parser := NewDefault()
 	if fsys != nil {
 		parser.fsys = fsys
 	}
-	parser.terraformVarsPath = terraformVarsPath
 	parser.sciInfo = sciInfo
 	return parser
 }
 
-// Resolve - replace or modifies in-memory content before parsing
+// Resolve resolves in-memory link-placeholder content before parsing.
 func (p *Parser) Resolve(ctx context.Context,
 	fileContent []byte,
-	filename string, _ int) (resolved []byte, vars converter.VariableMap, err error) {
+	filename string, _ int) (resolved []byte, vars VariableMap, err error) {
 	// handle panic during resolve process
 	defer func() {
 		if r := recover(); r != nil {
@@ -113,44 +86,7 @@ func (p *Parser) Resolve(ctx context.Context,
 	if err != nil {
 		return nil, nil, err
 	}
-	vars = p.resolveDirVars(ctx, filepath.Dir(filename), filename, fileContent)
-	return fileContent, vars, nil
-}
-
-// resolveDirVars returns the variable/locals/data-source map for a directory,
-// memoized per effective directory selection. Files carrying an inline Terraform
-// vars path directive are resolved per-file because their result depends on file
-// content.
-func (p *Parser) resolveDirVars(ctx context.Context, dir, filename string, fileContent []byte) converter.VariableMap {
-	if p.terraformVarsPath == "" && strings.Contains(string(fileContent), terraformVarsPathDirective) {
-		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
-		return getDataSourcePolicy(ctx, p.fsys, dir, inputVars, p.mergeAllow, filename)
-	}
-
-	cacheKey := filepath.Clean(dir)
-	if _, ok := p.shadowedFiles[filepath.ToSlash(filepath.Clean(filename))]; ok {
-		cacheKey += "\x00" + filepath.Base(filename)
-	}
-	if v, ok := p.dirVarsCache.Load(cacheKey); ok {
-		return cloneVariableMap(v.(converter.VariableMap))
-	}
-	v, _, _ := p.dirVarsSF.Do(cacheKey, func() (interface{}, error) {
-		inputVars := getInputVariables(ctx, p.fsys, dir, string(fileContent), p.terraformVarsPath, p.mergeAllow, filename)
-		vars := getDataSourcePolicy(ctx, p.fsys, dir, inputVars, p.mergeAllow, filename)
-		p.dirVarsCache.Store(cacheKey, vars)
-		return vars, nil
-	})
-	// Callers own the returned map; the cached one must stay unmodified. The
-	// cty.Value entries are immutable and safe to share.
-	return cloneVariableMap(v.(converter.VariableMap))
-}
-
-func cloneVariableMap(src converter.VariableMap) converter.VariableMap {
-	dst := make(converter.VariableMap, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
+	return fileContent, nil, nil
 }
 
 // EnrichResourceCertificate replaces a resource's PEM filename with its metadata.
@@ -269,7 +205,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 		return resolved, json, nil, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
 	}
 
-	file, diagnostics := hclcache.ParseConfig(ctx, resolved, path)
+	file, diagnostics := hclsyntax.ParseConfig(resolved, path, hcl.InitialPos)
 	defer func() {
 		if r := recover(); r != nil {
 			errMessage := "Recovered from panic during parsing of file " + path
@@ -285,14 +221,14 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	lineInfoOnly := model.IsLineInfoOnly(ctx)
 	var linesToIgnore []int
 	if !lineInfoOnly {
-		ignore, err := comment.ParseComments(resolved, path)
+		ignore, err := ParseComments(resolved, path)
 		if err != nil {
 			contextLogger.Err(err).Msg("failed to parse comments")
 		}
-		linesToIgnore = comment.GetIgnoreLines(ignore, file.Body.(*hclsyntax.Body))
+		linesToIgnore = GetIgnoreLines(ignore, file.Body.(*hclsyntax.Body))
 	}
 
-	fc, parseErr := p.convertFunc(ctx, file, inputVariables, converter.Options{
+	fc, parseErr := p.convertFunc(ctx, file, inputVariables, Options{
 		BaseDir:      filepath.Dir(path),
 		FS:           p.fsys,
 		SkipLineInfo: model.IsLazyLineInfo(ctx),

@@ -26,21 +26,16 @@ import (
 
 // ParserOptions configures the default set of platform parsers.
 type ParserOptions struct {
-	FS                vfs.FS
-	TerraformVarsPath string
-	SCIInfo           model.SCIInfo
-	MergeAllow        []string
-	IncludeJSON       bool
-	Types             []string
+	FS          vfs.FS
+	SCIInfo     model.SCIInfo
+	IncludeJSON bool
+	Types       []string
 }
 
 // BuildDefaultParsers registers all scanner parsers in canonical order and
 // builds the filtered parser slice for the requested platforms.
 func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Parser, error) {
-	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.TerraformVarsPath, opts.SCIInfo)
-	if len(opts.MergeAllow) > 0 {
-		tfParser.SetMergeAllow(opts.MergeAllow)
-	}
+	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.SCIInfo)
 
 	b := parser.NewBuilder(ctx).
 		WithFS(opts.FS).

@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/jsonfilter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
@@ -55,6 +56,11 @@ func AttributesToDocumentWithContext(ctx context.Context, r *ResolvedResource) m
 			terraform.EnrichResourceCertificate(ctx, r.Scope.fsys, doc, attr.SrcRange.Filename,
 				writtenCertificate(attr, r.Scope.sources))
 		}
+	}
+	// Preserve CloudWatch Logs JSON filter parsing for projected documents,
+	// matching runner's initial document sanitization.
+	if pat, ok := doc["pattern"].(string); ok && pat != "" {
+		doc["pattern"] = jsonfilter.Resolve(pat)
 	}
 	return doc
 }

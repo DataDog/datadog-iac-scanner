@@ -14,12 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
@@ -71,9 +70,6 @@ type inspectorOpts struct {
 	tracker                 Tracker
 	flagEvaluator           featureflags.FlagEvaluator
 	useRulesCache           bool
-	remoteModuleDirs        map[string]RemoteModuleDirectory
-	remoteModuleProvenance  map[string]RemoteModuleProvenance
-	externalModulePaths     []string
 	inventory               InventorySink
 	compactFindingsAtDecode bool
 }
@@ -120,9 +116,6 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 		FlagEvaluator:           opts.flagEvaluator,
 		FS:                      vfs.DiskFS{},
 		UseRulesCache:           opts.useRulesCache,
-		RemoteModuleDirs:        opts.remoteModuleDirs,
-		RemoteModuleProvenance:  opts.remoteModuleProvenance,
-		ExternalModulePaths:     opts.externalModulePaths,
 		Inventory:               opts.inventory,
 		CompactFindingsAtDecode: opts.compactFindingsAtDecode,
 	})
@@ -685,7 +678,7 @@ func TestLookupRuleConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rc, found := lookupRuleConfig(tt.ruleConfigs, tt.queryID, tt.legacyQueryID, tt.legacyQueryIDs)
+			rc, found := LookupRuleConfig(tt.ruleConfigs, tt.queryID, tt.legacyQueryID, tt.legacyQueryIDs)
 			require.Equal(t, tt.found, found)
 			if tt.found {
 				require.NotNil(t, rc.Severity)
@@ -1046,434 +1039,6 @@ func newQueryContext(ctx context.Context) QueryContext {
 	return queryContext
 }
 
-func TestExpressionToAST_RelativeTraversalExpr(t *testing.T) {
-	t.Run("relative_traversal_after_index", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("list[var.i].name"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.RelativeTraversalExpr); !ok {
-			t.Fatalf("expected *hclsyntax.RelativeTraversalExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-
-		got := val.String()
-		want := `"list[var.i].name"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("relative_traversal_multi_step", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("list[var.i].a.b"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.RelativeTraversalExpr); !ok {
-			t.Fatalf("expected *hclsyntax.RelativeTraversalExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-
-		got := val.String()
-		want := `"list[var.i].a.b"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("function_call_source_now_resolves", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("tostring(var.x).attr"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST should not return error, got: %v", err)
-		}
-
-		got := val.String()
-		want := `"tostring(var.x).attr"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_ParenthesesExpr(t *testing.T) {
-	t.Run("unwraps_to_inner_expression", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("(var.x)"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.ParenthesesExpr); !ok {
-			t.Fatalf("expected *hclsyntax.ParenthesesExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"var.x"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("nested_parentheses_unwrap", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("((1))"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `1`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_ConditionalExpr(t *testing.T) {
-	t.Run("returns_condition_true_false_string", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`true ? "a" : "b"`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.ConditionalExpr); !ok {
-			t.Fatalf("expected *hclsyntax.ConditionalExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"true ? a : b"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_FunctionCallExpr(t *testing.T) {
-	t.Run("simple_function_call", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`upper("hello")`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.FunctionCallExpr); !ok {
-			t.Fatalf("expected *hclsyntax.FunctionCallExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-
-		got := val.String()
-		want := `"upper(hello)"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("function_call_with_multiple_args", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`format("%s", var.name)`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.FunctionCallExpr); !ok {
-			t.Fatalf("expected *hclsyntax.FunctionCallExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-
-		got := val.String()
-		want := `"format(%s, var.name)"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("function_call_no_args", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`timestamp()`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.FunctionCallExpr); !ok {
-			t.Fatalf("expected *hclsyntax.FunctionCallExpr, got %T", expr)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-
-		got := val.String()
-		want := `"timestamp()"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_BinaryOpExpr(t *testing.T) {
-	t.Run("arithmetic", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`1 + 2`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"1 + 2"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-	t.Run("comparison", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`var.count > 0`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"var.count > 0"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_SplatExpr(t *testing.T) {
-	// SplatExpr is handled in hclexpr.Dispatch (see pkg/hclexpr TestDispatch/SplatExpr).
-	// expressionToAST uses Dispatch; behavior is covered by converter and modules tests.
-	t.Run("splat_dispatch_routes_in_hclexpr", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`var.list[*]`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		if _, ok := expr.(*hclsyntax.SplatExpr); !ok {
-			t.Fatalf("expected *hclsyntax.SplatExpr, got %T", expr)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		if got != `"var.list[*]"` {
-			t.Errorf("expressionToAST = %s", got)
-		}
-	})
-	t.Run("splat_with_traversal", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`var.list[*].id`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		// The anonymous splat item renders empty, so the trailing traversal
-		// composes onto the base to yield the full path.
-		if got := val.String(); got != `"var.list[*].id"` {
-			t.Errorf("expressionToAST = %s", got)
-		}
-	})
-}
-
-func TestExpressionToAST_TemplateJoin(t *testing.T) {
-	// A TemplateJoinExpr wraps the for-loop of a %{for}...%{endfor} directive.
-	// Build one directly (the parser nests it inside a TemplateExpr part) and
-	// verify it renders the underlying for-expression instead of __UNSUPPORTED_EXPR__.
-	forExpr, diags := hclsyntax.ParseExpression([]byte(`[for v in var.list : v]`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		t.Fatalf("parse failed: %v", diags)
-	}
-	val, err := expressionToAST(&hclsyntax.TemplateJoinExpr{Tuple: forExpr})
-	if err != nil {
-		t.Fatalf("expressionToAST error: %v", err)
-	}
-	if got := val.String(); got != `"[for v in var.list : v]"` {
-		t.Errorf("expressionToAST = %s", got)
-	}
-}
-
-func TestExpressionToAST_TemplateExpr_WithFor(t *testing.T) {
-	t.Run("one_var", func(t *testing.T) {
-		f, diags := hclsyntax.ParseConfig([]byte(`x = "%{for v in var.list}${v}%{endfor}"`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		attr := f.Body.(*hclsyntax.Body).Attributes["x"]
-		val, err := expressionToAST(attr.Expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		if got := val.String(); got != `"[for v in var.list : v]"` {
-			t.Errorf("expressionToAST = %s", got)
-		}
-	})
-	t.Run("template_for_two_vars", func(t *testing.T) {
-		f, diags := hclsyntax.ParseConfig([]byte(`x = "%{for k, v in var.map}${k}%{endfor}"`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		attr := f.Body.(*hclsyntax.Body).Attributes["x"]
-		val, err := expressionToAST(attr.Expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"[for k, v in var.map : k]"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_TemplateExpr_UnsupportedPartFallback(t *testing.T) {
-	// ExprSyntaxError in a template part must collapse to "${...}", not leak the sentinel string.
-	// Parse a template with a literal prefix followed by a syntax error placeholder.
-	f, diags := hclsyntax.ParseConfig([]byte(`x = "prefix-${"`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-	if !diags.HasErrors() {
-		t.Fatal("expected parse error")
-	}
-	_ = f
-	// Construct the template manually to avoid parse-level rejection.
-	errExpr := &hclsyntax.ExprSyntaxError{}
-	val := expressionToASTTemplateExpr(&hclsyntax.TemplateExpr{
-		Parts: []hclsyntax.Expression{errExpr},
-	})
-	if got := val.String(); got != `"${...}"` {
-		t.Errorf("expressionToASTTemplateExpr = %s, want \"${...}\"", got)
-	}
-}
-
-func TestExpressionToAST_ForExpr(t *testing.T) {
-	t.Run("tuple_for", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`[for x in var.list : x]`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"[for x in var.list : x]"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-	t.Run("tuple_for_two_vars", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`[for k, v in var.map : k]`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"[for k, v in var.map : k]"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_UnaryOpExpr(t *testing.T) {
-	t.Run("negate", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`-1`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"-1"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-	t.Run("logical_not", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`!var.enabled`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"!var.enabled"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
-func TestExpressionToAST_ScopeTraversalWithIndex(t *testing.T) {
-	t.Run("numeric_index_uses_brackets", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte("var.list[0]"), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"var.list[0]"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-
-	t.Run("string_index_uses_brackets", func(t *testing.T) {
-		expr, diags := hclsyntax.ParseExpression([]byte(`var.map["key"]`), "test.hcl", hcl.Pos{Line: 1, Column: 1})
-		if diags.HasErrors() {
-			t.Fatalf("parse failed: %v", diags)
-		}
-
-		val, err := expressionToAST(expr)
-		if err != nil {
-			t.Fatalf("expressionToAST error: %v", err)
-		}
-		got := val.String()
-		want := `"var.map[key]"`
-		if got != want {
-			t.Errorf("expressionToAST = %s, want %s", got, want)
-		}
-	})
-}
-
 func TestInspector_checkComment(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -1497,8 +1062,8 @@ func TestInspector_checkComment(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := checkComment(tt.line, tt.lines); got != tt.want {
-				t.Errorf("checkComment() = %v, want %v", got, tt.want)
+			if got := CheckComment(tt.line, tt.lines); got != tt.want {
+				t.Errorf("CheckComment() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1557,7 +1122,7 @@ func TestRulePathExcluded(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, rulePathExcluded(tt.filePath, tt.ignorePaths, tt.onlyPaths))
+			assert.Equal(t, tt.want, RulePathExcluded(tt.filePath, tt.ignorePaths, tt.onlyPaths))
 		})
 	}
 }
@@ -1690,7 +1255,6 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 		map[string]*model.FileMetadata{},
 		platformPayloads{},
 		queries,
-		nil,
 		map[string]storage.Store{},
 		nil,
 		nil,
@@ -1701,45 +1265,24 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 	require.Empty(t, vulns)
 }
 
-func TestExpandModuleFindings_NoExtrasUnchanged(t *testing.T) {
-	vulns := []model.Vulnerability{{FileID: "primary", QueryName: "rule-a"}}
-	got := expandModuleFindings(vulns, nil, nil)
-	require.Equal(t, vulns, got)
+type stubExternalPathHook struct {
+	prefix string
 }
 
-func TestExpandModuleFindings_ClonesPerExtraCaller(t *testing.T) {
-	primaryID := "primary\x00stack-a|module.app\x00this"
-	extraID := "extra\x00stack-b|module.app\x00this"
-	extras := map[string][]extraCallerInfo{
-		primaryID: {{callChain: "stack-b|module.app", docID: extraID}},
-	}
-	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "this"}}
-	primary := &model.ResourceOccurrence{DocumentID: "primary", StructuralPath: path}
-	extra := &model.ResourceOccurrence{DocumentID: "extra", StructuralPath: path}
-	vulns := []model.Vulnerability{{
-		FileID:              primaryID,
-		FileName:            "modules/app/main.tf",
-		Line:                5,
-		QueryName:           "rule-a",
-		ResourceOccurrences: []*model.ResourceOccurrence{primary},
-	}}
-	got := expandModuleFindings(vulns, extras, documentOccurrenceIndex{extraID: {extra}})
-	require.Len(t, got, 2)
-	require.Equal(t, primaryID, got[0].FileID)
-	require.Equal(t, extraID, got[1].FileID)
-	require.Equal(t, "stack-b|module.app", got[1].ModuleCallChain)
-	require.Equal(t, got[0].Line, got[1].Line)
-	require.Equal(t, got[0].FileName, got[1].FileName)
-	require.Equal(t, got[0].QueryName, got[1].QueryName)
-	require.Equal(t, []*model.ResourceOccurrence{primary}, got[0].ResourceOccurrences)
-	require.Equal(t, []*model.ResourceOccurrence{extra}, got[1].ResourceOccurrences)
+func (h stubExternalPathHook) PrepareEval(context.Context, *PlatformEvalRequest) (*PlatformEvalPlan, error) {
+	return nil, nil
+}
+
+func (h stubExternalPathHook) IsExternalPath(filePath string) bool {
+	return strings.HasPrefix(filePath, h.prefix)
 }
 
 func TestInspectorExternalModulePathBypassesRulePathFilter(t *testing.T) {
-	ins := newTestInspector(t, inspectorOpts{externalModulePaths: []string{"/tmp/remote-module"}})
+	ins := &Inspector{}
+	ins.SetPlatformHook(stubExternalPathHook{prefix: "/tmp/remote-module"})
 
 	require.True(t, ins.isExternalModulePath("/tmp/remote-module/main.tf"))
-	require.True(t, rulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))
+	require.True(t, RulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))
 	require.False(t, ins.rulePathsExcluded([]string{"/tmp/remote-module/main.tf"}, nil, []string{"/repo/src"}))
 	require.False(t, ins.rulePathsExcluded([]string{"/tmp/remote-module/main.tf"}, []string{"/tmp/**"}, nil))
 }

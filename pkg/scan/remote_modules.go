@@ -15,13 +15,14 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 )
 
 const (
@@ -31,37 +32,63 @@ const (
 	DefaultModuleResolutionTimeout = 15 * time.Minute
 )
 
+type terraformModuleSetup struct {
+	cleanup       func()
+	scanPaths     []string
+	remoteModules map[string]tfengine.RemoteModuleProvenance
+	packageRoots  []string
+}
+
+func (c *Client) withTerraformContext(ctx context.Context) context.Context {
+	ctx = tfmodules.WithLinkPlaceholderRoot(ctx, c.ScanParams.RepoPath)
+	ctx = tfmodules.WithMaxConfigFileBytes(ctx, tfmodules.MaxConfigFileBytesForScan(c.ScanParams.MaxFileSizeFlag))
+	return ctx
+}
+
+func (c *Client) withTerraformPackageContext(ctx context.Context, packageRoots []string) context.Context {
+	return tfmodules.WithLinkPlaceholderPackages(ctx, packageRoots)
+}
+
+func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSetup) *tfengine.Orchestrator {
+	tfHook := tfengine.NewOrchestrator()
+	if len(setup.remoteModules) > 0 {
+		tfHook.SetRemoteModules(setup.remoteModules)
+	}
+	tfHook.SetExternalModulePaths(setup.scanPaths)
+	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
+	if c.inMemory {
+		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), setup.scanPaths...))
+	} else {
+		tfHook.SetMergeAllow(append(append([]string{}, c.walkInventory...), setup.scanPaths...))
+	}
+	return tfHook
+}
+
 func (c *Client) resolveTerraformModulesForScan(
 	ctx context.Context,
 	paramsPlatforms []string,
 	extractedPaths *provider.ExtractedPath,
 	baselinePaths []string,
-) (
-	moduleCleanup func(),
-	remoteModulePaths []string,
-	remoteSourceDirs map[string]engine.RemoteModuleDirectory,
-	remoteModuleProvenance map[string]engine.RemoteModuleProvenance,
-	err error,
-) {
+) (terraformModuleSetup, error) {
 	if !platformsIncludeTerraform(paramsPlatforms) || !c.shouldPreScanTerraformModules(extractedPaths.Path) {
-		return nil, nil, nil, nil, nil
+		return terraformModuleSetup{}, nil
 	}
 
 	contextLogger := logger.FromContext(ctx)
 	filteredFilesSource, err := c.getFileSystemSourceProvider(ctx, extractedPaths.Path)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return terraformModuleSetup{}, err
 	}
 	moduleDiscoveryPaths, err := filteredFilesSource.TerraformFiles(ctx)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return terraformModuleSetup{}, err
 	}
 	resolveCtx, cancel := c.moduleResolutionContext(ctx)
 	defer cancel()
 
 	chain, err := c.buildModuleResolverChain(resolveCtx, moduleDiscoveryPaths)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return terraformModuleSetup{}, err
 	}
 
 	if c.ScanParams.TerraformModules == TerraformModulesOn {
@@ -94,16 +121,12 @@ func (c *Client) resolveTerraformModulesForScan(
 		}
 	}
 	setModuleDocumentSources(extractedPaths.ExtractionMap, result.Modules, c.ScanParams.RepoPath)
-	remoteSourceDirs = make(map[string]engine.RemoteModuleDirectory, len(result.Modules)*3)
-	remoteModuleProvenance = make(map[string]engine.RemoteModuleProvenance, len(result.Modules)*3)
+	remoteModules := make(map[string]tfengine.RemoteModuleProvenance, len(result.Modules)*3)
+	packageRoots := make([]string, 0, len(result.Modules))
 	for i := range result.Modules {
 		module := &result.Modules[i]
-		directory := engine.RemoteModuleDirectory{
-			Path:        module.LocalPath,
-			PackageRoot: module.PackageRoot,
-		}
 		sourceType := resolvedModuleSourceType(module)
-		provenance := engine.RemoteModuleProvenance{
+		provenance := tfengine.RemoteModuleProvenance{
 			Source:          module.Source,
 			ResolvedVersion: module.ResolvedVersion,
 			ResolvedRef:     module.ResolvedRef,
@@ -112,16 +135,21 @@ func (c *Client) resolveTerraformModulesForScan(
 			ModuleRoot:      module.LocalPath,
 			PackageRoot:     module.PackageRoot,
 		}
+		packageRoots = append(packageRoots, module.PackageRoot)
 		for _, key := range []string{
-			engine.RemoteModuleKey(module.CallerRoot, module.Source, module.Version),
-			engine.RemoteModuleCallKey(module.CallerRoot, module.Source, module.Version, module.Name),
-			engine.RemoteModuleCallKey(module.CallerRoot, module.Source, "", module.Name),
+			tfengine.RemoteModuleKey(module.CallerRoot, module.Source, module.Version),
+			tfengine.RemoteModuleCallKey(module.CallerRoot, module.Source, module.Version, module.Name),
+			tfengine.RemoteModuleCallKey(module.CallerRoot, module.Source, "", module.Name),
 		} {
-			remoteSourceDirs[key] = directory
-			remoteModuleProvenance[key] = provenance
+			remoteModules[key] = provenance
 		}
 	}
-	return result.Cleanup, result.ScanPaths, remoteSourceDirs, remoteModuleProvenance, nil
+	return terraformModuleSetup{
+		cleanup:       result.Cleanup,
+		scanPaths:     result.ScanPaths,
+		remoteModules: remoteModules,
+		packageRoots:  packageRoots,
+	}, nil
 }
 
 func setModuleDocumentSources(paths map[string]model.ExtractedPathObject, modules []modulegraph.ResolvedModule, repoRoot string) {
@@ -201,14 +229,6 @@ func modulePackageCallPaths(modules []modulegraph.ResolvedModule, repoRoot strin
 		frontier = next
 	}
 	return callPaths
-}
-
-func remoteModulePackageRoots(directories map[string]engine.RemoteModuleDirectory) []string {
-	roots := make([]string, 0, len(directories))
-	for _, directory := range directories {
-		roots = append(roots, directory.PackageRoot)
-	}
-	return roots
 }
 
 // maxLoggedFailureSources caps the sources listed on one aggregated failure warning.

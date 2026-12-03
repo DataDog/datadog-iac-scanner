@@ -25,7 +25,6 @@ import (
 	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -586,7 +585,7 @@ func (r *ResolvedResource) PartialAddress() (moduleCall, addr string, complete b
 		call := &r.CallChain[i]
 		segment := "module." + call.ModuleName
 		if call.InstanceKey != cty.NilVal {
-			if key, ok := address.FormatIndexKey(call.InstanceKey); ok {
+			if key, ok := FormatIndexKey(call.InstanceKey); ok {
 				segment += key
 			} else {
 				complete = false
@@ -599,7 +598,7 @@ func (r *ResolvedResource) PartialAddress() (moduleCall, addr string, complete b
 	}
 	var suffix string
 	if r.InstanceKey != cty.NilVal {
-		if key, ok := address.FormatIndexKey(r.InstanceKey); ok {
+		if key, ok := FormatIndexKey(r.InstanceKey); ok {
 			suffix = key
 		} else {
 			complete = false
@@ -607,12 +606,12 @@ func (r *ResolvedResource) PartialAddress() (moduleCall, addr string, complete b
 	} else if r.Body != nil && (r.Body.Attributes["count"] != nil || r.Body.Attributes["for_each"] != nil) {
 		complete = false
 	}
-	kind := address.KindResource
+	kind := KindResource
 	if r.Data {
-		kind = address.KindData
+		kind = KindData
 	}
-	block := address.Block{Kind: kind, Type: r.Type, Name: ResourceBaseName(r.Name)}
-	return moduleCall, address.Instance(moduleCall, block, suffix), complete
+	block := Block{Kind: kind, Type: r.Type, Name: ResourceBaseName(r.Name)}
+	return moduleCall, Instance(moduleCall, block, suffix), complete
 }
 
 func blockLabel(b *hclsyntax.Block) string {

@@ -8,7 +8,6 @@ package terraform
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/hclcache"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -176,7 +174,7 @@ func Test_Parentheses_Expr(t *testing.T) {
 	require.Len(t, document, 1)
 	require.Contains(t, document[0], "data")
 	ami := document[0]["data"].(model.Document)["aws_ami"].(model.Document)["example"]
-	require.Contains(t, ami.(model.Document)["tags"], "Tag/default_var_file")
+	require.Contains(t, ami.(model.Document)["tags"], "Tag/${var.default}")
 }
 
 // Test_namelessResource tests the case of the nameless resource where the resource name is not specified and model.Document resource is a list
@@ -207,70 +205,6 @@ func Test_Parser_Tofu(t *testing.T) {
 	require.Contains(t, document[0]["resource"], "aws_s3_bucket")
 }
 
-func Test_Parser_InventoriedTwinsKeepOwnVars(t *testing.T) {
-	dir := t.TempDir()
-	tf := filepath.Join(dir, "main.tf")
-	tofu := filepath.Join(dir, "main.tofu")
-	require.NoError(t, os.WriteFile(tf, []byte(`
-variable "name" { default = "from-tf" }
-resource "aws_s3_bucket" "b" { bucket = var.name }
-`), 0o600))
-	require.NoError(t, os.WriteFile(tofu, []byte(`
-variable "name" { default = "from-tofu" }
-resource "aws_s3_bucket" "b" { bucket = var.name }
-`), 0o600))
-
-	parser := NewDefault()
-	parser.SetMergeAllow([]string{tf, tofu})
-
-	_, tfDoc, _, _, err := parser.Parse(context.Background(), []byte(`
-variable "name" { default = "from-tf" }
-resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tf, 15)
-	require.NoError(t, err)
-	tfBucket := fmt.Sprint(tfDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
-	require.Contains(t, tfBucket, "from-tf")
-	require.NotContains(t, tfBucket, "from-tofu")
-
-	_, tofuDoc, _, _, err := parser.Parse(context.Background(), []byte(`
-variable "name" { default = "from-tofu" }
-resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tofu, 15)
-	require.NoError(t, err)
-	tofuBucket := fmt.Sprint(tofuDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
-	require.Contains(t, tofuBucket, "from-tofu")
-	require.NotContains(t, tofuBucket, "from-tf")
-}
-
-func Test_Parser_SharesDirectoryVarsCacheAcrossSiblingFiles(t *testing.T) {
-	dir := t.TempDir()
-	paths := []string{
-		filepath.Join(dir, "main.tf"),
-		filepath.Join(dir, "variables.tf"),
-		filepath.Join(dir, "outputs.tf"),
-	}
-	for _, path := range paths {
-		require.NoError(t, os.WriteFile(path, []byte(`variable "name" { default = "shared" }`), 0o600))
-	}
-
-	parser := NewDefault()
-	parser.SetMergeAllow(paths)
-	for _, path := range paths {
-		content, err := os.ReadFile(path)
-		require.NoError(t, err)
-		_, _, _, _, err = parser.Parse(t.Context(), content, path, 15)
-		require.NoError(t, err)
-	}
-
-	cacheEntries := 0
-	parser.dirVarsCache.Range(func(_, _ any) bool {
-		cacheEntries++
-		return true
-	})
-	require.Equal(t, 1, cacheEntries)
-}
-
-// Test_Resolve tests the functions [Resolve()] and all the methods called by them
 func Test_Resolve(t *testing.T) {
 	ctx := context.Background()
 	parser := NewDefault()
@@ -518,7 +452,7 @@ func TestParser_EvaluatesFileFunction(t *testing.T) {
 				fsys = vfs.NewMemFS(map[string][]byte{tf: src, filepath.Join(dir, "note.txt"): []byte("owned")})
 				want, absent = "owned", "caught"
 			}
-			parser := NewDefaultWithParams(fsys, "", model.SCIInfo{})
+			parser := NewDefaultWithParams(fsys, model.SCIInfo{})
 			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
@@ -571,7 +505,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			require.NoError(t, os.WriteFile(cert, []byte("conflicting invalid host certificate"), 0600))
 			path := filepath.Join(dir, format.name)
 			source := []byte(format.source)
-			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), "", model.SCIInfo{})
+			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
 			for range 2 {
 				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)
@@ -584,157 +518,4 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestParser_HCLCacheReusesDirectoryParsesAndMatchesUncached(t *testing.T) {
-	dir := "/repo/env/prod"
-	files := map[string][]byte{
-		filepath.Join(dir, "variables.tf"): []byte(`
-variable "env" {
-  type    = string
-  default = "prod"
-}
-`),
-		filepath.Join(dir, "locals.tf"): []byte(`
-locals {
-  bucket_name = "app-${var.env}-logs"
-  policy_sid  = "AllowRead-${var.env}"
-}
-`),
-		filepath.Join(dir, "iam.tf"): []byte(`
-locals {
-  effect = "Allow"
-}
-data "aws_iam_policy_document" "read" {
-  statement {
-    sid       = local.policy_sid
-    effect    = local.effect
-    actions   = ["s3:GetObject"]
-    resources = ["arn:aws:s3:::${local.bucket_name}/*"]
-  }
-}
-resource "aws_iam_policy" "read" {
-  name   = local.policy_sid
-  policy = data.aws_iam_policy_document.read.json
-}
-`),
-		filepath.Join(dir, "main.tf"): []byte(`
-resource "aws_s3_bucket" "logs" {
-  bucket = local.bucket_name
-}
-`),
-		filepath.Join(dir, "terraform.tfvars"): []byte(`env = "staging"`),
-	}
-	order := []string{
-		filepath.Join(dir, "variables.tf"),
-		filepath.Join(dir, "locals.tf"),
-		filepath.Join(dir, "iam.tf"),
-		filepath.Join(dir, "main.tf"),
-		filepath.Join(dir, "terraform.tfvars"),
-	}
-
-	parseAll := func(ctx context.Context) map[string][]byte {
-		p := NewDefaultWithParams(vfs.NewMemFS(files), "", model.SCIInfo{})
-		out := make(map[string][]byte, len(order))
-		for _, path := range order {
-			_, docs, _, _, err := p.Parse(ctx, files[path], path, 0)
-			require.NoError(t, err, path)
-			b, err := json.Marshal(docs)
-			require.NoError(t, err)
-			out[path] = b
-		}
-		return out
-	}
-
-	uncached := parseAll(context.Background())
-
-	cache := hclcache.New(0)
-	defer cache.Close()
-	cached := parseAll(hclcache.WithCache(context.Background(), cache))
-
-	// Output must be identical with vs without hclcache.
-	require.Equal(t, uncached, cached)
-
-	// Every file in the directory is parsed at most once instead of 2-3x across
-	// variables.go, data_source.go, and terraform.go.
-	stats := cache.Stats()
-	require.Equal(t, int64(len(order)), stats.Misses, "expected each file to be parsed once")
-	require.GreaterOrEqual(t, stats.Hits, int64(6), "expected cache hits across variables, data sources, and resource parses")
-}
-
-func BenchmarkParseDirectoryWithHCLCache(b *testing.B) {
-	dir := "/repo/env/prod"
-	files := map[string][]byte{
-		filepath.Join(dir, "variables.tf"): []byte(`
-variable "env" { default = "prod" }
-variable "region" { default = "us-east-1" }
-variable "owner" { default = "platform" }
-`),
-		filepath.Join(dir, "locals.tf"): []byte(`
-locals {
-  bucket_name = "${var.owner}-${var.env}-${var.region}-logs"
-  policy_sid  = "AllowRead-${var.env}"
-  common_tags = { Env = var.env, Owner = var.owner, Region = var.region }
-}
-`),
-		filepath.Join(dir, "iam.tf"): []byte(`
-locals {
-  effect = "Allow"
-}
-data "aws_iam_policy_document" "read" {
-  statement {
-    sid       = local.policy_sid
-    effect    = local.effect
-    actions   = ["s3:GetObject", "s3:ListBucket"]
-    resources = ["arn:aws:s3:::${local.bucket_name}/*"]
-  }
-}
-resource "aws_iam_policy" "read" {
-  name   = local.policy_sid
-  policy = data.aws_iam_policy_document.read.json
-}
-`),
-		filepath.Join(dir, "main.tf"): []byte(`
-resource "aws_s3_bucket" "logs" {
-  bucket = local.bucket_name
-  tags   = local.common_tags
-}
-`),
-		filepath.Join(dir, "terraform.tfvars"): []byte(`env = "staging"`),
-	}
-	order := []string{
-		filepath.Join(dir, "variables.tf"),
-		filepath.Join(dir, "locals.tf"),
-		filepath.Join(dir, "iam.tf"),
-		filepath.Join(dir, "main.tf"),
-		filepath.Join(dir, "terraform.tfvars"),
-	}
-	memfs := vfs.NewMemFS(files)
-
-	b.Run("Uncached", func(b *testing.B) {
-		b.ReportAllocs()
-		for range b.N {
-			p := NewDefaultWithParams(memfs, "", model.SCIInfo{})
-			for _, path := range order {
-				if _, _, _, _, err := p.Parse(context.Background(), files[path], path, 0); err != nil {
-					b.Fatal(err)
-				}
-			}
-		}
-	})
-
-	b.Run("WithHCLCache", func(b *testing.B) {
-		b.ReportAllocs()
-		for range b.N {
-			cache := hclcache.New(0)
-			ctx := hclcache.WithCache(context.Background(), cache)
-			p := NewDefaultWithParams(memfs, "", model.SCIInfo{})
-			for _, path := range order {
-				if _, _, _, _, err := p.Parse(ctx, files[path], path, 0); err != nil {
-					b.Fatal(err)
-				}
-			}
-			cache.Close()
-		}
-	})
 }

@@ -15,7 +15,6 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
@@ -179,7 +178,7 @@ func (c *Inspector) hasRuleArguments(ctx context.Context, query *model.QueryMeta
 		return false
 	}
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, query)
-	rc, found := lookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs)
+	rc, found := LookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs)
 	return found && rc.Arguments != nil
 }
 
@@ -194,11 +193,11 @@ func (c *Inspector) evalQueryBatch(
 	payloads platformPayloads,
 	queries []model.QueryMetadata,
 	batch queryBatch,
-	modules []tfmodules.ParsedModule,
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	plans []ruleExecPlan,
 	out []QueryResult,
 ) {
@@ -219,7 +218,7 @@ func (c *Inspector) evalQueryBatch(
 				plan = &plans[qid]
 			}
 			out[qid] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, qid,
-				modules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+				baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 		}
 		return
 	}
@@ -257,6 +256,7 @@ func (c *Inspector) evalQueryBatch(
 			FlagEvaluator:           c.flagEvaluator,
 			discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 			findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+			occurrences:             occurrences,
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil
 

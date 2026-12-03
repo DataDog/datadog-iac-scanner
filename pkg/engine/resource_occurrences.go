@@ -14,13 +14,14 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
 func (q *QueryContext) occurrencesFor(documentID string) []*model.ResourceOccurrence {
-	if q.findings == nil || q.findings.routing == nil {
+	if q == nil || q.occurrences == nil {
 		return nil
 	}
-	return q.findings.routing.occurrences[documentID]
+	return q.occurrences[documentID]
 }
 
 // resolveResourceOccurrences is the inventory side of finding decoding. Use
@@ -37,7 +38,7 @@ func resolveResourceOccurrences(
 		if override.Kind != "" {
 			return terraformBlockOccurrences(occurrences, override)
 		}
-		return terraformOccurrences(occurrences, path, searchKey)
+		return TerraformOccurrences(occurrences, path, searchKey)
 	}
 	if path != nil {
 		return structuredDocumentOccurrence(platform, occurrences, path)
@@ -189,14 +190,15 @@ func cloudFormationCollectionOccurrence(occurrences []*model.ResourceOccurrence,
 	return nil
 }
 
-func terraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
-	block, _ := overrideFindingPath(path, key)
+// TerraformOccurrences returns occurrences matching a Terraform path or legacy search key.
+func TerraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
+	block, _ := tffindings.OverrideFindingPath(path, key)
 	if block.Type == "" || block.Name == "" {
 		return nil
 	}
 	matched := terraformBlockOccurrences(occurrences, block)
 	if len(matched) == 0 && block.Kind == "" {
-		block.Kind = dataRoot
+		block.Kind = tffindings.DataRoot
 		matched = terraformBlockOccurrences(occurrences, block)
 	}
 	return matched
@@ -205,7 +207,7 @@ func terraformOccurrences(occurrences []*model.ResourceOccurrence, path model.So
 func terraformBlockOccurrences(occurrences []*model.ResourceOccurrence, block model.TerraformBlock) []*model.ResourceOccurrence {
 	kind := block.Kind
 	if kind == "" {
-		kind = terraformResourceBlock
+		kind = tffindings.ResourceBlock
 	}
 	if index := strings.IndexByte(block.Name, '['); index > 0 && strings.HasSuffix(block.Name, "]") {
 		if instances := terraformInstanceOccurrences(occurrences, kind, block.Type, block.Name[:index], block.Name); len(instances) > 0 {
@@ -223,7 +225,7 @@ func terraformInstanceOccurrences(
 	// the written label. Match kind and type before the address to exclude a
 	// same-named data source from a managed-resource result (and vice versa).
 	addressSuffix := typ + "." + instanceName
-	if kind == dataRoot {
+	if kind == tffindings.DataRoot {
 		addressSuffix = "data." + addressSuffix
 	}
 	var instances []*model.ResourceOccurrence
@@ -252,9 +254,9 @@ func terraformDeclaredOccurrences(
 	return matched
 }
 
-// callerOccurrences rebinds a finding on a shared rule document to the
+// CallerOccurrences rebinds a finding on a shared rule document to the
 // declaration instances of the caller whose document was deduplicated.
-func callerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
+func CallerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
 	var matched []*model.ResourceOccurrence
 	for _, occurrence := range source {
 		for _, candidate := range caller {

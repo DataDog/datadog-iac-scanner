@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -17,13 +16,13 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
@@ -35,13 +34,9 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
-	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/cover"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -49,7 +44,6 @@ import (
 	"github.com/open-policy-agent/opa/v1/storage/inmem"
 	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/pkg/errors"
-	"github.com/zclconf/go-cty/cty"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -64,7 +58,8 @@ const (
 	DefaultQueryURI             = utils.DefaultQueryURI
 	unresolvedPlaceholder       = utils.UnresolvedPlaceholder
 
-	regoQuery = utils.RegoQuery
+	regoQuery      = utils.RegoQuery
+	moduleCallRoot = "module"
 )
 
 // slowQueryWarnThreshold is how long a single query (rego eval + result decode)
@@ -233,16 +228,12 @@ type InspectorOptions struct {
 	FS            vfs.FS
 	UseRulesCache bool
 
-	RemoteModuleDirs       map[string]RemoteModuleDirectory
-	RemoteModuleProvenance map[string]RemoteModuleProvenance
-	ExternalModulePaths    []string
+	// PlatformHook registers a platform-specific pre-/post-eval hook (such as
+	// the Terraform module orchestrator) on the inspector.
+	PlatformHook PlatformHook
 	// Inventory makes the inspector report every Terraform resource and data
 	// source it evaluates to the sink. Reporting changes nothing in the scan.
 	Inventory InventorySink
-	// TerraformRootVars supplies the scan's explicitly selected Terraform inputs.
-	TerraformRootVars map[string]cty.Value
-	// MergeAllow restricts OpenTofu twin-shadowing to inventory paths.
-	MergeAllow []string
 	// ReleaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built. Set unless the report later consumes Combine output
 	// with lineInfo=false (JSON payload export without line info).
@@ -293,17 +284,12 @@ type Inspector struct {
 	numWorkers           int
 	flagEvaluator        featureflags.FlagEvaluator
 	useRulesCache        bool
-	// fsys is the filesystem used for Terraform module resolution. Defaults to
-	// the real disk; the HTTP server injects an in-memory FS built from pushed
-	// content.
-	fsys                   vfs.FS
-	remoteModuleDirs       map[string]RemoteModuleDirectory
-	remoteModuleProvenance map[string]RemoteModuleProvenance
-	externalPathRoots      map[string]bool
-	inventory              InventorySink
-	queriesSource          source.QueriesSource
-	mergeAllow             map[string]struct{}
-	terraformRootVars      map[string]cty.Value
+	// fsys is the filesystem used by platform hooks. Defaults to the real disk;
+	// the HTTP server injects an in-memory FS built from pushed content.
+	fsys          vfs.FS
+	platformHook  PlatformHook
+	inventory     InventorySink
+	queriesSource source.QueriesSource
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
 	// afterwards (see InspectorOptions.ReleaseDocumentsAfterPayload).
@@ -324,33 +310,10 @@ type Inspector struct {
 	compactFindingsAtDecode bool
 }
 
-func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
-	return func(callerRoot, source, version, moduleName string) (RemoteModuleProvenance, bool) {
-		if c.remoteModuleProvenance != nil {
-			for _, key := range []string{
-				RemoteModuleCallKey(callerRoot, source, version, moduleName),
-				RemoteModuleCallKey(callerRoot, source, "", moduleName),
-				RemoteModuleKey(callerRoot, source, version),
-				RemoteModuleKey(callerRoot, source, ""),
-			} {
-				if prov, ok := c.remoteModuleProvenance[key]; ok {
-					return prov, true
-				}
-			}
-		}
-		if c.remoteModuleDirs != nil {
-			if directory, ok := lookupRemoteDir(c.remoteModuleDirs, callerRoot, source, version, moduleName); ok {
-				sourceType, _ := tfmodules.DetectModuleSourceType(source)
-				return RemoteModuleProvenance{
-					Source:      source,
-					SourceType:  sourceType,
-					ModuleRoot:  directory.Path,
-					PackageRoot: directory.PackageRoot,
-				}, true
-			}
-		}
-		return RemoteModuleProvenance{}, false
-	}
+// SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
+// the Terraform module orchestrator) on the inspector.
+func (c *Inspector) SetPlatformHook(hook PlatformHook) {
+	c.platformHook = hook
 }
 
 // SetEvalGcRelief enables the eval GC ticker; the runner sets it from the
@@ -383,7 +346,8 @@ type QueryContext struct {
 	discardLineInfoAfterUse bool
 	// findings collects this rule's results. Nil when the context was not built
 	// for a scan; DecodeQueryResults then keeps every decoded finding.
-	findings *findingSet
+	findings    *findingSet
+	occurrences DocumentOccurrenceIndex
 	// cachedFrameworks caches the per-query framework slice extracted from
 	// Query.Metadata.Metadata so decoding thousands of findings for one rule
 	// does not rebuild it per finding.
@@ -472,19 +436,6 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		Add(&terraform.DetectKindLine{}, model.KindTerraform).
 		Add(detector.DockerComposeDetectLine{}, model.KindYAML)
 
-	var externalPathRoots map[string]bool
-	if len(opts.ExternalModulePaths) > 0 {
-		externalPathRoots = make(map[string]bool, len(opts.ExternalModulePaths))
-		for _, p := range opts.ExternalModulePaths {
-			externalPathRoots[filepath.Clean(p)] = true
-		}
-	}
-
-	var mergeAllow map[string]struct{}
-	if len(opts.MergeAllow) > 0 {
-		mergeAllow = tfpath.AllowSet(opts.MergeAllow)
-	}
-
 	return &Inspector{
 		QueryLoader:                  &queryLoader,
 		queriesSource:                opts.QueriesSource,
@@ -498,12 +449,8 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		flagEvaluator:                opts.FlagEvaluator,
 		fsys:                         fsys,
 		useRulesCache:                opts.UseRulesCache,
-		remoteModuleDirs:             opts.RemoteModuleDirs,
-		remoteModuleProvenance:       opts.RemoteModuleProvenance,
-		externalPathRoots:            externalPathRoots,
+		platformHook:                 opts.PlatformHook,
 		inventory:                    opts.Inventory,
-		terraformRootVars:            maps.Clone(opts.TerraformRootVars),
-		mergeAllow:                   mergeAllow,
 		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
@@ -545,8 +492,12 @@ type QueryResult struct {
 // them in FailedQueries without terminating the rest of the scan.
 func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads, queries []model.QueryMetadata, queryID int,
-	modules []tfmodules.ParsedModule, baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery, routing *findingRouting, plan *ruleExecPlan) QueryResult {
+	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
+	sharedQueries map[int]*rego.PreparedEvalQuery,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
+	plan *ruleExecPlan,
+) QueryResult {
 	contextLogger := logger.FromContext(ctx)
 
 	if plan != nil && plan.skip {
@@ -561,7 +512,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	queryOpa, ok := sharedQueries[queryID]
 	var err error
 	if !ok {
-		queryOpa, err = c.QueryLoader.LoadQuery(ctx, &queries[queryID], modules, baseStores, baseDataHashes, c.useRulesCache)
+		queryOpa, err = c.QueryLoader.LoadQuery(ctx, &queries[queryID], baseStores, baseDataHashes, c.useRulesCache)
 	}
 	loadDur := time.Since(loadStart)
 	if err != nil {
@@ -592,6 +543,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		FlagEvaluator:           c.flagEvaluator,
 		discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 		findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+		occurrences:             occurrences,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -620,58 +572,43 @@ func (c *Inspector) Inspect(
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
 
-	var moduleDocs []model.Document
-	var moduleExtras map[string][]extraCallerInfo
-	var moduleFiles map[string]*moduleFileCalls
-	var syntheticFiles []*model.FileMetadata
-	if shouldInstantiateLocalModules(platforms, files) {
-		targets := ruleTargetedResourceTypes(queries, c.terraformRuleLibraries()...)
-		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = c.instantiateLocalModules(ctx, files, targets, occurrences)
-		// A canceled scan must not scan the modules that were evaluated only in
-		// part; instantiateLocalModules mutates nothing in that case.
-		if err := ctx.Err(); err != nil {
+	var evalPlan *PlatformEvalPlan
+	if c.platformHook != nil {
+		var err error
+		evalPlan, err = c.platformHook.PrepareEval(ctx, &PlatformEvalRequest{
+			Files:         files,
+			Platforms:     platforms,
+			Queries:       queries,
+			RepoPath:      c.repoPath,
+			FS:            c.fsys,
+			Inventory:     c.inventory,
+			Occurrences:   occurrences,
+			RuleLibraries: c.platformRuleLibraries,
+		})
+		if err != nil {
 			return nil, err
 		}
-		memwatch.Sample(ctx, memwatch.PhaseModuleEval)
 	}
 
-	// Must run after module mutations (which suppress module bodies in place).
+	// Must run after platform hook mutations (e.g. suppressing module bodies in place).
 	combinedFiles := files.Combine(ctx, false)
 
-	// Step 1: Parse Terraform modules. A genuine per-file HCL parse failure is
-	// non-fatal (logged, scan continues), but a context cancellation must abort
-	// the scan rather than proceed with partial module data.
-	parsedModules, err := tfmodules.ParseTerraformModules(ctx, c.fsys, files, c.numWorkers)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		contextLogger.Warn().Err(err).Msg("Failed to parse Terraform modules")
+	var extraDocs []model.Document
+	var routing FindingRouter
+	if evalPlan != nil {
+		extraDocs = evalPlan.ExtraDocs
+		routing = evalPlan.Router
+		// Synthetic files stand in for module instantiations of a file that has
+		// already been read; they are only joined once findings need to be
+		// attributed back to a call site.
+		files = append(files, evalPlan.SyntheticFiles...)
 	}
-	contextLogger.Info().Msgf("Found %d modules", len(parsedModules))
-
-	// Step 2: Enrich modules with parsed variables. As with Step 1, a context
-	// cancellation must abort the scan rather than proceed with partial module
-	// data; per-module parse failures are non-fatal and handled internally.
-	rootDir := c.repoPath
-	enrichedModules, err := tfmodules.ParseAllModuleVariables(
-		ctx, c.fsys, parsedModules, rootDir, c.buildModuleMetadataResolver(), c.mergeAllow)
-	if err != nil {
-		return nil, err
-	}
-
-	// Synthetic files stand in for module instantiations of a file that has
-	// already been read; they are only joined once findings need to be
-	// attributed back to a call site. Adding them any earlier would have every
-	// pass over the scan input, module parsing above in particular, redo that
-	// file's work once per instantiation.
-	files = append(files, syntheticFiles...)
 
 	// Compute the file map once and share it (read-only) across all workers and
 	// payload partitioning.
 	filesMap := files.ToMap()
 
-	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, moduleDocs, queries)
+	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, extraDocs, queries)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +634,7 @@ func (c *Inspector) Inspect(
 	// same payload for every PrepareForEval call. The per-platform data hash is
 	// folded into each compiled-query cache key so a compiled query is only
 	// reused by a later scan whose base data is byte-identical.
-	baseInputData := c.QueryLoader.precomputeBaseInputData(enrichedModules)
+	baseInputData := c.QueryLoader.precomputeBaseInputData()
 	baseStores := precomputeBaseStores(baseInputData)
 	baseDataHashes := hashBaseInputData(baseInputData)
 
@@ -739,29 +676,14 @@ func (c *Inspector) Inspect(
 	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
 		len(sharedQueries)+batchedCount, len(queries))
 
-	routing := newFindingRouting(moduleExtras, moduleFiles, files, c.repoPath, c.isExternalModulePath)
-	routing.occurrences = occurrences
-
 	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches)
+		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches)
 	if err != nil {
 		return nil, err
 	}
 
 	c.releasePostEvalFileData(filesMap)
 	return vulnerabilities, nil
-}
-
-// suppressAtCallSite honors the caller file's disable command and ignore
-// comments on the reported line or on the module block's first line.
-func suppressAtCallSite(v *model.Vulnerability, attr *model.ModuleAttribution, caller *model.FileMetadata) {
-	if ShouldSkipVulnerability(caller.Commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) {
-		markSuppressed(v, model.SuppressionJustificationDisableInFile)
-	}
-	if checkComment(attr.CallSite.LineStart, caller.LinesIgnore) ||
-		(len(attr.ModulePath) > 0 && checkComment(attr.ModulePath[0].CodeLocation.LineStart, caller.LinesIgnore)) {
-		markSuppressed(v, model.SuppressionJustificationIgnoreComment)
-	}
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -799,14 +721,13 @@ func (c *Inspector) executeQueries( //nolint:unused // invoked directly by inspe
 	filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads,
 	queries []model.QueryMetadata,
-	enrichedModules []tfmodules.ParsedModule,
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing FindingRouter,
 ) ([]model.Vulnerability, error) {
 	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, nil, nil)
+		baseStores, baseDataHashes, sharedQueries, routing, nil, nil, nil)
 }
 
 type queryEvalUnit struct {
@@ -839,11 +760,11 @@ func (c *Inspector) runQueryUnits(
 	filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads,
 	queries []model.QueryMetadata,
-	enrichedModules []tfmodules.ParsedModule,
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 	results []QueryResult,
@@ -856,7 +777,7 @@ func (c *Inspector) runQueryUnits(
 					plan = &rulePlans[i]
 				}
 				results[i] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, i,
-					enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+					baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 				return nil
 			})
 	}
@@ -865,7 +786,7 @@ func (c *Inspector) runQueryUnits(
 		func(ctx context.Context, u queryEvalUnit, _ int) error {
 			if u.batchIdx >= 0 {
 				c.evalQueryBatch(ctx, scanID, filesMap, payloads, queries, batches[u.batchIdx],
-					enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, results)
+					baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, results)
 				return nil
 			}
 			var plan *ruleExecPlan
@@ -873,7 +794,7 @@ func (c *Inspector) runQueryUnits(
 				plan = &rulePlans[u.queryID]
 			}
 			results[u.queryID] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, u.queryID,
-				enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, plan)
+				baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 			return nil
 		})
 }
@@ -884,11 +805,11 @@ func (c *Inspector) executeQueriesWithPlans(
 	filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads,
 	queries []model.QueryMetadata,
-	enrichedModules []tfmodules.ParsedModule,
 	baseStores map[string]storage.Store,
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
-	routing *findingRouting,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 ) ([]model.Vulnerability, error) {
@@ -919,7 +840,7 @@ func (c *Inspector) executeQueriesWithPlans(
 
 	results := make([]QueryResult, len(queries))
 	err := c.runQueryUnits(ctx, scanID, filesMap, payloads, queries,
-		enrichedModules, baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches, results)
+		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches, results)
 	// The closure never returns a non-nil error itself, so ForEach only reports
 	// context cancellation here; surfacing it keeps a canceled scan from being
 	// reported as a successful scan with partial/empty results.
@@ -945,19 +866,6 @@ func (c *Inspector) executeQueriesWithPlans(
 
 type moduleVulnCounts struct {
 	raised, unique int
-}
-
-func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas) bool {
-	for _, platform := range platforms {
-		if strings.EqualFold(platform, "Terraform") {
-			for _, file := range files {
-				if file != nil && tfpath.IsConfig(file.FilePath) {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 // nolint:gocritic
@@ -1106,7 +1014,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 
 	payload := *qCtx.payload
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, &qCtx.Query.Metadata)
-	if rc, found := lookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
+	if rc, found := LookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
 		if args, ok, err := ruleArgumentsValue(rc); err != nil {
 			return nil, 0, "", errors.Wrap(err, "Failed to prepare rule arguments for query "+queryID)
 		} else if ok {
@@ -1196,12 +1104,12 @@ func (c *Inspector) TransformJsonencodeInPayload(ctx context.Context, value ast.
 			// Check if the string starts with jsonencode or ${jsonencode after trimming
 			trimmed := strings.TrimSpace(str)
 			if strings.HasPrefix(trimmed, "jsonencode(") || strings.HasPrefix(trimmed, "${jsonencode(") {
-				parsed, err := parseJsonencodeHCL(str)
-				if err == nil {
-					return parsed
-				} else {
-					return v
+				if parsed, err := hclexpr.ParseJsonencode(str); err == nil {
+					if astVal, err := ast.InterfaceToValue(parsed); err == nil {
+						return astVal
+					}
 				}
+				return v
 			}
 			// If jsonencode is nested in another function (e.g., sha1(jsonencode(...))),
 			// skip transformation and return the original value
@@ -1243,7 +1151,7 @@ func (c *Inspector) interfaceToPayloadValue(
 
 func (c *Inspector) stringToPayloadValue(ctx context.Context, s string, cons *payloadHashCons) ast.Value {
 	converted := ast.String(s)
-	if !strings.Contains(s, "jsonencode(") {
+	if !cons.transformJsonencode || !strings.Contains(s, "jsonencode(") {
 		return converted
 	}
 	if transformed, ok := cons.jsonencodeCache[converted]; ok {
@@ -1417,7 +1325,8 @@ type payloadHashCons struct {
 	strTerms  map[string]*ast.Term
 	// jsonencodeCache memoizes TransformJsonencodeInPayload results per
 	// input scalar value.
-	jsonencodeCache map[ast.Value]ast.Value
+	jsonencodeCache     map[ast.Value]ast.Value
+	transformJsonencode bool
 }
 
 // pointerMemo is a byPointer entry: the converted value plus a fingerprint of
@@ -1431,12 +1340,13 @@ type pointerMemo struct {
 
 func newPayloadHashCons() *payloadHashCons {
 	return &payloadHashCons{
-		byPointer:       make(map[uintptr]pointerMemo),
-		valHash:         make(map[ast.Value]hashConsKey),
-		byContent:       make(map[hashConsKey]ast.Value),
-		terms:           make(map[ast.Value]*ast.Term),
-		strTerms:        make(map[string]*ast.Term),
-		jsonencodeCache: make(map[ast.Value]ast.Value),
+		byPointer:           make(map[uintptr]pointerMemo),
+		valHash:             make(map[ast.Value]hashConsKey),
+		byContent:           make(map[hashConsKey]ast.Value),
+		terms:               make(map[ast.Value]*ast.Term),
+		strTerms:            make(map[string]*ast.Term),
+		jsonencodeCache:     make(map[ast.Value]ast.Value),
+		transformJsonencode: true,
 	}
 }
 
@@ -1772,7 +1682,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	}
 	file = qCtx.findingSourceFile(file, vulnerability.TerraformOverride)
 
-	if rc, found := lookupRuleConfig(c.ruleConfigs, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs); found {
+	if rc, found := LookupRuleConfig(c.ruleConfigs, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs); found {
 		if rc.Severity != nil {
 			vulnerability.Severity = model.Severity(strings.ToUpper(*rc.Severity))
 		}
@@ -1787,7 +1697,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	if ShouldSkipVulnerability(file.Commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
 		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
 			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
-		markSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
+		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
 	}
 
 	// Detect-line failures should not be reported (or drop the finding) once
@@ -1797,10 +1707,10 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, true
 	}
 
-	if checkComment(vulnerability.Line, file.LinesIgnore) {
+	if CheckComment(vulnerability.Line, file.LinesIgnore) {
 		contextLogger.Debug().
 			Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
-		markSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 	}
 
 	// Must follow the ignore-line checks, which use the detected file's lines.
@@ -1809,10 +1719,10 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	return vulnerability, false
 }
 
-// lookupRuleConfig returns the rule config matching the queryID, legacyQueryID or one of the legacyQueryIDs.
+// LookupRuleConfig returns the rule config matching the queryID, legacyQueryID or one of the legacyQueryIDs.
 // If a config holds keys for more than one ID of the same rule, the canonical-ID key wins,
 // then the legacy_id key, then the legacy_ids entries in sorted order.
-func lookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig,
+func LookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig,
 	queryID, legacyQueryID string, legacyQueryIDs []string,
 ) (config.IacRuleConfig, bool) {
 	if len(ruleConfigs) == 0 {
@@ -1826,9 +1736,9 @@ func lookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig,
 	return config.IacRuleConfig{}, false
 }
 
-// rulePathExcluded returns true if the file should be dropped for a given rule
+// RulePathExcluded returns true if the file should be dropped for a given rule
 // based on its ignore-paths and only-paths lists.
-func rulePathExcluded(filePath string, ignorePaths, onlyPaths []string) bool {
+func RulePathExcluded(filePath string, ignorePaths, onlyPaths []string) bool {
 	return pathutil.Excluded(filePath, ignorePaths, onlyPaths)
 }
 
@@ -1838,30 +1748,21 @@ func rulePathExcluded(filePath string, ignorePaths, onlyPaths []string) bool {
 // matching any of them keeps it. External module paths match neither.
 func (c *Inspector) rulePathsExcluded(paths, ignorePaths, onlyPaths []string) bool {
 	return pathutil.ExcludedAny(paths,
-		func(p string) bool { return !c.isExternalModulePath(p) && rulePathExcluded(p, ignorePaths, nil) },
-		func(p string) bool { return c.isExternalModulePath(p) || !rulePathExcluded(p, nil, onlyPaths) },
+		func(p string) bool { return !c.isExternalModulePath(p) && RulePathExcluded(p, ignorePaths, nil) },
+		func(p string) bool { return c.isExternalModulePath(p) || !RulePathExcluded(p, nil, onlyPaths) },
 		len(onlyPaths) > 0)
 }
 
 func (c *Inspector) isExternalModulePath(filePath string) bool {
-	if len(c.externalPathRoots) == 0 {
+	if c.platformHook == nil {
 		return false
 	}
-	for path := filepath.Clean(filePath); ; {
-		if c.externalPathRoots[path] {
-			return true
-		}
-		parent := filepath.Dir(path)
-		if parent == path {
-			return false
-		}
-		path = parent
-	}
+	return c.platformHook.IsExternalPath(filePath)
 }
 
-// markSuppressed records the first suppression decision; later gates are
+// MarkSuppressed records the first suppression decision; later gates are
 // no-ops so SARIF output stays stable.
-func markSuppressed(vulnerability *model.Vulnerability, justification string) {
+func MarkSuppressed(vulnerability *model.Vulnerability, justification string) {
 	if vulnerability.IsSuppressed {
 		return
 	}
@@ -1870,8 +1771,8 @@ func markSuppressed(vulnerability *model.Vulnerability, justification string) {
 	vulnerability.SuppressionJustification = justification
 }
 
-// checkComment checks if the vulnerability should be skipped from comment
-func checkComment(line int, ignoreLines []int) bool {
+// CheckComment checks if the vulnerability should be skipped from comment.
+func CheckComment(line int, ignoreLines []int) bool {
 	for _, ignoreLine := range ignoreLines {
 		if line == ignoreLine {
 			return true
@@ -1910,7 +1811,8 @@ func partitionDocsByPlatform(
 	filesMap map[string]*model.FileMetadata,
 	combinedDocs, moduleDocs []model.Document,
 ) (all []interface{}, bucketsPerDoc [][]string, unknown []int) {
-	all = make([]interface{}, 0, len(combinedDocs)+len(moduleDocs))
+	all = make([]interface{}, 0, len(combinedDocs))
+	all = slices.Grow(all, len(moduleDocs))
 	addDoc := func(d model.Document) {
 		m := map[string]interface{}(d)
 		id, _ := d["id"].(string)
@@ -1969,6 +1871,7 @@ func (c *Inspector) buildPlatformPayloads(
 	cons := newPayloadHashCons()
 	for i, doc := range allDocs {
 		idxBuilder.addDoc(doc, bucketsPerDoc[i])
+		cons.transformJsonencode = len(bucketsPerDoc[i]) == 0 || slices.Contains(bucketsPerDoc[i], platformTerraform)
 		v, err := c.interfaceToPayloadValue(ctx, doc, cons)
 		if err != nil {
 			return platformPayloads{}, err
@@ -2200,10 +2103,9 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 	}, nil
 }
 
-// buildMergedInputData merges the platform library, common library and (when
-// present) module input data into a single JSON document for a query.
-func (q *QueryLoader) buildMergedInputData(query *model.QueryMetadata,
-	modules []tfmodules.ParsedModule) (string, error) {
+// buildMergedInputData merges the platform library and common library input
+// data into a single JSON document for a query.
+func (q *QueryLoader) buildMergedInputData(query *model.QueryMetadata) (string, error) {
 	platformGeneralQuery, ok := q.platformLibraries[query.Platform]
 	if !ok {
 		return "", errors.New("failed to get platform library")
@@ -2216,27 +2118,15 @@ func (q *QueryLoader) buildMergedInputData(query *model.QueryMetadata,
 	if err != nil {
 		return "", errors.Wrap(err, "could not merge common library input data")
 	}
-	if modules != nil {
-		mergedInputData, err = source.MergeModulesData(modules, mergedInputData)
-		if err != nil {
-			return "", errors.Wrap(err, "could not merge modules input data")
-		}
-	}
 	return mergedInputData, nil
 }
 
 // precomputeBaseInputData builds, once per platform, the merged input data for
-// queries that carry no custom InputData. The common/platform library data and
-// the module payload are identical across such queries, so doing this once
-// avoids re-serializing the (potentially large) module set for every query.
-func (q *QueryLoader) precomputeBaseInputData(modules []tfmodules.ParsedModule) map[string]string {
+// queries that carry no custom InputData.
+func (q *QueryLoader) precomputeBaseInputData() map[string]string {
 	base := make(map[string]string, len(q.platformLibraries))
 	for platform := range q.platformLibraries {
-		var platModules []tfmodules.ParsedModule
-		if canonicalPlatformKey(platform) == platformTerraform {
-			platModules = modules
-		}
-		data, err := q.buildMergedInputData(&model.QueryMetadata{Platform: platform}, platModules)
+		data, err := q.buildMergedInputData(&model.QueryMetadata{Platform: platform})
 		if err != nil {
 			continue
 		}
@@ -2269,7 +2159,6 @@ func precomputeBaseStores(baseInputData map[string]string) map[string]storage.St
 // scans skip the expensive PrepareForEval compile even when Terraform module
 // data is present, as long as that data is unchanged.
 func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
-	modules []tfmodules.ParsedModule,
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
 	cacheEnabled bool) (*rego.PreparedEvalQuery, error) {
 	platformGeneralQuery, ok := q.platformLibraries[query.Platform]
@@ -2303,7 +2192,7 @@ func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 		if useCache {
 			store = prebuilt
 		} else {
-			mergedInputData, err := q.buildMergedInputData(query, modules)
+			mergedInputData, err := q.buildMergedInputData(query)
 			if err != nil {
 				return nil, err
 			}
@@ -2632,342 +2521,4 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 			return result.queries, result.cacheHit || call.Shared, nil
 		}
 	}
-}
-
-func parseJsonencodeHCL(input string) (ast.Value, error) {
-	input = strings.TrimSpace(input)
-
-	if strings.HasPrefix(input, "${") {
-		if !strings.HasSuffix(input, "}") {
-			return nil, fmt.Errorf("invalid interpolated expression")
-		}
-		input = strings.TrimSuffix(strings.TrimPrefix(input, "${"), "}")
-	}
-
-	expr, diags := hclsyntax.ParseExpression([]byte(input), "inline_expr.hcl", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return nil, fmt.Errorf("HCL parse error: %s", diags.Error())
-	}
-	call, ok := expr.(*hclsyntax.FunctionCallExpr)
-	if !ok || call.Name != "jsonencode" || len(call.Args) != 1 {
-		return nil, fmt.Errorf("expected a standalone jsonencode call")
-	}
-
-	val, err := expressionToAST(call.Args[0])
-	if err != nil {
-		return nil, fmt.Errorf("expression to AST failed: %w", err)
-	}
-
-	return val, nil
-}
-
-// expressionToAST converts HCL expression to OPA ast.Value
-func expressionToAST(expr hclsyntax.Expression) (ast.Value, error) {
-	return hclexpr.Dispatch(expr, &inspectorExprVisitor{})
-}
-
-// inspectorExprVisitor implements hclexpr.Visitor[ast.Value] for expressionToAST.
-type inspectorExprVisitor struct{}
-
-func (v *inspectorExprVisitor) VisitLiteralValue(e *hclsyntax.LiteralValueExpr) (ast.Value, error) {
-	return literalToAst(e)
-}
-func (v *inspectorExprVisitor) VisitTemplateExpr(e *hclsyntax.TemplateExpr) (ast.Value, error) {
-	return expressionToASTTemplateExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitScopeTraversal(e *hclsyntax.ScopeTraversalExpr) (ast.Value, error) {
-	return ast.String(scopeTraversalPath(e.Traversal)), nil
-}
-func (v *inspectorExprVisitor) VisitIndexExpr(e *hclsyntax.IndexExpr) (ast.Value, error) {
-	return expressionToASTIndexExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitRelativeTraversal(e *hclsyntax.RelativeTraversalExpr) (ast.Value, error) {
-	return expressionToASTRelativeTraversalExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitFunctionCall(e *hclsyntax.FunctionCallExpr) (ast.Value, error) {
-	return expressionToASTFunctionCallExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitConditional(e *hclsyntax.ConditionalExpr) (ast.Value, error) {
-	return expressionToASTConditionalExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitTupleCons(e *hclsyntax.TupleConsExpr) (ast.Value, error) {
-	return expressionToASTTupleConsExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitObjectCons(e *hclsyntax.ObjectConsExpr) (ast.Value, error) {
-	return expressionToASTObjectConsExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitTemplateJoin(e *hclsyntax.TemplateJoinExpr) (ast.Value, error) {
-	// A template join wraps the for-loop of a %{for}...%{endfor} template
-	// directive; render the underlying for-expression.
-	return expressionToAST(e.Tuple)
-}
-func (v *inspectorExprVisitor) VisitBinaryOp(e *hclsyntax.BinaryOpExpr) (ast.Value, error) {
-	return expressionToASTBinaryOpExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitUnaryOp(e *hclsyntax.UnaryOpExpr) (ast.Value, error) {
-	return expressionToASTUnaryOpExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitForExpr(e *hclsyntax.ForExpr) (ast.Value, error) {
-	return expressionToASTForExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitSplatExpr(e *hclsyntax.SplatExpr) (ast.Value, error) {
-	return expressionToASTSplatExpr(e), nil
-}
-func (v *inspectorExprVisitor) VisitAnonSymbol(_ *hclsyntax.AnonSymbolExpr) (ast.Value, error) {
-	// The anonymous splat item renders as an empty string so that a trailing
-	// traversal (e.g. .id) composes onto the splat base in VisitSplatExpr.
-	return ast.String(""), nil
-}
-func (v *inspectorExprVisitor) VisitExprSyntaxError(_ *hclsyntax.ExprSyntaxError) (ast.Value, error) {
-	return ast.String("__UNSUPPORTED_EXPR__"), nil
-}
-func (v *inspectorExprVisitor) VisitDefault(e hclsyntax.Expression) (ast.Value, error) {
-	return ast.String("__UNSUPPORTED_EXPR__"), nil
-}
-
-func expressionToASTTemplateExpr(e *hclsyntax.TemplateExpr) ast.Value {
-	result := ""
-	for _, part := range e.Parts {
-		v, err := expressionToAST(part)
-		s := astValueToSimpleString(v)
-		if err != nil || v == nil || s == "__UNSUPPORTED_EXPR__" || s == "__UNSUPPORTED_LITERAL__" {
-			result += "${...}"
-		} else {
-			result += s
-		}
-	}
-	return ast.String(result)
-}
-
-func expressionToASTTupleConsExpr(e *hclsyntax.TupleConsExpr) ast.Value {
-	terms := make([]*ast.Term, 0, len(e.Exprs))
-	for _, item := range e.Exprs {
-		v, err := expressionToAST(item)
-		if err != nil {
-			v = ast.String(unresolvedPlaceholder)
-		}
-		terms = append(terms, ast.NewTerm(v))
-	}
-	return ast.NewArray(terms...)
-}
-
-func expressionToASTObjectConsExpr(e *hclsyntax.ObjectConsExpr) ast.Value {
-	obj := ast.NewObject()
-	for _, item := range e.Items {
-		keyExpr := normalizeKeyExpr(item.KeyExpr)
-		keyVal, err := expressionToAST(keyExpr)
-		if err != nil {
-			continue
-		}
-		strKey, ok := keyVal.(ast.String)
-		if !ok {
-			continue
-		}
-		valVal, err := expressionToAST(item.ValueExpr)
-		if err != nil {
-			valVal = ast.String(unresolvedPlaceholder)
-		}
-		obj.Insert(ast.NewTerm(strKey), ast.NewTerm(valVal))
-	}
-	return obj
-}
-
-func expressionToASTIndexExpr(e *hclsyntax.IndexExpr) ast.Value {
-	collV, err1 := expressionToAST(e.Collection)
-	keyV, err2 := expressionToAST(e.Key)
-	if err1 != nil || err2 != nil {
-		return ast.String(unresolvedPlaceholder)
-	}
-	collStr := astValueToSimpleString(collV)
-	keyStr := astValueToSimpleString(keyV)
-	return ast.String(collStr + "[" + keyStr + "]")
-}
-
-func expressionToASTRelativeTraversalExpr(e *hclsyntax.RelativeTraversalExpr) ast.Value {
-	sourceVal, err := expressionToAST(e.Source)
-	if err != nil {
-		return ast.String(unresolvedPlaceholder)
-	}
-	sourceStr := astValueToSimpleString(sourceVal)
-	for _, step := range e.Traversal {
-		switch s := step.(type) {
-		case hcl.TraverseAttr:
-			sourceStr += "." + s.Name
-		case hcl.TraverseIndex:
-			switch s.Key.Type() {
-			case cty.Number:
-				sourceStr += "[" + s.Key.AsBigFloat().String() + "]"
-			case cty.String:
-				sourceStr += "[" + s.Key.AsString() + "]"
-			}
-		}
-	}
-	return ast.String(sourceStr)
-}
-
-func expressionToASTConditionalExpr(e *hclsyntax.ConditionalExpr) ast.Value {
-	condV, _ := expressionToAST(e.Condition)
-	trueV, _ := expressionToAST(e.TrueResult)
-	falseV, _ := expressionToAST(e.FalseResult)
-	return ast.String(astValueToSimpleString(condV) + " ? " + astValueToSimpleString(trueV) + " : " + astValueToSimpleString(falseV))
-}
-
-func expressionToASTFunctionCallExpr(e *hclsyntax.FunctionCallExpr) ast.Value {
-	args := make([]string, 0, len(e.Args))
-	for _, arg := range e.Args {
-		v, err := expressionToAST(arg)
-		if err != nil {
-			args = append(args, unresolvedPlaceholder)
-			continue
-		}
-		args = append(args, astValueToSimpleString(v))
-	}
-	return ast.String(e.Name + "(" + strings.Join(args, ", ") + ")")
-}
-
-func expressionToASTBinaryOpExpr(e *hclsyntax.BinaryOpExpr) ast.Value {
-	lhsV, _ := expressionToAST(e.LHS)
-	rhsV, _ := expressionToAST(e.RHS)
-	return ast.String(astValueToSimpleString(lhsV) + " " + hclexpr.BinaryOpSymbol(e.Op) + " " + astValueToSimpleString(rhsV))
-}
-
-func expressionToASTUnaryOpExpr(e *hclsyntax.UnaryOpExpr) ast.Value {
-	valV, _ := expressionToAST(e.Val)
-	return ast.String(hclexpr.UnaryOpSymbol(e.Op) + astValueToSimpleString(valV))
-}
-
-func expressionToASTForExpr(e *hclsyntax.ForExpr) ast.Value {
-	collV, _ := expressionToAST(e.CollExpr)
-	valV, _ := expressionToAST(e.ValExpr)
-	collStr := astValueToSimpleString(collV)
-	valStr := astValueToSimpleString(valV)
-	var b strings.Builder
-	if e.KeyExpr != nil {
-		keyV, _ := expressionToAST(e.KeyExpr)
-		keyStr := astValueToSimpleString(keyV)
-		b.WriteString("{for ")
-		b.WriteString(e.KeyVar)
-		b.WriteString(", ")
-		b.WriteString(e.ValVar)
-		b.WriteString(" in ")
-		b.WriteString(collStr)
-		b.WriteString(" : ")
-		b.WriteString(keyStr)
-		b.WriteString(" => ")
-		b.WriteString(valStr)
-		if e.CondExpr != nil {
-			condV, _ := expressionToAST(e.CondExpr)
-			b.WriteString(" if ")
-			b.WriteString(astValueToSimpleString(condV))
-		}
-		b.WriteString("}")
-	} else {
-		b.WriteString("[for ")
-		if e.KeyVar != "" {
-			b.WriteString(e.KeyVar)
-			b.WriteString(", ")
-		}
-		b.WriteString(e.ValVar)
-		b.WriteString(" in ")
-		b.WriteString(collStr)
-		b.WriteString(" : ")
-		b.WriteString(valStr)
-		if e.CondExpr != nil {
-			condV, _ := expressionToAST(e.CondExpr)
-			b.WriteString(" if ")
-			b.WriteString(astValueToSimpleString(condV))
-		}
-		b.WriteString("]")
-	}
-	return ast.String(b.String())
-}
-
-func expressionToASTSplatExpr(e *hclsyntax.SplatExpr) ast.Value {
-	sourceV, _ := expressionToAST(e.Source)
-	base := astValueToSimpleString(sourceV) + "[*]"
-	// e.Each is a traversal rooted at the anonymous item symbol (which renders
-	// as an empty string), so rendering it yields just the trailing traversal
-	// (e.g. ".id" for var.list[*].id, or "" for a bare var.list[*]).
-	if e.Each != nil && e.Each != e.Source {
-		eachV, err := expressionToAST(e.Each)
-		if err == nil {
-			return ast.String(base + astValueToSimpleString(eachV))
-		}
-	}
-	return ast.String(base)
-}
-
-func scopeTraversalPath(t hcl.Traversal) string {
-	items := make([]string, 0, len(t))
-	for _, part := range t {
-		switch step := part.(type) {
-		case hcl.TraverseAttr:
-			items = append(items, step.Name)
-		case hcl.TraverseRoot:
-			items = append(items, step.Name)
-		case hcl.TraverseIndex:
-			if len(items) == 0 {
-				items = append(items, "")
-			}
-			switch step.Key.Type() {
-			case cty.Number:
-				items[len(items)-1] += "[" + step.Key.AsBigFloat().String() + "]"
-			case cty.String:
-				items[len(items)-1] += "[" + step.Key.AsString() + "]"
-			}
-		}
-	}
-	return strings.Join(items, ".")
-}
-
-func astValueToSimpleString(v ast.Value) string {
-	if v == nil {
-		return unresolvedPlaceholder
-	}
-	if s, ok := v.(ast.String); ok {
-		return string(s)
-	}
-	return v.String()
-}
-
-// Converts HCL literal values to ast.Value
-func literalToAst(expr *hclsyntax.LiteralValueExpr) (ast.Value, error) {
-	val := expr.Val
-	switch {
-	case val.Type().Equals(cty.String):
-		return ast.String(val.AsString()), nil
-
-	case val.Type().Equals(cty.Number):
-		bf := val.AsBigFloat()
-		f64, _ := bf.Float64()
-		return ast.NumberTerm(json.Number(fmt.Sprintf("%v", f64))).Value, nil
-
-	case val.Type().Equals(cty.Bool):
-		return ast.Boolean(val.True()), nil
-
-	case val.IsNull():
-		return ast.Null{}, nil
-
-	default:
-		return ast.String("__UNSUPPORTED_LITERAL__"), nil
-	}
-}
-
-func normalizeKeyExpr(expr hclsyntax.Expression) hclsyntax.Expression {
-	expr = hclexpr.Unwrap(expr)
-
-	v := reflect.ValueOf(expr)
-	if v.Kind() == reflect.Ptr && !v.IsNil() {
-		elem := v.Elem()
-		if elem.Kind() == reflect.Struct {
-			field := elem.FieldByName("KeyExpr")
-			if field.IsValid() && field.CanInterface() {
-				if unwrapped, ok := field.Interface().(hclsyntax.Expression); ok {
-					return normalizeKeyExpr(unwrapped)
-				}
-			}
-		}
-	}
-
-	return expr
 }

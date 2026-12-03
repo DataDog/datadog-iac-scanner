@@ -23,6 +23,7 @@ var jsonConfigSchema = &hcl.BodySchema{
 		{Type: "variable", LabelNames: []string{"name"}},
 		{Type: "output", LabelNames: []string{"name"}},
 		{Type: blockTypeModule, LabelNames: []string{"name"}},
+		{Type: KindProvider, LabelNames: []string{"name"}},
 		{Type: "resource", LabelNames: []string{"type", "name"}},
 		{Type: "data", LabelNames: []string{"type", "name"}},
 	},

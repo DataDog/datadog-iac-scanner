@@ -19,8 +19,8 @@ import (
 // them to a library helper (`module_equivalent_key("aws", source,
 // "aws_s3_bucket", key)`). Both forms are picked up here.
 var (
-	resourceFieldPattern = regexp.MustCompile(`resource\.([a-z][a-z0-9_]*)`)
-	resourceIndexPattern = regexp.MustCompile(`resource\[\s*"([^"\s]+)"\s*\]`)
+	resourceFieldPattern = regexp.MustCompile(`\.resource\.([a-z][a-z0-9_]*)`)
+	resourceIndexPattern = regexp.MustCompile(`\.resource\[\s*"([^"\s]+)"\s*\]`)
 	// Rego imports and data documents (`data.generic.terraform`) share the
 	// data. prefix; Terraform type names always hold an underscore.
 	dataFieldPattern   = regexp.MustCompile(`\bdata\.([a-z][a-z0-9]*_[a-z0-9_]*)`)
@@ -29,18 +29,80 @@ var (
 	// Rules that apply to a whole provider select it by prefix, as in
 	// `startswith(resource_type, "aws_")`.
 	typePrefixPattern = regexp.MustCompile(`startswith\([^,]+,\s*"([a-z][a-z0-9]*_)"\s*\)`)
+	// Rules that iterate over all resource types dynamically without narrowing
+	// by a provider prefix can match any Terraform resource type.
+	dynamicResourcePattern = regexp.MustCompile(`\bin\s+[a-zA-Z0-9_.\[\]]+\.resource(?:[^.\[\w]|$)`)
+	// Explicit Terraform resource/data type literals inside a rule or its data.json.
+	explicitTypeLiteralPattern = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
+	// Anchored document resource/data accesses used for provider-prefix inference.
+	anchoredDocTypePattern = regexp.MustCompile(`\.(?:resource|data)(?:\.([a-z][a-z0-9]*_[a-z0-9_]+)|\[\s*"([a-z][a-z0-9]*_[a-z0-9_]+)"\s*\])`)
+	// Terraform platform library helper call (e.g. `tf_lib.get_spec_info`, `terraform.supports_tags`).
+	tfLibRefPattern = regexp.MustCompile(`\bdata\.generic\.terraform\b`)
 )
+
+// dynamicRuleProviderPrefix infers a single provider prefix (e.g. "aws_") when a
+// rule with a dynamic resource access names concrete Terraform resource types of
+// one provider (in query content or InputData). Returns ("", false) for
+// provider-agnostic wildcard rules, which must fail open.
+func dynamicRuleProviderPrefix(source, inputData string) (string, bool) {
+	prefix := ""
+	check := func(typ string) bool {
+		if !hasKnownTerraformProviderPrefix(typ) {
+			return true
+		}
+		p, _, ok := strings.Cut(typ, "_")
+		if !ok || p == "" {
+			return true
+		}
+		cand := p + "_"
+		if prefix == "" {
+			prefix = cand
+			return true
+		}
+		return prefix == cand
+	}
+	for _, m := range anchoredDocTypePattern.FindAllStringSubmatch(source, -1) {
+		typ := m[1]
+		if typ == "" {
+			typ = m[2]
+		}
+		if !check(typ) {
+			return "", false
+		}
+	}
+	for _, text := range [...]string{source, inputData} {
+		for _, m := range explicitTypeLiteralPattern.FindAllStringSubmatch(text, -1) {
+			if !check(m[1]) {
+				return "", false
+			}
+		}
+	}
+	return prefix, prefix != ""
+}
+
+func hasKnownTerraformProviderPrefix(typ string) bool {
+	for _, p := range [...]string{
+		"aws_", "azurerm_", "azuread_", "google_", "kubernetes_", "alicloud_",
+		"oci_", "digitalocean_", "tencentcloud_", "nifcloud_", "helm_",
+		"vault_", "datadog_", "cloudflare_", "github_", "gitlab_",
+	} {
+		if strings.HasPrefix(typ, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // ruleTargets decides whether a resource type can be matched by name by any of
 // the loaded rules.
-type ruleTargets struct {
+type RuleTargets struct {
 	types    map[string]bool
 	prefixes []string
 }
 
 // matches reports whether some rule names this resource type, directly or
 // through the provider prefix it belongs to.
-func (t *ruleTargets) matches(resourceType string) bool {
+func (t *RuleTargets) Matches(resourceType string) bool {
 	if t == nil {
 		return true
 	}
@@ -70,8 +132,8 @@ func (t *ruleTargets) matches(resourceType string) bool {
 //
 // Returns nil when nothing could be collected, which turns the filter off
 // rather than silently narrowing a scan.
-func ruleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...string) *ruleTargets {
-	targets := ruleTargets{types: make(map[string]bool)}
+func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...string) *RuleTargets {
+	targets := RuleTargets{types: make(map[string]bool)}
 	prefixes := make(map[string]bool)
 	collect := func(source string) {
 		for _, pattern := range []*regexp.Regexp{
@@ -86,6 +148,14 @@ func ruleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 		}
 	}
 	for i := range queries {
+		if dynamicResourcePattern.MatchString(queries[i].Content) &&
+			!typePrefixPattern.MatchString(queries[i].Content) {
+			if p, ok := dynamicRuleProviderPrefix(queries[i].Content, queries[i].InputData); ok {
+				prefixes[p] = true
+			} else if !tfLibRefPattern.MatchString(queries[i].Content) {
+				return nil
+			}
+		}
 		collect(queries[i].Content)
 		collect(queries[i].InputData)
 	}
@@ -102,12 +172,17 @@ func ruleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 	return &targets
 }
 
-// terraformRuleLibraries returns the Rego libraries that Terraform rules are
-// compiled against, so type names spelled only in shared helpers are seen too.
-func (c *Inspector) terraformRuleLibraries() []string {
-	libraries := []string{c.QueryLoader.commonLibrary.LibraryCode}
-	if platform, ok := c.QueryLoader.platformLibraries["terraform"]; ok {
-		libraries = append(libraries, platform.LibraryCode)
+// platformRuleLibraries returns the Rego library for a platform so type names
+// spelled only in shared platform helpers are seen too. The cross-platform
+// common library is excluded because it accesses generic fields (such as
+// `resource.labels`) rather than Terraform resource types.
+func (c *Inspector) platformRuleLibraries(platform string) []string {
+	var libs []string
+	if c.QueryLoader.commonLibrary.LibraryCode != "" {
+		libs = append(libs, c.QueryLoader.commonLibrary.LibraryCode)
 	}
-	return libraries
+	if lib, ok := c.QueryLoader.platformLibraries[strings.ToLower(platform)]; ok && lib.LibraryCode != "" {
+		libs = append(libs, lib.LibraryCode)
+	}
+	return libs
 }
