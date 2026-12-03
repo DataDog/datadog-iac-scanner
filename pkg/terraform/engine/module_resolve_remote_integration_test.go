@@ -16,7 +16,7 @@
 //     and resource types no rule targets continue to be scanned where written.
 //   - Unevaluated fallback (pre-scan bug): fetched module files present without
 //     remoteModuleDirs are scanned with parser variable defaults, not caller inputs.
-package engine
+package tfengine
 
 import (
 	"context"
@@ -82,28 +82,25 @@ func remoteModuleKey(callerRoot string) string {
 	return RemoteModuleKey(callerRoot, remoteBucketSource, remoteBucketVersion)
 }
 
-func registerRemoteBucket(ins *Inspector, callerRoot, cacheDir string) {
-	directory := RemoteModuleDirectory{Path: cacheDir, PackageRoot: cacheDir}
+func registerRemoteBucket(hook *Orchestrator, callerRoot, cacheDir string) {
 	provenance := RemoteModuleProvenance{
 		Source:          remoteBucketSource,
 		ResolvedVersion: remoteBucketVersion,
 		CanonicalSource: remoteBucketSource,
 		SourceType:      "registry",
 		ModuleRoot:      cacheDir,
+		PackageRoot:     cacheDir,
 	}
 	keys := []string{
 		RemoteModuleKey(callerRoot, remoteBucketSource, remoteBucketVersion),
 		RemoteModuleCallKey(callerRoot, remoteBucketSource, remoteBucketVersion, "bucket"),
 		RemoteModuleCallKey(callerRoot, remoteBucketSource, "", "bucket"),
 	}
-	dirs := make(map[string]RemoteModuleDirectory, len(keys))
-	provs := make(map[string]RemoteModuleProvenance, len(keys))
+	modules := make(map[string]RemoteModuleProvenance, len(keys))
 	for _, key := range keys {
-		dirs[key] = directory
-		provs[key] = provenance
+		modules[key] = provenance
 	}
-	ins.remoteModuleDirs = dirs
-	ins.remoteModuleProvenance = provs
+	hook.SetRemoteModules(modules)
 }
 
 func inspectRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPaths []string, rule string) []model.Vulnerability {
@@ -114,14 +111,14 @@ func inspectRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPaths []str
 	}
 	files = append(files, parseTerraform(t, fx.modPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{{
 			Query: "acl_rule", Content: rule, InputData: "{}", Platform: "terraform",
 			Metadata: map[string]interface{}{"id": "acl-rule"}, Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
-	registerRemoteBucket(ins, fx.callerRoot, fx.cacheDir)
+	registerRemoteBucket(hook, fx.callerRoot, fx.cacheDir)
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)
@@ -224,16 +221,16 @@ module "bucket" {
 	files = append(files, parseTerraform(t, bPath)...)
 	files = append(files, parseTerraform(t, fx.modPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{{
 			Query: "acl_rule", Content: aclRule, InputData: "{}", Platform: "terraform",
 			Metadata: map[string]interface{}{"id": "acl-rule"}, Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
-			RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-			RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-		},
+	})
+	hook.SetRemoteModules(map[string]RemoteModuleProvenance{
+		RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {ModuleRoot: fx.cacheDir, PackageRoot: fx.cacheDir},
+		RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {ModuleRoot: fx.cacheDir, PackageRoot: fx.cacheDir},
 	})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -268,7 +265,7 @@ module "bucket" {
 	files = append(files, parseTerraform(t, bPath)...)
 	files = append(files, parseTerraform(t, fx.modPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{{
 			Query: "acl_rule", Content: aclRule, InputData: "{}", Platform: "terraform",
 			// "Terraform" puts the call chain in the finding identity, as the
@@ -277,10 +274,10 @@ module "bucket" {
 			Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
-			RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-			RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {Path: fx.cacheDir, PackageRoot: fx.cacheDir},
-		},
+	})
+	hook.SetRemoteModules(map[string]RemoteModuleProvenance{
+		RemoteModuleKey(aRoot, remoteBucketSource, remoteBucketVersion): {ModuleRoot: fx.cacheDir, PackageRoot: fx.cacheDir},
+		RemoteModuleKey(bRoot, remoteBucketSource, remoteBucketVersion): {ModuleRoot: fx.cacheDir, PackageRoot: fx.cacheDir},
 	})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
@@ -349,14 +346,14 @@ module "bucket" {
 	files = append(files, parseTerraform(t, callerPath)...)
 	files = append(files, parseTerraform(t, fx.modPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{{
 			Query: "variable_type_rule", Content: variableTypeRule, InputData: "{}", Platform: "terraform",
 			Metadata: map[string]interface{}{"id": "variable-type-rule"}, Aggregation: 1,
 		}},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
-	registerRemoteBucket(ins, fx.callerRoot, fx.cacheDir)
+	registerRemoteBucket(hook, fx.callerRoot, fx.cacheDir)
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)
@@ -432,7 +429,7 @@ func inspectExternalRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPat
 	}
 	files = append(files, parseTerraform(t, fx.modPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{
 			{
 				Query: "acl_rule", Content: aclRule, InputData: "{}", Platform: "terraform",
@@ -444,9 +441,9 @@ func inspectExternalRemoteBucket(t *testing.T, fx remoteBucketFixture, callerPat
 			},
 		},
 		repoPath: fx.root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-		externalModulePaths: []string{fx.cacheDir},
 	})
-	registerRemoteBucket(ins, fx.callerRoot, fx.cacheDir)
+	registerRemoteBucket(hook, fx.callerRoot, fx.cacheDir)
+	hook.SetExternalModulePaths([]string{fx.cacheDir})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)

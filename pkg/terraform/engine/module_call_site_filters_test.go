@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"context"
@@ -66,11 +66,11 @@ resource "aws_s3_bucket" "this" {
 			Metadata:    map[string]interface{}{"id": "acl-rule", "platform": "Terraform"},
 			Aggregation: 1,
 		}},
+		ruleConfigs:   ruleConfigs,
 		repoPath:      root,
 		vb:            DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
-	ins.ruleConfigs = ruleConfigs
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)
@@ -166,7 +166,7 @@ resource "aws_s3_bucket" "this" {
 		files = append(files, parseTerraform(t, path)...)
 	}
 
-	ins := newTestInspector(t, inspectorOpts{
+	ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 		queries: []model.QueryMetadata{{
 			Query:       "acl_rule",
 			Content:     aclRule,
@@ -175,14 +175,14 @@ resource "aws_s3_bucket" "this" {
 			Metadata:    map[string]interface{}{"id": "acl-rule"},
 			Aggregation: 1,
 		}},
+		ruleConfigs: map[string]config.IacRuleConfig{
+			"acl-rule": {OnlyPaths: []string{filepath.Join(repoRoot, "src")}},
+		},
 		repoPath:      repoRoot,
-		vb:                  DefaultVulnerabilityBuilder,
-		flagEvaluator:       featureflags.NewLocalEvaluator(),
-		externalModulePaths: []string{packageRoot},
+		vb:            DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
-	ins.ruleConfigs = map[string]config.IacRuleConfig{
-		"acl-rule": {OnlyPaths: []string{filepath.Join(repoRoot, "src")}},
-	}
+	hook.SetExternalModulePaths([]string{packageRoot})
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)

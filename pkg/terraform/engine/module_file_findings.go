@@ -3,12 +3,13 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	pathpkg "path"
 	"path/filepath"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 )
@@ -149,7 +150,7 @@ func attributeModuleFileFindings(vulns []model.Vulnerability, files map[string]*
 // moduleFileAttribution returns the call's attribution with its code location
 // at the finding inside the file named name.
 func moduleFileAttribution(call *model.ModuleAttribution, name string, v *model.Vulnerability) *model.ModuleAttribution {
-	attr := cloneModuleAttribution(call)
+	attr := engine.CloneModuleAttribution(call)
 	attr.ModuleCodeLocation = model.SourceLocation{
 		Filename:    pathpkg.Join(call.ModuleCodeLocation.Filename, name),
 		LineStart:   v.Line,
@@ -157,6 +158,6 @@ func moduleFileAttribution(call *model.ModuleAttribution, name string, v *model.
 		ColumnStart: 1,
 		ColumnEnd:   2,
 	}
-	narrowCodeLocation(&attr.ModuleCodeLocation, v)
+	engine.NarrowCodeLocation(&attr.ModuleCodeLocation, v)
 	return attr
 }

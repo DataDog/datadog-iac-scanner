@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"context"
@@ -191,7 +191,7 @@ resource "aws_s3_bucket" "reachable" { acl = "public-read" }
 				writeCallerFixture(t, pkg, filepath.Join(uncalled, "main.tf"), `module "unused" { source = "`+unusedSource+`" }`),
 				writeCallerFixture(t, pkg, "unused-child/main.tf", `resource "aws_s3_bucket" "unreachable" { acl = "public-read" }`),
 			}
-			ins := newTestInspector(t, inspectorOpts{
+			ins, hook := newTestInspectorWithHook(t, inspectorOpts{
 				queries: []model.QueryMetadata{
 					{Query: "acl_rule", Content: aclRule, InputData: "{}", Platform: "terraform",
 						Metadata: map[string]interface{}{"id": "acl-rule", "platform": "Terraform"}, Aggregation: 1},
@@ -200,21 +200,18 @@ resource "aws_s3_bucket" "reachable" { acl = "public-read" }
 				},
 				repoPath: repo, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
 			})
-			dirs := map[string]RemoteModuleDirectory{}
 			provenance := map[string]RemoteModuleProvenance{}
 			for _, stack := range []string{"stack-a", "stack-b"} {
 				caller := writeCallerFixture(t, repo, stack+"/main.tf", `module "selected" { source = "`+source+`" }`)
 				paths = append(paths, caller)
 				key := RemoteModuleKey(filepath.Dir(caller), source, "")
-				dirs[key] = RemoteModuleDirectory{Path: filepath.Join(pkg, "selected"), PackageRoot: pkg}
 				provenance[key] = RemoteModuleProvenance{
 					Source: source, SourceType: moduleSourceTypeGit,
 					ModuleRoot: filepath.Join(pkg, "selected"), PackageRoot: pkg,
 				}
 			}
-			ins.remoteModuleDirs = dirs
-			ins.remoteModuleProvenance = provenance
-			ins.externalPathRoots = map[string]bool{filepath.Clean(pkg): true}
+			hook.SetRemoteModules(provenance)
+			hook.SetExternalModulePaths([]string{pkg})
 			var files model.FileMetadatas
 			for _, path := range paths {
 				files = append(files, parseTerraform(t, path)...)
@@ -335,7 +332,7 @@ DatadogPolicy contains result if {
 					}
 					moduleFile := writeCallerFixture(t, moduleDir, "main"+format.module, body)
 					files := parseTerraform(t, moduleFile)
-					dirs := map[string]RemoteModuleDirectory{}
+					remoteModules := map[string]RemoteModuleProvenance{}
 					for _, stack := range []string{"stack-a", "stack-b"} {
 						caller := `module "bucket" {
   source = "` + source + `"
@@ -353,7 +350,7 @@ resource "aws_s3_bucket" "root" {
 						}
 						path := writeCallerFixture(t, repo, stack+"/main"+format.caller, caller)
 						files = append(files, parseTerraform(t, path)...)
-						dirs[RemoteModuleKey(filepath.Dir(path), source, "")] = RemoteModuleDirectory{Path: moduleDir, PackageRoot: moduleDir}
+						remoteModules[RemoteModuleKey(filepath.Dir(path), source, "")] = RemoteModuleProvenance{ModuleRoot: moduleDir, PackageRoot: moduleDir}
 					}
 					repoPath := repo
 					switch rootForm {
@@ -364,16 +361,14 @@ resource "aws_s3_bucket" "root" {
 						t.Chdir(base)
 						repoPath = "repo/../repo"
 					}
-					var opts inspectorOpts
-					opts.repoPath = repoPath
-					opts.vb = DefaultVulnerabilityBuilder
-					opts.flagEvaluator = featureflags.NewLocalEvaluator()
-					opts.queries = queries
+					ins, hook := newTestInspectorWithHook(t, inspectorOpts{
+						repoPath: repoPath, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+						queries: queries,
+					})
 					if external {
-						opts.remoteModuleDirs = dirs
-						opts.externalModulePaths = []string{moduleDir}
+						hook.SetRemoteModules(remoteModules)
+						hook.SetExternalModulePaths([]string{moduleDir})
 					}
-					ins := newTestInspector(t, opts)
 					ctx := context.Background()
 					findings, err := ins.Inspect(ctx, "test", files, []string{"terraform"})
 					require.NoError(t, err)

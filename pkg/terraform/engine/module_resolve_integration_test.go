@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"bytes"
@@ -16,9 +16,11 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -240,14 +242,11 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 		Metadata: map[string]interface{}{"id": "acl-rule"}, Aggregation: 1,
 	}}
 
-	ins := newTestInspector(t, inspectorOpts{
-		queries: queries, repoPath: root, vb: DefaultVulnerabilityBuilder,
-		flagEvaluator: featureflags.NewLocalEvaluator(),
-	})
+	hook := NewOrchestrator()
 
 	var logs bytes.Buffer
 	ctx := zerolog.New(&logs).Level(zerolog.InfoLevel).WithContext(context.Background())
-	ins.instantiateLocalModules(ctx, files, ruleTargetedResourceTypes(queries, ins.terraformRuleLibraries()...), nil)
+	hook.instantiateLocalModules(ctx, files, root, vfs.DiskFS{}, nil, engine.RuleTargetedResourceTypes(queries), nil)
 
 	out := logs.String()
 	if !strings.Contains(out, "tfeval: module instantiation summary") {

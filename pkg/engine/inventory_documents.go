@@ -17,13 +17,31 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 )
 
-// documentOccurrenceIndex belongs to one Inspect call. It is only allocated
+// InventorySink receives the resources a scan's inventory lists.
+type InventorySink interface {
+	AddResource(r *inventory.Resource)
+	// Fail marks the inventory as unusable: some resources may be missing.
+	Fail(reason string)
+}
+
+// SetInventory makes the inspector report evaluated resources to sink.
+// Reporting changes nothing in the scan.
+func (c *Inspector) SetInventory(sink InventorySink) {
+	c.inventory = sink
+}
+
+// DocumentOccurrenceIndex belongs to one Inspect call. It is only allocated
 // for inventory scans and becomes read-only before query decoding starts.
-type documentOccurrenceIndex map[string][]*model.ResourceOccurrence
+type DocumentOccurrenceIndex map[string][]*model.ResourceOccurrence
+
+// ProjectInventoryResource projects a resource occurrence into an inventory row.
+func ProjectInventoryResource(o *model.ResourceOccurrence) inventory.Resource {
+	return projectInventoryResource(o, nil)
+}
 
 // inventoryDocuments indexes parsed non-Terraform occurrences before anything
 // rewrites or releases the documents. A panic fails the inventory.
-func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMetadatas) (index documentOccurrenceIndex) {
+func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMetadatas) (index DocumentOccurrenceIndex) {
 	if c.inventory == nil {
 		return nil
 	}
@@ -34,7 +52,7 @@ func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMeta
 			c.inventory.Fail(inventory.FailureDocumentsPanic)
 		}
 	}()
-	index = make(documentOccurrenceIndex)
+	index = make(DocumentOccurrenceIndex)
 	loadAnsibleModules := sync.OnceValue(func() ansibleInventoryModules {
 		return c.loadAnsibleInventoryModules(ctx)
 	})

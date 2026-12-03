@@ -20,7 +20,7 @@ func (q *QueryContext) occurrencesFor(documentID string) []*model.ResourceOccurr
 	if q.findings == nil || q.findings.routing == nil {
 		return nil
 	}
-	return q.findings.routing.occurrences[documentID]
+	return q.findings.routing.Occurrences(documentID)
 }
 
 // resolveResourceOccurrences is the inventory side of finding decoding. Use
@@ -37,7 +37,7 @@ func resolveResourceOccurrences(
 		if override.Kind != "" {
 			return terraformBlockOccurrences(occurrences, override)
 		}
-		return terraformOccurrences(occurrences, path, searchKey)
+		return TerraformOccurrences(occurrences, path, searchKey)
 	}
 	if path != nil {
 		return structuredDocumentOccurrence(platform, occurrences, path)
@@ -189,8 +189,9 @@ func cloudFormationCollectionOccurrence(occurrences []*model.ResourceOccurrence,
 	return nil
 }
 
-func terraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
-	block, _ := overrideFindingPath(path, key)
+// TerraformOccurrences returns occurrences matching a Terraform path or legacy search key.
+func TerraformOccurrences(occurrences []*model.ResourceOccurrence, path model.SourcePath, key string) []*model.ResourceOccurrence {
+	block, _ := OverrideFindingPath(path, key)
 	if block.Type == "" || block.Name == "" {
 		return nil
 	}
@@ -252,9 +253,9 @@ func terraformDeclaredOccurrences(
 	return matched
 }
 
-// callerOccurrences rebinds a finding on a shared rule document to the
+// CallerOccurrences rebinds a finding on a shared rule document to the
 // declaration instances of the caller whose document was deduplicated.
-func callerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
+func CallerOccurrences(source, caller []*model.ResourceOccurrence) []*model.ResourceOccurrence {
 	var matched []*model.ResourceOccurrence
 	for _, occurrence := range source {
 		for _, candidate := range caller {

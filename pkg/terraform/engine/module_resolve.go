@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -78,19 +79,22 @@ type moduleResolutionResult struct {
 // Returns synthetic docs and matching FileMetadata (call chain for fingerprints).
 // Caller must append the files before Combine/ToMap. extras lists duplicate callers for post-OPA finding expansion,
 // and moduleFiles the calls reaching each external module file.
-func (c *Inspector) instantiateLocalModules(
+func (o *Orchestrator) instantiateLocalModules(
 	ctx context.Context,
 	files model.FileMetadatas,
-	targets *ruleTargets,
-	occurrences documentOccurrenceIndex,
+	repoPath string,
+	fsys vfs.FS,
+	sink engine.InventorySink,
+	targets *engine.RuleTargets,
+	occurrences engine.DocumentOccurrenceIndex,
 ) (
 	docs []model.Document,
 	syntheticFiles []*model.FileMetadata,
 	extras map[string][]extraCallerInfo,
 	moduleFiles map[string]*moduleFileCalls,
 ) {
-	resolver := c.buildRemoteResolver()
-	res := c.resolveModulesSafely(ctx, files, resolver, targets, occurrences)
+	resolver := o.buildRemoteResolver(repoPath)
+	res := o.resolveModulesSafely(ctx, files, repoPath, fsys, sink, resolver, targets, occurrences)
 	contextLogger := logger.FromContext(ctx)
 	logModuleInstantiationSummary(&contextLogger, &res)
 	if !res.ok {
@@ -116,7 +120,7 @@ func (c *Inspector) instantiateLocalModules(
 		}
 		// Only remove local module call-sites that were instantiated; remote/registry
 		// module blocks must remain so the corresponding Rego branches can still fire.
-		stripModuleCalls(ctx, f.Document, f.FilePath, res.evaluationBase, res.calledDirs, res.successfulRoots, rootDirs, resolver, c.fsys)
+		stripModuleCalls(ctx, f.Document, f.FilePath, res.evaluationBase, res.calledDirs, res.successfulRoots, rootDirs, resolver, fsys)
 	}
 	res.overrides.apply(files, res.docs, res.syntheticFiles)
 	return res.docs, res.syntheticFiles, res.extras, res.moduleFiles
@@ -140,7 +144,7 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 // declaresTargetedResource reports whether any scanned Terraform file declares
 // a resource or data type some rule can match by name, in its document or,
 // failing that, in its source (see writesTargetedBlock).
-func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *ruleTargets) bool {
+func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
 	if targets == nil {
 		return true
 	}
@@ -154,7 +158,7 @@ func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, ta
 				continue
 			}
 			for typ := range blocks {
-				if targets.matches(typ) {
+				if targets.Matches(typ) {
 					return true
 				}
 			}
@@ -179,7 +183,7 @@ var sourceBlockHeaders = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 // identifier count, or naming neither block type, cannot hold a dropped block
 // and is skipped unparsed; a JSON one is always parsed, as its keys may be
 // escaped ("\u0072esource"). It reports false once ctx is done.
-func writesTargetedBlock(ctx context.Context, files model.FileMetadatas, targets *ruleTargets) bool {
+func writesTargetedBlock(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return false
@@ -192,7 +196,7 @@ func writesTargetedBlock(ctx context.Context, files model.FileMetadatas, targets
 			continue
 		}
 		for _, typ := range sourceBlockTypes(f.FilePath, []byte(f.OriginalData)) {
-			if targets.matches(typ) {
+			if targets.Matches(typ) {
 				return true
 			}
 		}
@@ -360,63 +364,25 @@ func deduplicatedCallerCount(res *moduleResolutionResult) int {
 	return count
 }
 
-func (c *Inspector) buildRemoteResolver() tfeval.RemoteResolver {
-	if len(c.remoteModuleDirs) == 0 {
-		return nil
-	}
-	dirs := c.remoteModuleDirs
-	return func(source, version, callerFile, moduleName string) (string, string, bool) {
-		root := remoteModuleRoot(callerFile, c.repoPath)
-		resolved, ok := lookupRemoteDir(dirs, root, source, version, moduleName)
-		return resolved.Path, resolved.PackageRoot, ok
-	}
-}
-
-func (c *Inspector) buildModuleMetadataResolver() tfmodules.RemoteResolver {
-	if len(c.remoteModuleDirs) == 0 {
-		return nil
-	}
-	return moduleMetadataResolver{dirs: c.remoteModuleDirs, repoPath: c.repoPath}
-}
-
-type moduleMetadataResolver struct {
-	dirs     map[string]RemoteModuleDirectory
-	repoPath string
-}
-
-func (r moduleMetadataResolver) Resolve(_ context.Context, mod *tfmodules.ParsedModule) (string, error) {
-	root := remoteModuleRoot(mod.FileName, r.repoPath)
-	resolved, ok := lookupRemoteDir(r.dirs, root, mod.Source, mod.Version, mod.Name)
-	if !ok {
-		return "", &tfmodules.UnresolvedError{Reason: "module was not resolved during pre-scan"}
-	}
-	return resolved.Path, nil
-}
-
-type RemoteModuleDirectory struct {
-	Path        string
-	PackageRoot string
-}
-
-func lookupRemoteDir(
-	dirs map[string]RemoteModuleDirectory,
+func lookupRemoteModule(
+	modules map[string]RemoteModuleProvenance,
 	root, source, version, name string,
-) (RemoteModuleDirectory, bool) {
-	if d, ok := dirs[RemoteModuleCallKey(root, source, version, name)]; ok {
-		return d, true
+) (RemoteModuleProvenance, bool) {
+	if m, ok := modules[RemoteModuleCallKey(root, source, version, name)]; ok {
+		return m, true
 	}
-	if d, ok := dirs[RemoteModuleCallKey(root, source, "", name)]; ok {
-		return d, true
+	if m, ok := modules[RemoteModuleCallKey(root, source, "", name)]; ok {
+		return m, true
 	}
-	if d, ok := dirs[RemoteModuleKey(root, source, version)]; ok {
-		return d, true
+	if m, ok := modules[RemoteModuleKey(root, source, version)]; ok {
+		return m, true
 	}
 	if version != "" {
-		if d, ok := dirs[RemoteModuleKey(root, source, "")]; ok {
-			return d, true
+		if m, ok := modules[RemoteModuleKey(root, source, "")]; ok {
+			return m, true
 		}
 	}
-	return RemoteModuleDirectory{}, false
+	return RemoteModuleProvenance{}, false
 }
 
 func RemoteModuleKey(root, source, version string) string {
@@ -438,12 +404,15 @@ func remoteModuleRoot(fileName, repoPath string) string {
 // a malformed module aborts only the synthetic-doc injection, not the scan. It
 // performs no in-place mutation of files, so returning ok=false on panic leaves
 // the scan input untouched and the caller skips all document mutations.
-func (c *Inspector) resolveModulesSafely(
+func (o *Orchestrator) resolveModulesSafely(
 	ctx context.Context,
 	files model.FileMetadatas,
+	repoPath string,
+	fsys vfs.FS,
+	sink engine.InventorySink,
 	resolver tfeval.RemoteResolver,
-	targets *ruleTargets,
-	occurrences documentOccurrenceIndex,
+	targets *engine.RuleTargets,
+	occurrences engine.DocumentOccurrenceIndex,
 ) (res moduleResolutionResult) {
 	var inv *terraformInventory
 	defer func() {
@@ -457,12 +426,12 @@ func (c *Inspector) resolveModulesSafely(
 			inv.fail(inventory.FailureTerraformPanic)
 		}
 	}()
-	externalModuleFile := c.isExternalModulePath
-	lookup := c.buildModuleProvenanceLookup()
-	inv = c.newTerraformInventory(lookup, externalModuleFile, occurrences)
+	externalModuleFile := o.IsExternalPath
+	lookup := o.buildModuleProvenanceLookup()
+	inv = o.newTerraformInventory(sink, repoPath, lookup, externalModuleFile, occurrences)
 	return resolveModuleDocuments(
-		ctx, files, c.repoPath, resolver, targets, lookup, c.mergeAllow, c.fsys,
-		externalModuleFile, inv, c.terraformRootVars,
+		ctx, files, repoPath, resolver, targets, lookup, o.mergeAllow, fsys,
+		externalModuleFile, inv, o.rootVars,
 	)
 }
 
@@ -476,7 +445,7 @@ func evaluateRootModules(
 	filesByDir map[string][]*model.FileMetadata,
 	repoPath string,
 	resolver tfeval.RemoteResolver,
-	targets *ruleTargets,
+	targets *engine.RuleTargets,
 	lookup moduleProvenanceLookup,
 	byAbsPath map[string]*model.FileMetadata,
 	seen map[docContentKey]string,
@@ -530,7 +499,7 @@ type rootMerge struct {
 	filesByDir           map[string][]*model.FileMetadata
 	repoPath             string
 	resolver             tfeval.RemoteResolver
-	targets              *ruleTargets
+	targets              *engine.RuleTargets
 	lookup               moduleProvenanceLookup
 	byAbsPath            map[string]*model.FileMetadata
 	seen                 map[docContentKey]string
@@ -586,7 +555,7 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 	// Every resource and data source of the root, before instantiation keeps
 	// only what rules can match.
 	occurrences := m.inventory.addRoot(dir, result.resources, true, m.targets)
-	var occurrenceDocuments documentOccurrenceIndex
+	var occurrenceDocuments engine.DocumentOccurrenceIndex
 	if len(occurrences) > 0 {
 		occurrenceDocuments = m.inventory.documents
 	}
@@ -790,7 +759,7 @@ func resolveModuleDocuments(
 	files model.FileMetadatas,
 	repoPath string,
 	resolver tfeval.RemoteResolver,
-	targets *ruleTargets,
+	targets *engine.RuleTargets,
 	lookup moduleProvenanceLookup,
 	mergeAllow map[string]struct{},
 	fsys vfs.FS,
@@ -1129,14 +1098,14 @@ func instantiatedDocs(
 	ctx context.Context, resources []tfeval.ResolvedResource,
 	byAbsPath map[string]*model.FileMetadata,
 	repoPath string,
-	targets *ruleTargets,
+	targets *engine.RuleTargets,
 	seen map[docContentKey]string,
 	extras map[string][]extraCallerInfo,
 	instantiated instantiatedIndex,
 	lookup moduleProvenanceLookup,
 	attributions *moduleAttributionCache,
 	occurrences map[*tfeval.ResolvedResource]*model.ResourceOccurrence,
-	occurrenceDocuments documentOccurrenceIndex,
+	occurrenceDocuments engine.DocumentOccurrenceIndex,
 ) (docs []model.Document, synthetic []*model.FileMetadata, resourceCount int) {
 	groups := make(map[string]*docGroup)
 	var order []string
@@ -1153,7 +1122,7 @@ func instantiatedDocs(
 			// remain present once and cross-resource rules retain their context.
 			continue
 		}
-		if !targets.matches(r.Type) {
+		if !targets.Matches(r.Type) {
 			// No rule can match this type by name, so resolving its values
 			// cannot change a finding. It keeps being scanned where it is
 			// written, exactly as it is without module evaluation.

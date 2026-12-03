@@ -20,6 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	cli "github.com/urfave/cli/v3"
@@ -289,6 +290,8 @@ func runFiles(
 	if err != nil {
 		return nil, nil, err
 	}
+
+	inspector.SetPlatformHook(tfengine.NewOrchestrator())
 
 	allFiles.SortByDocumentKey()
 	vulns, err := inspector.Inspect(ctx, "test", allFiles, []string{platformStr})

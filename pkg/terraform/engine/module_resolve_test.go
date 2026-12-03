@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"bytes"
@@ -16,8 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -36,17 +36,17 @@ func TestUnqualifiedDataOverrideSource(t *testing.T) {
 	sources := map[model.TerraformBlock]*model.TerraformOverrideSource{key: source}
 	blocks := model.Document{"local_file": model.Document{"example": model.Document{}}}
 	file := &model.FileMetadata{TerraformOverrides: withUnqualifiedDataOverrides(sources, model.Document{"data": blocks}, nil)}
-	finding, declaration := terraformFindingSource(file, nil, "local_file[example].filename")
+	finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.NotNil(t, finding)
 	require.Equal(t, "override", finding.SourceFileID)
 	require.Equal(t, key, declaration)
-	finding, _ = terraformFindingSource(file, nil, "resource.local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "resource.local_file[example].filename")
 	require.Nil(t, finding)
 
 	file.TerraformOverrides = withUnqualifiedDataOverrides(sources, model.Document{"resource": blocks, "data": blocks}, nil)
-	finding, _ = terraformFindingSource(file, nil, "local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.Nil(t, finding)
-	finding, _ = terraformFindingSource(file, nil, "data.local_file[example].filename")
+	finding, _ = engine.TerraformFindingSource(file, nil, "data.local_file[example].filename")
 	require.NotNil(t, finding)
 }
 
@@ -112,7 +112,7 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 			require.Equal(t, tc.wantAlias, gotAlias)
 			if gotAlias {
 				file := &model.FileMetadata{TerraformOverrides: got}
-				finding, declaration := terraformFindingSource(file, nil, "local_file[example].filename")
+				finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
 				require.NotNil(t, finding)
 				require.Equal(t, "override", finding.SourceFileID)
 				require.Equal(t, dataBlock, declaration)
@@ -124,23 +124,9 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 func TestTerraformLegacyPath(t *testing.T) {
 	path := model.SourcePath{{Key: "data"}, {Key: "local_file"}, {Key: "example"}, {Key: "filename"}}
 	for length := range 3 {
-		require.Empty(t, terraformLegacyPath(path[:length]))
+		require.Empty(t, engine.TerraformLegacyPath(path[:length]))
 	}
-	require.Equal(t, "data.local_file[{{example}}].filename", terraformLegacyPath(path))
-}
-
-func TestTerraformBlockOccurrencesSelectsIndexedInstanceAndKind(t *testing.T) {
-	occurrences := []*model.ResourceOccurrence{
-		{StructuralPath: model.SourcePath{{Key: "resource"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "aws_example.same[0]"}},
-		{StructuralPath: model.SourcePath{{Key: "resource"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "aws_example.same[1]"}},
-		{StructuralPath: model.SourcePath{{Key: "data"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "data.aws_example.same[0]"}},
-	}
-	managed := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "resource", Type: "aws_example", Name: "same[0]"})
-	require.Len(t, managed, 1)
-	require.Equal(t, "aws_example.same[0]", managed[0].Terraform.Address)
-	data := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "data", Type: "aws_example", Name: "same[0]"})
-	require.Len(t, data, 1)
-	require.Equal(t, "data.aws_example.same[0]", data[0].Terraform.Address)
+	require.Equal(t, "data.local_file[{{example}}].filename", engine.TerraformLegacyPath(path))
 }
 
 // writeFile creates dir/name with content and returns the absolute path.
@@ -164,22 +150,21 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 	repoPath := t.TempDir()
 	callerFile := filepath.Join(repoPath, "stack", "main.tf")
 	root := filepath.Dir(callerFile)
-	inspector := &Inspector{
-		repoPath: repoPath,
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
+	orch := &Orchestrator{
+		remoteModules: map[string]RemoteModuleProvenance{
 			RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "1.0.0"): {
-				Path: "/cache/v1", PackageRoot: "/cache",
+				ModuleRoot: "/cache/v1", PackageRoot: "/cache",
 			},
 			RemoteModuleKey(root, "terraform-aws-modules/vpc/aws", "2.0.0"): {
-				Path: "/cache/v2", PackageRoot: "/cache",
+				ModuleRoot: "/cache/v2", PackageRoot: "/cache",
 			},
 			RemoteModuleKey(filepath.Join(repoPath, "other"), "terraform-aws-modules/vpc/aws", "2.0.0"): {
-				Path: "/cache/other", PackageRoot: "/cache",
+				ModuleRoot: "/cache/other", PackageRoot: "/cache",
 			},
 		},
 	}
 
-	resolver := inspector.buildRemoteResolver()
+	resolver := orch.buildRemoteResolver(repoPath)
 	got, packageRoot, ok := resolver("terraform-aws-modules/vpc/aws", "2.0.0", callerFile, "vpc")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -190,37 +175,23 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 	if packageRoot != "/cache" {
 		t.Fatalf("package root = %q, want /cache", packageRoot)
 	}
-
-	metaResolver := inspector.buildModuleMetadataResolver()
-	got, err := metaResolver.Resolve(context.Background(), &tfmodules.ParsedModule{
-		Source:   "terraform-aws-modules/vpc/aws",
-		Version:  "1.0.0",
-		FileName: callerFile,
-	})
-	if err != nil {
-		t.Fatalf("metadata Resolve: %v", err)
-	}
-	if got != "/cache/v1" {
-		t.Fatalf("metadata resolved dir = %q, want /cache/v1", got)
-	}
 }
 
 func TestBuildRemoteResolverPrefersCallSpecificMapping(t *testing.T) {
 	repoPath := t.TempDir()
 	callerFile := filepath.Join(repoPath, "main.tf")
-	inspector := &Inspector{
-		repoPath: repoPath,
-		remoteModuleDirs: map[string]RemoteModuleDirectory{
+	orch := &Orchestrator{
+		remoteModules: map[string]RemoteModuleProvenance{
 			RemoteModuleKey(repoPath, "same/source/aws", "1.0.0"): {
-				Path: "/cache/generic", PackageRoot: "/cache",
+				ModuleRoot: "/cache/generic", PackageRoot: "/cache",
 			},
 			RemoteModuleCallKey(repoPath, "same/source/aws", "1.0.0", "call"): {
-				Path: "/cache/call", PackageRoot: "/cache",
+				ModuleRoot: "/cache/call", PackageRoot: "/cache",
 			},
 		},
 	}
 
-	resolver := inspector.buildRemoteResolver()
+	resolver := orch.buildRemoteResolver(repoPath)
 	got, _, ok := resolver("same/source/aws", "1.0.0", callerFile, "call")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -1362,12 +1333,10 @@ module "bucket" {
 	}
 	files := model.FileMetadatas{rootFM}
 
-	ins := newTestInspector(t, inspectorOpts{
-		repoPath: root,
-	})
+	hook := NewOrchestrator()
 	var logs bytes.Buffer
 	ctx := zerolog.New(&logs).WithContext(context.Background())
-	if docs, synthetic, extras, moduleFiles := ins.instantiateLocalModules(ctx, files, nil, nil); docs != nil || synthetic != nil || extras != nil || moduleFiles != nil {
+	if docs, synthetic, extras, moduleFiles := hook.instantiateLocalModules(ctx, files, root, vfs.DiskFS{}, nil, nil, nil); docs != nil || synthetic != nil || extras != nil || moduleFiles != nil {
 		t.Fatalf("instantiateLocalModules = (%#v, %#v, %#v), want nil when resolve aborts", docs, synthetic, extras)
 	}
 	if _, has := rootFM.Document["module"]; !has {
@@ -1629,7 +1598,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 			for _, property := range []string{"acl", "tags[0].name", "lifecycle.ignore_changes[0]"} {
 				key := prefix + fmt.Sprintf(format, "this") + "." + property
 				t.Run(key, func(t *testing.T) {
-					block, field := overrideFindingPath(nil, key)
+					block, field := engine.OverrideFindingPath(nil, key)
 					require.Equal(t, model.TerraformBlock{
 						Kind: strings.TrimSuffix(prefix, "."), Type: "aws_s3_bucket", Name: "this",
 					}, block)
@@ -1642,11 +1611,11 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 					occurrence := &model.ResourceOccurrence{StructuralPath: model.SourcePath{
 						{Key: canonical.Kind}, {Key: canonical.Type}, {Key: canonical.Name},
 					}}
-					require.Equal(t, []*model.ResourceOccurrence{occurrence}, terraformOccurrences([]*model.ResourceOccurrence{occurrence}, nil, key))
+					require.Equal(t, []*model.ResourceOccurrence{occurrence}, engine.TerraformOccurrences([]*model.ResourceOccurrence{occurrence}, nil, key))
 					file := &model.FileMetadata{TerraformOverrides: map[model.TerraformBlock]*model.TerraformOverrideSource{
 						canonical: {Fields: map[string]string{field: "override"}},
 					}}
-					finding, declaration := terraformFindingSource(file, nil, key)
+					finding, declaration := engine.TerraformFindingSource(file, nil, key)
 					require.NotNil(t, finding)
 					require.Equal(t, "override", finding.SourceFileID)
 					require.Equal(t, canonical, declaration)
@@ -1655,7 +1624,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 		}
 	}
 	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "{{literal}}"}, {Key: "acl"}}
-	block, field := overrideFindingPath(path, "")
+	block, field := engine.OverrideFindingPath(path, "")
 	require.Equal(t, "{{literal}}", block.Name, "structured source keys are literal and never use legacy wrapping")
 	require.Equal(t, "acl", field)
 }
@@ -1667,8 +1636,8 @@ func TestResolveModuleDocuments_AmbiguousRootKeepsOriginalInput(t *testing.T) {
 			first := writeFile(t, root, "first.tf", fmt.Sprintf(`%s "aws_s3_bucket" "b" { acl = "public-read" }`, kind))
 			second := writeFile(t, root, "second.tf", fmt.Sprintf(`%s "aws_s3_bucket" "b" { acl = "private" }`, kind))
 			files := append(parseTerraform(t, first), parseTerraform(t, second)...)
-			ins := newTestInspector(t, inspectorOpts{repoPath: root})
-			docs, synthetic, _, _ := ins.instantiateLocalModules(t.Context(), files, nil, nil)
+			hook := NewOrchestrator()
+			docs, synthetic, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, nil, nil)
 			require.Empty(t, docs)
 			require.Empty(t, synthetic)
 			for _, file := range files {

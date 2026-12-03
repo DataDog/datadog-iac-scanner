@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -683,7 +684,7 @@ func TestLookupRuleConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rc, found := lookupRuleConfig(tt.ruleConfigs, tt.queryID, tt.legacyQueryID, tt.legacyQueryIDs)
+			rc, found := LookupRuleConfig(tt.ruleConfigs, tt.queryID, tt.legacyQueryID, tt.legacyQueryIDs)
 			require.Equal(t, tt.found, found)
 			if tt.found {
 				require.NotNil(t, rc.Severity)
@@ -1067,8 +1068,8 @@ func TestInspector_checkComment(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := checkComment(tt.line, tt.lines); got != tt.want {
-				t.Errorf("checkComment() = %v, want %v", got, tt.want)
+			if got := CheckComment(tt.line, tt.lines); got != tt.want {
+				t.Errorf("CheckComment() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1127,7 +1128,7 @@ func TestRulePathExcluded(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, rulePathExcluded(tt.filePath, tt.ignorePaths, tt.onlyPaths))
+			assert.Equal(t, tt.want, RulePathExcluded(tt.filePath, tt.ignorePaths, tt.onlyPaths))
 		})
 	}
 }
@@ -1260,7 +1261,6 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 		map[string]*model.FileMetadata{},
 		platformPayloads{},
 		queries,
-		nil,
 		map[string]storage.Store{},
 		nil,
 		nil,
@@ -1271,45 +1271,24 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 	require.Empty(t, vulns)
 }
 
-func TestExpandModuleFindings_NoExtrasUnchanged(t *testing.T) {
-	vulns := []model.Vulnerability{{FileID: "primary", QueryName: "rule-a"}}
-	got := expandModuleFindings(vulns, nil, nil)
-	require.Equal(t, vulns, got)
+type stubExternalPathHook struct {
+	prefix string
 }
 
-func TestExpandModuleFindings_ClonesPerExtraCaller(t *testing.T) {
-	primaryID := "primary\x00stack-a|module.app\x00this"
-	extraID := "extra\x00stack-b|module.app\x00this"
-	extras := map[string][]extraCallerInfo{
-		primaryID: {{callChain: "stack-b|module.app", docID: extraID}},
-	}
-	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "this"}}
-	primary := &model.ResourceOccurrence{DocumentID: "primary", StructuralPath: path}
-	extra := &model.ResourceOccurrence{DocumentID: "extra", StructuralPath: path}
-	vulns := []model.Vulnerability{{
-		FileID:              primaryID,
-		FileName:            "modules/app/main.tf",
-		Line:                5,
-		QueryName:           "rule-a",
-		ResourceOccurrences: []*model.ResourceOccurrence{primary},
-	}}
-	got := expandModuleFindings(vulns, extras, documentOccurrenceIndex{extraID: {extra}})
-	require.Len(t, got, 2)
-	require.Equal(t, primaryID, got[0].FileID)
-	require.Equal(t, extraID, got[1].FileID)
-	require.Equal(t, "stack-b|module.app", got[1].ModuleCallChain)
-	require.Equal(t, got[0].Line, got[1].Line)
-	require.Equal(t, got[0].FileName, got[1].FileName)
-	require.Equal(t, got[0].QueryName, got[1].QueryName)
-	require.Equal(t, []*model.ResourceOccurrence{primary}, got[0].ResourceOccurrences)
-	require.Equal(t, []*model.ResourceOccurrence{extra}, got[1].ResourceOccurrences)
+func (h stubExternalPathHook) PrepareEval(context.Context, *PlatformEvalRequest) (*PlatformEvalPlan, error) {
+	return nil, nil
+}
+
+func (h stubExternalPathHook) IsExternalPath(filePath string) bool {
+	return strings.HasPrefix(filePath, h.prefix)
 }
 
 func TestInspectorExternalModulePathBypassesRulePathFilter(t *testing.T) {
-	ins := newTestInspector(t, inspectorOpts{externalModulePaths: []string{"/tmp/remote-module"}})
+	ins := &Inspector{}
+	ins.SetPlatformHook(stubExternalPathHook{prefix: "/tmp/remote-module"})
 
 	require.True(t, ins.isExternalModulePath("/tmp/remote-module/main.tf"))
-	require.True(t, rulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))
+	require.True(t, RulePathExcluded("/tmp/remote-module/main.tf", nil, []string{"/repo/src"}))
 	require.False(t, ins.rulePathsExcluded([]string{"/tmp/remote-module/main.tf"}, nil, []string{"/repo/src"}))
 	require.False(t, ins.rulePathsExcluded([]string{"/tmp/remote-module/main.tf"}, []string{"/tmp/**"}, nil))
 }

@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2026 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,17 +51,11 @@ resource "aws_s3_bucket" "example" {
 		}
 		files.SortByDocumentKey()
 		ctx := t.Context()
-		ins := newTestInspector(t, inspectorOpts{repoPath: root})
-		moduleDocs, synthetic, _, _ := ins.instantiateLocalModules(ctx, files, nil, nil)
+		hook := NewOrchestrator()
+		moduleDocs, synthetic, _, _ := hook.instantiateLocalModules(ctx, files, root, vfs.DiskFS{}, nil, nil, nil)
 		require.Len(t, synthetic, 4)
 		require.Len(t, moduleDocs, len(synthetic))
 
-		combined := files.Combine(ctx, false)
-		payloads, err := ins.buildPlatformPayloads(ctx, append(files, synthetic...).ToMap(),
-			combined.Documents, moduleDocs, []model.QueryMetadata{{Platform: "terraform"}})
-		require.NoError(t, err)
-		payload := payloads.byPlatform["terraform"].(ast.Object).Get(ast.StringTerm("document")).Value.(*ast.Array)
-		require.Equal(t, len(combined.Documents)+len(synthetic), payload.Len())
 		resource := model.TerraformBlock{Kind: "resource", Type: "aws_s3_bucket", Name: "example"}
 		ids := make([]string, len(synthetic))
 		for i, instance := range synthetic {
@@ -69,8 +63,7 @@ resource "aws_s3_bucket" "example" {
 			want := fmt.Sprintf("%s\x00%s/main.tf|module.child\x00%d", byPath["child/main.tf"], rootName, i%2)
 			require.Equal(t, want, instance.ID)
 			ids[i] = instance.ID
-			doc := payload.Elem(len(combined.Documents) + i).Value.(ast.Object)
-			require.Equal(t, ast.StringTerm(want), doc.Get(ast.StringTerm("id")))
+			require.Equal(t, want, moduleDocs[i]["id"])
 			resources := docAsMap(moduleDocs[i]["resource"])
 			bucket := docAsMap(docAsMap(resources["aws_s3_bucket"])["example"])
 			require.Equal(t, fmt.Sprintf("%s-%d", rootName, i%2), bucket["bucket"])

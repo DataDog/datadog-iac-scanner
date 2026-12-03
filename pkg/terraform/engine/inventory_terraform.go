@@ -4,7 +4,7 @@
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
 
-package engine
+package tfengine
 
 import (
 	"cmp"
@@ -12,32 +12,25 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
-
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 )
 
-// InventorySink receives the resources a scan's inventory lists.
-type InventorySink interface {
-	AddResource(r *inventory.Resource)
-	// Fail marks the inventory as unusable: some resources may be missing.
-	Fail(reason string)
-}
-
 // terraformInventory turns evaluated Terraform resources into inventory rows.
 type terraformInventory struct {
-	sink      InventorySink
+	sink      engine.InventorySink
 	repoPath  string
 	lookup    moduleProvenanceLookup
 	rootVars  map[string]cty.Value
 	files     map[string]*model.FileMetadata
-	documents documentOccurrenceIndex
+	documents engine.DocumentOccurrenceIndex
 	// external reports a fetched module, which is not a root of the
 	// repository even when nothing in the scan calls it.
 	external func(string) bool
@@ -47,15 +40,16 @@ type terraformInventory struct {
 }
 
 // newTerraformInventory returns nil when the scan has no inventory.
-func (c *Inspector) newTerraformInventory(
-	lookup moduleProvenanceLookup, external func(string) bool, documents documentOccurrenceIndex,
+func (o *Orchestrator) newTerraformInventory(
+	sink engine.InventorySink, repoPath string,
+	lookup moduleProvenanceLookup, external func(string) bool, documents engine.DocumentOccurrenceIndex,
 ) *terraformInventory {
-	if c.inventory == nil {
+	if sink == nil {
 		return nil
 	}
 	return &terraformInventory{
-		sink: c.inventory, repoPath: c.repoPath, lookup: lookup, external: external,
-		rootVars: c.terraformRootVars, documents: documents,
+		sink: sink, repoPath: repoPath, lookup: lookup, external: external,
+		rootVars: o.rootVars, documents: documents,
 	}
 }
 
@@ -138,7 +132,7 @@ func (inv *terraformInventory) evaluate(ctx context.Context, evaluator *tfeval.E
 // address. It runs inside the module evaluation findings depend on, so it
 // keeps its own attribution cache and a panic in it fails the inventory only.
 func (inv *terraformInventory) addRoot(
-	dir string, resources []tfeval.ResolvedResource, associateModuleDocuments bool, targets *ruleTargets,
+	dir string, resources []tfeval.ResolvedResource, associateModuleDocuments bool, targets *engine.RuleTargets,
 ) map[*tfeval.ResolvedResource]*model.ResourceOccurrence {
 	if inv == nil || (inv.external != nil && inv.external(dir)) {
 		return nil
@@ -161,7 +155,7 @@ func (inv *terraformInventory) addRoot(
 		}
 		seen[address] = true
 		occurrence := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
-		row := projectInventoryResource(occurrence, nil)
+		row := engine.ProjectInventoryResource(occurrence)
 		inv.addModuleFields(&row, occurrence.Terraform.Attribution)
 		inv.sink.AddResource(&row)
 		if inv.documents == nil {
@@ -172,7 +166,7 @@ func (inv *terraformInventory) addRoot(
 			inv.associateWrittenOccurrence(r, occurrence)
 		case !associateModuleDocuments:
 			continue
-		case targets.matches(r.Type):
+		case targets.Matches(r.Type):
 			if instances == nil {
 				instances = make(map[*tfeval.ResolvedResource]*model.ResourceOccurrence)
 			}

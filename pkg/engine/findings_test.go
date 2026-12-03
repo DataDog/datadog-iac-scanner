@@ -7,8 +7,6 @@ package engine
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,7 +20,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/stretchr/testify/require"
 )
 
@@ -125,39 +122,64 @@ func TestFindingSet_KeepsWhatStorageReports(t *testing.T) {
 	require.ElementsMatch(t, want, kept, "nothing is left for storage to deduplicate")
 }
 
+type funcRouter struct {
+	fn func(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
+}
+
+func (r funcRouter) Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability {
+	return r.fn(ctx, ruleConfigs, vulns)
+}
+
+func (r funcRouter) Occurrences(string) []*model.ResourceOccurrence { return nil }
+
 // Two instances of one block share an identity, and a caller deduplicated
 // onto the earlier instance is not a caller of the later one. Routing after
 // keeping one finding would report only the later instance's callers.
 func TestFindingSet_RoutesBeforeKeepingAnIdentity(t *testing.T) {
-	repo := t.TempDir()
 	chain := "stack/main.tf|module.app"
 	finding := func(docID string, line int) model.Vulnerability {
 		return model.Vulnerability{
 			FileID: docID, FileName: "modules/app/main.tf", Platform: "Terraform", QueryID: "q",
 			ResourceType: "aws_s3_bucket", ResourceName: "replica", ModuleCallChain: chain, Line: line,
-			ModuleAttribution: &model.ModuleAttribution{CallSite: model.SourceLocation{Filename: "stack/main.tf"}},
-			TerraformBlock:    moduleAttributionKey("aws_s3_bucket", "replica"),
 		}
 	}
-	routing := newFindingRouting(map[string][]extraCallerInfo{
-		"doc-early": {{callChain: "other/main.tf|module.app", docID: "doc-other",
-			attributions: map[model.TerraformBlock]*model.ModuleAttribution{
-				moduleAttributionKey("aws_s3_bucket", "replica"): {CallSite: model.SourceLocation{Filename: "other/main.tf"}},
-			}}},
-	}, nil, model.FileMetadatas{{FilePath: filepath.Join(repo, "stack/main.tf")}, {FilePath: filepath.Join(repo, "other/main.tf")}}, repo, nil)
+	router := funcRouter{fn: func(_ context.Context, _ map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability {
+		out := make([]model.Vulnerability, 0, len(vulns))
+		for _, v := range vulns {
+			out = append(out, v)
+			if v.FileID == "doc-early" {
+				cp := v
+				cp.FileID = "doc-other"
+				cp.ModuleCallChain = "other/main.tf|module.app"
+				out = append(out, cp)
+			}
+		}
+		return out
+	}}
 
-	kept := decodeAll(newFindingSet(true, routing), []model.Vulnerability{
-		finding("doc-early", 1), finding("doc-late", 2),
+	kept := decodeAll(newFindingSet(true, router), []model.Vulnerability{
+		finding("doc-later", 20),
+		finding("doc-early", 10),
 	})
-
-	got := map[string]int{}
+	var chains []string
 	for i := range kept {
-		got[kept[i].ModuleCallChain] = kept[i].Line
+		chains = append(chains, kept[i].ModuleCallChain)
 	}
-	require.Equal(t, map[string]int{
-		chain:                      1,
-		"other/main.tf|module.app": 1,
-	}, got)
+	require.ElementsMatch(t, []string{chain, "other/main.tf|module.app"}, chains)
+}
+
+func TestTerraformBlockOccurrencesSelectsIndexedInstanceAndKind(t *testing.T) {
+	occurrences := []*model.ResourceOccurrence{
+		{StructuralPath: model.SourcePath{{Key: "resource"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "aws_example.same[0]"}},
+		{StructuralPath: model.SourcePath{{Key: "resource"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "aws_example.same[1]"}},
+		{StructuralPath: model.SourcePath{{Key: "data"}, {Key: "aws_example"}, {Key: "same"}}, Terraform: &model.TerraformResourceOccurrence{Address: "data.aws_example.same[0]"}},
+	}
+	managed := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "resource", Type: "aws_example", Name: "same[0]"})
+	require.Len(t, managed, 1)
+	require.Equal(t, "aws_example.same[0]", managed[0].Terraform.Address)
+	data := terraformBlockOccurrences(occurrences, model.TerraformBlock{Kind: "data", Type: "aws_example", Name: "same[0]"})
+	require.Len(t, data, 1)
+	require.Equal(t, "data.aws_example.same[0]", data[0].Terraform.Address)
 }
 
 func TestFindingSet_KeepsEveryFindingWhenNotCompacting(t *testing.T) {
@@ -168,21 +190,9 @@ func TestFindingSet_KeepsEveryFindingWhenNotCompacting(t *testing.T) {
 	require.Equal(t, raised, got, "every decoded finding is kept, identity included")
 }
 
-func TestNewFindingRouting_IndexesRootCallersOnly(t *testing.T) {
-	repo := t.TempDir()
-	files := model.FileMetadatas{
-		{FilePath: filepath.Join(repo, "stack", "main.tf")},
-		{FilePath: filepath.Join(repo, "modules", "app", "main.tf"), ModuleCallChain: "stack/main.tf|module.app"},
-		nil,
-	}
-	routing := newFindingRouting(nil, nil, files, repo, nil)
-	require.Len(t, routing.callers, 1)
-	require.Contains(t, routing.callers, "stack/main.tf")
-}
-
-// openIngressRule fires once per ingress block open to the internet, mirroring
-// the shape of production rules such as unknown_port_exposed_to_internet: one
-// result per violating block of a resource, not one per resource.
+// twoIngressBlocks is one aws_security_group with two independently open
+// ingress blocks: two genuine violations of openIngressRule on one resource,
+// at two different lines.
 const openIngressRule = `package datadog
 
 DatadogPolicy contains result if {
@@ -202,9 +212,6 @@ DatadogPolicy contains result if {
 }
 `
 
-// twoIngressBlocks is one aws_security_group with two independently open
-// ingress blocks: two genuine violations of openIngressRule on one resource,
-// at two different lines.
 func twoIngressBlocks(t *testing.T) (model.FileMetadatas, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -277,231 +284,6 @@ func TestInspect_TwoViolationsOnOneResource_CompactedScanPathKeepsOne(t *testing
 	require.Equal(t, 6, vulns[0].Line, "the first violation in model.CompareFindings order (port 22) is the one kept")
 }
 
-const decodedBucketHCL = `
-resource "aws_s3_bucket" "this" {
-  acl = "public-read"
-}
-`
-
-func parsedBucket(t *testing.T) *model.FileMetadata {
-	t.Helper()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "main.tf")
-	require.NoError(t, os.WriteFile(path, []byte(decodedBucketHCL), 0o644))
-	files := parseTerraform(t, path)
-	require.Len(t, files, 1)
-	return files[0]
-}
-
-func bucketItem(docID string) map[string]interface{} {
-	return map[string]interface{}{
-		"documentId":   docID,
-		"searchKey":    "aws_s3_bucket[this].acl",
-		"resourceType": "aws_s3_bucket",
-		"resourceName": "this",
-		"platform":     "Terraform",
-		"id":           "bucket-rule",
-	}
-}
-
-func bucketResultSet(items []map[string]interface{}) rego.ResultSet {
-	bound := make([]interface{}, len(items))
-	for i := range items {
-		bound[i] = items[i]
-	}
-	return rego.ResultSet{{Bindings: map[string]interface{}{"result": bound}}}
-}
-
-func storedFindings(t *testing.T, vulns []model.Vulnerability) []model.Vulnerability {
-	t.Helper()
-	mem := storage.NewMemoryStorage()
-	require.NoError(t, mem.SaveVulnerabilities(context.Background(), append([]model.Vulnerability(nil), vulns...)))
-	got, err := mem.GetVulnerabilities(context.Background(), "")
-	require.NoError(t, err)
-	return got
-}
-
-// decodeCompacted runs DecodeQueryResults with compaction on and off and
-// returns both.
-func decodeCompacted(
-	t *testing.T, ins *Inspector, files map[string]*model.FileMetadata,
-	routing *findingRouting, items []map[string]interface{},
-) (compacted, full []model.Vulnerability) {
-	t.Helper()
-	ctx := context.Background()
-	run := func(compact bool) []model.Vulnerability {
-		qCtx := &QueryContext{
-			Ctx:           ctx,
-			Files:         files,
-			Query:         &PreparedQuery{Metadata: model.QueryMetadata{Query: "bucket_rule", Platform: "Terraform"}},
-			FlagEvaluator: featureflags.NewLocalEvaluator(),
-			findings:      newFindingSet(compact, routing),
-		}
-		got, _, _, err := ins.DecodeQueryResults(ctx, qCtx, ctx, bucketResultSet(items), 0)
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
-		return got
-	}
-	return run(true), run(false)
-}
-
-func moduleCalls() *moduleFileCalls {
-	return &moduleFileCalls{
-		name: "main.tf",
-		calls: []moduleCall{
-			{callChain: "a/main.tf|module.m", attribution: &model.ModuleAttribution{CallSite: model.SourceLocation{Filename: "a/main.tf"}}},
-			{callChain: "b/main.tf|module.m", attribution: &model.ModuleAttribution{CallSite: model.SourceLocation{Filename: "b/main.tf"}}},
-		},
-	}
-}
-
-// Compacting at decode has to report the same findings storage would keep,
-// including the callers a result is routed to.
-func TestDecodeQueryResults_CompactionMatchesStorageDedupe(t *testing.T) {
-	ctx := context.Background()
-
-	type spec struct {
-		name        string
-		routing     func(file *model.FileMetadata) *findingRouting
-		items       func(file *model.FileMetadata) []map[string]interface{}
-		files       func(file *model.FileMetadata) map[string]*model.FileMetadata
-		ruleConfigs map[string]config.IacRuleConfig
-	}
-
-	one := func(file *model.FileMetadata) map[string]*model.FileMetadata {
-		return map[string]*model.FileMetadata{file.ID: file}
-	}
-	twice := func(file *model.FileMetadata) []map[string]interface{} {
-		return []map[string]interface{}{bucketItem(file.ID), bucketItem(file.ID)}
-	}
-
-	cases := []spec{
-		{
-			name:  "extra caller",
-			files: one,
-			items: twice,
-			routing: func(file *model.FileMetadata) *findingRouting {
-				attrs := cloneModuleAttributions(file.ModuleAttributions)
-				for _, attr := range attrs {
-					attr.CallSite.Filename = "other/main.tf"
-				}
-				return newFindingRouting(map[string][]extraCallerInfo{
-					file.ID: {{callChain: "other/main.tf|module.app", docID: "doc-other", attributions: attrs}},
-				}, nil, model.FileMetadatas{{FilePath: "stack/main.tf"}, {FilePath: "other/main.tf"}}, "", nil)
-			},
-		},
-		{
-			name:  "module file reported only through its calls",
-			files: one,
-			items: twice,
-			routing: func(file *model.FileMetadata) *findingRouting {
-				return newFindingRouting(nil, map[string]*moduleFileCalls{
-					file.ID: moduleCalls(),
-				}, model.FileMetadatas{{FilePath: "a/main.tf"}, {FilePath: "b/main.tf"}}, "", nil)
-			},
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			file := parsedBucket(t)
-			file.ModuleCallChain = "stack/main.tf|module.app"
-			ins := newTestInspector(t, inspectorOpts{vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator()})
-			ins.ruleConfigs = tc.ruleConfigs
-			if tc.name == "extra caller" {
-				file.ModuleAttributions = map[model.TerraformBlock]*model.ModuleAttribution{
-					moduleAttributionKey("aws_s3_bucket", "this"): {
-						CallSite: model.SourceLocation{Filename: "stack/main.tf"},
-					},
-				}
-			}
-			compacted, full := decodeCompacted(t, ins, tc.files(file), tc.routing(file), tc.items(file))
-			require.Equal(t, storedFindings(t, full), storedFindings(t, compacted))
-			require.Len(t, compacted, 2, "both callers survive identity reduction")
-		})
-	}
-
-	t.Run("rule path filter drops the last result raised", func(t *testing.T) {
-		older := parsedBucket(t)
-		newer := parsedBucket(t)
-		newer.FilePath = older.FilePath
-		newer.OriginalData = older.OriginalData
-		newer.LinesOriginalData = older.LinesOriginalData
-		chain := "stack/main.tf|module.app"
-		older.ModuleCallChain = chain
-		newer.ModuleCallChain = chain
-
-		ins := newTestInspector(t, inspectorOpts{vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator()})
-		detected := ins.detector.DetectLine(ctx, newer, "aws_s3_bucket[this].acl")
-		require.Positive(t, detected.BlockLocation.Start.Line)
-		callerName := "excluded/main.tf"
-		older.ModuleAttributions = map[model.TerraformBlock]*model.ModuleAttribution{
-			moduleAttributionKey("aws_s3_bucket", "this"): {
-				CallSite: model.SourceLocation{Filename: "stack/main.tf"},
-			},
-		}
-		newer.ModuleAttributions = map[model.TerraformBlock]*model.ModuleAttribution{
-			moduleAttributionKey("aws_s3_bucket", "this"): {
-				CallSite: model.SourceLocation{Filename: callerName},
-			},
-		}
-		ins.ruleConfigs = map[string]config.IacRuleConfig{
-			"bucket-rule": {IgnorePaths: []string{"**/excluded/**"}},
-		}
-		routing := newFindingRouting(nil, nil, model.FileMetadatas{
-			{FilePath: callerName}, {FilePath: "stack/main.tf"},
-		}, "", nil)
-		compacted, full := decodeCompacted(t, ins, map[string]*model.FileMetadata{
-			older.ID: older, newer.ID: newer,
-		}, routing, []map[string]interface{}{bucketItem(older.ID), bucketItem(newer.ID)})
-		require.Equal(t, storedFindings(t, full), storedFindings(t, compacted))
-		require.Len(t, compacted, 1, "the filtered result is dropped, so the earlier one is kept")
-		require.Equal(t, older.ID, compacted[0].FileID)
-	})
-
-	// The failing document is raised first, so it is decoded after the other
-	// document of the same path has been kept.
-	for _, loaded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("failed line info is reported on the scanned file, loaded before decode %t", loaded), func(t *testing.T) {
-			good := parsedBucket(t)
-			bad := parsedBucket(t)
-			bad.FilePath = good.FilePath
-			chain := "stack/main.tf|module.app"
-			good.ModuleCallChain = chain
-			bad.ModuleCallChain = chain
-			bad.LineInfoDocument = nil
-			bad.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
-				return nil, errors.New("reparse failed")
-			})
-			if loaded {
-				require.Error(t, bad.EnsureLineInfoDocument(ctx))
-			}
-
-			ins := newTestInspector(t, inspectorOpts{vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator()})
-			compacted, full := decodeCompacted(t, ins, map[string]*model.FileMetadata{
-				good.ID: good, bad.ID: bad,
-			}, nil, []map[string]interface{}{bucketItem(bad.ID), bucketItem(good.ID)})
-			require.Len(t, full, 2)
-			var failed *model.Vulnerability
-			for i := range full {
-				require.Equal(t, good.FilePath, full[i].FileName)
-				if full[i].FileID == bad.ID {
-					failed = &full[i]
-				}
-			}
-			require.NotNil(t, failed)
-			require.Equal(t, 1, failed.Line)
-			require.Equal(t, 1, failed.VulnerabilityLocation.Start.Line)
-			require.Equal(t, 1, failed.VulnerabilityLocation.End.Line)
-			require.Equal(t, storedFindings(t, full), storedFindings(t, compacted))
-			require.Len(t, compacted, 1)
-			// Both findings land on line 1, so they compare equal in
-			// model.CompareFindings order and the first decoded one is kept.
-			require.Equal(t, bad.ID, compacted[0].FileID)
-		})
-	}
-}
-
 func TestFindingSet_KeepsOccurrencesOfDroppedDuplicates(t *testing.T) {
 	raised := instanceFindings(3, 10)
 	raised[2].FileID = "other"
@@ -555,61 +337,6 @@ func TestFindingSet_KeepsOccurrencesOfDroppedDuplicates(t *testing.T) {
 	}
 }
 
-func TestFindingRouting_ResolvesOnlyScannedRepositoryCallSites(t *testing.T) {
-	repo, outside := t.TempDir(), t.TempDir()
-	cache := filepath.Join(repo, ".cache", "modules")
-	external := func(path string) bool { return pathWithinRoot(path, cache) }
-	caller := "stack/main.tf"
-	files := model.FileMetadatas{
-		{FilePath: filepath.Join(repo, caller)},
-		{FilePath: filepath.Join(cache, "main.tf")},
-		{FilePath: filepath.Join(outside, "main.tf")},
-	}
-	for _, predicate := range []func(string) bool{nil, external} {
-		routing := newFindingRouting(nil, nil, files, repo, predicate)
-		for _, tc := range []struct {
-			name string
-			file string
-			call string
-			want bool
-		}{
-			{name: "scanned caller", file: filepath.Join(outside, "resource.tf"), call: caller, want: true},
-			{name: "unscanned caller", file: filepath.Join(outside, "resource.tf"), call: "absent/main.tf"},
-			{name: "escaping caller", file: filepath.Join(outside, "resource.tf"), call: "../outside/main.tf"},
-			{name: "absolute caller", file: filepath.Join(outside, "resource.tf"), call: filepath.Join(outside, "main.tf")},
-			{name: "unreached file", file: filepath.Join(outside, "resource.tf")},
-			{name: "ordinary repository finding", file: filepath.Join(repo, caller), want: true},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				v := model.Vulnerability{FileName: tc.file, Line: 20}
-				if tc.call != "" {
-					v.ModuleAttribution = &model.ModuleAttribution{CallSite: model.SourceLocation{Filename: tc.call, LineStart: 3}}
-				}
-				_, ok := routing.resolveLocation(&v)
-				require.Equal(t, tc.want, ok)
-				require.Equal(t, tc.file, v.FileName, "detected location and identity are preserved")
-				require.Equal(t, 20, v.Line)
-				if tc.want && tc.call != "" {
-					require.Equal(t, &model.SourceLocation{
-						Filename: caller, LineStart: 3, LineEnd: 3, ColumnStart: 1, ColumnEnd: 2,
-					}, v.ReportLocation)
-				} else {
-					require.Nil(t, v.ReportLocation)
-				}
-			})
-		}
-	}
-	// A cache inside the checkout still cannot act as a scanned caller.
-	routing := newFindingRouting(nil, nil, files, repo, external)
-	v := model.Vulnerability{ModuleAttribution: &model.ModuleAttribution{
-		CallSite: model.SourceLocation{Filename: ".cache/modules/main.tf"},
-	}}
-	_, ok := routing.resolveLocation(&v)
-	require.False(t, ok)
-}
-
-// One base line rendered by two kustomizations is two findings that both
-// survive compaction and storage.
 func TestFindingSet_KeepsOneFindingPerRenderRoot(t *testing.T) {
 	ctx := context.Background()
 	base := model.Vulnerability{

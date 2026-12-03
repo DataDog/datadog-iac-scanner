@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"net/url"
@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
@@ -730,17 +731,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func cloneModuleAttribution(attr *model.ModuleAttribution) *model.ModuleAttribution {
-	if attr == nil {
-		return nil
-	}
-	clone := *attr
-	if len(attr.ModulePath) > 0 {
-		clone.ModulePath = append([]model.ModulePathHop(nil), attr.ModulePath...)
-	}
-	return &clone
-}
-
 func moduleAttributionKey(resourceType, name string) model.TerraformBlock {
 	kind := terraformResourceBlock
 	if typ, data := strings.CutPrefix(resourceType, dataTypePrefix); data {
@@ -755,125 +745,7 @@ func cloneModuleAttributions(attrs map[model.TerraformBlock]*model.ModuleAttribu
 	}
 	out := make(map[model.TerraformBlock]*model.ModuleAttribution, len(attrs))
 	for key, attr := range attrs {
-		out[key] = cloneModuleAttribution(attr)
+		out[key] = engine.CloneModuleAttribution(attr)
 	}
 	return out
-}
-
-// moduleAttributionForResource returns the attribution of the resource the
-// finding was raised on, with the control of the flagged line, its call site
-// narrowed to the argument setting that line when one does, and its code
-// location narrowed to the flagged region inside the module.
-func moduleAttributionForResource(
-	attrs map[model.TerraformBlock]*model.ModuleAttribution, v *model.Vulnerability,
-) *model.ModuleAttribution {
-	if len(attrs) == 0 {
-		return nil
-	}
-	key := v.TerraformBlock
-	attr := attrs[key]
-	if key.Kind == "" && key.Name != "" {
-		// Legacy keys may omit resource/data. Prefer an explicitly reported
-		// data type, then the resource, then a data-only declaration.
-		key.Kind = terraformResourceBlock
-		if strings.HasPrefix(v.ResourceType, dataTypePrefix) {
-			key.Kind = dataRoot
-		}
-		attr = attrs[key]
-		if attr == nil && key.Kind == terraformResourceBlock {
-			key.Kind = dataRoot
-			attr = attrs[key]
-		}
-	}
-	if attr == nil {
-		// An attribute path such as tags.Name can look like a resource key.
-		// Retain the exact, unique declaration match when the key misses.
-		attr = moduleAttributionAtDeclaration(attrs, v)
-	}
-	clone := cloneModuleAttribution(attr)
-	if clone == nil {
-		return nil
-	}
-	if arg := moduleArgumentAt(clone.Arguments, v.FileName, v.Line); arg != nil {
-		clone.ArgumentControl = arg.Control
-		if arg.Control == model.ArgumentControlCaller {
-			clone.CallSite = arg.CallSite
-		}
-	}
-	clone.Arguments = nil
-	if override := v.TerraformOverride; override != nil && override.SourceFileID != "" {
-		clone.ModuleCodeLocation.Filename = pathpkg.Join(pathpkg.Dir(clone.ModuleCodeLocation.Filename), filepath.Base(v.FileName))
-	}
-	narrowCodeLocation(&clone.ModuleCodeLocation, v)
-	return clone
-}
-
-// A legacy search key may identify only an attribute. Native HCL detection
-// still supplies its containing declaration. Accept only an exact, unique
-// declaration match; a nearby line or display name is not source identity.
-func moduleAttributionAtDeclaration(
-	attrs map[model.TerraformBlock]*model.ModuleAttribution, v *model.Vulnerability,
-) *model.ModuleAttribution {
-	start := v.BlockLocation.Start
-	if override := v.TerraformOverride; override != nil {
-		start = override.DeclarationStart
-	}
-	if start.Line < 1 {
-		return nil
-	}
-	var match *model.ModuleAttribution
-	for block, attr := range attrs {
-		if attr == nil || (block.Type != v.ResourceType && dataTypePrefix+block.Type != v.ResourceType) {
-			continue
-		}
-		location := attr.ModuleCodeLocation
-		if location.LineStart != start.Line || location.ColumnStart != start.Col {
-			continue
-		}
-		if match != nil {
-			return nil
-		}
-		match = attr
-	}
-	return match
-}
-
-// The narrowest range holding the line decides who controls the value.
-// Overridden blocks can contain arguments from several files.
-func moduleArgumentAt(args []model.ModuleArgument, filename string, line int) *model.ModuleArgument {
-	var narrowest *model.ModuleArgument
-	for i := range args {
-		arg := &args[i]
-		if line < arg.LineStart || line > arg.LineEnd ||
-			(arg.Filename != "" && filepath.Base(arg.Filename) != filepath.Base(filename)) {
-			continue
-		}
-		if narrowest == nil || arg.LineEnd-arg.LineStart < narrowest.LineEnd-narrowest.LineStart {
-			narrowest = arg
-		}
-	}
-	return narrowest
-}
-
-// narrowCodeLocation narrows the module code location to the region reports
-// highlight for the finding: the remediation location when it lies within the
-// vulnerable region, the vulnerable region otherwise, with a non-empty column
-// range like the SARIF primary location. It is left as is when the finding
-// carries no region.
-func narrowCodeLocation(location *model.SourceLocation, v *model.Vulnerability) {
-	region := v.VulnerabilityLocation
-	if region.Start.Line < 1 {
-		return
-	}
-	if remediation := v.RemediationLocation; remediation.Start.Line >= region.Start.Line &&
-		remediation.End.Line <= region.End.Line {
-		region = remediation
-	}
-	location.LineStart = region.Start.Line
-	location.LineEnd = max(region.End.Line, region.Start.Line)
-	location.ColumnStart = max(region.Start.Col, 1)
-	location.ColumnEnd = region.End.Col
-	if location.LineEnd == location.LineStart && location.ColumnEnd <= location.ColumnStart {
-		location.ColumnEnd = location.ColumnStart + 1
-	}
 }

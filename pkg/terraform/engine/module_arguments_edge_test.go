@@ -3,7 +3,7 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tfengine
 
 import (
 	"fmt"
@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/hashicorp/hcl/v2"
@@ -261,9 +262,9 @@ func TestModuleAttributionForResourceUsesNarrowestArgument(t *testing.T) {
 		v.BlockLocation.Start.Line, v.BlockLocation.Start.Col = 1, 1
 		return v
 	}
-	inside := moduleAttributionForResource(attrs, vuln(4))
+	inside := engine.ModuleAttributionForResource(attrs, vuln(4))
 	require.Equal(t, model.ArgumentControlModule, inside.ArgumentControl)
-	outside := moduleAttributionForResource(attrs, vuln(3))
+	outside := engine.ModuleAttributionForResource(attrs, vuln(3))
 	require.Equal(t, model.ArgumentControlCaller, outside.ArgumentControl)
 	require.Equal(t, 9, outside.CallSite.LineStart)
 }

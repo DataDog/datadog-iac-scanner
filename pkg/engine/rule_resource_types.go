@@ -31,16 +31,16 @@ var (
 	typePrefixPattern = regexp.MustCompile(`startswith\([^,]+,\s*"([a-z][a-z0-9]*_)"\s*\)`)
 )
 
-// ruleTargets decides whether a resource type can be matched by name by any of
+// RuleTargets decides whether a resource type can be matched by name by any of
 // the loaded rules.
-type ruleTargets struct {
+type RuleTargets struct {
 	types    map[string]bool
 	prefixes []string
 }
 
-// matches reports whether some rule names this resource type, directly or
+// Matches reports whether some rule names this resource type, directly or
 // through the provider prefix it belongs to.
-func (t *ruleTargets) matches(resourceType string) bool {
+func (t *RuleTargets) Matches(resourceType string) bool {
 	if t == nil {
 		return true
 	}
@@ -55,7 +55,7 @@ func (t *ruleTargets) matches(resourceType string) bool {
 	return false
 }
 
-// ruleTargetedResourceTypes collects every Terraform resource type the given
+// RuleTargetedResourceTypes collects every Terraform resource type the given
 // rules can match by name, either individually or by provider prefix.
 //
 // Resolving a module's variables only changes a finding if some rule reads the
@@ -70,8 +70,8 @@ func (t *ruleTargets) matches(resourceType string) bool {
 //
 // Returns nil when nothing could be collected, which turns the filter off
 // rather than silently narrowing a scan.
-func ruleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...string) *ruleTargets {
-	targets := ruleTargets{types: make(map[string]bool)}
+func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...string) *RuleTargets {
+	targets := RuleTargets{types: make(map[string]bool)}
 	prefixes := make(map[string]bool)
 	collect := func(source string) {
 		for _, pattern := range []*regexp.Regexp{
@@ -102,12 +102,12 @@ func ruleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 	return &targets
 }
 
-// terraformRuleLibraries returns the Rego libraries that Terraform rules are
+// platformRuleLibraries returns the Rego libraries that a platform's rules are
 // compiled against, so type names spelled only in shared helpers are seen too.
-func (c *Inspector) terraformRuleLibraries() []string {
+func (c *Inspector) platformRuleLibraries(platform string) []string {
 	libraries := []string{c.QueryLoader.commonLibrary.LibraryCode}
-	if platform, ok := c.QueryLoader.platformLibraries["terraform"]; ok {
-		libraries = append(libraries, platform.LibraryCode)
+	if lib, ok := c.QueryLoader.platformLibraries[strings.ToLower(platform)]; ok {
+		libraries = append(libraries, lib.LibraryCode)
 	}
 	return libraries
 }

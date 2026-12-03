@@ -21,8 +21,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
@@ -92,10 +90,10 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		}
 	}
 	metrics.Metric.Start(memwatch.PhaseModuleResolve)
-	moduleCleanup, remoteModulePaths, remoteSourceDirs, remoteModuleProvenance, err := c.resolveTerraformModulesForScan(
+	tfModules, err := c.resolveTerraformModulesForScan(
 		ctx, paramsPlatforms, &extractedPaths, baselinePaths,
 	)
-	c.inventory.noteFiles(filePlatform, remoteModulePaths)
+	c.inventory.noteFiles(filePlatform, tfModules.scanPaths)
 	metrics.Metric.Stop()
 	memwatch.Sample(ctx, memwatch.PhaseModuleResolve)
 	if err != nil {
@@ -106,8 +104,8 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		if initSucceeded {
 			return
 		}
-		if moduleCleanup != nil {
-			moduleCleanup()
+		if tfModules.cleanup != nil {
+			tfModules.cleanup()
 		}
 	}()
 
@@ -122,11 +120,6 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 
 	contextLogger.Info().Msgf("Preparing to inspect query source %v", querySource)
 
-	mergeAllow := append(append([]string{}, c.walkInventory...), remoteModulePaths...)
-	if c.inMemory {
-		mergeAllow = append(append([]string{}, c.inMemoryPaths...), remoteModulePaths...)
-	}
-
 	metrics.Metric.Start("get_queries")
 	inspector, err := engine.NewInspector(ctx, &engine.InspectorOptions{
 		QueriesSource:          querySource,
@@ -139,13 +132,9 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		NumWorkers:             c.ScanParams.ParallelScanFlag,
 		FlagEvaluator:          c.ScanParams.FlagEvaluator,
 		FS:                     c.fsys,
-		UseRulesCache:          c.ScanParams.UseRulesCache,
-		RemoteModuleDirs:       remoteSourceDirs,
-		RemoteModuleProvenance: remoteModuleProvenance,
-		ExternalModulePaths:    remoteModulePaths,
-		Inventory:              c.inventory.sink(),
-		TerraformRootVars:      terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath),
-		MergeAllow:             mergeAllow,
+		UseRulesCache: c.ScanParams.UseRulesCache,
+		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
+		Inventory:     c.inventory.sink(),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.
@@ -169,7 +158,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		ctx,
 		inspector,
 		extractedPaths.Path,
-		remoteModulePaths,
+		tfModules.scanPaths,
 		c.Tracker,
 		c.Storage,
 		paramsPlatforms,
@@ -187,9 +176,9 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		services:           services,
 		inspector:          inspector,
 		extractedPaths:     extractedPaths,
-		moduleCleanup:      moduleCleanup,
-		remoteModulePaths:  remoteModulePaths,
-		remotePackageRoots: remoteModulePackageRoots(remoteSourceDirs),
+		moduleCleanup:      tfModules.cleanup,
+		remoteModulePaths:  tfModules.scanPaths,
+		remotePackageRoots: tfModules.packageRoots,
 	}, nil
 }
 
@@ -228,8 +217,7 @@ func (c *Client) createQuerySource(ctx context.Context, paramsPlatforms []string
 
 func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = pathutil.WithResolvedPathCache(ctx)
-	ctx = tfmodules.WithLinkPlaceholderRoot(ctx, c.ScanParams.RepoPath)
-	ctx = tfmodules.WithMaxConfigFileBytes(ctx, tfmodules.MaxConfigFileBytesForScan(c.ScanParams.MaxFileSizeFlag))
+	ctx = c.withTerraformContext(ctx)
 	ctx = utils.WithSizeExemption(ctx, utils.NewSizeExemption(c.ScanParams.PlanDir))
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
@@ -242,7 +230,7 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	if executeScanParameters == nil {
 		return nil, nil
 	}
-	ctx = tfmodules.WithLinkPlaceholderPackages(ctx, executeScanParameters.remotePackageRoots)
+	ctx = c.withTerraformPackageContext(ctx, executeScanParameters.remotePackageRoots)
 
 	if executeScanParameters.moduleCleanup != nil {
 		defer executeScanParameters.moduleCleanup()
