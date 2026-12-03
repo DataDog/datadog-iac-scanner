@@ -229,10 +229,20 @@ type Evaluator struct {
 	// FileProviders holds the per-file evaluated provider blocks (without
 	// cross-file override merging) for legacy document projection so each file
 	// retains both evaluated attributes and written-file attribution.
-	rootFileProviders []*ProviderConfig
-	rootProviders     []*ProviderConfig
-	childProviders    map[string][]*ProviderConfig
-	moduleProviders   map[string]map[string]string
+	rootFileProviders   []*ProviderConfig
+	rootProviders       []*ProviderConfig
+	childProviders      map[string][]*ProviderConfig
+	moduleProviders     map[string]map[string]string
+	evaluatedChildDecls map[string][]DeclaredBlock
+}
+
+// TakeEvaluatedChildDecls returns the resource/data declarations parsed and
+// evaluated inside child module directories during the most recent
+// EvaluateModule call and forgets them.
+func (e *Evaluator) TakeEvaluatedChildDecls() map[string][]DeclaredBlock {
+	decls := e.evaluatedChildDecls
+	e.evaluatedChildDecls = nil
+	return decls
 }
 
 // RootProviders returns the evaluated effective provider blocks of the most
@@ -461,6 +471,7 @@ type FallbackFileInput struct {
 // DeclaredBlock identifies a resource or data declaration in a file,
 // independent of how many instances count/for_each expands it into.
 type DeclaredBlock struct {
+	File string
 	Data bool
 	Type string
 	Name string
@@ -557,43 +568,34 @@ func parseFallbackFiles(
 	return parsed, sharedVars, sharedLocals
 }
 
-// EvaluateDirModuleCalls evaluates only root module call arguments in dir
-// (without scheduling resource/data blocks or expanding local child modules),
-// used when no targeted resources exist in the scan but unresolved remote
-// module calls still need their variable-backed arguments projected.
-func (e *Evaluator) EvaluateDirModuleCalls(
+// EvaluateDirRootShallow evaluates only root provider blocks and root module
+// call arguments in dir using the normal override-aware directory parser
+// (without scheduling resource/data blocks or expanding local child modules).
+// Used on the no-target fast path so provider-only roots and unresolved remote
+// calls still resolve variables, locals, and overrides without expanding
+// untargeted monorepos.
+func (e *Evaluator) EvaluateDirRootShallow(
 	ctx context.Context,
 	dir string,
-	files []FallbackFileInput,
 	inputs map[string]cty.Value,
-) []ResolvedModuleCall {
-	parsed, sharedVars, sharedLocals := parseFallbackFiles(files)
-	var allCalls []ResolvedModuleCall
-	for i := range parsed {
-		pf := &parsed[i]
-		if len(pf.modules) == 0 {
-			continue
-		}
-		mergedVars := maps.Clone(sharedVars)
-		maps.Copy(mergedVars, pf.varDecls)
-		mergedLocals := maps.Clone(sharedLocals)
-		maps.Copy(mergedLocals, pf.localExprs)
-
-		dp := dirParse{
-			bodies:     []*hclsyntax.Body{pf.body},
-			sources:    map[string][]byte{pf.path: pf.src},
-			varDecls:   mergedVars,
-			localExprs: mergedLocals,
-			modules:    pf.modules,
-		}
-		dp.locals = newLocalGraph(dp.localExprs, nil, nil)
-		dp.static = newDirStatic(&dp)
-
-		scope := e.newModuleScope(ctx, dir, dir, &dp, inputs, e.fsys)
-		e.loadRootFileInputs(ctx, &dp, inputs, scope)
-		allCalls = append(allCalls, e.evalRootModuleCalls(ctx, pf.modules, scope, scope.evalCtx)...)
+) (providers []*ProviderConfig, calls []ResolvedModuleCall) {
+	parsed := e.parseDir(ctx, dir, "")
+	if parsed.err != nil {
+		return nil, nil
 	}
-	return allCalls
+	if len(parsed.providers) == 0 && len(parsed.modules) == 0 {
+		return nil, nil
+	}
+	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs, e.fsys)
+	e.loadRootFileInputs(ctx, &parsed, inputs, scope)
+	evalCtx := scope.evalCtx
+	if len(parsed.providers) > 0 {
+		providers = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
+	}
+	if len(parsed.modules) > 0 {
+		calls = e.evalRootModuleCalls(ctx, parsed.modules, scope, evalCtx)
+	}
+	return providers, calls
 }
 
 func (e *Evaluator) evaluateFallbackFile(
@@ -660,12 +662,21 @@ func declaredBlocksOf(resources, dataBlocks []*hclsyntax.Block) []DeclaredBlock 
 	declared := make([]DeclaredBlock, 0, len(resources)+len(dataBlocks))
 	for _, b := range resources {
 		if len(b.Labels) >= 2 {
-			declared = append(declared, DeclaredBlock{Type: b.Labels[0], Name: b.Labels[1]})
+			declared = append(declared, DeclaredBlock{
+				File: b.DefRange().Filename,
+				Type: b.Labels[0],
+				Name: b.Labels[1],
+			})
 		}
 	}
 	for _, b := range dataBlocks {
 		if len(b.Labels) >= 2 {
-			declared = append(declared, DeclaredBlock{Data: true, Type: b.Labels[0], Name: b.Labels[1]})
+			declared = append(declared, DeclaredBlock{
+				File: b.DefRange().Filename,
+				Data: true,
+				Type: b.Labels[0],
+				Name: b.Labels[1],
+			})
 		}
 	}
 	return declared
@@ -848,6 +859,7 @@ func (e *Evaluator) EvaluateModule(
 	e.rootProviders = nil
 	e.childProviders = nil
 	e.moduleProviders = nil
+	e.evaluatedChildDecls = nil
 	tree, outputs, err := e.evaluateChain(ctx, abs, abs, "", inputs, "", nil, visiting, allVisited)
 	resources = materializeResources(tree.flatten(ctx))
 	bindResourceProviders(resources, e.rootProviders, e.childProviders, e.moduleProviders)
@@ -1045,6 +1057,9 @@ func (e *Evaluator) finalizeChainEvaluation(
 	if addr == "" && len(parsed.modules) > 0 {
 		e.rootModuleCalls = e.evalRootModuleCalls(ctx, parsed.modules, scope, evalCtx)
 	}
+	if addr != "" {
+		e.recordEvaluatedChildDecls(cacheKey.dir, parsed)
+	}
 
 	// A canceled or timed-out scan may have stopped mid-expansion. Do not
 	// memoize that partial tree: a later EvaluateModule on the same Evaluator
@@ -1149,6 +1164,12 @@ func (e *Evaluator) reuseCachedEvaluation(
 		e.rootProviders = entry.rootProviders
 		e.rootFileProviders = entry.rootFileProviders
 	}
+	if len(entry.evaluatedChildDecls) > 0 {
+		if e.evaluatedChildDecls == nil {
+			e.evaluatedChildDecls = make(map[string][]DeclaredBlock, len(entry.evaluatedChildDecls))
+		}
+		maps.Copy(e.evaluatedChildDecls, entry.evaluatedChildDecls)
+	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 	return resources, outputs, true
 }
@@ -1184,7 +1205,7 @@ func (e *Evaluator) preinjectResourceRefs(
 	}
 	resources := e.evalResourceBlocks(ctx, resourceBlocks, evalCtx, addr, chain, scope.fileInputs)
 	injected := injectResourceRefs(evalCtx, resources, scope.static.resourceAttrs)
-	if injectEmptyResourceRefs(evalCtx, resourceBlocks, resources) {
+	if injectEmptyResourceRefs(evalCtx, resourceBlocks, resources, scope.Locals) {
 		injected = true
 	}
 	evalCtx.Variables["local"] = e.resolveLocalsIncremental(scope, evalCtx, injected, false)
@@ -1193,13 +1214,34 @@ func (e *Evaluator) preinjectResourceRefs(
 	}
 }
 
+func (e *Evaluator) recordEvaluatedChildDecls(dir string, parsed *dirParse) {
+	var dataBlocks []*hclsyntax.Block
+	if parsed.locals != nil {
+		dataBlocks = parsed.locals.dataBlocks
+	}
+	decls := declaredBlocksOf(parsed.resources, dataBlocks)
+	if len(decls) == 0 {
+		return
+	}
+	if e.evaluatedChildDecls == nil {
+		e.evaluatedChildDecls = make(map[string][]DeclaredBlock)
+	}
+	e.evaluatedChildDecls[dir] = decls
+}
+
 // injectEmptyResourceRefs publishes Terraform's empty collection values
 // (cty.EmptyTupleVal for count = 0, cty.EmptyObjectVal for for_each = {}) into
-// evalCtx for declared resources that emitted zero instances during preinjection,
-// so module arguments referencing length(aws_s3_bucket.empty) evaluate faithfully.
-func injectEmptyResourceRefs(evalCtx *hcl.EvalContext, blocks []*hclsyntax.Block, emitted []ResolvedResource) bool {
+// evalCtx for declared resources whose count/for_each is already settled from
+// inputs/static locals (independent of module outputs, data sources, or other
+// resources) and emitted zero instances during preinjection.
+func injectEmptyResourceRefs(
+	evalCtx *hcl.EvalContext,
+	blocks []*hclsyntax.Block,
+	emitted []ResolvedResource,
+	locals map[string]hclsyntax.Expression,
+) bool {
 	hasEmitted := emittedResourceBaseKeys(emitted)
-	empties := collectEmptyResourceCollections(blocks, hasEmitted)
+	empties := collectEmptyResourceCollections(blocks, hasEmitted, locals)
 	if len(empties) == 0 {
 		return false
 	}
@@ -1227,7 +1269,11 @@ func emittedResourceBaseKeys(emitted []ResolvedResource) map[string]bool {
 	return out
 }
 
-func collectEmptyResourceCollections(blocks []*hclsyntax.Block, hasEmitted map[string]bool) map[string]map[string]cty.Value {
+func collectEmptyResourceCollections(
+	blocks []*hclsyntax.Block,
+	hasEmitted map[string]bool,
+	locals map[string]hclsyntax.Expression,
+) map[string]map[string]cty.Value {
 	empties := make(map[string]map[string]cty.Value)
 	for _, b := range blocks {
 		if len(b.Labels) < 2 {
@@ -1237,12 +1283,8 @@ func collectEmptyResourceCollections(blocks []*hclsyntax.Block, hasEmitted map[s
 		if hasEmitted[typ+"."+name] {
 			continue
 		}
-		var emptyVal cty.Value
-		if _, hasCount := b.Body.Attributes[metaArgCount]; hasCount {
-			emptyVal = cty.EmptyTupleVal
-		} else if _, hasForEach := b.Body.Attributes[metaArgForEach]; hasForEach {
-			emptyVal = cty.EmptyObjectVal
-		} else {
+		emptyVal, ok := settledEmptyCollection(b, locals)
+		if !ok {
 			continue
 		}
 		if empties[typ] == nil {
@@ -1251,6 +1293,61 @@ func collectEmptyResourceCollections(blocks []*hclsyntax.Block, hasEmitted map[s
 		empties[typ][name] = emptyVal
 	}
 	return empties
+}
+
+func settledEmptyCollection(b *hclsyntax.Block, locals map[string]hclsyntax.Expression) (cty.Value, bool) {
+	if attr, hasCount := b.Body.Attributes[metaArgCount]; hasCount {
+		if isStaticMetaExpr(attr.Expr, locals, nil) {
+			return cty.EmptyTupleVal, true
+		}
+		return cty.NilVal, false
+	}
+	if attr, hasForEach := b.Body.Attributes[metaArgForEach]; hasForEach {
+		if isStaticMetaExpr(attr.Expr, locals, nil) {
+			return cty.EmptyObjectVal, true
+		}
+	}
+	return cty.NilVal, false
+}
+
+// isStaticMetaExpr reports whether expr depends solely on var.*, path.*,
+// terraform.*, and locals that themselves have no module/data/resource
+// dependencies — guaranteeing its zero-instance result cannot flip after
+// child modules and the final resource schedule run.
+func isStaticMetaExpr(expr hcl.Expression, locals map[string]hclsyntax.Expression, visiting map[string]bool) bool {
+	if expr == nil {
+		return false
+	}
+	for _, trav := range expr.Variables() {
+		switch trav.RootName() {
+		case rootVar, "path", KindTerraform:
+			continue
+		case KindLocal:
+			if len(locals) == 0 || len(trav) < 2 {
+				return false
+			}
+			attr, ok := trav[1].(hcl.TraverseAttr)
+			if !ok {
+				return false
+			}
+			localExpr, exists := locals[attr.Name]
+			if !exists || visiting[attr.Name] {
+				return false
+			}
+			if visiting == nil {
+				visiting = make(map[string]bool)
+			}
+			visiting[attr.Name] = true
+			ok = isStaticMetaExpr(localExpr, locals, visiting)
+			delete(visiting, attr.Name)
+			if !ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func existingObjectAttrs(v cty.Value, extraCap int) map[string]cty.Value {
@@ -1286,8 +1383,9 @@ func (e *Evaluator) cacheEvaluation(
 	entry := &evalCacheEntry{
 		resources: resources, instances: instances[:len(instances):len(instances)], outputs: outputs,
 		visitedDirs: subtreeVisited, stoppedDirs: stoppedDirs, baseAddr: addr, baseChain: chain,
-		childProviders:  maps.Clone(e.childProviders),
-		moduleProviders: maps.Clone(e.moduleProviders),
+		childProviders:      maps.Clone(e.childProviders),
+		moduleProviders:     maps.Clone(e.moduleProviders),
+		evaluatedChildDecls: maps.Clone(e.evaluatedChildDecls),
 	}
 	if addr == "" {
 		entry.rootProviders = e.rootProviders

@@ -369,7 +369,7 @@ resource "aws_s3_bucket" "a" { bucket = local.derived }
 	evaluateRootModules(
 		context.Background(), evaluator, roots, filesByDir, repo, nil, nil, nil,
 		byAbsPath, seen, extras, instantiated, rootResources,
-		map[string]bool{}, map[string]bool{}, map[string]bool{},
+		map[string]bool{}, map[string]bool{}, map[string]bool{}, nil,
 		&docs, &synthetic, &resourceCount, &rootEvalOK, moduleCalls, nil, nil,
 	)
 
@@ -1882,5 +1882,106 @@ DatadogPolicy contains r if {
 		mods := docAsMap(f.Document["module"])
 		require.Contains(t, mods, "remote_svc",
 			"called child module must not be evaluated standalone with default enabled=false and have its live remote call deleted")
+	}
+}
+
+func TestResolveModuleDocuments_PreinjectSkipsModuleDependentZeroCount(t *testing.T) {
+	root := t.TempDir()
+	seedDir := filepath.Join(root, "seed")
+	leafDir := filepath.Join(root, "leaf")
+	require.NoError(t, os.MkdirAll(seedDir, 0o755))
+	require.NoError(t, os.MkdirAll(leafDir, 0o755))
+
+	seedFile := writeFile(t, seedDir, "main.tf", `
+output "n" {
+  value = 1
+}
+`)
+	leafFile := writeFile(t, leafDir, "main.tf", `
+variable "enabled" {
+  default = false
+}
+resource "aws_s3_bucket" "conditional" {
+  count  = var.enabled ? 1 : 0
+  bucket = "should-not-be-invented"
+}
+`)
+	rootFile := writeFile(t, root, "main.tf", `
+module "seed" {
+  source = "./seed"
+}
+resource "terraform_data" "gate" {
+  count = try(module.seed.n, 0)
+  input = true
+}
+module "leaf" {
+  source  = "./leaf"
+  enabled = try(length(terraform_data.gate) == 0, false)
+}
+`)
+
+	var files model.FileMetadatas
+	for _, p := range []string{rootFile, seedFile, leafFile} {
+		files = append(files, parseTerraform(t, p)...)
+	}
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_s3_bucket[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	docs, _, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	require.Empty(t, docs, "provisional prepass count=0 depending on module.seed.n must not publish EmptyTupleVal and invent leaf bucket")
+}
+
+func TestResolveModuleDocuments_NoTargetFastPathProjectsProvidersAndOverrides(t *testing.T) {
+	root := t.TempDir()
+	mainFile := writeFile(t, root, "main.tf", `
+variable "insecure" {
+  default = true
+}
+variable "enabled" {
+  default = true
+}
+provider "kubernetes" {
+  insecure = var.insecure
+}
+module "remote_svc" {
+  count  = var.enabled ? 1 : 0
+  source = "terraform-aws-modules/s3-bucket/aws"
+  acl    = "public-read"
+}
+`)
+	overrideFile := writeFile(t, root, "override.tf", `
+variable "enabled" {
+  default = false
+}
+`)
+
+	files := append(parseTerraform(t, mainFile), parseTerraform(t, overrideFile)...)
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_kms_key[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	_, _, _, _ = hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	for _, f := range files {
+		if filepath.Base(f.FilePath) != "main.tf" {
+			continue
+		}
+		prov := docAsMap(f.Document["provider"])
+		k8s := docAsMap(prov["kubernetes"])
+		require.Equal(t, true, k8s["insecure"], "provider-only root must resolve var.insecure even when targets match no resources")
+		mods := docAsMap(f.Document["module"])
+		require.NotContains(t, mods, "remote_svc", "override.tf disabling var.enabled must disable remote_svc on no-target fast path")
 	}
 }

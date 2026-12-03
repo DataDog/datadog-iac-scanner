@@ -52,18 +52,19 @@ type evalCacheKey struct {
 type evalCacheEntry struct {
 	resources *resourceTree
 	// instances are the module calls evaluated inside this evaluation.
-	instances         []ModuleInstance
-	outputs           map[string]cty.Value
-	visitedDirs       *directorySet
-	baseAddr          string
-	baseChain         *callChain
-	stoppedDirs       []string
-	enteredIdentities *directorySet
-	blockedIdentities *directorySet
-	rootProviders     []*ProviderConfig
-	rootFileProviders []*ProviderConfig
-	childProviders    map[string][]*ProviderConfig
-	moduleProviders   map[string]map[string]string
+	instances           []ModuleInstance
+	outputs             map[string]cty.Value
+	visitedDirs         *directorySet
+	baseAddr            string
+	baseChain           *callChain
+	stoppedDirs         []string
+	enteredIdentities   *directorySet
+	blockedIdentities   *directorySet
+	rootProviders       []*ProviderConfig
+	rootFileProviders   []*ProviderConfig
+	childProviders      map[string][]*ProviderConfig
+	moduleProviders     map[string]map[string]string
+	evaluatedChildDecls map[string][]DeclaredBlock
 }
 
 // rebase returns the cached resources as they would have been recorded had the
