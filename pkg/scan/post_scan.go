@@ -75,13 +75,27 @@ func (c *Client) resolveOutputs(
 		}
 	}
 
+	sciInfo := c.ScanParams.SCIInfo
+	sciInfo.PlanDir = repoRelativeDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	return printOutput(
 		ctx,
 		c.ScanParams.OutputPath,
 		c.ScanParams.OutputName,
 		summary, c.ScanParams.ReportFormats,
-		&c.ScanParams.SCIInfo,
+		&sciInfo,
 	)
+}
+
+// repoRelativeDir returns dir as a slash path relative to repoDir, or "" when unset or outside it.
+func repoRelativeDir(repoDir, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(repoDir, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 func printOutput(ctx context.Context, outputPath, filename string, summary *model.Summary, formats []string, sciInfo *model.SCIInfo) error {

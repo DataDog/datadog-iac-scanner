@@ -381,6 +381,42 @@ func TestBuildSarifIssue_ReportedFindingHasNoFix(t *testing.T) {
 	}
 }
 
+func TestBuildSarifIssue_PlanDirFilesUseBaseName(t *testing.T) {
+	tests := map[string]struct {
+		planDir string
+		file    string
+		want    string
+	}{
+		"no plan dir":          {planDir: "", file: "plans/prod/plan.json", want: "plans/prod/plan.json"},
+		"file in plan dir":     {planDir: "plans", file: "plans/plan.json", want: "plan.json"},
+		"nested in plan dir":   {planDir: "plans", file: "plans/prod/plan.json", want: "plan.json"},
+		"nested plan dir":      {planDir: "ci/plans", file: "ci/plans/plan.json", want: "plan.json"},
+		"outside plan dir":     {planDir: "plans", file: "main/plan.json", want: "main/plan.json"},
+		"plan dir as prefix":   {planDir: "plans", file: "plans2/plan.json", want: "plans2/plan.json"},
+		"plan dir is the root": {planDir: ".", file: "infra/plan.json", want: "plan.json"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			sciInfo := model.SCIInfo{PlanDir: tc.planDir}
+			issue := model.QueryResult{
+				QueryName: "rule",
+				QueryID:   "rule",
+				Severity:  model.SeverityHigh,
+				Platform:  "Terraform",
+				Files: []model.VulnerableFile{{
+					FileName:         tc.file,
+					ResourceType:     "aws_s3_bucket",
+					ResourceName:     "b",
+					ResourceLocation: model.ResourceLocation{Start: model.ResourceLine{Line: 1}, End: model.ResourceLine{Line: 1}},
+				}},
+			}
+			report := NewSarifReport().(*sarifReport)
+			require.NoError(t, report.BuildSarifIssue(context.Background(), &issue, sciInfo))
+			require.Equal(t, tc.want, report.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+		})
+	}
+}
+
 func TestAddTags_TerraformPlanCount(t *testing.T) {
 	tests := []struct {
 		name           string

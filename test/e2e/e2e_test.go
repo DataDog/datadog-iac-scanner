@@ -210,6 +210,95 @@ func Test_E2EPlanDir(t *testing.T) {
 	}
 }
 
+// Test_E2EPlanDirSARIFURI checks that SARIF names a file under PlanDir by its base name only.
+func Test_E2EPlanDirSARIFURI(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+	repo := t.TempDir()
+	for _, p := range []string{filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("other", "tfplan.json")} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, p), plan, 0o600))
+	}
+
+	bundleDir := t.TempDir()
+	rulesPath := filepath.Join(bundleDir, "rules.json")
+	librariesPath := filepath.Join(bundleDir, "libraries.json")
+	writeJSON(t, rulesPath, &datadog.Ruleset{
+		ID:   "default-ruleset",
+		Name: "Default",
+		Rules: []*datadog.Rule{{
+			ID:               "terraform-any-s3-bucket",
+			Name:             "any-s3-bucket",
+			ShortDescription: "Any S3 bucket",
+			Platform:         "Terraform",
+			Type:             "rego",
+			RegoQuery: []byte(`package datadog
+
+import rego.v1
+
+DatadogPolicy contains result if {
+	some name, i
+	input.document[i].resource.aws_s3_bucket[name]
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s]", [name]),
+	}
+}
+`),
+			Severity:    "HIGH",
+			IsPublished: true,
+		}},
+	})
+	writeJSON(t, librariesPath, map[string]datadog.Library{
+		"common":    {ID: "common", RegoCode: "package generic.common\n"},
+		"terraform": {ID: "terraform", RegoCode: "package generic.terraform\n"},
+	})
+	client, err := datadog.NewLocalFileClient(rulesPath, librariesPath)
+	require.NoError(t, err)
+
+	params, ctx := scan.GetDefaultParameters(context.Background(), "")
+	params.Path = []string{repo}
+	params.RepoPath = repo
+	params.OutputPath = t.TempDir()
+	params.ShouldScanTfPlans = true
+	params.PlanDir = filepath.Join(repo, "plans")
+	params.Platform = []string{"terraform"}
+	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.SCIInfo = model.SCIInfo{
+		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+	}
+	_, err = executeScan(ctx, params, scan.WithQuerySourceFactory(
+		func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
+			return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
+		},
+	))
+	require.NoError(t, err)
+
+	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+	require.NoError(t, err)
+	var report struct {
+		Runs []struct {
+			Results []struct {
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &report))
+	uris := map[string]bool{}
+	for _, r := range report.Runs[0].Results {
+		uris[r.Locations[0].PhysicalLocation.ArtifactLocation.URI] = true
+	}
+	require.Equal(t, map[string]bool{"tfplan.json": true, "other/tfplan.json": true}, uris)
+}
+
 // Test_E2ETerraformPlanFlag verifies that:
 // 1. Terraform plan JSON files are scanned when the flag is enabled
 // 2. CloudFormation JSON files are NOT scanned (even though they are JSON)

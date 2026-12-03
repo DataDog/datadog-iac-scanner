@@ -10,6 +10,7 @@ type SCIInfo struct {
 	RepositoryDir        string
 	RepositoryCommitInfo RepositoryCommitInfo `json:"repository_commit_info"`
 	OrgId                int64                `json:"org_id"`
+	PlanDir              string               `json:"-"` // Repository-relative slash path; SARIF names its files by base name.
 }
 
 // DiffAware contains the necessary information to be able to perform a diff between two reports

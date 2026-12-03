@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -426,7 +428,7 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 				resultProperties["module"] = modulePayload
 			}
 
-			primaryURI = filepath.ToSlash(primaryURI)
+			primaryURI = planFileURI(filepath.ToSlash(primaryURI), sciInfo.PlanDir)
 			if primaryURI != "" && !model.IsRepositoryFile(primaryURI) {
 				contextLogger.Error().Str("query_name", issue.QueryName).
 					Msg("Skipping finding with a non-repository artifact URI")
@@ -485,6 +487,20 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 		}
 	}
 	return nil
+}
+
+// planFileURI names a file inside the plan directory by its base name only.
+func planFileURI(uri, planDir string) string {
+	if planDir == "" || uri == "" {
+		return uri
+	}
+	if planDir == "." {
+		return path.Base(uri)
+	}
+	if rest, ok := strings.CutPrefix(uri, planDir+"/"); ok && rest != "" {
+		return path.Base(rest)
+	}
+	return uri
 }
 
 // buildSarifSuppressions returns the SARIF `suppressions` array for a
