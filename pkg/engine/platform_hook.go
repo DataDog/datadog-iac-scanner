@@ -11,6 +11,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/open-policy-agent/opa/v1/ast"
 )
 
 // FindingRouter transforms a rule's decoded findings into reportable scan
@@ -27,6 +28,7 @@ type PlatformEvalRequest struct {
 	Files         model.FileMetadatas
 	Platforms     []string
 	Queries       []model.QueryMetadata
+	ParsedQueries []*ast.Module
 	RepoPath      string
 	FS            vfs.FS
 	Inventory     InventorySink

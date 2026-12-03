@@ -572,6 +572,11 @@ func (c *Inspector) Inspect(
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
 
+	var parsedQueries []*ast.Module
+	if c.platformHook != nil || !c.enableCoverageReport {
+		parsedQueries = c.QueryLoader.parseQueryModules(ctx, queries, c.numWorkers)
+	}
+
 	var evalPlan *PlatformEvalPlan
 	if c.platformHook != nil {
 		var err error
@@ -579,6 +584,7 @@ func (c *Inspector) Inspect(
 			Files:         files,
 			Platforms:     platforms,
 			Queries:       queries,
+			ParsedQueries: parsedQueries,
 			RepoPath:      c.repoPath,
 			FS:            c.fsys,
 			Inventory:     c.inventory,
@@ -644,7 +650,7 @@ func (c *Inspector) Inspect(
 	// or recording coverage).
 	var rulePlans []ruleExecPlan
 	if !c.enableCoverageReport {
-		rulePlans = c.QueryLoader.planQueries(ctx, queries, payloads.index, c.numWorkers)
+		rulePlans = c.QueryLoader.planQueries(ctx, queries, parsedQueries, payloads.index, c.numWorkers)
 	}
 
 	// Co-compile all rules + libraries once per platform into a shared compiler
@@ -2264,26 +2270,54 @@ type ruleExecPlan struct {
 	skip          bool
 }
 
-// planQueries parses every query module in parallel once, analyzes its static
-// document requirements against docIdx, and resolves whether the query can be
-// skipped or evaluated against a provably equivalent document subset.
-func (q *QueryLoader) planQueries(
+// parseQueryModules parses every query into a renamed OPA AST module in
+// parallel once so PrepareEval, rule prefiltering, and shared compilation
+// reuse the same parsed ASTs.
+func (q *QueryLoader) parseQueryModules(
 	ctx context.Context,
 	queries []model.QueryMetadata,
-	docIdx *docIndex,
 	numWorkers int,
-) []ruleExecPlan {
+) []*ast.Module {
 	if len(queries) == 0 {
 		return nil
 	}
-	plans := make([]ruleExecPlan, len(queries))
+	parsed := make([]*ast.Module, len(queries))
 	_ = utils.ForEach(ctx, queries, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
 		func(_ context.Context, _ model.QueryMetadata, i int) error {
 			query := &queries[i]
 			renamed := pkgDatadogDecl.ReplaceAllString(query.Content, fmt.Sprintf("${1}package datadog.q%d", i))
 			mod, parseErr := ast.ParseModuleWithOpts(query.Query, renamed,
 				ast.ParserOptions{RegoVersion: ast.RegoV1})
-			if parseErr != nil {
+			if parseErr == nil {
+				parsed[i] = mod
+			}
+			return nil
+		})
+	return parsed
+}
+
+// planQueries analyzes each parsed query module's static document requirements
+// against docIdx and resolves whether the query can be skipped or evaluated
+// against a provably equivalent document subset.
+func (q *QueryLoader) planQueries(
+	ctx context.Context,
+	queries []model.QueryMetadata,
+	parsedQueries []*ast.Module,
+	docIdx *docIndex,
+	numWorkers int,
+) []ruleExecPlan {
+	if len(queries) == 0 {
+		return nil
+	}
+	if len(parsedQueries) != len(queries) {
+		parsedQueries = q.parseQueryModules(ctx, queries, numWorkers)
+	}
+	plans := make([]ruleExecPlan, len(queries))
+	_ = utils.ForEach(ctx, queries, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
+		func(_ context.Context, _ model.QueryMetadata, i int) error {
+			query := &queries[i]
+			mod := parsedQueries[i]
+			if mod == nil {
 				plans[i].parseFailed = true
 				return nil
 			}

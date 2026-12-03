@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/open-policy-agent/opa/v1/ast"
 )
 
 func TestRuleTargetedResourceTypes(t *testing.T) {
@@ -99,5 +100,33 @@ resource := input.document[i].resource[lb_types[x]][name]`},
 	targets := RuleTargetedResourceTypes(singleProvider)
 	if targets == nil || !targets.Matches("aws_alb") || targets.Matches("datadog_monitor") {
 		t.Fatalf("expected single-provider dynamic index to keep filtering enabled for aws_, got %#v", targets)
+	}
+}
+
+func TestRuleInputFormat(t *testing.T) {
+	scoped, err := ast.ParseModuleWithOpts("scoped.rego", `package datadog
+import data.datadog.output as dd_output
+results contains result if {
+	some b in input.resources.aws_s3_bucket
+	result := dd_output.format(b, [])
+}`, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err != nil {
+		t.Fatalf("parse scoped: %v", err)
+	}
+	if got := RuleInputFormat(scoped); got != InputFormatResources {
+		t.Fatalf("RuleInputFormat(scoped) = %v, want InputFormatResources", got)
+	}
+
+	legacy, err := ast.ParseModuleWithOpts("legacy.rego", `package datadog
+DatadogPolicy contains result if {
+	some i, n
+	_ := input.document[i].resource.aws_s3_bucket[n]
+	result := {"documentId": input.document[i].id}
+}`, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err != nil {
+		t.Fatalf("parse legacy: %v", err)
+	}
+	if got := RuleInputFormat(legacy); got != InputFormatDocument {
+		t.Fatalf("RuleInputFormat(legacy) = %v, want InputFormatDocument", got)
 	}
 }

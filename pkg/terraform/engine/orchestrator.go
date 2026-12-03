@@ -113,6 +113,20 @@ func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolve
 	}
 }
 
+const platformTerraform = "terraform"
+
+func filterTerraformQueries(queries []model.QueryMetadata) []model.QueryMetadata {
+	var out []model.QueryMetadata
+	for i := range queries {
+		plat := strings.ToLower(strings.TrimSpace(queries[i].Platform))
+		if plat != "" && plat != platformTerraform && plat != "common" {
+			continue
+		}
+		out = append(out, queries[i])
+	}
+	return out
+}
+
 // PrepareEval implements engine.PlatformHook.
 func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	var moduleDocs []model.Document
@@ -122,9 +136,9 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	if shouldInstantiateLocalModules(req.Platforms, req.Files) {
 		var libs []string
 		if req.RuleLibraries != nil {
-			libs = req.RuleLibraries("terraform")
+			libs = req.RuleLibraries(platformTerraform)
 		}
-		targets := engine.RuleTargetedResourceTypes(req.Queries, libs...)
+		targets := engine.RuleTargetedResourceTypes(filterTerraformQueries(req.Queries), libs...)
 		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
 			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, targets, req.Occurrences,
 		)
