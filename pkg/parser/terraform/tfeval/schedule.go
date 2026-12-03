@@ -92,7 +92,7 @@ func newBlockGraph(dp *dirParse) *blockGraph {
 }
 
 func allWrittenAndMergedProviders(dp *dirParse) []*hclsyntax.Block {
-	out := slices.Clone(dp.providers)
+	var out []*hclsyntax.Block
 	for _, body := range dp.bodies {
 		for _, block := range body.Blocks {
 			if block.Type == KindProvider && len(block.Labels) >= 1 {
@@ -298,7 +298,7 @@ func (e *Evaluator) scheduleResources(
 	s.staticLocalCount = len(s.localValues)
 
 	var needed []bool
-	if allowFilter {
+	if allowFilter && e.rootResourceFilter != nil {
 		needed = neededScheduleUnits(g, scope.fileInputs, e.rootResourceFilter)
 	}
 	for i, c := range g.components {
@@ -359,22 +359,11 @@ func neededScheduleUnits(g *blockGraph, inputs *fileInputs, filter func(string) 
 	for _, u := range g.moduleDeps {
 		mark(u)
 	}
-	compOf := make([]int, len(g.blocks))
-	for ci, comp := range g.components {
-		for _, u := range comp {
-			compOf[u] = ci
-		}
-	}
 	for len(queue) > 0 {
 		u := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
 		for _, dep := range g.edges[u] {
 			mark(dep)
-		}
-		if comp := g.components[compOf[u]]; len(comp) > 1 {
-			for _, member := range comp {
-				mark(member)
-			}
 		}
 	}
 	return needed

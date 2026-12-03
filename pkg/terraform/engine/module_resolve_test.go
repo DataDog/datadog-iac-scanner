@@ -656,7 +656,7 @@ resource "aws_sqs_queue_policy" "this" {
 	policies, _ := resource["aws_sqs_queue_policy"].(map[string]interface{})
 	this, _ := policies["this"].(map[string]interface{})
 	require.Equal(t,
-		`{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Principals":{"AWS":["*"]}}],"Version":"2012-10-17"}`+"\n", this["policy"])
+		`{"Statement":[{"Action":"sqs:*","Effect":"Allow","Principal":{"AWS":"*"}}],"Version":"2012-10-17"}`+"\n", this["policy"])
 
 	require.True(t, res.suppressed["mod-id"]["data.aws_ami"]["ubuntu"])
 	require.True(t, res.suppressed["mod-id"]["data.aws_iam_policy_document"]["p"])
@@ -2051,4 +2051,42 @@ DatadogPolicy contains r if {
 			}
 		})
 	}
+}
+
+func TestResolveModuleDocuments_NoTargetFastPathResolvesDataInRemoteModuleCall(t *testing.T) {
+	root := t.TempDir()
+	mainFile := writeFile(t, root, "main.tf", `
+data "aws_iam_policy_document" "p" {
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:GetObject"]
+    resources = ["*"]
+    principals {
+      type        = "*"
+      identifiers = ["*", "*"]
+    }
+  }
+}
+module "pol" {
+  source = "git::https://example.invalid/policy.git"
+  policy = data.aws_iam_policy_document.p.json
+}
+`)
+	files := parseTerraform(t, mainFile)
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_kms_key[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	_, _, _, _ = hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	mods := docAsMap(files[0].Document["module"])
+	pol := docAsMap(mods["pol"])
+	policyStr, _ := pol["policy"].(string)
+	require.Contains(t, policyStr, `"Action":"s3:GetObject"`, "duplicate actions must collapse to scalar string")
+	require.Contains(t, policyStr, `"Principal":"*"`, "duplicate wildcard principal identifiers must collapse to scalar wildcard")
 }

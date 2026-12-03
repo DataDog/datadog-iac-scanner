@@ -3597,3 +3597,57 @@ resource "aws_s3_bucket" "known" {
 		}
 	}
 }
+
+func TestSetRootResourceFilter_PrunesUntargetedLeavesAndRetainsDeps(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(`
+resource "null_resource" "unused_leaf" {
+  triggers = { a = "b" }
+}
+resource "random_id" "dep" {
+  byte_length = 4
+}
+resource "aws_s3_bucket" "target" {
+  bucket = "b-${random_id.dep.byte_length}"
+}
+data "aws_iam_policy_document" "base" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "combined" {
+  source_policy_documents = [data.aws_iam_policy_document.base.json]
+}
+`), 0o600))
+
+	eval := New()
+	eval.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+	resources, _, _, err := eval.EvaluateModule(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	has := func(typ, name string, data bool) bool {
+		for i := range resources {
+			if resources[i].Type == typ && resources[i].Name == name && resources[i].Data == data {
+				return true
+			}
+		}
+		return false
+	}
+	require.True(t, has("aws_s3_bucket", "target", false), "targeted resource must be evaluated")
+	require.True(t, has("random_id", "dep", false), "transitive dependency of targeted resource must be retained")
+	require.True(t, has("aws_iam_policy_document", "combined", true), "data-to-data reader must be retained")
+	require.False(t, has("null_resource", "unused_leaf", false), "untargeted leaf resource must be pruned")
+
+	// Changing the filter invalidates cached root evaluation.
+	eval.SetRootResourceFilter(func(typ string) bool { return typ == "null_resource" })
+	resources2, _, _, err := eval.EvaluateModule(context.Background(), dir, nil)
+	require.NoError(t, err)
+	foundLeaf := false
+	for i := range resources2 {
+		if resources2[i].Type == "null_resource" && resources2[i].Name == "unused_leaf" {
+			foundLeaf = true
+		}
+	}
+	require.True(t, foundLeaf, "changing root resource filter must invalidate cached root evaluation")
+}
