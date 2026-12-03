@@ -16,6 +16,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -745,7 +746,7 @@ var nonReferenceRoots = map[string]bool{
 	"each": true, "count": true, "path": true, "terraform": true, "self": true,
 }
 
-const dataRoot = "data"
+const dataRoot = tffindings.DataRoot
 
 // blockReference returns what the attribute a traversal selects from a
 // resource or data block of the module reads, since a block can set it from

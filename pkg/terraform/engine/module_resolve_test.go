@@ -8,6 +8,7 @@ package tfengine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1645,5 +1646,87 @@ func TestResolveModuleDocuments_AmbiguousRootKeepsOriginalInput(t *testing.T) {
 				require.NotEmpty(t, file.Document[kind], "ambiguous declarations must retain their legacy representation")
 			}
 		})
+	}
+}
+
+func TestResolveModuleDocuments_DuplicateRootFallbackResolvesSharedVarsAndSuppressesZeroCount(t *testing.T) {
+	root := t.TempDir()
+	varsFile := writeFile(t, root, "variables.tf", `
+variable "enc" {
+  type    = bool
+  default = false
+}
+locals {
+  size = 10
+}
+`)
+	mainFile := writeFile(t, root, "main.tf", `
+resource "aws_ebs_volume" "v" {
+  encrypted = var.enc
+  size      = local.size
+}
+resource "aws_s3_bucket" "disabled" {
+  count = 0
+  acl   = "public-read"
+}
+`)
+	dup1 := writeFile(t, root, "dup1.tf", `resource "aws_sqs_queue" "dup" { name = "a" }`)
+	dup2 := writeFile(t, root, "dup2.tf", `resource "aws_sqs_queue" "dup" { name = "b" }`)
+
+	var files model.FileMetadatas
+	for _, p := range []string{varsFile, mainFile, dup1, dup2} {
+		files = append(files, parseTerraform(t, p)...)
+	}
+
+	hook := NewOrchestrator()
+	_, _, _, _ = hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, nil, nil)
+
+	var mainDoc model.Document
+	for _, f := range files {
+		if filepath.Base(f.FilePath) == "main.tf" {
+			mainDoc = f.Document
+		}
+	}
+	require.NotNil(t, mainDoc)
+	resMap, _ := mainDoc["resource"].(map[string]interface{})
+	ebsMap, _ := resMap["aws_ebs_volume"].(map[string]interface{})
+	vMap, _ := ebsMap["v"].(map[string]interface{})
+	require.Equal(t, false, vMap["encrypted"], "sibling variables.tf default must resolve in duplicate-root fallback")
+	require.Equal(t, "10", fmt.Sprint(vMap["size"]), "sibling locals block must resolve in duplicate-root fallback")
+	s3Map, _ := resMap["aws_s3_bucket"].(map[string]interface{})
+	require.NotContains(t, s3Map, "disabled", "zero-count resource must be suppressed in duplicate-root fallback")
+}
+
+func TestResolveModuleDocuments_ProviderOverrideKeepsOverrideDocument(t *testing.T) {
+	root := t.TempDir()
+	mainFile := writeFile(t, root, "main.tf", `
+provider "kubernetes" {
+  insecure = false
+}
+resource "aws_s3_bucket" "b" {
+  bucket = "x"
+}
+`)
+	overrideFile := writeFile(t, root, "override.tf", `
+provider "kubernetes" {
+  insecure = true
+}
+`)
+	files := append(parseTerraform(t, mainFile), parseTerraform(t, overrideFile)...)
+	hook := NewOrchestrator()
+	_, _, _, _ = hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, nil, nil)
+
+	for _, f := range files {
+		prov := docAsMap(f.Document["provider"])
+		k8s := docAsMap(prov["kubernetes"])
+		require.NotNil(t, k8s, "provider block must remain present in %s", filepath.Base(f.FilePath))
+		raw, err := json.Marshal(k8s["insecure"])
+		require.NoError(t, err)
+		switch filepath.Base(f.FilePath) {
+		case "main.tf":
+			require.Equal(t, "false", string(raw), "base provider file must not absorb override attributes")
+		case "override.tf":
+			require.Equal(t, "true", string(raw), "override provider file must stay unsuppressed for attribution")
+		}
 	}
 }

@@ -437,39 +437,138 @@ func (e *Evaluator) TakeRootModuleCalls() []ResolvedModuleCall {
 	return calls
 }
 
-// EvaluateSingleFile evaluates one Terraform configuration file in isolation
-// with directory autoloaded .tfvars (plus explicit root vars) without following
-// module calls. Used as a clean per-file fallback when a directory cannot be
-// projected as a whole (duplicate resource addresses or cyclic/failed roots).
-func (e *Evaluator) EvaluateSingleFile(
+// FallbackFileInput is one Terraform configuration file passed to
+// EvaluateDirFallbackFiles.
+type FallbackFileInput struct {
+	Path string
+	Src  []byte
+}
+
+// DeclaredBlock identifies a resource or data declaration in a file,
+// independent of how many instances count/for_each expands it into.
+type DeclaredBlock struct {
+	Data bool
+	Type string
+	Name string
+}
+
+// FallbackFileResult holds the per-file evaluation outcome returned by
+// EvaluateDirFallbackFiles.
+type FallbackFileResult struct {
+	Path      string
+	Declared  []DeclaredBlock
+	Resources []ResolvedResource
+	Providers []*ProviderConfig
+	Calls     []ResolvedModuleCall
+}
+
+type parsedFallbackFile struct {
+	path       string
+	src        []byte
+	body       *hclsyntax.Body
+	varDecls   map[string]variableDecl
+	localExprs map[string]hclsyntax.Expression
+	modules    []*hclsyntax.Block
+	provBlocks []*hclsyntax.Block
+	provCons   map[*hclsyntax.Block][]string
+	resources  []*hclsyntax.Block
+	dataBlocks []*hclsyntax.Block
+	outputs    map[string]hclsyntax.Expression
+}
+
+// EvaluateDirFallbackFiles evaluates each Terraform configuration file in dir
+// independently when directory-wide root projection cannot safely run (for
+// example because sibling files declare duplicate resource addresses or a
+// module cycle aborted directory evaluation). Non-duplicate variable and local
+// declarations across the directory are shared into every file's scope so
+// sibling variables.tf / locals.tf continue to resolve, while each file's own
+// declarations take precedence and resource/data projection stays isolated per
+// file.
+func (e *Evaluator) EvaluateDirFallbackFiles(
 	ctx context.Context,
-	filePath string,
-	src []byte,
+	dir string,
+	files []FallbackFileInput,
 	inputs map[string]cty.Value,
-) (resources []ResolvedResource, providers []*ProviderConfig, calls []ResolvedModuleCall) {
-	body, ok := parseConfigBody(src, filePath)
-	if !ok || body == nil {
-		return nil, nil, nil
+) []FallbackFileResult {
+	parsed, sharedVars, sharedLocals := parseFallbackFiles(files)
+	results := make([]FallbackFileResult, 0, len(parsed))
+	for i := range parsed {
+		results = append(results, e.evaluateFallbackFile(ctx, dir, &parsed[i], sharedVars, sharedLocals, inputs))
 	}
-	dir := filepath.Dir(filePath)
-	bodies := []*hclsyntax.Body{body}
-	sources := map[string][]byte{filePath: src}
-	varDecls, localExprs, modules, resourceBlocks, outputs := collectBlocks(bodies)
-	provBlocks, provConsumed := collectProviderBlocks(bodies)
-	dataBlocks := collectDataBlocks(bodies)
+	return results
+}
+
+func parseFallbackFiles(
+	files []FallbackFileInput,
+) (parsed []parsedFallbackFile, sharedVars map[string]variableDecl, sharedLocals map[string]hclsyntax.Expression) {
+	parsed = make([]parsedFallbackFile, 0, len(files))
+	varCounts := make(map[string]int)
+	localCounts := make(map[string]int)
+	for _, f := range files {
+		body, ok := parseConfigBody(f.Src, f.Path)
+		if !ok || body == nil {
+			continue
+		}
+		bodies := []*hclsyntax.Body{body}
+		vd, le, mods, res, outs := collectBlocks(bodies)
+		pb, pc := collectProviderBlocks(bodies)
+		db := collectDataBlocks(bodies)
+		for name := range vd {
+			varCounts[name]++
+		}
+		for name := range le {
+			localCounts[name]++
+		}
+		parsed = append(parsed, parsedFallbackFile{
+			path: f.Path, src: f.Src, body: body,
+			varDecls: vd, localExprs: le, modules: mods,
+			provBlocks: pb, provCons: pc, resources: res,
+			dataBlocks: db, outputs: outs,
+		})
+	}
+	sharedVars = make(map[string]variableDecl)
+	sharedLocals = make(map[string]hclsyntax.Expression)
+	for i := range parsed {
+		for name, decl := range parsed[i].varDecls {
+			if varCounts[name] == 1 {
+				sharedVars[name] = decl
+			}
+		}
+		for name, expr := range parsed[i].localExprs {
+			if localCounts[name] == 1 {
+				sharedLocals[name] = expr
+			}
+		}
+	}
+	return parsed, sharedVars, sharedLocals
+}
+
+func (e *Evaluator) evaluateFallbackFile(
+	ctx context.Context,
+	dir string,
+	pf *parsedFallbackFile,
+	sharedVars map[string]variableDecl,
+	sharedLocals map[string]hclsyntax.Expression,
+	inputs map[string]cty.Value,
+) FallbackFileResult {
+	mergedVars := maps.Clone(sharedVars)
+	maps.Copy(mergedVars, pf.varDecls)
+	mergedLocals := maps.Clone(sharedLocals)
+	maps.Copy(mergedLocals, pf.localExprs)
+
 	dp := dirParse{
-		bodies:           bodies,
-		sources:          sources,
-		varDecls:         varDecls,
-		localExprs:       localExprs,
-		modules:          modules,
-		providers:        provBlocks,
-		providerConsumed: provConsumed,
-		resources:        resourceBlocks,
-		outputs:          outputs,
+		bodies:           []*hclsyntax.Body{pf.body},
+		sources:          map[string][]byte{pf.path: pf.src},
+		varDecls:         mergedVars,
+		localExprs:       mergedLocals,
+		modules:          pf.modules,
+		providers:        pf.provBlocks,
+		providerConsumed: pf.provCons,
+		resources:        pf.resources,
+		outputs:          pf.outputs,
 	}
 	dp.resourceTypes = declaredResourceTypes(dp.resources)
-	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, dataBlocks)
+	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, pf.dataBlocks)
 	dp.static = newDirStatic(&dp)
 
 	scope := e.newModuleScope(ctx, dir, dir, &dp, inputs, e.fsys)
@@ -478,20 +577,45 @@ func (e *Evaluator) EvaluateSingleFile(
 	data := newModuleData(e, &dp, "", nil, scope.fileInputs)
 	data.refresh(ctx, evalCtx)
 
-	resources = e.scheduleResources(ctx, resourceBlocks, scope, evalCtx, data, "", nil)
+	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil)
 	scope.Local = evalCtx.Variables["local"]
-	for i := range resources {
-		resources[i].Scope = scope
+	for j := range resources {
+		resources[j].Scope = scope
 	}
 	resources = append(resources, data.resolved(scope)...)
-	if len(provBlocks) > 0 {
-		providers = e.evalProviderBlocks(ctx, provBlocks, provConsumed, evalCtx, scope)
+
+	var providers []*ProviderConfig
+	if len(pf.provBlocks) > 0 {
+		providers = e.evalProviderBlocks(ctx, pf.provBlocks, pf.provCons, evalCtx, scope)
 		bindResourceProviders(resources, providers, nil, nil)
 	}
-	if len(modules) > 0 {
-		calls = e.evalRootModuleCalls(ctx, modules, scope, evalCtx)
+	var calls []ResolvedModuleCall
+	if len(pf.modules) > 0 {
+		calls = e.evalRootModuleCalls(ctx, pf.modules, scope, evalCtx)
 	}
-	return resources, providers, calls
+
+	return FallbackFileResult{
+		Path:      pf.path,
+		Declared:  declaredBlocksOf(pf.resources, pf.dataBlocks),
+		Resources: resources,
+		Providers: providers,
+		Calls:     calls,
+	}
+}
+
+func declaredBlocksOf(resources, dataBlocks []*hclsyntax.Block) []DeclaredBlock {
+	declared := make([]DeclaredBlock, 0, len(resources)+len(dataBlocks))
+	for _, b := range resources {
+		if len(b.Labels) >= 2 {
+			declared = append(declared, DeclaredBlock{Type: b.Labels[0], Name: b.Labels[1]})
+		}
+	}
+	for _, b := range dataBlocks {
+		if len(b.Labels) >= 2 {
+			declared = append(declared, DeclaredBlock{Data: true, Type: b.Labels[0], Name: b.Labels[1]})
+		}
+	}
+	return declared
 }
 
 func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hclsyntax.Block {
@@ -783,11 +907,7 @@ func (e *Evaluator) evaluateChain(
 	)
 
 	if canSkipRoot && len(parsed.overrides) == 0 {
-		if addr == "" && len(parsed.providers) > 0 {
-			e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
-			e.rootProviders = e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
-		}
-		tree, err := e.finishSkippedRootEvaluation(ctx, instancesBefore, childResources)
+		tree, err := e.finishSkippedRootEvaluation(ctx, &parsed, addr, evalCtx, scope, data, moduleOutputs, instancesBefore, childResources)
 		return tree, nil, err
 	}
 
@@ -799,9 +919,19 @@ func (e *Evaluator) evaluateChain(
 
 func (e *Evaluator) finishSkippedRootEvaluation(
 	ctx context.Context,
+	parsed *dirParse,
+	addr string,
+	evalCtx *hcl.EvalContext,
+	scope *ModuleScope,
+	data *moduleData,
+	moduleOutputs map[string]cty.Value,
 	instancesBefore int,
 	childResources []*resourceTree,
 ) (*resourceTree, error) {
+	if addr == "" && len(parsed.providers) > 0 {
+		e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
+		e.rootProviders = e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
+	}
 	if err := ctx.Err(); err != nil {
 		e.instances = e.instances[:instancesBefore]
 		return nil, err
@@ -1111,12 +1241,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 		}
 		plan := moduleInstances(ctx, mb, callCtx)
 		site := call.site(scope)
-		if mapping := extractModuleProviderMap(mb); len(mapping) > 0 {
-			if e.moduleProviders == nil {
-				e.moduleProviders = make(map[string]map[string]string)
-			}
-			e.moduleProviders[moduleCallProviderKey(site.CalledFrom, call.label)] = mapping
-		}
+		e.recordModuleProviderMap(site.CalledFrom, call.label, mb)
 		// Do not pre-size to plan.Len(): an uncapped count panics before cancel.
 		outs := make([]cty.Value, 0)
 		for i := range plan.Len() {

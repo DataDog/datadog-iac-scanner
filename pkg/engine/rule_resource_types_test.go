@@ -82,3 +82,13 @@ func TestRuleTargetedResourceTypes_EmptyRulesetDisablesFiltering(t *testing.T) {
 		t.Fatal("a nil filter must match everything")
 	}
 }
+
+func TestRuleTargetedResourceTypes_WildcardDisablesFiltering(t *testing.T) {
+	queries := []model.QueryMetadata{
+		{Content: `bucket := input.document[i].resource.aws_s3_bucket_object[name]`},
+		{Content: `some typ, res in input.document[i].resource`},
+	}
+	if targets := RuleTargetedResourceTypes(queries); targets != nil {
+		t.Fatalf("expected nil targets when a provider-agnostic wildcard rule is present, got %#v", targets)
+	}
+}

@@ -18,13 +18,12 @@ import (
 type rootResourceProjection map[string]*rootDocumentResources
 
 type rootDocumentResources struct {
-	resources           map[string]map[string]interface{}
-	data                map[string]map[string]interface{}
-	providers           map[string][]map[string]interface{}
-	suppressedProviders map[string]bool
-	modules             map[string]map[string]interface{}
-	disabledModules     map[string]bool
-	instances           map[model.TerraformInstanceKey]model.TerraformInstance
+	resources       map[string]map[string]interface{}
+	data            map[string]map[string]interface{}
+	providers       map[string][]map[string]interface{}
+	modules         map[string]map[string]interface{}
+	disabledModules map[string]bool
+	instances       map[model.TerraformInstanceKey]model.TerraformInstance
 }
 
 func overlayRootResources(doc map[string]interface{}, projection *rootDocumentResources) {
@@ -54,27 +53,11 @@ func overlayRootResources(doc map[string]interface{}, projection *rootDocumentRe
 			}
 		}
 	}
-	overlayRootProviders(doc, projection.providers, projection.suppressedProviders)
+	overlayRootProviders(doc, projection.providers)
 	overlayRootModules(doc, projection.modules, projection.disabledModules)
 }
 
-func overlayRootProviders(
-	doc map[string]interface{},
-	provs map[string][]map[string]interface{},
-	suppressed map[string]bool,
-) {
-	if len(suppressed) > 0 {
-		if providers := docAsMap(doc["provider"]); providers != nil {
-			for name := range suppressed {
-				if _, kept := provs[name]; !kept {
-					delete(providers, name)
-				}
-			}
-			if len(providers) == 0 {
-				delete(doc, "provider")
-			}
-		}
-	}
+func overlayRootProviders(doc map[string]interface{}, provs map[string][]map[string]interface{}) {
 	if len(provs) == 0 {
 		return
 	}
@@ -132,8 +115,10 @@ func (m *rootMerge) rootProjectionFor(fileID string) *rootDocumentResources {
 }
 
 func (m *rootMerge) addRootProviders(providers []*tfeval.ProviderConfig) {
+	// Providers are projected only for non-override blocks so findings in
+	// override files keep override-file attribution and suppression scope.
 	for _, p := range providers {
-		if p == nil || p.Name == "" {
+		if p == nil || p.Name == "" || len(p.ConsumedFiles) > 0 {
 			continue
 		}
 		fm := m.byAbsPath[absPath(p.DefinedIn, m.repoPath)]
@@ -145,15 +130,6 @@ func (m *rootMerge) addRootProviders(providers []*tfeval.ProviderConfig) {
 			projection.providers = make(map[string][]map[string]interface{})
 		}
 		projection.providers[p.Name] = append(projection.providers[p.Name], tfeval.ProviderToDocument(m.ctx, p))
-		for _, consumedFile := range p.ConsumedFiles {
-			if ovFM := m.byAbsPath[absPath(consumedFile, m.repoPath)]; ovFM != nil && ovFM.ID != fm.ID {
-				ovProj := m.rootProjectionFor(ovFM.ID)
-				if ovProj.suppressedProviders == nil {
-					ovProj.suppressedProviders = make(map[string]bool)
-				}
-				ovProj.suppressedProviders[p.Name] = true
-			}
-		}
 	}
 }
 
@@ -228,20 +204,35 @@ func (m *rootMerge) projectFallbackRootFiles(dir string) int {
 		return 0
 	}
 	inputs := m.evaluator.LoadRootVarsWithContext(m.ctx, dir)
-	count := 0
+	fileInputs := make([]tfeval.FallbackFileInput, 0, len(files))
+	fileByAbs := make(map[string]*model.FileMetadata, len(files))
 	for _, fm := range files {
 		if fm == nil || fm.OriginalData == "" {
 			continue
 		}
 		abs := absPath(fm.FilePath, m.repoPath)
-		resources, providers, calls := m.evaluator.EvaluateSingleFile(m.ctx, abs, []byte(fm.OriginalData), inputs)
-		for i := range resources {
-			r := &resources[i]
-			m.instantiated.add(fm.ID, blockKind(r), tfeval.ResourceBaseName(r.Name))
+		fileInputs = append(fileInputs, tfeval.FallbackFileInput{
+			Path: abs,
+			Src:  []byte(fm.OriginalData),
+		})
+		fileByAbs[abs] = fm
+	}
+	count := 0
+	for _, res := range m.evaluator.EvaluateDirFallbackFiles(m.ctx, dir, fileInputs, inputs) {
+		fm := fileByAbs[res.Path]
+		if fm == nil {
+			continue
 		}
-		count += m.addRootResourcesFiltered(resources, false)
-		m.addRootProviders(providers)
-		m.addRootModuleCalls(calls)
+		for _, decl := range res.Declared {
+			kind := decl.Type
+			if decl.Data {
+				kind = dataTypePrefix + decl.Type
+			}
+			m.instantiated.add(fm.ID, kind, decl.Name)
+		}
+		count += m.addRootResourcesFiltered(res.Resources, false)
+		m.addRootProviders(res.Providers)
+		m.addRootModuleCalls(res.Calls)
 	}
 	return count
 }

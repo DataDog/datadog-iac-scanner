@@ -1811,7 +1811,8 @@ func partitionDocsByPlatform(
 	filesMap map[string]*model.FileMetadata,
 	combinedDocs, moduleDocs []model.Document,
 ) (all []interface{}, bucketsPerDoc [][]string, unknown []int) {
-	all = make([]interface{}, 0, len(combinedDocs)+len(moduleDocs))
+	all = make([]interface{}, 0, len(combinedDocs))
+	all = slices.Grow(all, len(moduleDocs))
 	addDoc := func(d model.Document) {
 		m := map[string]interface{}(d)
 		id, _ := d["id"].(string)

@@ -152,13 +152,22 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 // declares a non-local module call whose target directory is not resolved, so
 // root evaluation still projects variable-backed call arguments for retained
 // registry/remote calls without forcing evaluation of untargeted local module trees.
-func hasUnresolvedRemoteModuleCall(
+// probeUnresolvedModuleCalls probes module calls across scanned Terraform
+// files:
+//   - Local module calls are resolved via fsys so missing local module
+//     directories are recorded on MemFS for serve hybrid escalation
+//     independently of which rules are loaded, without forcing evaluation of
+//     existing untargeted local module trees.
+//   - Unresolved remote/registry module calls return true so root evaluation
+//     still projects variable-backed call arguments onto retained calls.
+func probeUnresolvedModuleCalls(
 	ctx context.Context,
 	files model.FileMetadatas,
 	repoPath string,
 	resolver tfeval.RemoteResolver,
 	fsys vfs.FS,
 ) bool {
+	hasUnresolvedRemote := false
 	for _, f := range files {
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
@@ -174,19 +183,34 @@ func hasUnresolvedRemoteModuleCall(
 				continue
 			}
 			source, _ := call["source"].(string)
-			if source == "" || tfmodules.LooksLikeLocalModuleSource(source) {
+			if source == "" {
 				continue
 			}
 			version, _ := call["version"].(string)
 			resolvedDir, _ := resolveModuleTargetDir(
 				ctx, fsys, fileDir, repoPath, source, version, f.FilePath, name, resolver,
 			)
-			if resolvedDir == "" {
-				return true
+			if resolvedDir == "" && !tfmodules.LooksLikeLocalModuleSource(source) {
+				hasUnresolvedRemote = true
 			}
 		}
 	}
-	return false
+	return hasUnresolvedRemote
+}
+
+func shouldEvaluateModules(
+	ctx context.Context,
+	moduleCalls *moduleCallIndex,
+	declaresResource bool,
+	files model.FileMetadatas,
+	repoPath string,
+	resolver tfeval.RemoteResolver,
+	fsys vfs.FS,
+) bool {
+	// Always probe module calls so missing local modules are recorded on MemFS
+	// even when declaresResource or moduleCalls already decided to evaluate.
+	unresolvedRemote := probeUnresolvedModuleCalls(ctx, files, repoPath, resolver, fsys)
+	return moduleCalls != nil || declaresResource || unresolvedRemote
 }
 
 func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
@@ -847,7 +871,7 @@ func resolveModuleDocuments(
 	// External module files still need their calls, whatever they declare.
 	moduleCalls := newModuleCallIndex(filesByDir, externalModuleFile)
 	declaresResource := declaresTargetedResource(ctx, files, targets)
-	if moduleCalls == nil && !declaresResource && !hasUnresolvedRemoteModuleCall(ctx, files, repoPath, resolver, fsys) {
+	if !shouldEvaluateModules(ctx, moduleCalls, declaresResource, files, repoPath, resolver, fsys) {
 		inv.evaluateAllRoots(ctx, fsys, mergeAllow, resolver, filesByDir, dirsWithTf)
 		return moduleResolutionResult{}
 	}

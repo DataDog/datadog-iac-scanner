@@ -95,6 +95,17 @@ func collectProviderBlocks(bodies []*hclsyntax.Body) (blocks []*hclsyntax.Block,
 	return base, consumed
 }
 
+func (e *Evaluator) recordModuleProviderMap(calledFrom, label string, mb *hclsyntax.Block) {
+	mapping := extractModuleProviderMap(mb)
+	if len(mapping) == 0 {
+		return
+	}
+	if e.moduleProviders == nil {
+		e.moduleProviders = make(map[string]map[string]string)
+	}
+	e.moduleProviders[moduleCallProviderKey(calledFrom, label)] = mapping
+}
+
 func providerBlockKey(block *hclsyntax.Block) string {
 	name := block.Labels[0]
 	if block.Body == nil {

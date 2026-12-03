@@ -29,6 +29,11 @@ var (
 	// Rules that apply to a whole provider select it by prefix, as in
 	// `startswith(resource_type, "aws_")`.
 	typePrefixPattern = regexp.MustCompile(`startswith\([^,]+,\s*"([a-z][a-z0-9]*_)"\s*\)`)
+	// Rules that iterate over all resource types dynamically without narrowing
+	// by a provider prefix can match any Terraform resource type.
+	dynamicResourcePattern = regexp.MustCompile(
+		`(?:\bin\s+[a-zA-Z0-9_.\[\]]+\.resource(?:[^.\[\w]|$)|\.resource\[\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\])`,
+	)
 )
 
 // ruleTargets decides whether a resource type can be matched by name by any of
@@ -86,6 +91,10 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 		}
 	}
 	for i := range queries {
+		if dynamicResourcePattern.MatchString(queries[i].Content) &&
+			!typePrefixPattern.MatchString(queries[i].Content) {
+			return nil
+		}
 		collect(queries[i].Content)
 		collect(queries[i].InputData)
 	}
@@ -102,23 +111,13 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 	return &targets
 }
 
+// platformRuleLibraries returns the Rego library for a platform so type names
+// spelled only in shared platform helpers are seen too. The cross-platform
+// common library is excluded because it accesses generic fields (such as
+// `resource.labels`) rather than Terraform resource types.
 func (c *Inspector) platformRuleLibraries(platform string) []string {
-	var libs []string
-	if c.QueryLoader.commonLibrary.LibraryCode != "" {
-		libs = append(libs, c.QueryLoader.commonLibrary.LibraryCode)
-	}
 	if lib, ok := c.QueryLoader.platformLibraries[strings.ToLower(platform)]; ok && lib.LibraryCode != "" {
-		libs = append(libs, lib.LibraryCode)
+		return []string{lib.LibraryCode}
 	}
-	return libs
-}
-
-// terraformRuleLibraries returns the Rego libraries that Terraform rules are
-// compiled against, so type names spelled only in shared helpers are seen too.
-func (c *Inspector) terraformRuleLibraries() []string {
-	libraries := []string{c.QueryLoader.commonLibrary.LibraryCode}
-	if platform, ok := c.QueryLoader.platformLibraries["terraform"]; ok {
-		libraries = append(libraries, platform.LibraryCode)
-	}
-	return libraries
+	return nil
 }
