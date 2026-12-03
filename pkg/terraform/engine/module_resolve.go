@@ -145,13 +145,6 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 		Msg("tfeval: module instantiation summary")
 }
 
-// declaresTargetedResource reports whether any scanned Terraform file declares
-// a resource or data type some rule can match by name, in its document or,
-// failing that, in its source (see writesTargetedBlock).
-// hasUnresolvedRemoteModuleCall reports whether any scanned Terraform file
-// declares a non-local module call whose target directory is not resolved, so
-// root evaluation still projects variable-backed call arguments for retained
-// registry/remote calls without forcing evaluation of untargeted local module trees.
 // probeLocalModuleCalls resolves local module sources through fsys so missing
 // local module directories are recorded on MemFS for serve hybrid escalation
 // independently of which rules are loaded, without forcing evaluation of
@@ -237,7 +230,7 @@ func unresolvedRemoteModuleDirs(
 }
 
 // projectUnresolvedRemoteCalls evaluates only the root module call arguments
-// (using EvaluateDirFallbackFiles, without expanding local child module trees)
+// (using EvaluateDirModuleCalls, without expanding local child module trees)
 // for directories containing unresolved remote/registry calls when no targeted
 // resources exist in the scan.
 func projectUnresolvedRemoteCalls(
@@ -288,6 +281,9 @@ func projectUnresolvedRemoteCalls(
 	}
 }
 
+// declaresTargetedResource reports whether any scanned Terraform file declares
+// a resource or data type some rule can match by name, in its document or,
+// failing that, in its source (see writesTargetedBlock).
 func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
 	if targets == nil {
 		return true
@@ -876,15 +872,19 @@ func isContextError(err error) bool {
 }
 
 // suppressEvaluatedChildModuleDeclarations records every targeted resource and
-// data block in successfully evaluated child/remote module directories so
-// blocks whose count or for_each evaluated to empty (0 instances) are removed
-// from the raw module documents rather than emitting false positives for
-// resources that are not deployed.
+// data block in evaluated child/remote module directories so blocks whose count
+// or for_each evaluated to empty (0 instances) do not emit false positives for
+// non-deployed resources. Local modules inside the repository that produced zero
+// instances (for example, disabled via `create = false`) are left intact so
+// their own source files remain scanned consistently with `count = 0` module
+// calls; external/remote modules and active modules suppress empty expansions.
 func suppressEvaluatedChildModuleDeclarations(
 	actualCalledDirs map[string]bool,
+	strippedDirs map[string]bool,
 	unresolvedModuleDirs map[string]bool,
 	successfulRoots map[string]bool,
 	filesByDir map[string][]*model.FileMetadata,
+	externalModuleFile func(string) bool,
 	targets *engine.RuleTargets,
 	instantiated instantiatedIndex,
 ) {
@@ -892,7 +892,11 @@ func suppressEvaluatedChildModuleDeclarations(
 		if unresolvedModuleDirs[dir] || successfulRoots[dir] {
 			continue
 		}
-		for _, f := range filesByDir[dir] {
+		files := filesByDir[dir]
+		if !strippedDirs[dir] && !dirHasExternalFile(files, externalModuleFile) {
+			continue
+		}
+		for _, f := range files {
 			if f == nil || !tfpath.IsConfig(f.FilePath) {
 				continue
 			}
@@ -911,6 +915,18 @@ func suppressEvaluatedChildModuleDeclarations(
 			}
 		}
 	}
+}
+
+func dirHasExternalFile(files []*model.FileMetadata, externalModuleFile func(string) bool) bool {
+	if externalModuleFile == nil {
+		return false
+	}
+	for _, f := range files {
+		if f != nil && externalModuleFile(f.FilePath) {
+			return true
+		}
+	}
+	return false
 }
 
 func scrubInstantiatedForUnresolvedDirs(
@@ -1079,7 +1095,7 @@ func resolveModuleDocuments(
 	}
 
 	suppressEvaluatedChildModuleDeclarations(
-		actualCalledDirs, unresolvedModuleDirs, successfulRoots, filesByDir, targets, instantiated,
+		actualCalledDirs, strippedDirs, unresolvedModuleDirs, successfulRoots, filesByDir, externalModuleFile, targets, instantiated,
 	)
 	scrubInstantiatedForUnresolvedDirs(instantiated, files, unresolvedModuleDirs, repoPath)
 
