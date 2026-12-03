@@ -733,3 +733,47 @@ func TestAliasesKeepDuplicateKeyCompatibility(t *testing.T) {
 		require.Empty(t, metadata.Diagnostics)
 	}
 }
+
+// TestIsSkippedDocumentMatchesParser pins the shared skip rule to the runtime
+// parser: a document gets a document index exactly when the parser keeps it.
+func TestIsSkippedDocumentMatchesParser(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src     string
+		skipped bool
+	}{
+		"empty":            {"", true},
+		"comment only":     {"# nothing\n", true},
+		"null":             {"null\n", true},
+		"tilde":            {"~\n", true},
+		"tagged null":      {"!!null\n", true},
+		"empty mapping":    {"{}\n", true},
+		"spaced mapping":   {"{ }\n", true},
+		"scalar":           {"just text\n", true},
+		"number":           {"42\n", true},
+		"mapping":          {"a: 1\n", false},
+		"nested empty map": {"a: {}\n", false},
+		"empty sequence":   {"[]\n", false},
+		"sequence":         {"- a\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var node yaml.Node
+			if err := yaml.NewDecoder(strings.NewReader(tc.src)).Decode(&node); err != nil {
+				node = yaml.Node{}
+			}
+			require.Equal(t, tc.skipped, IsSkippedDocument(&node, true))
+
+			ctx := model.WithLazyLineInfo(context.Background())
+			_, docs, _, _, _ := Parse(ctx, vfs.NewMemFS(nil), []byte(tc.src), "f.yaml", false, 0)
+			require.Equal(t, tc.skipped, len(docs) == 0, "the parser must agree on %q", tc.src)
+		})
+	}
+}
+
+// TestIsSkippedDocumentKeepsEmptyMappingWithEagerLines covers the native CI
+// path, where an empty mapping still has a document of its own.
+func TestIsSkippedDocumentKeepsEmptyMappingWithEagerLines(t *testing.T) {
+	var node yaml.Node
+	require.NoError(t, yaml.NewDecoder(strings.NewReader("{}\n")).Decode(&node))
+	require.False(t, IsSkippedDocument(&node, false))
+	require.True(t, IsSkippedDocument(&node, true))
+}

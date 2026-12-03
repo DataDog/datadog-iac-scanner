@@ -58,7 +58,7 @@ func (r *Renderer) mapResources(res *Result, m resmap.ResMap, rootKust string, r
 		res.Documents = append(res.Documents, doc)
 	}
 	rejectCollisions(res)
-	if err := r.assignResourceIDs(res, m.Resources(), g, expired); err != nil {
+	if err := r.assignResourceIDs(res, m.Resources(), expired); err != nil {
 		return err
 	}
 	objects := &model.KustomizeObjects{Objects: make([]model.KustomizeObject, 0, len(res.Documents))}
@@ -662,8 +662,8 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 			docs = append(docs, sourceDoc{})
 			break
 		}
-		// Index documents as the YAML parser does, which skips empty ones.
-		if yamlparser.IsEmptyDocument(&node) {
+		// Index documents as the runtime YAML parser does.
+		if yamlparser.IsSkippedDocument(&node, true) {
 			continue
 		}
 		var d struct {

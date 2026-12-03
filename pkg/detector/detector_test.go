@@ -8,7 +8,6 @@ package detector
 import (
 	"context"
 	"fmt"
-	"github.com/stretchr/testify/require"
 	"reflect"
 	"strings"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
@@ -259,5 +259,37 @@ func TestCISourceSnapshotDocumentsAndCacheReuse(t *testing.T) {
 			}
 			require.Same(t, cached, d.source.documents[i], "repeated lookup reuses the parsed tree")
 		}
+	}
+}
+
+// TestDecodeWrittenYAMLIndexesLikeTheParser keeps the written-source document
+// list aligned with the parser's document index: empty mappings and scalars
+// have no index, empty sequences keep one.
+func TestDecodeWrittenYAMLIndexesLikeTheParser(t *testing.T) {
+	source := "{}\n---\na: 1\n---\n[]\n---\nplain\n---\nb: 2\n---\n{}\n"
+	nodes, err := decodeWrittenYAML(context.Background(), source, true)
+	require.NoError(t, err)
+	var lines []int
+	for _, n := range nodes {
+		lines = append(lines, n.Line)
+	}
+	require.Equal(t, []int{3, 5, 9}, lines)
+
+	nodes, err = decodeWrittenYAML(context.Background(), "{}\n---\na: 1\n", false)
+	require.NoError(t, err)
+	require.Len(t, nodes, 2, "an empty mapping keeps its index when line info is eager")
+
+	// Only the documents of a rendered Kustomize source drop an empty mapping: a
+	// file another platform merges, such as a Compose file with an override,
+	// keeps the index its parser gives it.
+	source = "{}\n---\nservices: {}\n"
+	for kind, want := range map[model.FileKind]int{model.KindYAML: 2, model.KindKUSTOMIZE: 1} {
+		lines := strings.Split(source, "\n")
+		file := &model.FileMetadata{Kind: kind, OriginalData: source, LinesOriginalData: &lines}
+		file.SetLazyLines()
+		var cache sourceDocumentCache
+		documents, err := cache.load(context.Background(), file)
+		require.NoError(t, err)
+		require.Len(t, documents, want, "documents of a %s source", kind)
 	}
 }

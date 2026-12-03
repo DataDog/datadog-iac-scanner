@@ -380,13 +380,9 @@ func parseYAMLFile(content string, nativeCI bool) *yamlFile {
 		if err := dec.Decode(&node); err != nil {
 			break
 		}
-		// The parser keeps a mapping or a sequence and skips the rest.
-		if yamlparser.IsEmptyDocument(&node) || node.Content[0].Kind == yaml.ScalarNode {
-			continue
-		}
 		// Runtime scans use lazy line info: an empty mapping has no payload
-		// and appendDocument drops it. Keep source indexes aligned with that list.
-		if !nativeCI && node.Content[0].Kind == yaml.MappingNode && len(node.Content[0].Content) == 0 {
+		// and the parser drops it. Keep source indexes aligned with that list.
+		if yamlparser.IsSkippedDocument(&node, !nativeCI) {
 			continue
 		}
 		identities = append(identities, node.Content[0].Line)

@@ -223,6 +223,26 @@ func IsEmptyDocument(doc *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && (n.Value == "" || n.Tag == "!!null")
 }
 
+// IsSkippedDocument reports whether the parser gives doc no document index.
+// This is the one rule shared by the parser, the inventory, the written-source
+// lines and the Kustomize source index: empty and null documents, scalars and,
+// when emptyMappingSkipped is set, empty mappings. Runtime scans parse with
+// lazy line info, where an empty mapping has no payload and is dropped; the
+// native CI path keeps it. An empty sequence keeps an index (it parses as a
+// one-key playbooks document) although Kustomize drops it.
+func IsSkippedDocument(doc *yaml.Node, emptyMappingSkipped bool) bool {
+	if IsEmptyDocument(doc) {
+		return true
+	}
+	switch n := doc.Content[0]; n.Kind {
+	case yaml.ScalarNode:
+		return true
+	case yaml.MappingNode:
+		return emptyMappingSkipped && len(n.Content) == 0
+	}
+	return false
+}
+
 // convertKeysToString goes through every document to convert map[interface{}]interface{}
 // to map[string]interface{}
 func ConvertKeysToString(docs []model.Document) []model.Document {

@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"gopkg.in/yaml.v3"
@@ -117,7 +118,7 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 	if !nativeCI {
 		source = strings.Join(lines, "\n")
 	}
-	documents, err := decodeWrittenYAML(ctx, source)
+	documents, err := decodeWrittenYAML(ctx, source, file.Kind == model.KindKUSTOMIZE)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +142,12 @@ func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMeta
 	return documents, nil
 }
 
-func decodeWrittenYAML(ctx context.Context, source string) ([]*yaml.Node, error) {
+// decodeWrittenYAML decodes the documents of a written source that have an index.
+// Empty and null documents and scalars never do. An empty mapping does not in
+// a rendered Kustomize source, where Kustomize drops it; every other source
+// keeps it, since its platform may fill it in before the parser indexes it
+// (a Compose file merged with an override), so emptyMappingSkipped is false.
+func decodeWrittenYAML(ctx context.Context, source string, emptyMappingSkipped bool) ([]*yaml.Node, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(source))
 	var documents []*yaml.Node
 	for {
@@ -161,14 +167,10 @@ func decodeWrittenYAML(ctx context.Context, source string) ([]*yaml.Node, error)
 			}
 			return nil, err
 		}
-		if len(document.Content) == 0 {
+		if yamlparser.IsSkippedDocument(&document, emptyMappingSkipped) {
 			continue
 		}
-		root := document.Content[0]
-		if root.Kind == yaml.ScalarNode {
-			continue
-		}
-		documents = append(documents, root)
+		documents = append(documents, document.Content[0])
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
