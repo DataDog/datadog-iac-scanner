@@ -1733,3 +1733,63 @@ provider "kubernetes" {
 		}
 	}
 }
+
+func TestResolveModuleDocuments_ChildModuleZeroCountAndEmptyForEachSuppressed(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "mod")
+	require.NoError(t, os.MkdirAll(modDir, 0o755))
+
+	rootFile := writeFile(t, root, "main.tf", `
+module "svc" {
+  source = "./mod"
+}
+`)
+	modFile := writeFile(t, modDir, "main.tf", `
+variable "enable_alt" {
+  default = false
+}
+variable "enable_logs" {
+  default = false
+}
+resource "aws_s3_bucket" "active" {
+  bucket = "active-bucket"
+}
+resource "aws_s3_bucket" "disabled_count" {
+  count  = var.enable_alt ? 1 : 0
+  bucket = "never-created-count"
+}
+resource "aws_cloudwatch_log_group" "disabled_foreach" {
+  for_each = var.enable_logs ? toset(["a"]) : toset([])
+  name     = each.key
+}
+`)
+
+	files := append(parseTerraform(t, rootFile), parseTerraform(t, modFile)...)
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_s3_bucket[_]
+}
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_cloudwatch_log_group[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	docs, _, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	require.Len(t, docs, 1, "only the deployed active bucket should be instantiated")
+	for _, f := range files {
+		if filepath.Base(filepath.Dir(f.FilePath)) != "mod" {
+			continue
+		}
+		resMap := docAsMap(f.Document["resource"])
+		require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "active")
+		require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "disabled_count",
+			"zero-count child module resource must be suppressed from raw module doc")
+		require.NotContains(t, docAsMap(resMap["aws_cloudwatch_log_group"]), "disabled_foreach",
+			"empty-for_each child module resource must be suppressed from raw module doc")
+	}
+}

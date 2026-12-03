@@ -875,6 +875,44 @@ func isContextError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// suppressEvaluatedChildModuleDeclarations records every targeted resource and
+// data block in successfully evaluated child/remote module directories so
+// blocks whose count or for_each evaluated to empty (0 instances) are removed
+// from the raw module documents rather than emitting false positives for
+// resources that are not deployed.
+func suppressEvaluatedChildModuleDeclarations(
+	actualCalledDirs map[string]bool,
+	unresolvedModuleDirs map[string]bool,
+	successfulRoots map[string]bool,
+	filesByDir map[string][]*model.FileMetadata,
+	targets *engine.RuleTargets,
+	instantiated instantiatedIndex,
+) {
+	for dir := range actualCalledDirs {
+		if unresolvedModuleDirs[dir] || successfulRoots[dir] {
+			continue
+		}
+		for _, f := range filesByDir[dir] {
+			if f == nil || !tfpath.IsConfig(f.FilePath) {
+				continue
+			}
+			for _, sec := range [...]struct {
+				key    string
+				prefix string
+			}{{terraformResourceBlock, ""}, {dataRoot, dataTypePrefix}} {
+				for typ, namesRaw := range docAsMap(f.Document[sec.key]) {
+					if !targets.Matches(typ) {
+						continue
+					}
+					for name := range docAsMap(namesRaw) {
+						instantiated.add(f.ID, sec.prefix+typ, name)
+					}
+				}
+			}
+		}
+	}
+}
+
 func scrubInstantiatedForUnresolvedDirs(
 	instantiated instantiatedIndex,
 	files model.FileMetadatas,
@@ -1040,6 +1078,9 @@ func resolveModuleDocuments(
 		}
 	}
 
+	suppressEvaluatedChildModuleDeclarations(
+		actualCalledDirs, unresolvedModuleDirs, successfulRoots, filesByDir, targets, instantiated,
+	)
 	scrubInstantiatedForUnresolvedDirs(instantiated, files, unresolvedModuleDirs, repoPath)
 
 	result := moduleResolutionResult{
