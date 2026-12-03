@@ -557,6 +557,45 @@ func parseFallbackFiles(
 	return parsed, sharedVars, sharedLocals
 }
 
+// EvaluateDirModuleCalls evaluates only root module call arguments in dir
+// (without scheduling resource/data blocks or expanding local child modules),
+// used when no targeted resources exist in the scan but unresolved remote
+// module calls still need their variable-backed arguments projected.
+func (e *Evaluator) EvaluateDirModuleCalls(
+	ctx context.Context,
+	dir string,
+	files []FallbackFileInput,
+	inputs map[string]cty.Value,
+) []ResolvedModuleCall {
+	parsed, sharedVars, sharedLocals := parseFallbackFiles(files)
+	var allCalls []ResolvedModuleCall
+	for i := range parsed {
+		pf := &parsed[i]
+		if len(pf.modules) == 0 {
+			continue
+		}
+		mergedVars := maps.Clone(sharedVars)
+		maps.Copy(mergedVars, pf.varDecls)
+		mergedLocals := maps.Clone(sharedLocals)
+		maps.Copy(mergedLocals, pf.localExprs)
+
+		dp := dirParse{
+			bodies:     []*hclsyntax.Body{pf.body},
+			sources:    map[string][]byte{pf.path: pf.src},
+			varDecls:   mergedVars,
+			localExprs: mergedLocals,
+			modules:    pf.modules,
+		}
+		dp.locals = newLocalGraph(dp.localExprs, nil, nil)
+		dp.static = newDirStatic(&dp)
+
+		scope := e.newModuleScope(ctx, dir, dir, &dp, inputs, e.fsys)
+		e.loadRootFileInputs(ctx, &dp, inputs, scope)
+		allCalls = append(allCalls, e.evalRootModuleCalls(ctx, pf.modules, scope, scope.evalCtx)...)
+	}
+	return allCalls
+}
+
 func (e *Evaluator) evaluateFallbackFile(
 	ctx context.Context,
 	dir string,

@@ -152,22 +152,17 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 // declares a non-local module call whose target directory is not resolved, so
 // root evaluation still projects variable-backed call arguments for retained
 // registry/remote calls without forcing evaluation of untargeted local module trees.
-// probeUnresolvedModuleCalls probes module calls across scanned Terraform
-// files:
-//   - Local module calls are resolved via fsys so missing local module
-//     directories are recorded on MemFS for serve hybrid escalation
-//     independently of which rules are loaded, without forcing evaluation of
-//     existing untargeted local module trees.
-//   - Unresolved remote/registry module calls return true so root evaluation
-//     still projects variable-backed call arguments onto retained calls.
-func probeUnresolvedModuleCalls(
+// probeLocalModuleCalls resolves local module sources through fsys so missing
+// local module directories are recorded on MemFS for serve hybrid escalation
+// independently of which rules are loaded, without forcing evaluation of
+// existing untargeted local module trees.
+func probeLocalModuleCalls(
 	ctx context.Context,
 	files model.FileMetadatas,
 	repoPath string,
 	resolver tfeval.RemoteResolver,
 	fsys vfs.FS,
-) bool {
-	hasUnresolvedRemote := false
+) {
 	for _, f := range files {
 		if f == nil || !tfpath.IsConfig(f.FilePath) {
 			continue
@@ -183,34 +178,114 @@ func probeUnresolvedModuleCalls(
 				continue
 			}
 			source, _ := call["source"].(string)
-			if source == "" {
+			if source == "" || !tfmodules.LooksLikeLocalModuleSource(source) {
+				continue
+			}
+			version, _ := call["version"].(string)
+			_, _ = resolveModuleTargetDir(
+				ctx, fsys, fileDir, repoPath, source, version, f.FilePath, name, resolver,
+			)
+		}
+	}
+}
+
+// unresolvedRemoteModuleDirs returns the sorted root directories that declare
+// at least one non-local module call whose target directory is not resolved.
+func unresolvedRemoteModuleDirs(
+	ctx context.Context,
+	files model.FileMetadatas,
+	repoPath string,
+	resolver tfeval.RemoteResolver,
+	fsys vfs.FS,
+) []string {
+	seen := make(map[string]bool)
+	var dirs []string
+	for _, f := range files {
+		if f == nil || !tfpath.IsConfig(f.FilePath) {
+			continue
+		}
+		modules := docAsMap(f.Document["module"])
+		if len(modules) == 0 {
+			continue
+		}
+		fileDir := filepath.Dir(absPath(f.FilePath, repoPath))
+		if seen[fileDir] {
+			continue
+		}
+		for name, callRaw := range modules {
+			call := docAsMap(callRaw)
+			if call == nil {
+				continue
+			}
+			source, _ := call["source"].(string)
+			if source == "" || tfmodules.LooksLikeLocalModuleSource(source) {
 				continue
 			}
 			version, _ := call["version"].(string)
 			resolvedDir, _ := resolveModuleTargetDir(
 				ctx, fsys, fileDir, repoPath, source, version, f.FilePath, name, resolver,
 			)
-			if resolvedDir == "" && !tfmodules.LooksLikeLocalModuleSource(source) {
-				hasUnresolvedRemote = true
+			if resolvedDir == "" {
+				seen[fileDir] = true
+				dirs = append(dirs, fileDir)
+				break
 			}
 		}
 	}
-	return hasUnresolvedRemote
+	sort.Strings(dirs)
+	return dirs
 }
 
-func shouldEvaluateModules(
+// projectUnresolvedRemoteCalls evaluates only the root module call arguments
+// (using EvaluateDirFallbackFiles, without expanding local child module trees)
+// for directories containing unresolved remote/registry calls when no targeted
+// resources exist in the scan.
+func projectUnresolvedRemoteCalls(
 	ctx context.Context,
-	moduleCalls *moduleCallIndex,
-	declaresResource bool,
-	files model.FileMetadatas,
+	dirs []string,
+	filesByDir map[string][]*model.FileMetadata,
+	byAbsPath map[string]*model.FileMetadata,
 	repoPath string,
-	resolver tfeval.RemoteResolver,
 	fsys vfs.FS,
-) bool {
-	// Always probe module calls so missing local modules are recorded on MemFS
-	// even when declaresResource or moduleCalls already decided to evaluate.
-	unresolvedRemote := probeUnresolvedModuleCalls(ctx, files, repoPath, resolver, fsys)
-	return moduleCalls != nil || declaresResource || unresolvedRemote
+	rootVars map[string]cty.Value,
+) {
+	if len(dirs) == 0 {
+		return
+	}
+	evaluator := tfeval.NewWithFS(fsys)
+	evaluator.SetExplicitRootVars(rootVars)
+	merge := &rootMerge{
+		ctx:           ctx,
+		evaluator:     evaluator,
+		filesByDir:    filesByDir,
+		byAbsPath:     byAbsPath,
+		repoPath:      repoPath,
+		rootResources: make(rootResourceProjection),
+		instantiated:  make(instantiatedIndex),
+	}
+	for _, dir := range dirs {
+		files := filesByDir[dir]
+		if len(files) == 0 {
+			continue
+		}
+		inputs := evaluator.LoadRootVarsWithContext(ctx, dir)
+		fileInputs := make([]tfeval.FallbackFileInput, 0, len(files))
+		for _, fm := range files {
+			if fm == nil || fm.OriginalData == "" {
+				continue
+			}
+			fileInputs = append(fileInputs, tfeval.FallbackFileInput{
+				Path: absPath(fm.FilePath, repoPath),
+				Src:  []byte(fm.OriginalData),
+			})
+		}
+		merge.addRootModuleCalls(evaluator.EvaluateDirModuleCalls(ctx, dir, fileInputs, inputs))
+	}
+	for _, f := range byAbsPath {
+		if proj := merge.rootResources[f.ID]; proj != nil {
+			overlayRootModules(f.Document, proj.modules, proj.disabledModules)
+		}
+	}
 }
 
 func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
@@ -870,8 +945,11 @@ func resolveModuleDocuments(
 	// block whose count is zero by default is missing from its document.
 	// External module files still need their calls, whatever they declare.
 	moduleCalls := newModuleCallIndex(filesByDir, externalModuleFile)
+	probeLocalModuleCalls(ctx, files, repoPath, resolver, fsys)
 	declaresResource := declaresTargetedResource(ctx, files, targets)
-	if !shouldEvaluateModules(ctx, moduleCalls, declaresResource, files, repoPath, resolver, fsys) {
+	if moduleCalls == nil && !declaresResource {
+		remoteDirs := unresolvedRemoteModuleDirs(ctx, files, repoPath, resolver, fsys)
+		projectUnresolvedRemoteCalls(ctx, remoteDirs, filesByDir, byAbsPath, repoPath, fsys, rootVars)
 		inv.evaluateAllRoots(ctx, fsys, mergeAllow, resolver, filesByDir, dirsWithTf)
 		return moduleResolutionResult{}
 	}

@@ -31,9 +31,7 @@ var (
 	typePrefixPattern = regexp.MustCompile(`startswith\([^,]+,\s*"([a-z][a-z0-9]*_)"\s*\)`)
 	// Rules that iterate over all resource types dynamically without narrowing
 	// by a provider prefix can match any Terraform resource type.
-	dynamicResourcePattern = regexp.MustCompile(
-		`(?:\bin\s+[a-zA-Z0-9_.\[\]]+\.resource(?:[^.\[\w]|$)|\.resource\[\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\])`,
-	)
+	dynamicResourcePattern = regexp.MustCompile(`\bin\s+[a-zA-Z0-9_.\[\]]+\.resource(?:[^.\[\w]|$)`)
 	// Explicit Terraform resource/data type literals inside a rule or its data.json.
 	explicitTypeLiteralPattern = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
 	// Anchored document resource/data accesses used for provider-prefix inference.
