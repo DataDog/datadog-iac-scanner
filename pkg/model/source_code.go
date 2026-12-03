@@ -5,12 +5,26 @@
  */
 package model
 
+import "strings"
+
 type SCIInfo struct {
 	DiffAware            DiffAware
 	RepositoryDir        string
 	RepositoryCommitInfo RepositoryCommitInfo `json:"repository_commit_info"`
 	OrgId                int64                `json:"org_id"`
-	PlanDir              string               `json:"-"` // Repository-relative slash path; SARIF names its files by base name.
+	PlanDir              string               `json:"-"` // Repository-relative slash path; see PlanRelativePath.
+}
+
+// PlanRelativePath strips the plan directory from a repository-relative slash path inside it.
+// Other paths, and every path when the plan directory is unset or the root, come back unchanged.
+func (s *SCIInfo) PlanRelativePath(p string) string {
+	if s.PlanDir == "" || s.PlanDir == "." {
+		return p
+	}
+	if rest, ok := strings.CutPrefix(p, s.PlanDir+"/"); ok && rest != "" {
+		return rest
+	}
+	return p
 }
 
 // DiffAware contains the necessary information to be able to perform a diff between two reports

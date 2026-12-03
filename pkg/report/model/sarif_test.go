@@ -381,7 +381,7 @@ func TestBuildSarifIssue_ReportedFindingHasNoFix(t *testing.T) {
 	}
 }
 
-func TestBuildSarifIssue_PlanDirFilesUseBaseName(t *testing.T) {
+func TestBuildSarifIssue_PlanDirIsStripped(t *testing.T) {
 	tests := map[string]struct {
 		planDir string
 		file    string
@@ -389,11 +389,11 @@ func TestBuildSarifIssue_PlanDirFilesUseBaseName(t *testing.T) {
 	}{
 		"no plan dir":          {planDir: "", file: "plans/prod/plan.json", want: "plans/prod/plan.json"},
 		"file in plan dir":     {planDir: "plans", file: "plans/plan.json", want: "plan.json"},
-		"nested in plan dir":   {planDir: "plans", file: "plans/prod/plan.json", want: "plan.json"},
+		"nested in plan dir":   {planDir: "plans", file: "plans/prod/plan.json", want: "prod/plan.json"},
 		"nested plan dir":      {planDir: "ci/plans", file: "ci/plans/plan.json", want: "plan.json"},
 		"outside plan dir":     {planDir: "plans", file: "main/plan.json", want: "main/plan.json"},
 		"plan dir as prefix":   {planDir: "plans", file: "plans2/plan.json", want: "plans2/plan.json"},
-		"plan dir is the root": {planDir: ".", file: "infra/plan.json", want: "plan.json"},
+		"plan dir is the root": {planDir: ".", file: "infra/plan.json", want: "infra/plan.json"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

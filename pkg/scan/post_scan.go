@@ -42,7 +42,7 @@ func (c *Client) getSummary(ctx context.Context, results []model.Vulnerability,
 		c.ScanParams.ScanID,
 		pathParameters.PathExtractionMap,
 		c.ScanParams.RepoPath,
-		c.ScanParams.SCIInfo,
+		c.sciInfo(),
 	)
 	summary.Times = model.Times{
 		Start: c.ScanStartTime,
@@ -75,8 +75,7 @@ func (c *Client) resolveOutputs(
 		}
 	}
 
-	sciInfo := c.ScanParams.SCIInfo
-	sciInfo.PlanDir = repoRelativeDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
+	sciInfo := c.sciInfo()
 	return printOutput(
 		ctx,
 		c.ScanParams.OutputPath,
@@ -84,6 +83,13 @@ func (c *Client) resolveOutputs(
 		summary, c.ScanParams.ReportFormats,
 		&sciInfo,
 	)
+}
+
+// sciInfo is ScanParams.SCIInfo with the plan directory the summary and reports need.
+func (c *Client) sciInfo() model.SCIInfo {
+	sciInfo := c.ScanParams.SCIInfo
+	sciInfo.PlanDir = repoRelativeDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
+	return sciInfo
 }
 
 // repoRelativeDir returns dir as a slash path relative to repoDir, or "" when unset or outside it.

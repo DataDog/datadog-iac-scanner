@@ -380,6 +380,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 		if fingerprintPath == "." {
 			fingerprintPath = ""
 		}
+		fingerprintPath = filepath.FromSlash(sciInfo.PlanRelativePath(filepath.ToSlash(fingerprintPath)))
 		fingerprint := GetDatadogFingerprintHash(
 			sciInfo,
 			fingerprintPath,
