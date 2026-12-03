@@ -1720,6 +1720,13 @@ func calledModuleDirsFromDocuments(
 		if file == nil || len(file.Document) == 0 {
 			return nil, false
 		}
+		// KICS's raw HCL parser omits module blocks whose literal count is 0.
+		// Fall back to the HCL AST when a file may contain a count=0 module call
+		// so its target directory is still recognized as a called child module
+		// rather than promoted to an uncalled standalone root.
+		if strings.Contains(file.OriginalData, "module") && strings.Contains(file.OriginalData, "count") {
+			return nil, false
+		}
 		modules := docAsMap(file.Document["module"])
 		fileDir := filepath.Dir(absPath(file.FilePath, repoPath))
 		for name, callRaw := range modules {

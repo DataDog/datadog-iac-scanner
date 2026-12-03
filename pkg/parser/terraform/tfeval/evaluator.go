@@ -1248,6 +1248,24 @@ func mergeDeclaredBlocksMap(dst, src map[string][]DeclaredBlock) map[string][]De
 	return dst
 }
 
+func (e *Evaluator) recordDisabledChildModule(
+	ctx context.Context,
+	planLen int,
+	dir, packageRoot string,
+	fsys vfs.FS,
+	allVisited *directorySet,
+) {
+	if planLen != 0 {
+		return
+	}
+	parsed := e.parseDirIn(ctx, dir, packageRoot, fsys)
+	if parsed.err != nil {
+		return
+	}
+	allVisited.add(dir)
+	e.recordEvaluatedChildDecls(dir, &parsed)
+}
+
 func (e *Evaluator) recordEvaluatedChildDecls(dir string, parsed *dirParse) {
 	var dataBlocks []*hclsyntax.Block
 	if parsed.locals != nil {
@@ -1500,6 +1518,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 			continue
 		}
 		plan := moduleInstances(ctx, mb, callCtx)
+		e.recordDisabledChildModule(ctx, plan.Len(), call.dir, call.packageRoot, scope.fsys, allVisited)
 		site := call.site(scope)
 		e.recordModuleProviderMap(site.CalledFrom, call.label, mb)
 		// Do not pre-size to plan.Len(): an uncapped count panics before cancel.
@@ -2089,7 +2108,7 @@ func (e *Evaluator) evalRootModuleCalls(
 		}
 		attrs := make(map[string]cty.Value, len(block.Body.Attributes))
 		for name, attr := range block.Body.Attributes {
-			if isModuleMetaAttr(name) || (len(attr.Expr.Variables()) == 0 && attr.SrcRange.Filename == block.TypeRange.Filename) {
+			if isModuleMetaAttr(name) || len(attr.Expr.Variables()) == 0 {
 				continue
 			}
 			v := e.evalExpr(attr.Expr, blockCtx)

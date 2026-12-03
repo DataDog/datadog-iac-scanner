@@ -1985,3 +1985,58 @@ DatadogPolicy contains r if {
 		require.NotContains(t, mods, "remote_svc", "override.tf disabling var.enabled must disable remote_svc on no-target fast path")
 	}
 }
+
+func TestResolveModuleDocuments_DisabledLocalModuleConsistentAcrossCreateAndCountZero(t *testing.T) {
+	cases := []struct {
+		name     string
+		rootHCL  string
+	}{
+		{
+			name:    "disabled via create=false",
+			rootHCL: "module \"m\" {\n  source = \"./mod\"\n  create = false\n}\n",
+		},
+		{
+			name:    "disabled via count=0",
+			rootHCL: "module \"m\" {\n  source = \"./mod\"\n  count  = 0\n}\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			modDir := filepath.Join(root, "mod")
+			require.NoError(t, os.MkdirAll(modDir, 0o755))
+
+			rootFile := writeFile(t, root, "main.tf", tc.rootHCL)
+			modFile := writeFile(t, modDir, "main.tf", `
+variable "create" {
+  default = true
+}
+resource "aws_s3_bucket" "b" {
+  count = var.create ? 1 : 0
+  acl   = "public-read"
+}
+`)
+			files := append(parseTerraform(t, rootFile), parseTerraform(t, modFile)...)
+			targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+				Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_s3_bucket[_]
+}`,
+			}})
+
+			hook := NewOrchestrator()
+			docs, _, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+			require.Empty(t, docs, "disabled local module must instantiate zero documents")
+			for _, f := range files {
+				if filepath.Base(filepath.Dir(f.FilePath)) != "mod" {
+					continue
+				}
+				resMap := docAsMap(f.Document["resource"])
+				require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "b",
+					"disabled local module resource must be suppressed consistently for both create=false and count=0")
+			}
+		})
+	}
+}
