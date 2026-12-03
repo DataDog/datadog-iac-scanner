@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"gopkg.in/yaml.v3"
@@ -21,6 +22,11 @@ import (
 const maxServedBytes = 256 << 20
 
 var errReadOnly = errors.New("read-only filesystem")
+
+type planReadError struct{ err error }
+
+func (e *planReadError) Error() string { return "read planner input: " + e.err.Error() }
+func (e *planReadError) Unwrap() error { return e.err }
 
 // failure categories reported for a root that did not render. They come from
 // adapter and plan state, never from Kustomize error text.
@@ -226,6 +232,40 @@ func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 		}
 		c.kusts[abs] = k
 	}
+	return content, nil
+}
+
+// loadForPlan serves bounded raw bytes so planning can inspect local children
+// of a readable kustomization that the renderer will refuse to execute.
+func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
+	c := a.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if content, ok := c.files[abs]; ok {
+		return content, nil
+	}
+	info, err := a.fsys.Stat(lookup)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, fs.ErrNotExist
+		}
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errRefused
+	}
+	if info.Size() > c.maxFile {
+		return nil, errRefused
+	}
+	if c.served+info.Size() > maxServedBytes {
+		return nil, errRefused
+	}
+	content, err := a.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, &planReadError{err: err}
+	}
+	c.served += int64(len(content))
+	c.files[abs] = content
 	return content, nil
 }
 

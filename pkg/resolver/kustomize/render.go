@@ -167,11 +167,7 @@ func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 		if !ok {
 			return nil, fs.ErrNotExist
 		}
-		info, err := r.fsys.Stat(lookup)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, fs.ErrNotExist
-		}
-		return a.load(abs, lookup, IsKustomizationFile(filepath.Base(p)))
+		return a.loadForPlan(abs, lookup)
 	}
 }
 
