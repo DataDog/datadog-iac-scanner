@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -208,6 +209,134 @@ func Test_E2EPlanDir(t *testing.T) {
 			require.Equal(t, tc.files, metadata.Stats.Files)
 		})
 	}
+}
+
+// Test_E2EPlanDirSARIFURI checks that SARIF locations and fingerprints drop the PlanDir prefix of its files.
+func Test_E2EPlanDirSARIFURI(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+
+	bundleDir := t.TempDir()
+	rulesPath := filepath.Join(bundleDir, "rules.json")
+	librariesPath := filepath.Join(bundleDir, "libraries.json")
+	writeJSON(t, rulesPath, &datadog.Ruleset{
+		ID:   "default-ruleset",
+		Name: "Default",
+		Rules: []*datadog.Rule{{
+			ID:               "terraform-any-s3-bucket",
+			Name:             "any-s3-bucket",
+			ShortDescription: "Any S3 bucket",
+			Platform:         "Terraform",
+			Type:             "rego",
+			RegoQuery: []byte(`package datadog
+
+import rego.v1
+
+DatadogPolicy contains result if {
+	some name, i
+	input.document[i].resource.aws_s3_bucket[name]
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s]", [name]),
+	}
+}
+`),
+			Severity:    "HIGH",
+			IsPublished: true,
+		}},
+	})
+	writeJSON(t, librariesPath, map[string]datadog.Library{
+		"common":    {ID: "common", RegoCode: "package generic.common\n"},
+		"terraform": {ID: "terraform", RegoCode: "package generic.terraform\n"},
+	})
+	client, err := datadog.NewLocalFileClient(rulesPath, librariesPath)
+	require.NoError(t, err)
+
+	type result struct{ URI, Fingerprint string }
+	scanRepo := func(t *testing.T, planDir string, files ...string) []result {
+		t.Helper()
+		repo := t.TempDir()
+		for _, p := range files {
+			require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(repo, p), plan, 0o600))
+		}
+		params, ctx := scan.GetDefaultParameters(context.Background(), "")
+		params.Path = []string{repo}
+		params.RepoPath = repo
+		params.OutputPath = t.TempDir()
+		params.ShouldScanTfPlans = true
+		params.PlanDir = filepath.Join(repo, planDir)
+		params.Platform = []string{"terraform"}
+		params.FlagEvaluator = featureflags.NewLocalEvaluator()
+		params.SCIInfo = model.SCIInfo{
+			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+		}
+		_, err := executeScan(ctx, params, scan.WithQuerySourceFactory(
+			func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
+				return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
+			},
+		))
+		require.NoError(t, err)
+
+		raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+		require.NoError(t, err)
+		var report struct {
+			Runs []struct {
+				Results []struct {
+					Locations []struct {
+						PhysicalLocation struct {
+							ArtifactLocation struct {
+								URI string `json:"uri"`
+							} `json:"artifactLocation"`
+						} `json:"physicalLocation"`
+					} `json:"locations"`
+					PartialFingerprints struct {
+						Fingerprint string `json:"DATADOG_FINGERPRINT"`
+					} `json:"partialFingerprints"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &report))
+		var out []result
+		for _, r := range report.Runs[0].Results {
+			out = append(out, result{r.Locations[0].PhysicalLocation.ArtifactLocation.URI, r.PartialFingerprints.Fingerprint})
+		}
+		return out
+	}
+	uris := func(results []result) map[string]bool {
+		out := map[string]bool{}
+		for _, r := range results {
+			out[r.URI] = true
+		}
+		return out
+	}
+	fingerprints := func(results []result, uri string) []string {
+		var out []string
+		for _, r := range results {
+			if r.URI == uri {
+				out = append(out, r.Fingerprint)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	first := scanRepo(t, "plans", filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("other", "tfplan.json"))
+	require.Equal(t, map[string]bool{"prod/tfplan.json": true, "other/tfplan.json": true}, uris(first))
+
+	moved := scanRepo(t, filepath.Join("ci", "out"), filepath.Join("ci", "out", "prod", "tfplan.json"))
+	require.Equal(t, map[string]bool{"prod/tfplan.json": true}, uris(moved))
+	require.NotEmpty(t, fingerprints(moved, "prod/tfplan.json"))
+	require.Equal(t, fingerprints(first, "prod/tfplan.json"), fingerprints(moved, "prod/tfplan.json"),
+		"moving the plan directory must not change fingerprints")
+
+	// A repository file at the stripped path shares the location but not the fingerprint.
+	both := scanRepo(t, "plans", filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("prod", "tfplan.json"))
+	require.Len(t, fingerprints(both, "prod/tfplan.json"), 2*len(fingerprints(moved, "prod/tfplan.json")))
+	require.Len(t, slices.Compact(fingerprints(both, "prod/tfplan.json")), len(fingerprints(both, "prod/tfplan.json")),
+		"a plan-dir file and a repository file must not share fingerprints")
 }
 
 // Test_E2ETerraformPlanFlag verifies that:

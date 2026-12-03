@@ -43,7 +43,7 @@ func (c *Client) getSummary(ctx context.Context, results []model.Vulnerability,
 		c.ScanParams.ScanID,
 		pathParameters.PathExtractionMap,
 		c.ScanParams.RepoPath,
-		c.ScanParams.SCIInfo,
+		c.sciInfo(),
 	)
 	if len(pathParameters.ScannedPaths) > 0 {
 		summary.ScannedPaths = append(slices.Clone(pathParameters.ScannedPaths), summary.ScannedPaths...)
@@ -79,13 +79,41 @@ func (c *Client) resolveOutputs(
 		}
 	}
 
+	sciInfo := c.sciInfo()
 	return printOutput(
 		ctx,
 		c.ScanParams.OutputPath,
 		c.ScanParams.OutputName,
 		summary, c.ScanParams.ReportFormats,
-		&c.ScanParams.SCIInfo,
+		&sciInfo,
 	)
+}
+
+// sciInfo is ScanParams.SCIInfo with the plan directory the summary and reports need.
+func (c *Client) sciInfo() model.SCIInfo {
+	sciInfo := c.ScanParams.SCIInfo
+	sciInfo.PlanDir = repoRelativeDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
+	return sciInfo
+}
+
+// repoRelativeDir returns dir as a slash path relative to repoDir, or "" when unset or outside it.
+func repoRelativeDir(repoDir, dir string) string {
+	if dir == "" {
+		return ""
+	}
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return ""
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(absRepo, absDir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 func printOutput(ctx context.Context, outputPath, filename string, summary *model.Summary, formats []string, sciInfo *model.SCIInfo) error {

@@ -442,3 +442,20 @@ func Test_GetScanMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoRelativeDir(t *testing.T) {
+	cwd, err := filepath.Abs(".")
+	require.NoError(t, err)
+	tests := map[string]struct{ repo, dir, want string }{
+		"unset":             {repo: cwd, dir: "", want: ""},
+		"absolute":          {repo: cwd, dir: filepath.Join(cwd, "plans", "prod"), want: "plans/prod"},
+		"relative repo":     {repo: ".", dir: filepath.Join(cwd, "plans"), want: "plans"},
+		"repo root":         {repo: cwd, dir: cwd, want: "."},
+		"outside repo root": {repo: filepath.Join(cwd, "repo"), dir: filepath.Join(cwd, "other"), want: ""},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, repoRelativeDir(tc.repo, tc.dir))
+		})
+	}
+}
