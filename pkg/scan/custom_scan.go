@@ -91,7 +91,6 @@ func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileC
 		QueriesPath:             []string{"."},
 		LibrariesPath:           source.LibrariesDefaultBasePath,
 		PreviewLines:            3,
-		CloudProvider:           []string{""},
 		Platform:                []string{platform},
 		ChangedDefaultQueryPath: true,
 		MaxFileSizeFlag:         5,

@@ -36,7 +36,7 @@ func TestParser_Parse(t *testing.T) {
 		"name": "CxBraga"
 	}
 }
-`), true, false, 15)
+`), false, 15)
 		require.NoError(t, err)
 		require.Len(t, docs.Docs, 1)
 		require.Contains(t, docs.Docs[0], "martin")
@@ -50,7 +50,7 @@ func TestParser_Parse(t *testing.T) {
 		docs, err := parser.Parse(ctx, "../../test/fixtures/test_extension/test.yaml", []byte(`
 martin:
   name: CxBraga
-`), true, false, 15)
+`), false, 15)
 		require.NoError(t, err)
 		require.Len(t, docs.Docs, 1)
 		require.Contains(t, docs.Docs[0], "martin")
@@ -62,12 +62,12 @@ martin:
 func TestParser_Empty(t *testing.T) {
 	ctx := context.Background()
 	p, err := NewBuilder(ctx).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 	if err != nil {
 		t.Errorf("Error building parser: %s", err)
 	}
 	for _, parser := range p {
-		docs, err := parser.Parse(ctx, "test.json", nil, true, false, 15)
+		docs, err := parser.Parse(ctx, "test.json", nil, false, 15)
 		require.Nil(t, docs.Docs)
 		require.Equal(t, model.FileKind(""), docs.Kind)
 		require.Error(t, err)
@@ -79,7 +79,7 @@ func TestParser_ParseContentIgnoresExtension(t *testing.T) {
 	ctx := context.Background()
 	parsers, err := NewBuilder(ctx).
 		Add(&yamlParser.Parser{}).
-		Build([]string{"kubernetes"}, nil)
+		Build([]string{"kubernetes"})
 	require.NoError(t, err)
 	require.Len(t, parsers, 1)
 
@@ -87,7 +87,6 @@ func TestParser_ParseContentIgnoresExtension(t *testing.T) {
 		ctx,
 		"chart/crds/widget.json",
 		[]byte(`{"apiVersion":"v1","kind":"ConfigMap"}`),
-		false,
 		false,
 		15,
 	)
@@ -120,7 +119,7 @@ func initilizeBuilder() []*Parser {
 		Add(&jsonParser.Parser{}).
 		Add(&yamlParser.Parser{}).
 		Add(terraformParser.NewDefault()).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 	return bd
 }
 
@@ -128,7 +127,7 @@ func TestIsValidExtension(t *testing.T) {
 	ctx := context.Background()
 	parser, _ := NewBuilder(ctx).
 		Add(&jsonParser.Parser{}).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 	require.True(t, parser[0].isValidExtension(ctx, "../../test/fixtures/test_extension/test.json"), "test.json should be a valid extension")
 	require.False(t, parser[0].isValidExtension(ctx, "../../test/fixtures/test_extension/test.xml"), "test.xml should not be a valid extension")
 }
@@ -189,7 +188,7 @@ func TestBuild_PlatformIsIntersectedWithRequestedTypes(t *testing.T) {
 	// ansible, cloudformation, and several others.
 	parsers, err := NewBuilder(ctx).
 		Add(&yamlParser.Parser{}).
-		Build([]string{"kubernetes"}, nil)
+		Build([]string{"kubernetes"})
 	require.NoError(t, err)
 	require.Len(t, parsers, 1)
 	require.Equal(t, []string{"kubernetes"}, parsers[0].Platform,
@@ -198,7 +197,7 @@ func TestBuild_PlatformIsIntersectedWithRequestedTypes(t *testing.T) {
 	// The wildcard request ("") must still include every supported type.
 	allParsers, err := NewBuilder(ctx).
 		Add(&yamlParser.Parser{}).
-		Build([]string{""}, nil)
+		Build([]string{""})
 	require.NoError(t, err)
 	require.Len(t, allParsers, 1)
 	require.Greater(t, len(allParsers[0].Platform), 1,
@@ -211,12 +210,12 @@ func TestReferenceFilesystemAuthority(t *testing.T) {
 			dir := t.TempDir()
 			mainPath := filepath.Join(dir, "main."+ext)
 			assetPath := filepath.Join(dir, "asset."+ext)
-			main := `{"openapi":"3.0.0","info":{"title":"test","version":"1"},"paths":{},"definition":{"marker":"internal"},"internal":{"$ref":"#/definition"},"value":{"$ref":"./asset.json"},"scalar":"./asset.json"}`
+			main := `{"info":{"title":"test","version":"1"},"paths":{},"definition":{"marker":"internal"},"internal":{"$ref":"#/definition"},"value":{"$ref":"./asset.json"},"scalar":"./asset.json"}`
 			nestedPath := filepath.Join(dir, "nested."+ext)
 			nested := `{"$ref":"./nested.json"}`
 			owned, host := `{"marker":"owned"}`, `{"marker":"host"}`
 			if ext == "yaml" {
-				main = "openapi: 3.0.0\ninfo: {title: test, version: '1'}\npaths: {}\ndefinition: {marker: internal}\ninternal: {$ref: '#/definition'}\nvalue: {$ref: './asset.yaml'}\nscalar: ./asset.yaml\n"
+				main = "info: {title: test, version: '1'}\npaths: {}\ndefinition: {marker: internal}\ninternal: {$ref: '#/definition'}\nvalue: {$ref: './asset.yaml'}\nscalar: ./asset.yaml\n"
 				owned, host = "marker: owned\n", "marker: host\n"
 				nested = "$ref: ./nested.yaml\n"
 			}
@@ -238,22 +237,20 @@ func TestReferenceFilesystemAuthority(t *testing.T) {
 					if ext == "yaml" {
 						specific = &yamlParser.Parser{FS: tc.fsys}
 					}
-					ps, err := NewBuilder(t.Context()).WithFS(tc.fsys).Add(specific).Build([]string{""}, []string{""})
-					require.NoError(t, err)
 					for range 2 {
-						parsed, err := ps[0].Parse(t.Context(), mainPath, []byte(main), true, false, 15)
+						_, docs, _, resolvedFiles, err := specific.Parse(t.Context(), []byte(main), mainPath, 15)
 						require.NoError(t, err)
-						require.Len(t, parsed.ResolvedFiles, tc.resolved+1) // Includes the internal reference to mainPath.
+						require.Len(t, resolvedFiles, tc.resolved+1) // Includes the internal reference to mainPath.
 						if tc.want == "" {
-							require.Equal(t, "./asset."+ext, parsed.Docs[0]["scalar"])
+							require.Equal(t, "./asset."+ext, docs[0]["scalar"])
 						} else {
 							// Each occurrence must resolve; one cannot satisfy the other's assertion.
 							for _, field := range []string{"value", "scalar"} {
-								resolved, _ := parsed.Docs[0][field].(map[string]any)
+								resolved, _ := docs[0][field].(map[string]any)
 								require.Equal(t, tc.want, resolved["marker"], field)
 							}
 						}
-						encoded, err := json.Marshal(parsed.Docs)
+						encoded, err := json.Marshal(docs)
 						require.NoError(t, err)
 						require.Contains(t, string(encoded), `"internal":{`)
 						require.GreaterOrEqual(t, strings.Count(string(encoded), `"marker":"internal"`), 2)

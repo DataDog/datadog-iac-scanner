@@ -69,7 +69,7 @@ func TestStoreChartHandlesPanic(t *testing.T) {
 	require.True(t, rendered)
 	require.NotEmpty(t, chart.files.File)
 	require.NotPanics(t, func() {
-		storeChart(ctx, []*Service{service}, &chart, "scan", false, 15, &renderCoverage{})
+		storeChart(ctx, []*Service{service}, &chart, "scan", 15, &renderCoverage{})
 	})
 	require.Empty(t, src.failed)
 }

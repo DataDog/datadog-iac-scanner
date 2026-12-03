@@ -30,12 +30,6 @@ type InventorySink interface {
 	Fail(reason string)
 }
 
-// SetInventory makes the inspector report every Terraform resource and data
-// source it evaluates to sink. Reporting changes nothing in the scan.
-func (c *Inspector) SetInventory(sink InventorySink) {
-	c.inventory = sink
-}
-
 // terraformInventory turns evaluated Terraform resources into inventory rows.
 type terraformInventory struct {
 	sink      InventorySink

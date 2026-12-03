@@ -55,12 +55,9 @@ func Test_GetSummary(t *testing.T) {
 					"./assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
 				},
 				PathExtractionMap: map[string]model.ExtractedPathObject{
-					"/tmp/kics-extract-927163672": {
-						Path:      "./assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
-						LocalPath: true},
-					"/tmp/kics-extract-026568029": {
-						Path:      "./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
-						LocalPath: true},
+					"/tmp/remote-module-cache/vpc": {
+						Path: "https://user:secret@github.com/org/vpc.git?ref=v1.0.0",
+					},
 				},
 			},
 			expectedResult: model.Summary{
@@ -86,12 +83,12 @@ func Test_GetSummary(t *testing.T) {
 						"CRITICAL": 0,
 						"":         1,
 					},
-					TotalCounter:      1,
-					TotalBOMResources: 0,
+					TotalCounter: 1,
 				},
 				ScannedPaths: []string{
-					"./assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
+					"./assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
+					"https://github.com/org/vpc.git?ref=v1.0.0",
 				},
 			},
 		},
@@ -108,7 +105,7 @@ func Test_GetSummary(t *testing.T) {
 
 			require.Equal(t, tt.expectedResult.Counters, v.Counters)
 			require.Equal(t, tt.expectedResult.SeveritySummary, v.SeveritySummary)
-			require.ElementsMatch(t, tt.expectedResult.ScannedPaths, tt.pathParameters.ScannedPaths)
+			require.ElementsMatch(t, tt.expectedResult.ScannedPaths, v.ScannedPaths)
 		})
 	}
 }
@@ -141,14 +138,12 @@ func Test_PrintOutput(t *testing.T) {
 					ScanID:            "console",
 					SeverityCounters:  map[model.Severity]int{},
 					TotalCounter:      14,
-					TotalBOMResources: 0,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",
@@ -184,14 +179,12 @@ func Test_PrintOutput(t *testing.T) {
 					ScanID:            "console",
 					SeverityCounters:  map[model.Severity]int{},
 					TotalCounter:      14,
-					TotalBOMResources: 0,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",
@@ -227,14 +220,12 @@ func Test_PrintOutput(t *testing.T) {
 					ScanID:            "console",
 					SeverityCounters:  map[model.Severity]int{},
 					TotalCounter:      14,
-					TotalBOMResources: 0,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",

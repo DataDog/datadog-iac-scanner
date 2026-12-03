@@ -273,7 +273,7 @@ func TestCloneSharedParseDocumentRefreshesPath(t *testing.T) {
 // all overlapping arguments into a quadratic JSON buffer and copying them back.
 func TestNormalizeDocumentValueShellSourceSharing(t *testing.T) {
 	script := strings.Repeat("echo $(", 1000) + "npm publish" + strings.Repeat(")", 1000)
-	_, docs, _, _, err := (&cicd.Parser{}).Parse(t.Context(), []byte(fmt.Sprintf("on: push\njobs: {build: {steps: [{run: %q, shell: bash}]}}", script)), "ci.yml", false, 15)
+	_, docs, _, _, err := (&cicd.Parser{}).Parse(t.Context(), []byte(fmt.Sprintf("on: push\njobs: {build: {steps: [{run: %q, shell: bash}]}}", script)), "ci.yml", 15)
 	require.NoError(t, err)
 	step := docs[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
 	parsed := step["_parsed_run"].(*cicd.ParsedRun)

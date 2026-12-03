@@ -63,7 +63,7 @@ func parseTerraform(t *testing.T, path string) model.FileMetadatas {
 	content, err := os.ReadFile(filepath.Clean(path))
 	require.NoError(t, err)
 
-	_, docs, ignore, resolved, err := terraformParser.NewDefault().Parse(context.Background(), content, path, true, 15)
+	_, docs, ignore, resolved, err := terraformParser.NewDefault().Parse(context.Background(), content, path, 15)
 	require.NoError(t, err)
 
 	var out model.FileMetadatas
@@ -1620,9 +1620,9 @@ DatadogPolicy contains result if {
   }
 }`, tc.resourceType, tc.searchPrefix)
 			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
-				queries: []model.QueryMetadata{{Query: "data-override", Content: rule, Platform: "terraform", Aggregation: 1}},
+				queries:   []model.QueryMetadata{{Query: "data-override", Content: rule, Platform: "terraform", Aggregation: 1}},
+				inventory: &collectingSink{},
 			})
-			ins.SetInventory(&collectingSink{})
 			files := append(parseTerraform(t, main), parseTerraform(t, override)...)
 			vulns, err := ins.Inspect(t.Context(), "test", files, []string{"terraform"})
 			require.NoError(t, err)
@@ -1776,9 +1776,9 @@ DatadogPolicy contains result if {
 				overridePath = writeFile(t, root, "override.tf", tc.override)
 			}
 			ins := newTestInspector(t, inspectorOpts{repoPath: root, vb: DefaultVulnerabilityBuilder,
-				queries: []model.QueryMetadata{{Query: "acl", Content: tc.rule, Platform: "terraform", Aggregation: 1}},
+				queries:   []model.QueryMetadata{{Query: "acl", Content: tc.rule, Platform: "terraform", Aggregation: 1}},
+				inventory: &collectingSink{},
 			})
-			ins.SetInventory(&collectingSink{})
 			files := parseTerraform(t, path)
 			if overridePath != "" {
 				files = append(files, parseTerraform(t, overridePath)...)

@@ -18,39 +18,14 @@ func TestQuery(t *testing.T) {
 		expected []model.QueryMetadata
 	}{
 		{
-			name: "All rules",
-			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-			},
+			name:     "All rules",
+			params:   QueryInspectorParameters{},
 			expected: queries,
-		},
-		{
-			name: "No experimental",
-			params: QueryInspectorParameters{
-				ExperimentalQueries: false,
-				BomQueries:          true,
-			},
-			expected: []model.QueryMetadata{
-				queries[0] /* queries[1] is experimental */, queries[2],
-			},
-		},
-		{
-			name: "No BOM queries",
-			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          false,
-			},
-			expected: []model.QueryMetadata{
-				queries[0], queries[1], /* queries[2] has severity=TRACE */
-			},
 		},
 		{
 			name: "ExcludeQueries ByIDs",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{ByIDs: []string{"dockerfile-gcp-rule-1"}},
+				ExcludeQueries: QueryFilter{ByIDs: []string{"dockerfile-gcp-rule-1"}},
 			},
 			expected: []model.QueryMetadata{
 				/* queries[0] is excluded */ queries[1], queries[2],
@@ -59,9 +34,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueries BySeverities",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{BySeverities: []string{"MEDIUM"}},
+				ExcludeQueries: QueryFilter{BySeverities: []string{"MEDIUM"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0] /* queries[1] has severity=MEDIUM */, queries[2],
@@ -70,9 +43,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueries ByCategories",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{ByCategories: []string{"Supply-Chain"}},
+				ExcludeQueries: QueryFilter{ByCategories: []string{"Supply-Chain"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0], queries[1], /* queries[2] has category=Supply-Chain */
@@ -81,9 +52,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueries ByMultipleCategories",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{ByCategories: []string{"Supply-Chain", "Encryption"}},
+				ExcludeQueries: QueryFilter{ByCategories: []string{"Supply-Chain", "Encryption"}},
 			},
 			expected: []model.QueryMetadata{
 				/* queries[0] has category=Encryption */ queries[1], /* queries[2] has category=Supply-Chain */
@@ -92,8 +61,6 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueries ByMultipleCriteria",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
 				ExcludeQueries: QueryFilter{
 					ByIDs:        []string{"rule-2"},
 					ByCategories: []string{"Supply-Chain"},
@@ -106,9 +73,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueries ByIDs",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{ByIDs: []string{"rule-2", "grpc-common-rule-3"}},
+				IncludeQueries: QueryFilter{ByIDs: []string{"rule-2", "grpc-common-rule-3"}},
 			},
 			expected: []model.QueryMetadata{
 				/* queries[0] is not included */ queries[1], queries[2],
@@ -117,20 +82,16 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueries BySeverities",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{BySeverities: []string{"HIGH"}},
+				IncludeQueries: QueryFilter{BySeverities: []string{"HIGH"}},
 			},
 			expected: []model.QueryMetadata{
-				queries[0], /* queries[1] has severity=MEDIUM, queries[2] has severity=TRACE */
+				queries[0], /* queries[1] has severity=MEDIUM, queries[2] has severity=LOW */
 			},
 		},
 		{
 			name: "IncludeQueries ByCategories",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{ByCategories: []string{"Backup"}},
+				IncludeQueries: QueryFilter{ByCategories: []string{"Backup"}},
 			},
 			expected: []model.QueryMetadata{
 				/* queries[0] has category=Encryption */ queries[1], /* queries[2] has category=Supply-Chain */
@@ -139,35 +100,29 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueries BySeverities multiple",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{BySeverities: []string{"HIGH", "MEDIUM"}},
+				IncludeQueries: QueryFilter{BySeverities: []string{"HIGH", "MEDIUM"}},
 			},
 			expected: []model.QueryMetadata{
-				queries[0], queries[1], /* queries[2] has severity=TRACE */
+				queries[0], queries[1], /* queries[2] has severity=LOW */
 			},
 		},
 		{
 			name: "IncludeQueries BySeverities and ByCategories",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
 				IncludeQueries: QueryFilter{
 					BySeverities: []string{"HIGH"},
 					ByCategories: []string{"Encryption", "Backup"},
 				},
 			},
 			expected: []model.QueryMetadata{
-				queries[0], /* queries[1]: MEDIUM not in HIGH; queries[2]: TRACE not in HIGH */
+				queries[0], /* queries[1]: MEDIUM not in HIGH; queries[2]: LOW not in HIGH */
 			},
 		},
 		{
 			name: "IncludeQueries and ExcludeQueries",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{BySeverities: []string{"HIGH", "MEDIUM"}},
-				ExcludeQueries:      QueryFilter{ByCategories: []string{"Backup"}},
+				IncludeQueries: QueryFilter{BySeverities: []string{"HIGH", "MEDIUM"}},
+				ExcludeQueries: QueryFilter{ByCategories: []string{"Backup"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0], /* queries[1]: included by severity but excluded by category; queries[2]: not included */
@@ -176,10 +131,8 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueries and ExcludeQueries by different criteria",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{ByCategories: []string{"Encryption", "Supply-Chain"}},
-				ExcludeQueries:      QueryFilter{BySeverities: []string{"TRACE"}},
+				IncludeQueries: QueryFilter{ByCategories: []string{"Encryption", "Supply-Chain"}},
+				ExcludeQueries: QueryFilter{BySeverities: []string{"LOW"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0], /* queries[1]: not included; queries[2]: included but excluded by severity */
@@ -188,9 +141,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueriesById works with legacy id",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{ByIDs: []string{"rule-2"}},
+				IncludeQueries: QueryFilter{ByIDs: []string{"rule-2"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[1],
@@ -199,9 +150,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "IncludeQueriesById works with regular id",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				IncludeQueries:      QueryFilter{ByIDs: []string{"common-rule-2"}},
+				IncludeQueries: QueryFilter{ByIDs: []string{"common-rule-2"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[1],
@@ -210,9 +159,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueriesById works with legacy id",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{ByIDs: []string{"rule-2"}},
+				ExcludeQueries: QueryFilter{ByIDs: []string{"rule-2"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0] /* queries[1] excluded */, queries[2],
@@ -221,9 +168,7 @@ func TestQuery(t *testing.T) {
 		{
 			name: "ExcludeQueriesById works with regular id",
 			params: QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-				ExcludeQueries:      QueryFilter{ByIDs: []string{"common-rule-2"}},
+				ExcludeQueries: QueryFilter{ByIDs: []string{"common-rule-2"}},
 			},
 			expected: []model.QueryMetadata{
 				queries[0] /* queries[1] excluded */, queries[2],
@@ -237,6 +182,31 @@ func TestQuery(t *testing.T) {
 			assert.Equal(t, tc.expected, actual)
 		})
 	}
+}
+
+func TestSourceExcludesTestingAndTraceRules(t *testing.T) {
+	testRules := append([]*datadog.Rule{}, rules...)
+	testRules = append(testRules,
+		&datadog.Rule{
+			ID:          "testing-rule",
+			Name:        "testing-rule",
+			Platform:    "Dockerfile",
+			Severity:    "HIGH",
+			IsTesting:   true,
+			IsPublished: true,
+		},
+		&datadog.Rule{
+			ID:          "trace-rule",
+			Name:        "trace-rule",
+			Platform:    "Dockerfile",
+			Severity:    model.SeverityTrace,
+			IsPublished: true,
+		},
+	)
+	source := getDatadogSource(t, testRules)
+	actual, err := source.GetQueries(t.Context(), &QueryInspectorParameters{})
+	require.NoError(t, err)
+	assert.Equal(t, queries, actual)
 }
 
 func TestSourceWithWantedPlatforms(t *testing.T) {
@@ -284,57 +254,7 @@ func TestSourceWithWantedPlatforms(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := getDatadogSource(t, rules, WithWantedPlatforms(tc.wantedPlatforms))
-			actual, err := source.GetQueries(t.Context(), &QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-			})
-			assert.NoError(t, err)
-			assert.Equal(t, tc.expected, actual)
-		})
-	}
-}
-
-func TestSourceWithWantedProviders(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		wantedProviders []string
-		expected        []model.QueryMetadata
-	}{
-		{
-			name:            "All rules",
-			wantedProviders: []string{""},
-			expected:        queries,
-		},
-		{
-			name:            "1 provider",
-			wantedProviders: []string{"gcp"},
-			expected: []model.QueryMetadata{
-				queries[0],
-				queries[2], // Common is always included
-			},
-		},
-		{
-			name:            "2 providers",
-			wantedProviders: []string{"gcp", "common"},
-			expected: []model.QueryMetadata{
-				queries[0],
-				queries[2], // Common is always included
-			},
-		},
-		{
-			name:            "Providers that don't exist",
-			wantedProviders: []string{"xxxx", "yyyy"},
-			expected: []model.QueryMetadata{
-				queries[2], // Common is always included
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := getDatadogSource(t, rules, WithWantedCloudProviders(tc.wantedProviders))
-			actual, err := source.GetQueries(t.Context(), &QueryInspectorParameters{
-				ExperimentalQueries: true,
-				BomQueries:          true,
-			})
+			actual, err := source.GetQueries(t.Context(), &QueryInspectorParameters{})
 			assert.NoError(t, err)
 			assert.Equal(t, tc.expected, actual)
 		})
@@ -448,7 +368,7 @@ func TestFilterRulesMatchesLegacyIds(t *testing.T) {
 		LegacyIds:   []string{"old-renamed-id", "merged-rule-id"},
 		IsPublished: true,
 	}
-	s := &DatadogSource{wantedPlatforms: []string{""}, wantedCloudProviders: []string{""}}
+	s := &DatadogSource{wantedPlatforms: []string{""}}
 
 	for _, tc := range []struct {
 		name       string
@@ -511,7 +431,7 @@ var rules = []*datadog.Rule{
 		RegoQuery:        []byte("query text 2"),
 		Severity:         "MEDIUM",
 		Category:         "Backup",
-		IsTesting:        true,
+		IsTesting:        false,
 		IsPublished:      true,
 	},
 	{
@@ -522,7 +442,7 @@ var rules = []*datadog.Rule{
 		Platform:         "GRPC",
 		Type:             "rego",
 		RegoQuery:        []byte("query text 3"),
-		Severity:         "TRACE",
+		Severity:         "LOW",
 		Category:         "Supply-Chain",
 		Provider:         ptr("common"),
 		Aggregation:      ptr(2),
@@ -583,7 +503,7 @@ var queries = []model.QueryMetadata{
 		},
 		Platform:     "common",
 		Aggregation:  1,
-		Experimental: true,
+		Experimental: false,
 	},
 	{
 		InputData: "{}",
@@ -594,7 +514,7 @@ var queries = []model.QueryMetadata{
 			"queryName":       "short 3",
 			"descriptionText": "full 3",
 			"platform":        "GRPC",
-			"severity":        "TRACE",
+			"severity":        "LOW",
 			"category":        "Supply-Chain",
 			"cloudProvider":   "common",
 			"aggregation":     2,

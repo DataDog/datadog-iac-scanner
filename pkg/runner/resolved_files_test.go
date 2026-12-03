@@ -38,7 +38,7 @@ func newYAMLResolvedService(
 	parsers, err := parser.NewBuilder(ctx).
 		WithFS(vfs.DiskFS{}).
 		Add(&yamlParser.Parser{}).
-		Build([]string{"kubernetes"}, nil)
+		Build([]string{"kubernetes"})
 	require.NoError(t, err)
 	require.Len(t, parsers, 1)
 
@@ -88,7 +88,7 @@ func TestStoreResolvedFilesParsesHelmJSONWithYAMLParser(t *testing.T) {
 
 	service, store := newYAMLResolvedService(t, ctx)
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "helm-crds", false, 15)
+	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "helm-crds", 15)
 
 	files, err := store.GetFiles(ctx, "helm-crds")
 	require.NoError(t, err)
@@ -136,7 +136,7 @@ func TestStoreResolvedFilesLazilyReconstructsHelmCRDLineInfo(t *testing.T) {
 			continue
 		}
 		parsed, parseErr := service.parseResolvedFile(
-			ctx, rfile.FileName, rfile.OriginalData, model.KindHELM, false, false, 15)
+			ctx, rfile.FileName, rfile.OriginalData, model.KindHELM, false, 15)
 		require.NoError(t, parseErr)
 		require.Greater(t, len(parsed.Docs), rfile.SourceDocumentIndex)
 		expectedDocument := parsed.Docs[rfile.SourceDocumentIndex]
@@ -148,7 +148,7 @@ func TestStoreResolvedFilesLazilyReconstructsHelmCRDLineInfo(t *testing.T) {
 	}
 	require.Len(t, expectedByName, 6)
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "lazy-crd-line-info", false, 15)
+	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "lazy-crd-line-info", 15)
 	files, err := store.GetFiles(ctx, "lazy-crd-line-info")
 	require.NoError(t, err)
 
@@ -191,7 +191,7 @@ func TestStoreResolvedFilesKeepsRenderedLineInfoForHelmTemplates(t *testing.T) {
 			Content:      []byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: api\n"),
 			OriginalData: []byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: {{ .Values.name }}\n"),
 		}},
-	}, model.KindHELM, "rendered-template-line-info", false, 15)
+	}, model.KindHELM, "rendered-template-line-info", 15)
 
 	files, err := store.GetFiles(ctx, "rendered-template-line-info")
 	require.NoError(t, err)
@@ -221,7 +221,7 @@ func TestStoreResolvedFilesKeepsHelmInvocation(t *testing.T) {
 				HelmInvocations: model.HelmInvocations{{RenderedLine: 1, Position: model.ResourceLine{Line: 2, Col: 0}}},
 			},
 		},
-	}, model.KindHELM, "helm-source-document-index", false, 15)
+	}, model.KindHELM, "helm-source-document-index", 15)
 
 	files, err := store.GetFiles(ctx, "helm-source-document-index")
 	require.NoError(t, err)
@@ -241,7 +241,7 @@ func TestStoreResolvedFilesKeepsRenderedContentOfInvocations(t *testing.T) {
 			OriginalData:    []byte("{{ include \"header\" . }}\n"),
 			HelmInvocations: model.HelmInvocations{{RenderedLine: 1, RenderedEnd: 5, Position: model.ResourceLine{Line: 1}}},
 		}},
-	}, model.KindHELM, "helm-invocations", false, 15)
+	}, model.KindHELM, "helm-invocations", 15)
 
 	files, err := store.GetFiles(ctx, "helm-invocations")
 	require.NoError(t, err)
@@ -261,7 +261,7 @@ func TestStoreResolvedFilesKeepsCRDSuppressionLines(t *testing.T) {
 			OriginalData: original,
 			IsCRD:        true,
 		}},
-	}, model.KindHELM, "crd-suppression", false, 15)
+	}, model.KindHELM, "crd-suppression", 15)
 
 	files, err := store.GetFiles(ctx, "crd-suppression")
 	require.NoError(t, err)
@@ -283,7 +283,7 @@ func TestStoreResolvedFilesContinuesAfterUnsupportedFile(t *testing.T) {
 		},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "unsupported-sibling", false, 15)
+	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "unsupported-sibling", 15)
 
 	files, err := store.GetFiles(ctx, "unsupported-sibling")
 	require.NoError(t, err)
@@ -305,7 +305,7 @@ func TestStoreResolvedFilesContinuesAfterMalformedFile(t *testing.T) {
 		},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "malformed-sibling", false, 15)
+	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "malformed-sibling", 15)
 
 	files, err := store.GetFiles(ctx, "malformed-sibling")
 	require.NoError(t, err)
@@ -335,7 +335,7 @@ func TestStoreResolvedFilesSkipsCommentOnlyRenderedTemplate(t *testing.T) {
 				OriginalData: []byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: api\n"),
 			},
 		},
-	}, model.KindHELM, "comment-only-sibling", false, 15)
+	}, model.KindHELM, "comment-only-sibling", 15)
 
 	files, err := store.GetFiles(ctx, "comment-only-sibling")
 	require.NoError(t, err)
@@ -348,7 +348,7 @@ func TestStoreResolvedFilesSkipsHelmJSONOnJSONParser(t *testing.T) {
 	ctx := context.Background()
 	parsers, err := parser.NewBuilder(ctx).
 		Add(&jsonParser.Parser{}).
-		Build([]string{"kubernetes"}, nil)
+		Build([]string{"kubernetes"})
 	require.NoError(t, err)
 	require.Len(t, parsers, 1)
 
@@ -367,7 +367,7 @@ func TestStoreResolvedFilesSkipsHelmJSONOnJSONParser(t *testing.T) {
 		}},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "json-parser", false, 15)
+	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "json-parser", 15)
 
 	files, err := store.GetFiles(ctx, "json-parser")
 	require.NoError(t, err)
@@ -740,7 +740,7 @@ data:
 				assert.NoError(t, ctx.Err(), "a completed worker must let the next render start")
 			}
 		}
-		service.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, false, 15)
+		service.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, 15)
 	})
 	rendered, err := render(ctx, roots)
 	require.NoError(t, err)
@@ -801,10 +801,10 @@ func TestHelmOrdinaryCommentDoesNotSuppressTheLineBelowIt(t *testing.T) {
 	suppressed := "kind: Pod\nspec:\n  initContainers:\n    # dd-iac-scan ignore-line\n" +
 		"    - name: init\n  containers:\n    - name: a\n"
 	s := &Service{Parser: yamlParserOf(t)}
-	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, false, 15)
+	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, 15)
 	require.NoError(t, err)
 	require.Empty(t, lines)
-	lines, err = s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(suppressed), model.KindHELM, false, false, 15)
+	lines, err = s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(suppressed), model.KindHELM, false, 15)
 	require.NoError(t, err)
 	require.Contains(t, lines, 5)
 }
@@ -854,7 +854,7 @@ func TestHelmQuotedScalarEndingInHashDoesNotLoseSuppression(t *testing.T) {
 	template := "kind: ConfigMap\nmetadata:\n  annotations:\n    note: \"first\n      # last\"\n  name: x\n" +
 		"# dd-iac-scan ignore-line\ndata: {{ .V }}\n"
 	s := &Service{Parser: yamlParserOf(t)}
-	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, false, 15)
+	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, 15)
 	require.NoError(t, err)
 	require.Contains(t, lines, 8)
 }
@@ -863,14 +863,14 @@ func TestHelmOrdinaryMentionDoesNotSuppressTheLineBelowIt(t *testing.T) {
 	template := "kind: Pod\nspec:\n  initContainers:\n    # Report this init container through dd-iac-scan\n" +
 		"    {{- include \"wait\" . | nindent 4 }}\n  containers:\n    - name: a\n"
 	s := &Service{Parser: yamlParserOf(t)}
-	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, false, 15)
+	lines, err := s.getOriginalIgnoreLines(context.Background(), "t.yaml", []byte(template), model.KindHELM, false, 15)
 	require.NoError(t, err)
 	require.Empty(t, lines)
 }
 
 func yamlParserOf(t *testing.T) *parser.Parser {
 	t.Helper()
-	parsers, err := parser.NewBuilder(context.Background()).Add(&yamlParser.Parser{}).Build([]string{""}, []string{""})
+	parsers, err := parser.NewBuilder(context.Background()).Add(&yamlParser.Parser{}).Build([]string{""})
 	require.NoError(t, err)
 	require.NotEmpty(t, parsers)
 	return parsers[0]

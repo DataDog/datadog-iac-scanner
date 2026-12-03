@@ -36,7 +36,7 @@ func scanOnDisk(t *testing.T, files map[string]string, roots ...string) ([]*Serv
 	services, _ := buildServices(t, ctx, vfs.DiskFS{}, fsp, paths...)
 	src, ok := DiskSourceProvider(services)
 	require.True(t, ok)
-	require.NoError(t, PrepareDiskSources(ctx, src, services, "scan", false, 5))
+	require.NoError(t, PrepareDiskSources(ctx, src, services, "scan", 5))
 	return services, dir
 }
 
@@ -54,7 +54,7 @@ func scanInMemory(t *testing.T, files map[string]string) []*Service {
 	services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
 	src, ok := MemorySourceProvider(services)
 	require.True(t, ok)
-	require.NoError(t, PrepareMemorySources(ctx, src, services, "scan", false, 5))
+	require.NoError(t, PrepareMemorySources(ctx, src, services, "scan", 5))
 	return services
 }
 

@@ -21,7 +21,7 @@ type Parser struct {
 
 // Parse parses .ini file and returns it as a Document
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,

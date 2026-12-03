@@ -32,11 +32,10 @@ type ParserOptions struct {
 	MergeAllow        []string
 	IncludeJSON       bool
 	Types             []string
-	CloudProviders    []string
 }
 
 // BuildDefaultParsers registers all scanner parsers in canonical order and
-// builds the filtered parser slice for the requested platforms and cloud providers.
+// builds the filtered parser slice for the requested platforms.
 func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Parser, error) {
 	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.TerraformVarsPath, opts.SCIInfo)
 	if len(opts.MergeAllow) > 0 {
@@ -60,5 +59,5 @@ func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Pa
 		b.Add(&jsonParser.Parser{FS: opts.FS})
 	}
 
-	return b.Build(opts.Types, opts.CloudProviders)
+	return b.Build(opts.Types)
 }

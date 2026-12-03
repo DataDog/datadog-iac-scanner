@@ -21,7 +21,7 @@ import (
 
 func buildTestParser(t *testing.T, ctx context.Context, add func(*parser.Builder) *parser.Builder) *parser.Parser {
 	t.Helper()
-	ps, err := add(parser.NewBuilder(ctx)).Build([]string{""}, []string{""})
+	ps, err := add(parser.NewBuilder(ctx)).Build([]string{""})
 	require.NoError(t, err)
 	require.Len(t, ps, 1)
 	return ps[0]
@@ -40,7 +40,7 @@ func TestEnsureLineInfoDocument_matchesEagerParse(t *testing.T) {
 	p := buildTestParser(t, ctx, func(b *parser.Builder) *parser.Builder {
 		return b.Add(terraformParser.NewDefault())
 	})
-	parsed, err := p.Parse(ctx, path, content, false, false, 15)
+	parsed, err := p.Parse(ctx, path, content, false, 15)
 	require.NoError(t, err)
 	require.Len(t, parsed.Docs, 1)
 
@@ -50,7 +50,7 @@ func TestEnsureLineInfoDocument_matchesEagerParse(t *testing.T) {
 		FilePath:          path,
 		LinesOriginalData: utils.SplitLines(parsed.Content),
 	}
-	loader := newLineInfoLoader(p, path, 0, false, false, 15, false)
+	loader := newLineInfoLoader(p, path, 0, false, 15, false)
 	lazyDoc, err := loader(ctx, file)
 	require.NoError(t, err)
 
@@ -73,13 +73,13 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, minified, 0o600))
 
 	jp := &jsonParser.Parser{}
-	_, eagerFromMinified, _, _, err := jp.Parse(ctx, minified, path, false, 1)
+	_, eagerFromMinified, _, _, err := jp.Parse(ctx, minified, path, 1)
 	require.NoError(t, err)
 
 	p := buildTestParser(t, ctx, func(b *parser.Builder) *parser.Builder {
 		return b.Add(jp)
 	})
-	parsed, err := p.Parse(ctx, path, minified, false, false, 1)
+	parsed, err := p.Parse(ctx, path, minified, false, 1)
 	require.NoError(t, err)
 	require.NotEqual(t, string(minified), parsed.Content)
 
@@ -89,7 +89,7 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 		FilePath:          path,
 		LinesOriginalData: utils.SplitLines(parsed.Content),
 	}
-	loader := newLineInfoLoader(p, path, 0, false, false, 1, false)
+	loader := newLineInfoLoader(p, path, 0, false, 1, false)
 	lazyDoc, err := loader(ctx, file)
 	require.NoError(t, err)
 	require.False(t, reflect.DeepEqual(eagerFromMinified[0], lazyDoc),
@@ -97,7 +97,7 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 
 	// The lazy document holds the resource lines of a full reparse, the
 	// only part of a plan line detection reads.
-	reparsed, err := p.Parse(ctx, path, []byte(parsed.Content), false, false, 1)
+	reparsed, err := p.Parse(ctx, path, []byte(parsed.Content), false, 1)
 	require.NoError(t, err)
 	lazyJ, err := json.Marshal(lazyDoc)
 	require.NoError(t, err)
@@ -106,7 +106,7 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 	require.JSONEq(t, string(reparsedJ), string(lazyJ))
 
 	// An exported line-info payload holds the whole reparse.
-	exportedDoc, err := newLineInfoLoader(p, path, 0, false, false, 1, true)(ctx, file)
+	exportedDoc, err := newLineInfoLoader(p, path, 0, false, 1, true)(ctx, file)
 	require.NoError(t, err)
 	exportedJ, err := json.Marshal(exportedDoc)
 	require.NoError(t, err)
@@ -133,7 +133,7 @@ func TestYAMLAliasMetadataSurvivesSharedParse(t *testing.T) {
 				}
 			}
 			content := []byte(source)
-			parsed, err := p.Parse(parser.WithLazyLineInfo(ctx), "first.yaml", content, false, false, 15)
+			parsed, err := p.Parse(parser.WithLazyLineInfo(ctx), "first.yaml", content, false, 15)
 			require.NoError(t, err)
 			require.Equal(t, []bool{false, false, true}, parsed.YAMLAliasDocuments)
 			require.Equal(t, []int{1, 5, 8}, parsed.YAMLSourceLines)
@@ -143,7 +143,7 @@ func TestYAMLAliasMetadataSurvivesSharedParse(t *testing.T) {
 			svc := &Service{Parser: p, Tracker: noopTracker{}, Storage: nopLineInfoStorage{}}
 			for _, filename := range []string{"first.yaml", "second.yaml"} {
 				data := append([]byte(nil), content...)
-				require.NoError(t, svc.sinkContent(ctx, filename, "scan", &Content{Content: &data}, nil, false, 15))
+				require.NoError(t, svc.sinkContent(ctx, filename, "scan", &Content{Content: &data}, nil, 15))
 			}
 			require.Len(t, svc.parsedShares, 1)
 			require.Len(t, svc.files, 6)

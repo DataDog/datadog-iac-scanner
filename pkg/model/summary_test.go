@@ -140,7 +140,6 @@ func TestCreateSummary(t *testing.T) {
 					SeverityCritical: 0,
 				},
 			},
-			Bom:          []QueryResult{},
 			Queries:      []QueryResult{},
 			ScannedPaths: []string{},
 			FilePaths:    make(map[string]string),
@@ -165,7 +164,6 @@ func TestCreateSummary(t *testing.T) {
 				},
 				TotalCounter: 1,
 			},
-			Bom: []QueryResult{},
 			Queries: []QueryResult{
 				{
 					QueryName: "query_name",
@@ -212,8 +210,7 @@ func TestModel_resolvePath(t *testing.T) {
 				filePath: filepath.FromSlash("/tmp/file/vuln"),
 				pathExtractionMap: map[string]ExtractedPathObject{
 					filepath.FromSlash("/tmp"): {
-						Path:      filepath.FromSlash("https//test/relativepath/testing?paramKey=paramVal"),
-						LocalPath: false,
+						Path: filepath.FromSlash("https//test/relativepath/testing?paramKey=paramVal"),
 					},
 				},
 				downloadDir: "/tmp",
@@ -226,8 +223,7 @@ func TestModel_resolvePath(t *testing.T) {
 				filePath: filepath.FromSlash("/tmp/file/vuln"),
 				pathExtractionMap: map[string]ExtractedPathObject{
 					filepath.FromSlash("/tmp"): {
-						Path:      filepath.FromSlash("https//test/relativepath/testing?paramKey=paramVal&paramKey2=paramVal2"),
-						LocalPath: false,
+						Path: filepath.FromSlash("https//test/relativepath/testing?paramKey=paramVal&paramKey2=paramVal2"),
 					},
 				},
 				downloadDir: "/tmp",
@@ -240,8 +236,7 @@ func TestModel_resolvePath(t *testing.T) {
 				filePath: filepath.Join(pwd, filepath.FromSlash("assets/queries/dockerfile/image_version_not_explicit/test/negative.dockerfile")),
 				pathExtractionMap: map[string]ExtractedPathObject{
 					filepath.FromSlash("/tmp"): {
-						Path:      filepath.Join(pwd, filepath.FromSlash("/assets/queries/dockerfile")),
-						LocalPath: true,
+						Path: filepath.Join(pwd, filepath.FromSlash("/assets/queries/dockerfile")),
 					},
 				},
 				downloadDir: pwd,
@@ -574,15 +569,6 @@ func TestSummary_WithoutSuppressed(t *testing.T) {
 				},
 			},
 		},
-		Bom: QueryResultSlice{
-			{
-				QueryID: "bom",
-				Files: []VulnerableFile{
-					{FileName: "bom-active.tf", Line: 1},
-					{FileName: "bom-suppressed.tf", Line: 2, IsSuppressed: true},
-				},
-			},
-		},
 	}
 
 	filtered := original.WithoutSuppressed()
@@ -593,15 +579,10 @@ func TestSummary_WithoutSuppressed(t *testing.T) {
 	require.Equal(t, "active.tf", filtered.Queries[0].Files[0].FileName)
 	require.Equal(t, "all-active", filtered.Queries[1].QueryID)
 
-	require.Len(t, filtered.Bom, 1)
-	require.Len(t, filtered.Bom[0].Files, 1)
-	require.Equal(t, "bom-active.tf", filtered.Bom[0].Files[0].FileName)
-
 	// Original is untouched so SARIF can still emit suppressions.
 	require.Len(t, original.Queries, 3)
 	require.Len(t, original.Queries[0].Files, 2)
 	require.True(t, original.Queries[0].Files[1].IsSuppressed)
-	require.Len(t, original.Bom[0].Files, 2)
 }
 
 func TestRemoveAllURLCredentials(t *testing.T) {
@@ -612,12 +593,10 @@ func TestRemoveAllURLCredentials(t *testing.T) {
 		{
 			pathExtractionMap: map[string]ExtractedPathObject{
 				"/tmp/file/vuln": {
-					Path:      "https://user:password@git1.url.com/test.git",
-					LocalPath: false,
+					Path: "https://user:password@git1.url.com/test.git",
 				},
 				"/tmp/file/vuln2": {
-					Path:      "https://myToken123@my2.domain/test.git",
-					LocalPath: false,
+					Path: "https://myToken123@my2.domain/test.git",
 				},
 			},
 			want: map[string]string{
@@ -628,8 +607,7 @@ func TestRemoveAllURLCredentials(t *testing.T) {
 		{
 			pathExtractionMap: map[string]ExtractedPathObject{
 				"/tmp/file/vuln": {
-					Path:      "/user/archive.zip",
-					LocalPath: true,
+					Path: "/user/archive.zip",
 				},
 			},
 			want: map[string]string{
@@ -652,8 +630,7 @@ func TestCanonicalReportedPath(t *testing.T) {
 	// The map's keys and the detected paths use the platform's own
 	// separators, as the scan produces them.
 	extractionMap := map[string]ExtractedPathObject{
-		filepath.FromSlash("/scan/checkout-1"): {Path: "registry.example.com/org/module?ref=v1.2.3", LocalPath: false},
-		filepath.FromSlash("/scan/extracted"):  {Path: filepath.FromSlash("/tmp/inner/archive"), LocalPath: true},
+		filepath.FromSlash("/scan/checkout-1"): {Path: "registry.example.com/org/module?ref=v1.2.3"},
 	}
 	detected := filepath.FromSlash("/scan/checkout-1/main.tf")
 
@@ -663,8 +640,6 @@ func TestCanonicalReportedPath(t *testing.T) {
 	native := CanonicalReportedPath(detected, extractionMap)
 	require.Equal(t, filepath.FromSlash("registry.example.com/org/module/main.tf"), native)
 	require.Equal(t, native, CanonicalReportedPath("/scan/checkout-1/main.tf", extractionMap))
-	require.Equal(t, filepath.FromSlash("archive/main.tf"),
-		CanonicalReportedPath(filepath.FromSlash("/scan/extracted/main.tf"), extractionMap))
 
 	// Outside every checkout: untouched, byte for byte.
 	require.Equal(t, "src/a/b/c.yaml", CanonicalReportedPath("src/a/b/c.yaml", extractionMap))
@@ -709,9 +684,6 @@ func TestReportPathRepositoryRootForms(t *testing.T) {
 			require.Equal(t, filepath.Join("infra", "main.tf"), ReportPath(file, nil, root))
 			modules := map[string]ExtractedPathObject{cache: {Path: source}}
 			require.Equal(t, filepath.FromSlash("git::https://example.com/modules.git//selected/sub/main.tf"),
-				ReportPath(filepath.Join(cache, "sub", "main.tf"), modules, root))
-			modules[cache] = ExtractedPathObject{Path: filepath.Join(repo, "archive.tar.gz"), LocalPath: true}
-			require.Equal(t, filepath.Join("archive.tar.gz", "sub", "main.tf"),
 				ReportPath(filepath.Join(cache, "sub", "main.tf"), modules, root))
 		})
 	}

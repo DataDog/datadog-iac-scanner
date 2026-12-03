@@ -216,7 +216,55 @@ func hashBaseInputData(baseInputData map[string]string) map[string]uint64 {
 
 // VulnerabilityBuilder represents a function that will build a vulnerability
 type VulnerabilityBuilder func(ctx context.Context, qCtx *QueryContext, tracker Tracker, v interface{},
-	detector *detector.DetectLine, useOldSeverities bool, queryDuration time.Duration) (*model.Vulnerability, error)
+	detector *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error)
+
+// InspectorOptions configures an Inspector constructed by NewInspector.
+// QueriesSource and Tracker are required.
+type InspectorOptions struct {
+	QueriesSource source.QueriesSource
+	VulnBuilder   VulnerabilityBuilder
+	Tracker       Tracker
+	QueryParams   *source.QueryInspectorParameters
+	RuleConfigs   map[string]config.IacRuleConfig
+	RepoPath      string
+	NeedsLog      bool
+	NumWorkers    int
+	FlagEvaluator featureflags.FlagEvaluator
+	FS            vfs.FS
+	UseRulesCache bool
+
+	RemoteModuleDirs       map[string]RemoteModuleDirectory
+	RemoteModuleProvenance map[string]RemoteModuleProvenance
+	ExternalModulePaths    []string
+	// Inventory makes the inspector report every Terraform resource and data
+	// source it evaluates to the sink. Reporting changes nothing in the scan.
+	Inventory InventorySink
+	// TerraformRootVars supplies the scan's explicitly selected Terraform inputs.
+	TerraformRootVars map[string]cty.Value
+	// MergeAllow restricts OpenTofu twin-shadowing to inventory paths.
+	MergeAllow []string
+	// ReleaseDocumentsAfterPayload drops each file's Document map once the OPA
+	// payload is built. Set unless the report later consumes Combine output
+	// with lineInfo=false (JSON payload export without line info).
+	ReleaseDocumentsAfterPayload bool
+	// ReleasePostEvalData drops OriginalData and LinesOriginalData after the
+	// eval+decode phases (see releasePostEvalFileData) and enables per-file
+	// line-info tree discarding during decode. OriginalData stays live
+	// through decode so discarded line-info trees can be rebuilt by reparse.
+	ReleasePostEvalData bool
+	// CompactFindingsAtDecode keeps one finding per identity as each rule's
+	// findings are decoded, so a module instantiated per count/for_each instance
+	// does not have every duplicate instance of its findings held in memory until
+	// storage reduces them at the end of the scan.
+	//
+	// Only a caller that, like storage, keeps the last finding of each identity
+	// and drops the rest should enable this: it must stay off for a caller that
+	// reads Inspect's return value directly, such as the test-rules rule
+	// harness, because identity does not include the line for most platforms and
+	// collapsing at decode would silently drop a second genuine violation of one
+	// rule on one resource (e.g. two ingress blocks in one security group).
+	CompactFindingsAtDecode bool
+}
 
 // PreparedQuery includes the opaQuery and its metadata
 type PreparedQuery struct {
@@ -242,7 +290,6 @@ type Inspector struct {
 	repoPath             string
 	enableCoverageReport bool
 	coverageReport       cover.Report
-	useOldSeverities     bool
 	numWorkers           int
 	flagEvaluator        featureflags.FlagEvaluator
 	useRulesCache        bool
@@ -259,7 +306,7 @@ type Inspector struct {
 	terraformRootVars      map[string]cty.Value
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
-	// afterwards (see SetReleaseDocumentsAfterPayload).
+	// afterwards (see InspectorOptions.ReleaseDocumentsAfterPayload).
 	releaseDocumentsAfterPayload bool
 	// releasePostEvalData drops OriginalData and LinesOriginalData after eval,
 	// once detectors and lazy line-info reparses no longer need them.
@@ -268,21 +315,13 @@ type Inspector struct {
 	// detection when releasePostEvalData is enabled (OriginalData stays until
 	// post-eval so the loader can rebuild).
 	discardLineInfoAfterUse bool
-	// evalGcRelief enables the eval-phase forced-GC ticker; the scanner sets it
+	// evalGcRelief enables the eval-phase forced-GC ticker; the runner sets it
 	// from its live-heap gate (see SetEvalGcRelief).
 	evalGcRelief bool
 	// compactFindingsAtDecode keeps one finding per identity as each rule's
 	// findings are decoded (see findingSet) instead of returning every decoded
-	// finding (see SetCompactFindingsAtDecode).
+	// finding (see InspectorOptions.CompactFindingsAtDecode).
 	compactFindingsAtDecode bool
-}
-
-func (c *Inspector) SetRemoteModuleDirectories(sourceToDir map[string]RemoteModuleDirectory) {
-	c.remoteModuleDirs = sourceToDir
-}
-
-func (c *Inspector) SetRemoteModuleProvenance(sourceToProvenance map[string]RemoteModuleProvenance) {
-	c.remoteModuleProvenance = sourceToProvenance
 }
 
 func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
@@ -314,22 +353,7 @@ func (c *Inspector) buildModuleProvenanceLookup() moduleProvenanceLookup {
 	}
 }
 
-// SetReleaseDocumentsAfterPayload: set unless the report later consumes
-// Combine output with lineInfo=false (JSON payload export without line info).
-func (c *Inspector) SetReleaseDocumentsAfterPayload(release bool) {
-	c.releaseDocumentsAfterPayload = release
-}
-
-// SetReleasePostEvalData drops OriginalData and LinesOriginalData after the
-// eval+decode phases (see releasePostEvalFileData) and enables per-file
-// line-info tree discarding during decode. OriginalData must stay live
-// through decode so discarded line-info trees can be rebuilt by reparse.
-func (c *Inspector) SetReleasePostEvalData(release bool) {
-	c.releasePostEvalData = release
-	c.discardLineInfoAfterUse = release
-}
-
-// SetEvalGcRelief enables the eval GC ticker; the scanner sets it from the
+// SetEvalGcRelief enables the eval GC ticker; the runner sets it from the
 // same live-heap measurement that gates the reduced GC percent.
 func (c *Inspector) SetEvalGcRelief(relief bool) {
 	c.evalGcRelief = relief
@@ -339,43 +363,6 @@ func (c *Inspector) SetEvalGcRelief(relief bool) {
 // Queries share the process-wide CPU budget, even with a larger worker pool.
 func (c *Inspector) QueryConcurrency() int {
 	return min(max(c.numWorkers, 1), utils.AvailableCPUs())
-}
-
-// SetCompactFindingsAtDecode keeps one finding per identity as each rule's
-// findings are decoded, so a module instantiated per count/for_each instance
-// does not have every duplicate instance of its findings held in memory until
-// storage reduces them at the end of the scan.
-//
-// Only a caller that, like storage, keeps the last finding of each identity
-// and drops the rest should enable this: it must stay off for a caller that
-// reads Inspect's return value directly, such as the test-rules rule
-// harness, because identity does not include the line for most platforms and
-// collapsing at decode would silently drop a second genuine violation of one
-// rule on one resource (e.g. two ingress blocks in one security group).
-func (c *Inspector) SetCompactFindingsAtDecode(compact bool) {
-	c.compactFindingsAtDecode = compact
-}
-
-func (c *Inspector) SetExternalModulePaths(paths []string) {
-	if len(paths) == 0 {
-		c.externalPathRoots = nil
-		return
-	}
-	roots := make(map[string]bool, len(paths))
-	for _, p := range paths {
-		roots[filepath.Clean(p)] = true
-	}
-	c.externalPathRoots = roots
-}
-
-// SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
-func (c *Inspector) SetMergeAllow(paths []string) {
-	c.mergeAllow = tfpath.AllowSet(paths)
-}
-
-// SetTerraformRootVars supplies the scan's explicitly selected Terraform inputs.
-func (c *Inspector) SetTerraformRootVars(vars map[string]cty.Value) {
-	c.terraformRootVars = maps.Clone(vars)
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -430,25 +417,12 @@ var safeCapabilities = sync.OnceValue(func() *ast.Capabilities {
 	return caps
 })
 
-// NewInspector initializes a inspector, compiling and loading queries for scan and its tracker
-func NewInspector(
-	ctx context.Context,
-	queriesSource source.QueriesSource,
-	vb VulnerabilityBuilder,
-	tracker Tracker,
-	queryParameters *source.QueryInspectorParameters,
-	ruleConfigs map[string]config.IacRuleConfig,
-	repoPath string,
-	useOldSeverities bool,
-	needsLog bool,
-	numWorkers int,
-	flagEvaluator featureflags.FlagEvaluator,
-	fsys vfs.FS,
-	useRulesCache bool,
-) (*Inspector, error) {
+// NewInspector initializes an inspector, compiling and loading queries for scan and its tracker.
+func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, error) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("engine.NewInspector()")
 
+	repoPath := opts.RepoPath
 	if repoPath != "" {
 		absolute, err := filepath.Abs(repoPath)
 		if err != nil {
@@ -457,55 +431,83 @@ func NewInspector(
 		repoPath = absolute
 	}
 
+	fsys := opts.FS
 	if fsys == nil {
 		fsys = vfs.DiskFS{}
 	}
 
-	queries, err := queriesSource.GetQueries(ctx, queryParameters)
+	vb := opts.VulnBuilder
+	if vb == nil {
+		vb = DefaultVulnerabilityBuilder
+	}
+
+	queries, err := opts.QueriesSource.GetQueries(ctx, opts.QueryParams)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get queries")
 	}
 
 	contextLogger.Info().Msgf("Queries loaded: %d", len(queries))
 
-	commonLibrary, err := queriesSource.GetQueryLibrary(ctx, "common")
+	commonLibrary, err := opts.QueriesSource.GetQueryLibrary(ctx, "common")
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get library")
 	}
-	platformLibraries := getPlatformLibraries(ctx, queriesSource, queries)
+	platformLibraries := getPlatformLibraries(ctx, opts.QueriesSource, queries)
 
-	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, tracker)
+	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, opts.Tracker)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to prepare queries")
 	}
 
 	failedQueries := make(map[string]error)
 
-	if needsLog {
+	if opts.NeedsLog {
 		contextLogger.Info().
 			Msgf("Inspector initialized, number of queries=%d", queryLoader.querySum)
 	}
 
-	lineDetector := detector.NewDetectLine(tracker.GetOutputLines()).
+	lineDetector := detector.NewDetectLine(opts.Tracker.GetOutputLines()).
 		Add(helm.DetectKindLine{}, model.KindHELM).
 		Add(docker.DetectKindLine{}, model.KindDOCKER).
 		Add(&terraform.DetectKindLine{}, model.KindTerraform).
 		Add(detector.DockerComposeDetectLine{}, model.KindYAML)
 
+	var externalPathRoots map[string]bool
+	if len(opts.ExternalModulePaths) > 0 {
+		externalPathRoots = make(map[string]bool, len(opts.ExternalModulePaths))
+		for _, p := range opts.ExternalModulePaths {
+			externalPathRoots[filepath.Clean(p)] = true
+		}
+	}
+
+	var mergeAllow map[string]struct{}
+	if len(opts.MergeAllow) > 0 {
+		mergeAllow = tfpath.AllowSet(opts.MergeAllow)
+	}
+
 	return &Inspector{
-		QueryLoader:      &queryLoader,
-		queriesSource:    queriesSource,
-		vb:               vb,
-		tracker:          tracker,
-		failedQueries:    failedQueries,
-		ruleConfigs:      ruleConfigs,
-		detector:         lineDetector,
-		repoPath:         repoPath,
-		useOldSeverities: useOldSeverities,
-		numWorkers:       utils.AdjustNumWorkers(numWorkers),
-		flagEvaluator:    flagEvaluator,
-		fsys:             fsys,
-		useRulesCache:    useRulesCache,
+		QueryLoader:                  &queryLoader,
+		queriesSource:                opts.QueriesSource,
+		vb:                           vb,
+		tracker:                      opts.Tracker,
+		failedQueries:                failedQueries,
+		ruleConfigs:                  opts.RuleConfigs,
+		detector:                     lineDetector,
+		repoPath:                     repoPath,
+		numWorkers:                   utils.AdjustNumWorkers(opts.NumWorkers),
+		flagEvaluator:                opts.FlagEvaluator,
+		fsys:                         fsys,
+		useRulesCache:                opts.UseRulesCache,
+		remoteModuleDirs:             opts.RemoteModuleDirs,
+		remoteModuleProvenance:       opts.RemoteModuleProvenance,
+		externalPathRoots:            externalPathRoots,
+		inventory:                    opts.Inventory,
+		terraformRootVars:            maps.Clone(opts.TerraformRootVars),
+		mergeAllow:                   mergeAllow,
+		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
+		releasePostEvalData:          opts.ReleasePostEvalData,
+		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
+		compactFindingsAtDecode:      opts.CompactFindingsAtDecode,
 	}, nil
 }
 
@@ -1750,7 +1752,7 @@ func resultItems(results rego.ResultSet) ([]interface{}, error) {
 func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Inspector,
 	queryResultItem interface{}, queryDuration time.Duration) (*model.Vulnerability, bool) {
 	contextLogger := logger.FromContext(ctx)
-	vulnerability, err := c.vb(ctx, qCtx, c.tracker, queryResultItem, c.detector, c.useOldSeverities, queryDuration)
+	vulnerability, err := c.vb(ctx, qCtx, c.tracker, queryResultItem, c.detector, queryDuration)
 	if err != nil && err.Error() == ErrNoResult.Error() {
 		// Ignoring bad results
 		return nil, false

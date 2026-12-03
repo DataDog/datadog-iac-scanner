@@ -52,7 +52,7 @@ type unannotatedParser interface {
 // the plan kind and still fall back to plain documents, so the kind alone does
 // not tell.
 type planParser interface {
-	ParsePlan(ctx context.Context, fileContent []byte, filename string, _ bool, _ int) (model.ParseOutput, error)
+	ParsePlan(ctx context.Context, fileContent []byte, filename string, maxResolverDepth int) (model.ParseOutput, error)
 }
 
 // directoryDependentParser is an optional parser capability declaring that the
@@ -71,7 +71,7 @@ type kindParser interface {
 	SupportedTypes() map[string]bool
 	Parse(ctx context.Context,
 		fileContent []byte,
-		filename string, _ bool, _ int) ([]byte, []model.Document, []int, map[string]model.ResolvedFile, error)
+		filename string, maxResolverDepth int) ([]byte, []model.Document, []int, map[string]model.ResolvedFile, error)
 	StringifyContent(content []byte) (string, error)
 }
 
@@ -105,7 +105,7 @@ func (b *Builder) Add(p kindParser) *Builder {
 }
 
 // Build prepares parsers and associates a parser to its extension and returns it
-func (b *Builder) Build(types, cloudProviders []string) ([]*Parser, error) {
+func (b *Builder) Build(types []string) ([]*Parser, error) {
 	// When types[0] == "" the caller requests all platforms; otherwise restrict
 	// Parser.Platform to the intersection so that the engine only runs queries
 	// for the platforms that were explicitly selected.
@@ -272,12 +272,12 @@ func (c *Parser) Parse(
 	ctx context.Context,
 	filePath string,
 	fileContent []byte,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int) (ParsedDocument, error) {
 	if !c.isValidExtension(ctx, filePath) {
 		return unsupportedDocument(), ErrNotSupportedFile
 	}
-	return c.parseContent(ctx, filePath, fileContent, openAPIResolveReferences, isMinified, maxResolverDepth)
+	return c.parseContent(ctx, filePath, fileContent, isMinified, maxResolverDepth)
 }
 
 // ParseContent uses the selected parser regardless of the file extension.
@@ -285,16 +285,16 @@ func (c *Parser) ParseContent(
 	ctx context.Context,
 	filePath string,
 	fileContent []byte,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int) (ParsedDocument, error) {
-	return c.parseContent(ctx, filePath, fileContent, openAPIResolveReferences, isMinified, maxResolverDepth)
+	return c.parseContent(ctx, filePath, fileContent, isMinified, maxResolverDepth)
 }
 
 func (c *Parser) parseContent(
 	ctx context.Context,
 	filePath string,
 	fileContent []byte,
-	openAPIResolveReferences, isMinified bool,
+	isMinified bool,
 	maxResolverDepth int) (ParsedDocument, error) {
 	contextLogger := logger.FromContext(ctx)
 	fileContent = utils.DecryptAnsibleVault(ctx, fileContent, utils.GetVaultPassword())
@@ -311,7 +311,7 @@ func (c *Parser) parseContent(
 
 	metadata := &model.YAMLParseMetadata{}
 	ctx = model.WithYAMLParseMetadata(ctx, metadata)
-	out, err := c.parseDocuments(ctx, fileContent, filePath, openAPIResolveReferences, maxResolverDepth)
+	out, err := c.parseDocuments(ctx, fileContent, filePath, maxResolverDepth)
 	if err != nil {
 		return ParsedDocument{}, err
 	}
@@ -381,7 +381,6 @@ func (c *Parser) parseDocuments(
 	ctx context.Context,
 	fileContent []byte,
 	filePath string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int,
 ) (model.ParseOutput, error) {
 	if up, ok := c.Parsers.(unannotatedParser); ok && IsLazyLineInfo(ctx) {
@@ -392,10 +391,10 @@ func (c *Parser) parseDocuments(
 		}
 	}
 	if pp, ok := c.Parsers.(planParser); ok {
-		return pp.ParsePlan(ctx, fileContent, filePath, openAPIResolveReferences, maxResolverDepth)
+		return pp.ParsePlan(ctx, fileContent, filePath, maxResolverDepth)
 	}
 	resolved, docs, ignoreLines, resolvedFiles, err := c.Parsers.Parse(
-		ctx, fileContent, filePath, openAPIResolveReferences, maxResolverDepth)
+		ctx, fileContent, filePath, maxResolverDepth)
 	return model.ParseOutput{
 		Resolved: resolved, Documents: docs, IgnoreLines: ignoreLines, ResolvedFiles: resolvedFiles,
 	}, err

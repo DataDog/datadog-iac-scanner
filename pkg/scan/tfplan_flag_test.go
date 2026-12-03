@@ -56,7 +56,6 @@ func TestJSONParserRegistration(t *testing.T) {
 			// Create a mock inspector (we don't actually need to use it)
 			// We just need to test the parser registration logic
 			platforms := []string{"terraform"}
-			cloudProviders := []string{""}
 
 			// Call createService which contains the conditional JSON parser registration
 			services, err := client.createService(
@@ -67,7 +66,6 @@ func TestJSONParserRegistration(t *testing.T) {
 				client.Tracker,
 				client.Storage,
 				platforms,
-				cloudProviders,
 				client.FlagEvaluator,
 				nil,
 
@@ -122,7 +120,6 @@ func TestJSONParserBuilder(t *testing.T) {
 	}
 
 	platforms := []string{"terraform", "kubernetes", "cloudformation"}
-	cloudProviders := []string{""}
 
 	servicesWithoutFlag, err := clientWithoutFlag.createService(
 		ctx,
@@ -132,7 +129,6 @@ func TestJSONParserBuilder(t *testing.T) {
 		clientWithoutFlag.Tracker,
 		clientWithoutFlag.Storage,
 		platforms,
-		cloudProviders,
 		clientWithoutFlag.FlagEvaluator,
 		nil,
 
@@ -180,7 +176,6 @@ func TestJSONParserBuilder(t *testing.T) {
 		clientWithFlag.Tracker,
 		clientWithFlag.Storage,
 		platforms,
-		cloudProviders,
 		clientWithFlag.FlagEvaluator,
 		nil,
 
@@ -237,7 +232,6 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			client.Tracker,
 			client.Storage,
 			[]string{"terraform"},
-			[]string{""},
 			client.FlagEvaluator,
 			nil,
 
@@ -274,7 +268,6 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			client.Tracker,
 			client.Storage,
 			[]string{"terraform"},
-			[]string{""},
 			client.FlagEvaluator,
 			nil,
 
@@ -330,7 +323,6 @@ func TestJSONParserNotDoubleRegistered(t *testing.T) {
 			client.Tracker,
 			client.Storage,
 			[]string{"terraform"},
-			[]string{""},
 			client.FlagEvaluator,
 			nil,
 

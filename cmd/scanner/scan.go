@@ -388,7 +388,6 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	}
 
 	params := &scan.Parameters{
-		CloudProvider:               []string{""},
 		OutputPath:                  outputPath,
 		OutputName:                  c.String("output-name"),
 		PreviewLines:                3,
@@ -440,7 +439,6 @@ func runScan(ctx context.Context, c *cli.Command) error {
 			return source.NewDatadogSource(
 				offlineClient,
 				source.WithWantedPlatforms(paramsPlatforms),
-				source.WithWantedCloudProviders(params.CloudProvider),
 			)
 		}))
 	}

@@ -101,7 +101,7 @@ func NewDefaultWithParams(fsys vfs.FS, terraformVarsPath string, sciInfo model.S
 // Resolve - replace or modifies in-memory content before parsing
 func (p *Parser) Resolve(ctx context.Context,
 	fileContent []byte,
-	filename string, _ bool, _ int) (resolved []byte, vars converter.VariableMap, err error) {
+	filename string, _ int) (resolved []byte, vars converter.VariableMap, err error) {
 	// handle panic during resolve process
 	defer func() {
 		if r := recover(); r != nil {
@@ -245,14 +245,14 @@ func (p *Parser) addExtraInfo(ctx context.Context, json []model.Document, path s
 
 // Parse execute parser for the content in a file
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
-	resolveReferences bool, maxResolverDepth int) (
+	maxResolverDepth int) (
 	resolved []byte,
 	documents []model.Document,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
 	contextLogger := logger.FromContext(ctx)
-	resolved, inputVariables, err := p.Resolve(ctx, fileContent, path, resolveReferences, maxResolverDepth)
+	resolved, inputVariables, err := p.Resolve(ctx, fileContent, path, maxResolverDepth)
 	if errors.Is(err, tfmodules.ErrSkippedLinkPlaceholder) {
 		return nil, nil, nil, nil, nil
 	}

@@ -8,6 +8,7 @@ package scan
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ func (c *Client) getSummary(ctx context.Context, results []model.Vulnerability,
 		c.ScanParams.RepoPath,
 		c.ScanParams.SCIInfo,
 	)
+	if len(pathParameters.ScannedPaths) > 0 {
+		summary.ScannedPaths = append(slices.Clone(pathParameters.ScannedPaths), summary.ScannedPaths...)
+	}
 	summary.Times = model.Times{
 		Start: c.ScanStartTime,
 		End:   end,

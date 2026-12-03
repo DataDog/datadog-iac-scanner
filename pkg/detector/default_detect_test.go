@@ -548,7 +548,7 @@ var OriginalDataTFPlan = `{
 // Test_detectLineTerraformPlan verifies attribute-level plan searchKeys.
 func Test_detectLineTerraformPlan(t *testing.T) {
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(OriginalDataTFPlan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(OriginalDataTFPlan), "plan.json", 1)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 
@@ -588,7 +588,7 @@ func Test_detectLineTerraformPlanEncodedPolicy(t *testing.T) {
   }
 }`
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 	file := &model.FileMetadata{
 		Kind:              model.KindTerraformPlan,
@@ -640,7 +640,7 @@ func Test_detectLineTerraformPlanDeclarations(t *testing.T) {
   }
 }`
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 	file := &model.FileMetadata{
 		Kind:              model.KindTerraformPlan,
@@ -690,7 +690,7 @@ func Test_detectLineTerraformPlanAnchoredChange(t *testing.T) {
   ]
 }`
 	p := &jsonParser.Parser{}
-	_, whole, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, whole, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 	lineInfo, ok := p.ParseLineInfo([]byte(plan), "plan.json")
 	require.True(t, ok)
@@ -732,7 +732,7 @@ func Test_detectLineTerraformPlanResourceLevel(t *testing.T) {
   }
 }`
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 
 	file := &model.FileMetadata{
@@ -771,7 +771,7 @@ func Test_detectLineTerraformPlanModuleResourceWithCountIndex(t *testing.T) {
   }
 }`
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 
 	file := &model.FileMetadata{
@@ -825,7 +825,7 @@ func Test_detectLineTerraformPlanSiblingModulesSameTypeAndName(t *testing.T) {
   }
 }`
 	p := &jsonParser.Parser{}
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(plan), "plan.json", 1)
 	require.NoError(t, err)
 
 	file := &model.FileMetadata{
@@ -850,7 +850,7 @@ func Test_detectLineTerraformPlanMinified(t *testing.T) {
 	minified := `{"format_version":"1.0","planned_values":{"root_module":{"resources":[{"address":"alicloud_db_instance.example","type":"alicloud_db_instance","name":"example","values":{"address":"0.0.0.0/0"}}]}}}`
 	p := &jsonParser.Parser{}
 	// Parse computes _dd_lines from the minified bytes.
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(minified), "plan.json", false, 1)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(minified), "plan.json", 1)
 	require.NoError(t, err)
 	// Simulate what StringifyContent produces for LinesOriginalData.
 	prettified, _ := p.StringifyContent([]byte(minified))

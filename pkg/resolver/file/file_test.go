@@ -49,18 +49,6 @@ func TestResolver_Resolve_With_ResolveReferences(t *testing.T) {
 				`UnexpectedError:description:unexpectederrorcontent:application/json:schema:type:objectrequired:-code-messageproperties:code:type:integerformat:int32message:type:stringRefMetadata:$ref:"../schemas/Error.yaml"alone:trueRefMetadata:$ref:"./UnexpectedError.yaml"alone:trueNullResponse:description:NullresponseRefMetadata:$ref:"./NullResponse.yaml"alone:true`),
 		},
 		{
-			name: "json test",
-			fields: fields{
-				Resolver: NewResolver(nil, json.Unmarshal, json.Marshal, []string{".json"}),
-			},
-			args: args{
-				path: filepath.ToSlash("test/fixtures/unresolved_openapi_json/openapi.json"),
-			},
-			want: []byte(
-				"{\"info\":{\"title\":\"Reference in reference example\",\"version\":\"1.0.0\"},\"openapi\":\"3.0.3\",\"paths\":{\"/api/test/ref/in/ref\":{\"post\":{\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"RefMetadata\":{\"$ref\":\"messages/request.json\",\"alone\":true},\"properties\":{\"definition_reference\":{\"RefMetadata\":{\"$ref\":\"definitions.json#/definitions/External\",\"alone\":true},\"type\":\"string\"}},\"required\":[\"definition_reference\"],\"type\":\"object\"}}}},\"responses\":{\"200\":{\"content\":{\"application/json\":{\"schema\":{\"RefMetadata\":{\"$ref\":\"messages/response.json\",\"alone\":true},\"properties\":{\"id\":{\"format\":\"int32\",\"type\":\"integer\"}},\"type\":\"object\"}}},\"description\":\"Successful response\"}}}}}}",
-			),
-		},
-		{
 			name: "test_serverless",
 			fields: fields{
 				Resolver: NewResolver(nil, yaml.Unmarshal, yaml.Marshal, []string{".yml", ".yaml"}),
@@ -89,7 +77,7 @@ func TestResolver_Resolve_With_ResolveReferences(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile), true); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
+			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile)); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
 				t.Errorf("Resolve() = %v, want = %v", prepareString(string(got)), prepareString(string(tt.want)))
 			}
 		})
@@ -154,7 +142,7 @@ func TestResolver_Resolve_Without_ResolveReferences(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile), false); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
+			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile)); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
 				t.Errorf("Resolve() = %v, want = %v", prepareString(string(got)), prepareString(string(tt.want)))
 			}
 		})
@@ -221,7 +209,7 @@ func TestResolver_Resolve_Ansible_Vars(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile), false); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
+			if got := r.Resolve(ctx, cont, tt.args.path, 0, 15, make(map[string]ResolvedFile)); !reflect.DeepEqual(prepareString(string(got)), prepareString(string(tt.want))) {
 				t.Errorf("Resolve() = %v, want = %v", prepareString(string(got)), prepareString(string(tt.want)))
 			}
 		})
@@ -316,7 +304,7 @@ func TestResolver_ResolveYAML_SharesReferencedFile(t *testing.T) {
 	content := []byte("a:\n  $ref: ./schema.yaml\nb:\n  $ref: ./schema.yaml\n  description: second\n")
 
 	r := NewResolver(nil, yaml.Unmarshal, yaml.Marshal, []string{".yml", ".yaml"})
-	docs := r.ResolveYAML(context.Background(), content, path, 15, true)
+	docs := r.ResolveYAML(context.Background(), content, path, 15)
 
 	require.Len(t, docs, 1)
 	require.Contains(t, r.ResolvedFiles, "./schema.yaml")
@@ -380,7 +368,7 @@ func TestResolver_ReferenceFilesystemIdentity(t *testing.T) {
 					var encoded []byte
 					if format == "yaml" {
 						r = NewResolver(fsys, yaml.Unmarshal, yaml.Marshal, []string{extension})
-						docs := r.ResolveYAML(t.Context(), source, "dir/main"+extension, 6, true)
+						docs := r.ResolveYAML(t.Context(), source, "dir/main"+extension, 6)
 						require.Len(t, docs, 1)
 						var document map[string]any
 						require.NoError(t, docs[0].Decode(&document))
@@ -388,7 +376,7 @@ func TestResolver_ReferenceFilesystemIdentity(t *testing.T) {
 						encoded, err = json.Marshal(document)
 						require.NoError(t, err)
 					} else {
-						encoded = r.Resolve(t.Context(), source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{}, true)
+						encoded = r.Resolve(t.Context(), source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{})
 					}
 					require.Equal(t, feature.reads, fsys.totalReads(), "each file identity is read at most once, including cycles")
 					require.NotContains(t, string(encoded), "must-not-resolve", "unsupported fragments must not select a similarly named key")
@@ -452,9 +440,9 @@ func TestResolver_ReferenceCancellation(t *testing.T) {
 				r := NewResolver(fsys, json.Unmarshal, json.Marshal, []string{extension})
 				if format == "yaml" {
 					r = NewResolver(fsys, yaml.Unmarshal, yaml.Marshal, []string{extension})
-					require.Empty(t, r.ResolveYAML(ctx, source, "dir/main"+extension, 6, true))
+					require.Empty(t, r.ResolveYAML(ctx, source, "dir/main"+extension, 6))
 				} else {
-					require.Equal(t, source, r.Resolve(ctx, source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{}, true))
+					require.Equal(t, source, r.Resolve(ctx, source, "dir/main"+extension, 0, 6, map[string]ResolvedFile{}))
 				}
 				require.ErrorIs(t, ctx.Err(), context.Canceled)
 				require.Equal(t, wantReads, fsys.totalReads())
@@ -506,11 +494,11 @@ func TestResolver_ReferenceResolutionContexts(t *testing.T) {
 				r := NewResolver(fsys, func(content []byte, value any) error { decodes++; return unmarshal(content, value) }, json.Marshal, []string{extension})
 				var document map[string]any
 				if format == "yaml" {
-					docs := r.ResolveYAML(t.Context(), []byte(source), "dir/main"+extension, depth, true)
+					docs := r.ResolveYAML(t.Context(), []byte(source), "dir/main"+extension, depth)
 					require.Len(t, docs, 1)
 					require.NoError(t, docs[0].Decode(&document))
 				} else {
-					output := r.Resolve(t.Context(), []byte(source), "dir/main"+extension, 0, depth, nil, true)
+					output := r.Resolve(t.Context(), []byte(source), "dir/main"+extension, 0, depth, nil)
 					require.NoError(t, json.Unmarshal(output, &document))
 				}
 				return document, fsys.totalReads(), decodes
@@ -571,12 +559,12 @@ func TestResolver_ReferenceMetadataOwnership(t *testing.T) {
 				var document map[string]any
 				if format == "yaml" {
 					r = NewResolver(fsys, yaml.Unmarshal, yaml.Marshal, []string{extension})
-					docs := r.ResolveYAML(t.Context(), source, "dir/main"+extension, 6, true)
+					docs := r.ResolveYAML(t.Context(), source, "dir/main"+extension, 6)
 					require.Len(t, docs, 1)
 					require.NoError(t, docs[0].Decode(&document))
 				} else {
 					cache := map[string]ResolvedFile{}
-					output := r.Resolve(t.Context(), source, "dir/main"+extension, 0, 6, cache, true)
+					output := r.Resolve(t.Context(), source, "dir/main"+extension, 0, 6, cache)
 					require.NoError(t, json.Unmarshal(output, &document))
 					cached := cache[filepath.Join("dir", schema)].views[6].(map[string]any)
 					if fragment {

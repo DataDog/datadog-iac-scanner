@@ -40,7 +40,7 @@ func (e *emptyQuerySource) GetQueryLibrary(_ context.Context, _ string) (source.
 
 // TestStartScan checks StartScan returns nil on an uncancelled ctx when rules are served by the backend.
 func TestStartScan(t *testing.T) {
-	services, store, err := createTestServices([]string{""}, []string{""})
+	services, store, err := createTestServices([]string{""})
 	require.NoError(t, err)
 	require.NoError(t, StartScan(context.Background(), "console", services))
 	require.NotEmpty(t, &store)
@@ -49,15 +49,15 @@ func TestStartScan(t *testing.T) {
 // A config or platform filter can leave no service. That is an empty scan, which
 // must not fail as if the services used mixed source providers.
 func TestPrepareAndScanWithoutServices(t *testing.T) {
-	require.NoError(t, PrepareAndScan(context.Background(), "server", false, 5, nil))
+	require.NoError(t, PrepareAndScan(context.Background(), "server", 5, nil))
 }
 
 func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
-	tfServices, _, err := createTestServices([]string{"terraform"}, []string{""})
+	tfServices, _, err := createTestServices([]string{"terraform"})
 	require.NoError(t, err)
 	require.True(t, hasTerraformService(tfServices))
 
-	jsonServices, _, err := createTestServices([]string{"json"}, []string{""})
+	jsonServices, _, err := createTestServices([]string{"json"})
 	require.NoError(t, err)
 	require.False(t, hasTerraformService(jsonServices))
 
@@ -75,7 +75,7 @@ func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
 	require.Equal(t, 0, cache.Len())
 }
 
-func createTestServices(types, cloudProviders []string) (serviceSlice, *storage.MemoryStorage, error) {
+func createTestServices(types []string) (serviceSlice, *storage.MemoryStorage, error) {
 	ctx := context.Background()
 	filesSource, err := provider.NewFileSystemSourceProvider(ctx, []string{filepath.FromSlash("../../test")}, []string{}, []string{})
 	if err != nil {
@@ -88,13 +88,17 @@ func createTestServices(types, cloudProviders []string) (serviceSlice, *storage.
 	}
 	querySource := &emptyQuerySource{}
 
-	inspector, err := engine.NewInspector(context.Background(),
-		querySource, engine.DefaultVulnerabilityBuilder,
-		t, &source.QueryInspectorParameters{}, nil, ".", true, true, 1,
-		featureflags.NewLocalEvaluator(),
-		vfs.DiskFS{},
-		false,
-	)
+	inspector, err := engine.NewInspector(context.Background(), &engine.InspectorOptions{
+		QueriesSource: querySource,
+		VulnBuilder:   engine.DefaultVulnerabilityBuilder,
+		Tracker:       t,
+		QueryParams:   &source.QueryInspectorParameters{},
+		RepoPath:      ".",
+		NeedsLog:      true,
+		NumWorkers:    1,
+		FlagEvaluator: featureflags.NewLocalEvaluator(),
+		FS:            vfs.DiskFS{},
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -103,7 +107,7 @@ func createTestServices(types, cloudProviders []string) (serviceSlice, *storage.
 		Add(&jsonParser.Parser{}).
 		Add(&yamlParser.Parser{}).
 		Add(terraformParser.NewDefault()).
-		Build(types, cloudProviders)
+		Build(types)
 	if err != nil {
 		return nil, nil, err
 	}

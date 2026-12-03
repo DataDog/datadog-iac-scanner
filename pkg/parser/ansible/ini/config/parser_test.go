@@ -110,7 +110,7 @@ group:          compat cache systemd
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Parser{}
-			_, got, _, _, err := p.Parse(ctx, tt.args.content, tt.args.filePath, true, 15)
+			_, got, _, _, err := p.Parse(ctx, tt.args.content, tt.args.filePath, 15)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Parser() error = %v, wantErr %v", err, tt.wantErr)
 				return

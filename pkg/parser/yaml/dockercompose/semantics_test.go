@@ -37,7 +37,7 @@ func parseCompose(t *testing.T, composeName, composeContent string, siblings map
 	require.NoError(t, os.WriteFile(composePath, []byte(composeContent), 0o600))
 
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(composeContent), composePath, true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(composeContent), composePath, 15)
 	require.NoError(t, err)
 	out := make([]string, len(docs))
 	for i, doc := range docs {
@@ -436,7 +436,7 @@ func TestParse_OverrideMerge_LineAttributionKeepsBaseLine(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.override.yaml"), []byte(override), 0o600))
 
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), 15)
 	require.NoError(t, err)
 	web := asMap(asMap(docs[0]["services"])["web"])
 	require.Equal(t, "nginx:1.27", web["image"])
@@ -457,7 +457,7 @@ func TestParse_OverrideMerge_AppendedKeyLinesStayInBaseFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "compose.override.yaml"), []byte(override), 0o600))
 
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), 15)
 	require.NoError(t, err)
 	baseLineCount := len(strings.Split(base, "\n"))
 
@@ -488,7 +488,7 @@ func TestParse_ExtendsCrossFile_InheritedValuesUseExtendsLine(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "common.yaml"), []byte(common), 0o600))
 
 	p := NewDefaultWithFS(nil)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte(base), filepath.Join(dir, "compose.yaml"), 15)
 	require.NoError(t, err)
 	web := asMap(asMap(docs[0]["services"])["web"])
 	require.Equal(t, "alpine:3.20", web["image"])
@@ -618,7 +618,7 @@ func TestNewDefaultWithFS_MemFS(t *testing.T) {
 	})
 
 	p := NewDefaultWithFS(mem)
-	_, docs, _, _, err := p.Parse(context.Background(), []byte("services:\n  web:\n    image: nginx:${TAG:-latest}\n"), "compose.yaml", true, 15)
+	_, docs, _, _, err := p.Parse(context.Background(), []byte("services:\n  web:\n    image: nginx:${TAG:-latest}\n"), "compose.yaml", 15)
 	require.NoError(t, err)
 	web := asMap(asMap(docs[0]["services"])["web"])
 	require.Equal(t, "nginx:1.27", web["image"])

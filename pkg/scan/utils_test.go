@@ -9,8 +9,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
-	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -109,126 +107,6 @@ func Test_LogLoadingQueriesType(t *testing.T) {
 
 }
 
-func Test_CombinePaths(t *testing.T) {
-	tests := []struct {
-		name           string
-		regular        provider.ExtractedPath
-		expectedOutput provider.ExtractedPath
-	}{
-		{
-			name: "one regular ExtractedPath",
-			regular: provider.ExtractedPath{
-				Path: []string{"kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled"},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"": {
-						Path:      "./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
-						LocalPath: true,
-					},
-				},
-			},
-			expectedOutput: provider.ExtractedPath{
-				Path: []string{"kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled"},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"": {
-						Path:      "./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
-						LocalPath: true,
-					},
-				},
-			},
-		},
-		{
-			name: "multiple regular ExtractedPath",
-			regular: provider.ExtractedPath{
-				Path: []string{
-					"/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
-					"/home/miguel/cx/kics/assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
-				},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"/tmp/kics-extract-872644142": {
-						Path:      "github.com/DataDog/datadog-iac-scanner/pkg/model.ExtractedPathObject",
-						LocalPath: true,
-					},
-					"/tmp/kics-extract-539696053": {
-						Path:      "github.com/DataDog/datadog-iac-scanner/pkg/model.ExtractedPathObject",
-						LocalPath: true,
-					},
-				},
-			},
-			expectedOutput: provider.ExtractedPath{
-				Path: []string{
-					"/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
-					"/home/miguel/cx/kics/assets/queries/terraform/alicloud/actiontrail_trail_oss_bucket_is_publicly_accessible",
-				},
-				ExtractionMap: map[string]model.ExtractedPathObject{
-					"/tmp/kics-extract-872644142": {
-						Path:      "github.com/DataDog/datadog-iac-scanner/pkg/model.ExtractedPathObject",
-						LocalPath: true,
-					},
-					"/tmp/kics-extract-539696053": {
-						Path:      "github.com/DataDog/datadog-iac-scanner/pkg/model.ExtractedPathObject",
-						LocalPath: true,
-					},
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			extPath := provider.ExtractedPath{
-				Path:          []string{},
-				ExtractionMap: make(map[string]model.ExtractedPathObject),
-			}
-			v := combinePaths(tt.regular, extPath, extPath)
-
-			require.Equal(t, tt.expectedOutput, v)
-		})
-	}
-}
-
-func Test_GetLibraryPath(t *testing.T) {
-	tmpLibDir := t.TempDir()
-
-	tests := []struct {
-		name           string
-		scanParameters Parameters
-		expectedError  bool
-	}{
-		{
-			name: "default without flag",
-			scanParameters: Parameters{
-				LibrariesPath:               "./assets/libraries",
-				ChangedDefaultLibrariesPath: false,
-			},
-			expectedError: false,
-		},
-		{
-			name: "default with flag",
-			scanParameters: Parameters{
-				LibrariesPath:               tmpLibDir,
-				ChangedDefaultLibrariesPath: true,
-			},
-			expectedError: false,
-		},
-	}
-
-	ctx := context.Background()
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			c := &Client{}
-
-			c.ScanParams = &tt.scanParameters
-			_, v := c.getLibraryPath(ctx)
-
-			if tt.expectedError {
-				require.Error(t, v)
-			} else {
-				require.NoError(t, v)
-			}
-
-		})
-	}
-}
-
 func Test_PreparePaths(t *testing.T) {
 	tmpLibDir := t.TempDir()
 
@@ -273,7 +151,7 @@ func Test_PreparePaths(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &Client{}
 			c.ScanParams = &tt.scanParameters
-			_, _, v := c.preparePaths(ctx)
+			v := c.preparePaths(ctx)
 
 			require.Equal(t, tt.queriesQuantity, len(c.ScanParams.QueriesPath))
 			if tt.expectedError {
@@ -303,9 +181,8 @@ func TestBuildDefaultParsers(t *testing.T) {
 	}
 
 	withoutJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
-		IncludeJSON:    false,
-		Types:          []string{""},
-		CloudProviders: []string{""},
+		IncludeJSON: false,
+		Types:       []string{""},
 	})
 	require.NoError(t, err)
 	gotWithoutJSON := make([]string, len(withoutJSON))
@@ -315,9 +192,8 @@ func TestBuildDefaultParsers(t *testing.T) {
 	require.Equal(t, expectedBase, gotWithoutJSON)
 
 	withJSON, err := BuildDefaultParsers(ctx, &ParserOptions{
-		IncludeJSON:    true,
-		Types:          []string{""},
-		CloudProviders: []string{""},
+		IncludeJSON: true,
+		Types:       []string{""},
 	})
 	require.NoError(t, err)
 	gotWithJSON := make([]string, len(withJSON))

@@ -624,7 +624,6 @@ func remoteModuleScanParams(root string) *Parameters {
 	return &Parameters{
 		Path:                    []string{root},
 		PreviewLines:            3,
-		CloudProvider:           []string{"aws"},
 		Platform:                []string{"Terraform"},
 		RepoPath:                root,
 		QueriesPath:             []string{root},

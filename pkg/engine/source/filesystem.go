@@ -24,11 +24,9 @@ import (
 // Source is the path to the queries
 // Types are the types given by the flag --type for query selection mechanism
 type FilesystemSource struct {
-	Source              []string
-	Types               []string
-	CloudProviders      []string
-	Library             string
-	ExperimentalQueries bool
+	Source  []string
+	Types   []string
+	Library string
 }
 
 const (
@@ -62,8 +60,7 @@ func NewFilesystemSourceWithLibraryOverride(fs *FilesystemSource, libSource Quer
 }
 
 // NewFilesystemSource initializes a NewFilesystemSource with source to queries and types of queries to load
-func NewFilesystemSource(ctx context.Context, source, types, cloudProviders []string,
-	libraryPath string, experimentalQueries bool) *FilesystemSource {
+func NewFilesystemSource(ctx context.Context, source, types []string, libraryPath string) *FilesystemSource {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("source.NewFilesystemSource()")
 
@@ -71,20 +68,14 @@ func NewFilesystemSource(ctx context.Context, source, types, cloudProviders []st
 		types = []string{""}
 	}
 
-	if len(cloudProviders) == 0 {
-		cloudProviders = []string{""}
-	}
-
 	for s := range source {
 		source[s] = filepath.FromSlash(source[s])
 	}
 
 	return &FilesystemSource{
-		Source:              source,
-		Types:               types,
-		CloudProviders:      cloudProviders,
-		Library:             filepath.FromSlash(libraryPath),
-		ExperimentalQueries: experimentalQueries,
+		Source:  source,
+		Types:   types,
+		Library: filepath.FromSlash(libraryPath),
 	}
 }
 
@@ -155,24 +146,6 @@ func (s *FilesystemSource) CheckType(queryPlatform any) bool {
 	return true
 }
 
-// CheckCloudProvider checks if the queries have the cloud provider passed as an argument in '--cloud-provider' flag to be loaded
-func (s *FilesystemSource) CheckCloudProvider(cloudProvider any) bool {
-	if cloudProvider != nil {
-		if strings.EqualFold(cloudProvider.(string), common) {
-			return true
-		}
-		if s.CloudProviders[0] != "" {
-			return strings.Contains(strings.ToUpper(strings.Join(s.CloudProviders, ",")), strings.ToUpper(cloudProvider.(string)))
-		}
-	}
-
-	if s.CloudProviders[0] == "" {
-		return true
-	}
-
-	return false
-}
-
 func checkQueryFilterFieldExclude(ctx context.Context, id any, queries []string) bool {
 	if id == nil {
 		return false
@@ -196,7 +169,7 @@ func checkQueryExclude(ctx context.Context, metadata map[string]any, queryParame
 	return queryIDsInList(metadata, queryParameters.ExcludeQueries.ByIDs) ||
 		checkQueryFilterFieldExclude(ctx, metadata["category"], queryParameters.ExcludeQueries.ByCategories) ||
 		checkQueryFilterFieldExclude(ctx, metadata["severity"], queryParameters.ExcludeQueries.BySeverities) ||
-		(!queryParameters.BomQueries && metadata["severity"] == model.SeverityTrace) ||
+		metadata["severity"] == model.SeverityTrace ||
 		checkQueryFeatureFlagDisabled(ctx, metadata, queryParameters)
 }
 
@@ -305,7 +278,7 @@ func checkQueryFeatureFlagDisabled(ctx context.Context, metadata map[string]any,
 
 // FilterQueries returns the subset of queries whose metadata passes the
 // include/exclude filters in queryParameters (use-rules, ignore-rules,
-// severity/category filters, TRACE/BoM gating, and feature-flag exclusions),
+// severity/category filters, TRACE exclusion, and feature-flag exclusions),
 // plus the experimental gate. It lets query sources that don't read from disk
 // (e.g. the server's pushed-rule source) apply the same filtering the
 // filesystem source applies via iterateQueryDirs. A nil queryParameters returns
@@ -317,7 +290,7 @@ func FilterQueries(ctx context.Context, queries []model.QueryMetadata,
 	}
 	out := make([]model.QueryMetadata, 0, len(queries))
 	for _, query := range queries {
-		if query.Experimental && !queryParameters.ExperimentalQueries {
+		if query.Experimental {
 			continue
 		}
 		if !checkQueryInclude(ctx, query.Metadata, queryParameters) ||
@@ -394,15 +367,11 @@ func (s *FilesystemSource) iterateQueryDirs(ctx context.Context, queryDirs []str
 			continue
 		}
 
-		if query.Experimental && !queryParameters.ExperimentalQueries {
+		if query.Experimental {
 			continue
 		}
 
 		if !s.CheckType(query.Metadata["platform"]) {
-			continue
-		}
-
-		if !s.CheckCloudProvider(query.Metadata["cloudProvider"]) {
 			continue
 		}
 

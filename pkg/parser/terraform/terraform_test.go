@@ -135,7 +135,7 @@ func TestParser_SupportedExtensions(t *testing.T) {
 func Test_Parser(t *testing.T) {
 	ctx := context.Background()
 	parser := NewDefault()
-	_, document, linesToIgnore, _, err := parser.Parse(ctx, []byte(have), "test.tf", true, 15)
+	_, document, linesToIgnore, _, err := parser.Parse(ctx, []byte(have), "test.tf", 15)
 
 	require.Equal(t, []int{8, 9, 10, 11, 5, 4, 6}, linesToIgnore)
 	require.NoError(t, err)
@@ -143,7 +143,7 @@ func Test_Parser(t *testing.T) {
 	require.Contains(t, document[0], "resource")
 	require.Contains(t, document[0]["resource"], "aws_s3_bucket")
 
-	_, document, _, _, err = parser.Parse(ctx, []byte(conditionalValResource), "test.tf", true, 15)
+	_, document, _, _, err = parser.Parse(ctx, []byte(conditionalValResource), "test.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
 	secret := document[0]["resource"].(model.Document)["aws_secretsmanager_secret_version"].(model.Document)["example"].(model.Document)
@@ -155,7 +155,7 @@ func Test_Parser(t *testing.T) {
 func Test_Count(t *testing.T) {
 	ctx := context.Background()
 	parser := NewDefault()
-	_, document, _, _, err := parser.Parse(ctx, []byte(count), "count.tf", true, 15)
+	_, document, _, _, err := parser.Parse(ctx, []byte(count), "count.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
 	require.Contains(t, document[0], "resource")
@@ -169,9 +169,9 @@ func Test_Parentheses_Expr(t *testing.T) {
 	parser := NewDefault()
 	// Call Resolve first to set up input variables
 	fullPath := filepath.FromSlash("../../../test/fixtures/test-tf-parentheses/parentheses.tf")
-	_, _, err := parser.Resolve(ctx, []byte(parentheses), fullPath, false, 0)
+	_, _, err := parser.Resolve(ctx, []byte(parentheses), fullPath, 0)
 	require.NoError(t, err)
-	_, document, _, _, err := parser.Parse(ctx, []byte(parentheses), fullPath, true, 15)
+	_, document, _, _, err := parser.Parse(ctx, []byte(parentheses), fullPath, 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
 	require.Contains(t, document[0], "data")
@@ -183,7 +183,7 @@ func Test_Parentheses_Expr(t *testing.T) {
 func Test_namelessResource(t *testing.T) {
 	ctx := context.Background()
 	parser := NewDefault()
-	_, document, _, _, err := parser.Parse(ctx, []byte(namelessResource), "namelessResource.tf", true, 15)
+	_, document, _, _, err := parser.Parse(ctx, []byte(namelessResource), "namelessResource.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
 	require.Contains(t, document[0], "resource")
@@ -200,7 +200,7 @@ func Test_Parser_Tofu(t *testing.T) {
 	require.Equal(t, model.KindTerraform, parser.GetKind())
 	require.Contains(t, parser.SupportedExtensions(), ".tofu")
 
-	_, document, _, _, err := parser.Parse(ctx, []byte(have), "test.tofu", true, 15)
+	_, document, _, _, err := parser.Parse(ctx, []byte(have), "test.tofu", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
 	require.Contains(t, document[0], "resource")
@@ -226,7 +226,7 @@ resource "aws_s3_bucket" "b" { bucket = var.name }
 	_, tfDoc, _, _, err := parser.Parse(context.Background(), []byte(`
 variable "name" { default = "from-tf" }
 resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tf, true, 15)
+`), tf, 15)
 	require.NoError(t, err)
 	tfBucket := fmt.Sprint(tfDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
 	require.Contains(t, tfBucket, "from-tf")
@@ -235,7 +235,7 @@ resource "aws_s3_bucket" "b" { bucket = var.name }
 	_, tofuDoc, _, _, err := parser.Parse(context.Background(), []byte(`
 variable "name" { default = "from-tofu" }
 resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tofu, true, 15)
+`), tofu, 15)
 	require.NoError(t, err)
 	tofuBucket := fmt.Sprint(tofuDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
 	require.Contains(t, tofuBucket, "from-tofu")
@@ -258,7 +258,7 @@ func Test_Parser_SharesDirectoryVarsCacheAcrossSiblingFiles(t *testing.T) {
 	for _, path := range paths {
 		content, err := os.ReadFile(path)
 		require.NoError(t, err)
-		_, _, _, _, err = parser.Parse(t.Context(), content, path, true, 15)
+		_, _, _, _, err = parser.Parse(t.Context(), content, path, 15)
 		require.NoError(t, err)
 	}
 
@@ -275,7 +275,7 @@ func Test_Resolve(t *testing.T) {
 	ctx := context.Background()
 	parser := NewDefault()
 
-	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.tf", true, 15)
+	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.tf", 15)
 	require.NoError(t, err)
 	require.Equal(t, []byte(have), resolved)
 }
@@ -494,7 +494,7 @@ resource "aws_s3_bucket" "b%d" {
 			path := filepath.Join(dir, fmt.Sprintf("file_%d.tf", i))
 			content, err := os.ReadFile(path) //nolint:gosec
 			require.NoError(t, err)
-			_, _, _, _, parseErr := p.Parse(ctx, content, path, false, 0)
+			_, _, _, _, parseErr := p.Parse(ctx, content, path, 0)
 			require.NoError(t, parseErr)
 		}(i)
 	}
@@ -519,7 +519,7 @@ func TestParser_EvaluatesFileFunction(t *testing.T) {
 				want, absent = "owned", "caught"
 			}
 			parser := NewDefaultWithParams(fsys, "", model.SCIInfo{})
-			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, false, 0)
+			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
 			values := docs[0]["resource"].(model.Document)["t"].(model.Document)["x"].(model.Document)
@@ -536,7 +536,7 @@ func TestParser_WrapsEscapingFileFunction(t *testing.T) {
 	src := []byte(`resource "t" "x" { n = file("../secret") }`)
 	tf := filepath.Join(dir, "main.tf")
 	parser := NewDefault()
-	_, docs, _, _, err := parser.Parse(context.Background(), src, tf, false, 0)
+	_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	n := docs[0]["resource"].(model.Document)["t"].(model.Document)["x"].(model.Document)["n"]
@@ -550,7 +550,7 @@ func TestParseUnavailableJSONLinkPlaceholder(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, placeholder, 0o644))
 	var logs bytes.Buffer
 	log := zerolog.New(&logs).Level(zerolog.DebugLevel)
-	_, docs, _, _, err := NewDefault().Parse(log.WithContext(t.Context()), placeholder, path, false, 0)
+	_, docs, _, _, err := NewDefault().Parse(log.WithContext(t.Context()), placeholder, path, 0)
 	require.NoError(t, err)
 	require.Empty(t, docs)
 	require.Contains(t, logs.String(), `"level":"debug"`)
@@ -573,7 +573,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			source := []byte(format.source)
 			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), "", model.SCIInfo{})
 			for range 2 {
-				_, docs, _, _, err := p.Parse(t.Context(), source, path, false, 0)
+				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)
 				require.Len(t, docs, 1)
 				body := docs[0]["resource"].(model.Document)["aws_acm_certificate"].(model.Document)["cert"].(model.Document)["certificate_body"]
@@ -637,7 +637,7 @@ resource "aws_s3_bucket" "logs" {
 		p := NewDefaultWithParams(vfs.NewMemFS(files), "", model.SCIInfo{})
 		out := make(map[string][]byte, len(order))
 		for _, path := range order {
-			_, docs, _, _, err := p.Parse(ctx, files[path], path, false, 0)
+			_, docs, _, _, err := p.Parse(ctx, files[path], path, 0)
 			require.NoError(t, err, path)
 			b, err := json.Marshal(docs)
 			require.NoError(t, err)
@@ -716,7 +716,7 @@ resource "aws_s3_bucket" "logs" {
 		for range b.N {
 			p := NewDefaultWithParams(memfs, "", model.SCIInfo{})
 			for _, path := range order {
-				if _, _, _, _, err := p.Parse(context.Background(), files[path], path, false, 0); err != nil {
+				if _, _, _, _, err := p.Parse(context.Background(), files[path], path, 0); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -730,7 +730,7 @@ resource "aws_s3_bucket" "logs" {
 			ctx := hclcache.WithCache(context.Background(), cache)
 			p := NewDefaultWithParams(memfs, "", model.SCIInfo{})
 			for _, path := range order {
-				if _, _, _, _, err := p.Parse(ctx, files[path], path, false, 0); err != nil {
+				if _, _, _, _, err := p.Parse(ctx, files[path], path, 0); err != nil {
 					b.Fatal(err)
 				}
 			}

@@ -47,7 +47,7 @@ func TestParse_InvalidScalarLogging(t *testing.T) {
 			log := zerolog.New(&logs).Level(tt.logLevel)
 			ctx := log.WithContext(t.Context())
 			log.Debug().Msg("before YAML parsing")
-			_, docs, _, _, err := Parse(ctx, nil, []byte("count: !!int invalid-number\n"), tt.filePath, false, 0)
+			_, docs, _, _, err := Parse(ctx, nil, []byte("count: !!int invalid-number\n"), tt.filePath, 0)
 			log.Debug().Msg("after YAML parsing")
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
@@ -403,7 +403,7 @@ resources:
 	ctx := context.Background()
 	for idx, tt := range have {
 		t.Run(fmt.Sprintf("test_parse_case_%d", idx), func(t *testing.T) {
-			_, doc, linesToIgnore, _, err := Parse(ctx, nil, []byte(tt), "test.yaml", true, 15)
+			_, doc, linesToIgnore, _, err := Parse(ctx, nil, []byte(tt), "test.yaml", 15)
 			if want[idx].wantErr {
 				require.Error(t, err)
 			} else {
@@ -432,7 +432,7 @@ func Test_Resolve(t *testing.T) {
 		name: test2
 	`
 
-	resolved, resolvedFiles := resolve(ctx, nil, []byte(have), "test.yaml", true, 15)
+	resolved, resolvedFiles := resolve(ctx, nil, []byte(have), "test.yaml", 15)
 	require.Nil(t, resolved, "a file without references is decoded as is")
 	require.Empty(t, resolvedFiles)
 }
@@ -504,7 +504,7 @@ func TestModel_TestYamlParser(t *testing.T) {
 	ctx := context.Background()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, got, _, _, err := Parse(ctx, nil, []byte(tt.sample), "", true, 15)
+			_, got, _, _, err := Parse(ctx, nil, []byte(tt.sample), "", 15)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -517,7 +517,7 @@ func TestModel_TestYamlParser(t *testing.T) {
 
 func TestParseIgnoresTrailingDocumentSeparator(t *testing.T) {
 	content := []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: example\n---\n")
-	_, docs, _, _, err := Parse(context.Background(), nil, content, "crds.yaml", false, 15)
+	_, docs, _, _, err := Parse(context.Background(), nil, content, "crds.yaml", 15)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	require.Equal(t, "ConfigMap", docs[0]["kind"])
@@ -525,7 +525,7 @@ func TestParseIgnoresTrailingDocumentSeparator(t *testing.T) {
 
 func TestParseSkipsUnparseableDocumentAndKeepsOthers(t *testing.T) {
 	content := []byte("kind: ConfigMap\n---\njust a scalar\n---\nkind: Secret\n")
-	_, docs, _, _, err := Parse(context.Background(), nil, content, "mixed.yaml", false, 15)
+	_, docs, _, _, err := Parse(context.Background(), nil, content, "mixed.yaml", 15)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(docs), 1)
 }
@@ -570,7 +570,7 @@ func TestParse_TemplateIncludedManyTimesIsSharedAndComplete(t *testing.T) {
 	content, err := os.ReadFile(root)
 	require.NoError(t, err)
 
-	_, docs, _, resolvedFiles, err := Parse(context.Background(), nil, content, root, true, 15)
+	_, docs, _, resolvedFiles, err := Parse(context.Background(), nil, content, root, 15)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	require.Len(t, resolvedFiles, depth)
@@ -592,7 +592,7 @@ func TestParse_ResolvedFileKeepsDocumentsAndLines(t *testing.T) {
 	content := []byte("kind: Deployment\n\n# owner\nowner: owner.yaml\nreplicas: 2\n---\nkind: Service\n")
 	require.NoError(t, os.WriteFile(path, content, 0o600))
 
-	_, docs, _, resolvedFiles, err := Parse(context.Background(), nil, content, path, true, 15)
+	_, docs, _, resolvedFiles, err := Parse(context.Background(), nil, content, path, 15)
 	require.NoError(t, err)
 	require.Contains(t, resolvedFiles, "owner.yaml")
 	require.Len(t, docs, 2)
@@ -614,12 +614,12 @@ func TestParse_ResolvedFileKeepsDocumentsAndLines(t *testing.T) {
 
 func TestNoDocumentsError(t *testing.T) {
 	ctx := context.Background()
-	_, _, _, _, err := ParseWithNodeTransform(ctx, nil, []byte("# only a comment\n"), "empty.yaml", false, 15, nil)
+	_, _, _, _, err := ParseWithNodeTransform(ctx, nil, []byte("# only a comment\n"), "empty.yaml", 15, nil)
 	require.ErrorIs(t, err, ErrNoDocuments, "a file with no document is empty")
 
 	for _, prefix := range []string{"", "valid: true\n---\n"} {
 		content := []byte(prefix + "a: [\n")
-		_, docs, _, _, parseErr := ParseWithNodeTransform(ctx, nil, content, "broken.yaml", false, 15, nil)
+		_, docs, _, _, parseErr := ParseWithNodeTransform(ctx, nil, content, "broken.yaml", 15, nil)
 		if prefix == "" {
 			require.Error(t, parseErr)
 			require.NotErrorIs(t, parseErr, ErrNoDocuments)
@@ -638,7 +638,7 @@ func TestNoDocumentsError(t *testing.T) {
 	_, err = convertResolvedNodes(ctx, []*yaml.Node{&scalar}, "resolved.yaml", nil)
 	require.ErrorIs(t, err, ErrNoConvertibleDocuments, "content that cannot be converted is not an empty file")
 	require.NotErrorIs(t, err, ErrNoDocuments)
-	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("just a string\n"), "scalar.yaml", false, 15, nil)
+	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("just a string\n"), "scalar.yaml", 15, nil)
 	require.ErrorIs(t, err, ErrNoConvertibleDocuments)
 }
 
@@ -660,7 +660,7 @@ func TestExcessiveAliasesPreserveDocuments(t *testing.T) {
 		if prefix != "" {
 			require.Equal(t, true, docs[0]["safe"])
 		}
-		_, docs, _, _, err = ParseWithNodeTransform(ctx, nil, content, "aliases.yaml", false, 0, nil)
+		_, docs, _, _, err = ParseWithNodeTransform(ctx, nil, content, "aliases.yaml", 0, nil)
 		require.NoError(t, err)
 		require.NotEmpty(t, metadata.Diagnostics)
 		require.Equal(t, true, docs[len(docs)-1]["unsafe"])
@@ -696,7 +696,7 @@ func TestResolvedReferencesWithAliases(t *testing.T) {
 				content = source.String()
 				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("layer%d.yaml", depth)), []byte(content), 0o600))
 			}
-			_, docs, _, files, err := Parse(context.Background(), nil, []byte(content), filepath.Join(dir, "layer4.yaml"), true, 15)
+			_, docs, _, files, err := Parse(context.Background(), nil, []byte(content), filepath.Join(dir, "layer4.yaml"), 15)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
 			require.NotEmpty(t, files)
@@ -723,15 +723,13 @@ func TestResolvedReferencesWithAliases(t *testing.T) {
 
 func TestAliasesKeepDuplicateKeyCompatibility(t *testing.T) {
 	source := []byte("unsafe: true\n---\nlabels: &labels {app: test}\nannotations: *labels\ndata: {key: first, key: last}\n")
-	for _, resolve := range []bool{false, true} {
-		metadata := &model.YAMLParseMetadata{}
-		_, docs, _, _, err := Parse(model.WithYAMLParseMetadata(t.Context(), metadata), nil, source, "duplicate.yaml", resolve, 15)
-		require.NoError(t, err)
-		require.Len(t, docs, 2)
-		require.Equal(t, true, docs[0]["unsafe"])
-		require.Equal(t, "last", docs[1]["data"].(map[string]interface{})["key"])
-		require.Empty(t, metadata.Diagnostics)
-	}
+	metadata := &model.YAMLParseMetadata{}
+	_, docs, _, _, err := Parse(model.WithYAMLParseMetadata(t.Context(), metadata), nil, source, "duplicate.yaml", 15)
+	require.NoError(t, err)
+	require.Len(t, docs, 2)
+	require.Equal(t, true, docs[0]["unsafe"])
+	require.Equal(t, "last", docs[1]["data"].(map[string]interface{})["key"])
+	require.Empty(t, metadata.Diagnostics)
 }
 
 // TestIsSkippedDocumentMatchesParser pins the shared skip rule to the runtime
@@ -763,7 +761,7 @@ func TestIsSkippedDocumentMatchesParser(t *testing.T) {
 			require.Equal(t, tc.skipped, IsSkippedDocument(&node, true))
 
 			ctx := model.WithLazyLineInfo(context.Background())
-			_, docs, _, _, _ := Parse(ctx, vfs.NewMemFS(nil), []byte(tc.src), "f.yaml", false, 0)
+			_, docs, _, _, _ := Parse(ctx, vfs.NewMemFS(nil), []byte(tc.src), "f.yaml", 0)
 			require.Equal(t, tc.skipped, len(docs) == 0, "the parser must agree on %q", tc.src)
 		})
 	}

@@ -88,11 +88,10 @@ func PrepareDiskSources(ctx context.Context,
 	fsp *provider.FileSystemSourceProvider,
 	services []*Service,
 	scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int) error {
 	chartPool := utils.PoolOptions{CPUBound: true}
 	filePool := utils.PoolOptions{MinWorkers: utils.IOMinWorkers, MaxWorkers: utils.IOMaxWorkers}
-	return prepareSources(ctx, diskSource{fsp}, services, scanID, openAPIResolveReferences, maxResolverDepth,
+	return prepareSources(ctx, diskSource{fsp}, services, scanID, maxResolverDepth,
 		chartPool, filePool)
 }
 
@@ -103,10 +102,9 @@ func PrepareMemorySources(ctx context.Context,
 	mp *provider.MemorySourceProvider,
 	services []*Service,
 	scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int) error {
 	pool := utils.PoolOptions{CPUBound: true}
-	return prepareSources(ctx, memorySource{mp}, services, scanID, openAPIResolveReferences, maxResolverDepth,
+	return prepareSources(ctx, memorySource{mp}, services, scanID, maxResolverDepth,
 		pool, pool)
 }
 
@@ -119,7 +117,6 @@ func prepareSources(ctx context.Context,
 	src preparedSource,
 	services []*Service,
 	scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int,
 	chartPool, filePool utils.PoolOptions) error {
 	contextLogger := logger.FromContext(ctx)
@@ -132,7 +129,7 @@ func prepareSources(ctx context.Context,
 		},
 		func(ctx context.Context, chart *resolvedChart) {
 			coverage.add(chart.files.Covered)
-			storeChart(ctx, services, chart, scanID, openAPIResolveReferences, maxResolverDepth, coverage)
+			storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
 		})
 	files, err := src.WalkInventoryWithChartBatches(ctx, unionExtensions(services), render)
 	if err != nil {
@@ -149,7 +146,7 @@ func prepareSources(ctx context.Context,
 	routing := buildExtensionRouting(services)
 	return utils.ForEach(ctx, files, filePool,
 		func(ctx context.Context, f provider.InventoryFile, _ int) error {
-			return dispatchFile(ctx, src, routing[f.Ext], f.Path, scanID, openAPIResolveReferences, maxResolverDepth)
+			return dispatchFile(ctx, src, routing[f.Ext], f.Path, scanID, maxResolverDepth)
 		})
 }
 
@@ -310,7 +307,7 @@ func resolveChart(
 }
 
 func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, scanID string,
-	openAPIResolveReferences bool, maxResolverDepth int, coverage *renderCoverage) {
+	maxResolverDepth int, coverage *renderCoverage) {
 	// A panic while storing leaves documents already stored: the chart still
 	// counts as rendered, so its raw templates are not scanned on top of them.
 	defer func() {
@@ -326,7 +323,7 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 		}
 	}
 	for _, s := range routed {
-		coverage.add(s.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, openAPIResolveReferences, maxResolverDepth))
+		coverage.add(s.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, maxResolverDepth))
 	}
 }
 
@@ -361,7 +358,6 @@ func dispatchFile(ctx context.Context,
 	src preparedSource,
 	services []*Service,
 	filePath, scanID string,
-	openAPIResolveReferences bool,
 	maxResolverDepth int) error {
 	if len(services) == 0 {
 		return nil
@@ -385,7 +381,7 @@ func dispatchFile(ctx context.Context,
 		if i > 0 {
 			content = cloneContent(c)
 		}
-		if err := s.sinkContent(ctx, filePath, scanID, content, contentErr, openAPIResolveReferences, maxResolverDepth); err != nil {
+		if err := s.sinkContent(ctx, filePath, scanID, content, contentErr, maxResolverDepth); err != nil {
 			return err
 		}
 	}

@@ -56,15 +56,13 @@ const (
 
 // Parameters represents all available scan parameters
 type Parameters struct {
-	CloudProvider       []string
-	ExperimentalQueries bool
-	InputData           string
-	OutputName          string
-	OutputPath          string
-	RepoPath            string
-	Path                []string
-	PayloadPath         string
-	InventoryPath       string
+	InputData     string
+	OutputName    string
+	OutputPath    string
+	RepoPath      string
+	Path          []string
+	PayloadPath   string
+	InventoryPath string
 	// MetadataPath is where the caller writes the scan metadata, which the
 	// inventory must not replace.
 	MetadataPath                string
@@ -78,14 +76,11 @@ type Parameters struct {
 	ChangedDefaultQueryPath     bool
 	ChangedDefaultLibrariesPath bool
 	ScanID                      string
-	BillOfMaterials             bool
 	ExcludeGitIgnore            bool
-	OpenAPIResolveReferences    bool
 	ParallelScanFlag            int
 	MaxFileSizeFlag             int
 	// PlanDir is an absolute directory whose files are exempt from MaxFileSizeFlag.
 	PlanDir                 string
-	UseOldSeverities        bool
 	MaxResolverDepth        int
 	PreAnalysisExcludePaths []string
 	SCIInfo                 model.SCIInfo
@@ -194,8 +189,6 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 
 	return &Parameters{
 		Config:                      *configParams,
-		CloudProvider:               []string{""},
-		ExperimentalQueries:         false,
 		InputData:                   "",
 		OutputName:                  "kics-result.sarif",
 		PayloadPath:                 "",
@@ -209,12 +202,9 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 		ChangedDefaultQueryPath:     false,
 		ChangedDefaultLibrariesPath: false,
 		ScanID:                      "console",
-		BillOfMaterials:             false,
 		ExcludeGitIgnore:            false,
-		OpenAPIResolveReferences:    false,
 		ParallelScanFlag:            0,
 		MaxFileSizeFlag:             5,
-		UseOldSeverities:            false,
 		MaxResolverDepth:            15,
 		TerraformModules:            TerraformModulesOff,
 		ModuleMaxDepth:              DefaultRemoteModuleMaxDepth,

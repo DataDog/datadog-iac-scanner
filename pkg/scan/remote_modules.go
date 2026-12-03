@@ -90,8 +90,7 @@ func (c *Client) resolveTerraformModulesForScan(
 	}
 	for localPath, canonicalSource := range result.SourceMappings {
 		extractedPaths.ExtractionMap[localPath] = model.ExtractedPathObject{
-			Path:      canonicalSource,
-			LocalPath: false,
+			Path: canonicalSource,
 		}
 	}
 	setModuleDocumentSources(extractedPaths.ExtractionMap, result.Modules, c.ScanParams.RepoPath)

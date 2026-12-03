@@ -134,7 +134,7 @@ func createParserSourceProvider(path string) ([]*parser.Parser,
 		Add(&jsonParser.Parser{}).
 		Add(&yamlParser.Parser{}).
 		Add(terraformParser.NewDefault()).
-		Build([]string{""}, []string{""})
+		Build([]string{""})
 
 	mockFilesSource, _ := provider.NewFileSystemSourceProvider(ctx, []string{path}, []string{}, []string{})
 
@@ -173,8 +173,8 @@ func TestStartScan_OrdersFindingsByCanonicalPaths(t *testing.T) {
 	// scan produces them on every OS.
 	checkout := func(name string) string { return filepath.FromSlash("/checkout/" + name) }
 	extractionMap := map[string]model.ExtractedPathObject{
-		checkout("first"):  {Path: "github.com/org/first-module", LocalPath: false},
-		checkout("second"): {Path: "github.com/org/second-module", LocalPath: false},
+		checkout("first"):  {Path: "github.com/org/first-module"},
+		checkout("second"): {Path: "github.com/org/second-module"},
 	}
 	findings := []model.Vulnerability{
 		{FileName: checkout("second") + filepath.FromSlash("/main.tf"), QueryID: "q", Line: 4, ResourceName: "second"},
@@ -196,8 +196,8 @@ func TestStartScan_OrdersFindingsByCanonicalPaths(t *testing.T) {
 		{FileName: checkout("91bc0") + filepath.FromSlash("/main.tf"), QueryID: "q", Line: 2, ResourceName: "first"},
 	}
 	otherExtraction := map[string]model.ExtractedPathObject{
-		checkout("x7f3a"): {Path: "github.com/org/second-module", LocalPath: false},
-		checkout("91bc0"): {Path: "github.com/org/first-module", LocalPath: false},
+		checkout("x7f3a"): {Path: "github.com/org/second-module"},
+		checkout("91bc0"): {Path: "github.com/org/first-module"},
 	}
 	otherService := &Service{PathExtractionMap: otherExtraction}
 	otherService.canonicalizeFindingNames(otherRun)
@@ -240,7 +240,7 @@ func TestStartScan_OrdersFindingsByCanonicalPaths(t *testing.T) {
 // which round-trips byte for byte: no separator is ever rewritten.
 func TestStartScan_KeepsUnmappedFindingNamesByteForByte(t *testing.T) {
 	service := &Service{PathExtractionMap: map[string]model.ExtractedPathObject{
-		"/somewhere/else": {Path: "github.com/org/other", LocalPath: false},
+		"/somewhere/else": {Path: "github.com/org/other"},
 	}}
 	findings := []model.Vulnerability{{FileName: "modules/x/main.tf", QueryID: "q", Line: 1}}
 	service.canonicalizeFindingNames(findings)

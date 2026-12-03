@@ -131,11 +131,10 @@ type ResourceLine struct {
 	Line int
 }
 
-// ExtractedPathObject is the struct that contains the path location of extracted source
-// and a boolean to check if it is a local source
+// ExtractedPathObject contains the canonical source location of an extracted or
+// fetched directory (such as a resolved remote Terraform module).
 type ExtractedPathObject struct {
-	Path      string
-	LocalPath bool
+	Path string
 	// DocumentSource is the canonical module address used for document IDs.
 	DocumentSource string
 	// DocumentPackageRoot locates sibling files in the same package.

@@ -111,7 +111,7 @@ func mayReferenceYAMLFiles(fileContent []byte) bool {
 // of the file being resolved, and the referenced file has its own (see
 // ResolvedFiles).
 func (r *Resolver) ResolveYAML(ctx context.Context, fileContent []byte, path string,
-	maxResolverDepth int, resolveReferences bool) (docs []*yaml.Node) {
+	maxResolverDepth int) (docs []*yaml.Node) {
 	contextLogger := logger.FromContext(ctx)
 	defer func() {
 		if p := recover(); p != nil {
@@ -129,7 +129,7 @@ func (r *Resolver) ResolveYAML(ctx context.Context, fileContent []byte, path str
 		return nil
 	}
 
-	if (!resolveReferences && isOpenAPI(fileContent)) || !mayReferenceYAMLFiles(fileContent) {
+	if isOpenAPI(fileContent) || !mayReferenceYAMLFiles(fileContent) {
 		return nil
 	}
 
@@ -140,7 +140,7 @@ func (r *Resolver) ResolveYAML(ctx context.Context, fileContent []byte, path str
 		if err := dec.Decode(&doc); err != nil {
 			break
 		}
-		resolved := r.resolveYAMLDocument(ctx, fileContent, &doc, path, 0, maxResolverDepth, resolvedFilesCache, resolveReferences)
+		resolved := r.resolveYAMLDocument(ctx, fileContent, &doc, path, 0, maxResolverDepth, resolvedFilesCache)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -153,8 +153,7 @@ func (r *Resolver) ResolveYAML(ctx context.Context, fileContent []byte, path str
 // For a YAML file, it returns the first document with the referenced content
 // copied at each reference; ResolveYAML shares it instead.
 func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
-	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile,
-	resolveReferences bool) (resolved []byte) {
+	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile) (resolved []byte) {
 	contextLogger := logger.FromContext(ctx)
 	// handle panic during resolve process
 	defer func() {
@@ -177,7 +176,7 @@ func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
 		resolvedFilesCache[filepath.Clean(path)] = ResolvedFile{fileContent: fileContent, views: map[int]any{}}
 	}
 
-	if !resolveReferences && isOpenAPI(fileContent) {
+	if isOpenAPI(fileContent) {
 		return fileContent
 	}
 
@@ -185,7 +184,7 @@ func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
 		if !mayReferenceYAMLFiles(fileContent) {
 			return fileContent
 		}
-		return r.yamlResolve(ctx, fileContent, path, resolveCount, maxResolverDepth, resolvedFilesCache, resolveReferences)
+		return r.yamlResolve(ctx, fileContent, path, resolveCount, maxResolverDepth, resolvedFilesCache)
 	}
 	var obj any
 	err := r.unmarshler(fileContent, &obj)
@@ -194,7 +193,7 @@ func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
 	}
 
 	// resolve the paths
-	obj, _ = r.walk(ctx, fileContent, obj, obj, path, resolveCount, maxResolverDepth, resolvedFilesCache, false, resolveReferences)
+	obj, _ = r.walk(ctx, fileContent, obj, obj, path, resolveCount, maxResolverDepth, resolvedFilesCache, false)
 
 	if ctx.Err() != nil {
 		return fileContent
@@ -284,7 +283,7 @@ func (r *Resolver) walk(
 	path string,
 	resolveCount, maxResolverDepth int,
 	resolvedFilesCache map[string]ResolvedFile,
-	refBool, resolveReferences bool) (any, bool) {
+	refBool bool) (any, bool) {
 	if ctx.Err() != nil {
 		return value, false
 	}
@@ -295,7 +294,7 @@ func (r *Resolver) walk(
 			return r.resolvePath(
 				ctx,
 				originalFileContent, fullObject, typedValue, path, resolveCount,
-				maxResolverDepth, resolvedFilesCache, refBool, resolveReferences)
+				maxResolverDepth, resolvedFilesCache, refBool)
 		}
 		return value, false
 	case []any:
@@ -306,14 +305,14 @@ func (r *Resolver) walk(
 			typedValue[i], _ = r.walk(
 				ctx,
 				originalFileContent, fullObject, v, path, resolveCount,
-				maxResolverDepth, resolvedFilesCache, refBool, resolveReferences)
+				maxResolverDepth, resolvedFilesCache, refBool)
 		}
 		return typedValue, false
 	case map[string]any:
 		return r.handleMap(
 			ctx,
 			originalFileContent, fullObject, typedValue, path, resolveCount,
-			maxResolverDepth, resolvedFilesCache, resolveReferences)
+			maxResolverDepth, resolvedFilesCache)
 	default:
 		return value, false
 	}
@@ -327,7 +326,6 @@ func (r *Resolver) handleMap(
 	path string,
 	resolveCount, maxResolverDepth int,
 	resolvedFilesCache map[string]ResolvedFile,
-	resolveReferences bool,
 ) (any, bool) {
 	for k, v := range value {
 		if ctx.Err() != nil {
@@ -335,7 +333,7 @@ func (r *Resolver) handleMap(
 		}
 		isRef := strings.Contains(strings.ToLower(k), "$ref")
 		val, res := r.walk(ctx, originalFileContent, fullObject, v, path, resolveCount, maxResolverDepth,
-			resolvedFilesCache, isRef, resolveReferences)
+			resolvedFilesCache, isRef)
 		// check if it is a ref then add new details
 		if valMap, ok := val.(map[string]interface{}); (ok || !res) && isRef {
 			// Reference metadata belongs to this occurrence, not the cached view.
@@ -358,15 +356,14 @@ func (r *Resolver) handleMap(
 }
 
 func (r *Resolver) yamlResolve(ctx context.Context, fileContent []byte, path string,
-	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile,
-	resolveReferences bool) []byte {
+	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile) []byte {
 	var obj yaml.Node
 	err := r.unmarshler(fileContent, &obj)
 	if err != nil {
 		return fileContent
 	}
 
-	obj = r.resolveYAMLDocument(ctx, fileContent, &obj, path, resolveCount, maxResolverDepth, resolvedFilesCache, resolveReferences)
+	obj = r.resolveYAMLDocument(ctx, fileContent, &obj, path, resolveCount, maxResolverDepth, resolvedFilesCache)
 
 	if obj.Kind == yaml.DocumentNode && len(obj.Content) == 1 {
 		obj = *obj.Content[0]
@@ -386,13 +383,12 @@ func (r *Resolver) yamlResolve(ctx context.Context, fileContent []byte, path str
 // resolveYAMLDocument replaces the file references found in doc, a decoded
 // document of the file at path, with the content they reference.
 func (r *Resolver) resolveYAMLDocument(ctx context.Context, fileContent []byte, doc *yaml.Node, path string,
-	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile,
-	resolveReferences bool) yaml.Node {
+	resolveCount, maxResolverDepth int, resolvedFilesCache map[string]ResolvedFile) yaml.Node {
 	fullObjectCopy := *doc
 	resolved, _ := r.yamlWalk(
 		ctx,
 		fileContent, &fullObjectCopy, doc, path, resolveCount,
-		maxResolverDepth, resolvedFilesCache, false, resolveReferences, false)
+		maxResolverDepth, resolvedFilesCache, false, false)
 	return resolved
 }
 
@@ -404,7 +400,7 @@ func (r *Resolver) yamlWalk(
 	path string,
 	resolveCount, maxResolverDepth int,
 	resolvedFilesCache map[string]ResolvedFile,
-	refBool, resolveReferences, ansibleVars bool) (yaml.Node, bool) {
+	refBool, ansibleVars bool) (yaml.Node, bool) {
 	if ctx.Err() != nil {
 		return *value, false
 	}
@@ -415,7 +411,7 @@ func (r *Resolver) yamlWalk(
 			return r.resolveYamlPath(ctx, originalFileContent, fullObject,
 				value, path,
 				resolveCount, maxResolverDepth, resolvedFilesCache,
-				refBool, resolveReferences, ansibleVars)
+				refBool, ansibleVars)
 		}
 		return *value, false
 	default:
@@ -432,7 +428,7 @@ func (r *Resolver) yamlWalk(
 			resolved, ok := r.yamlWalk(ctx, originalFileContent, fullObject,
 				value.Content[i], path,
 				resolveCount, maxResolverDepth, resolvedFilesCache,
-				refBool, resolveReferences, ansibleVars)
+				refBool, ansibleVars)
 
 			if i >= 1 && refBool && (resolved.Kind == yaml.MappingNode || !ok) {
 				// Create RefMetadata and add it to yaml Node
@@ -485,7 +481,7 @@ func (r *Resolver) resolveYamlPath(
 	filePath string,
 	resolveCount, maxResolverDepth int,
 	resolvedFilesCache map[string]ResolvedFile,
-	refBool, resolveReferences, ansibleVars bool) (yaml.Node, bool) {
+	refBool, ansibleVars bool) (yaml.Node, bool) {
 	value := v.Value
 	if ctx.Err() != nil || resolveCount >= maxResolverDepth || (strings.HasPrefix(value, "#") && !refBool) || (value == "#" && refBool) {
 		return *v, false
@@ -507,7 +503,7 @@ func (r *Resolver) resolveYamlPath(
 		}
 
 		splitPath = strings.SplitN(path, "#", 2)
-		resolved, isError := r.resolveFile(ctx, filename, resolveCount, maxResolverDepth, resolvedFilesCache, true, resolveReferences)
+		resolved, isError := r.resolveFile(ctx, filename, resolveCount, maxResolverDepth, resolvedFilesCache, true)
 		if isError {
 			return *v, false
 		}
@@ -560,7 +556,7 @@ func (r *Resolver) returnResolveYamlPathValue(
 // not cache a truncated view for a later caller with more depth available.
 func (r *Resolver) resolveFile(
 	ctx context.Context, filePath string, resolveCount, maxResolverDepth int,
-	cache map[string]ResolvedFile, yamlResolve, resolveReferences bool,
+	cache map[string]ResolvedFile, yamlResolve bool,
 ) (any, bool) {
 	if ctx.Err() != nil {
 		return nil, true
@@ -584,7 +580,7 @@ func (r *Resolver) resolveFile(
 	// Publish bytes before recursive resolution. Cycles request successively
 	// smaller budgets; each successful (file,budget) view is resolved once.
 	cache[filePath] = cached
-	object, ok := r.resolveFileObject(ctx, cached.fileContent, filePath, resolveCount, maxResolverDepth, cache, yamlResolve, resolveReferences)
+	object, ok := r.resolveFileObject(ctx, cached.fileContent, filePath, resolveCount, maxResolverDepth, cache, yamlResolve)
 	if !ok || ctx.Err() != nil {
 		return nil, true
 	}
@@ -595,7 +591,7 @@ func (r *Resolver) resolveFile(
 
 func (r *Resolver) resolveFileObject(
 	ctx context.Context, content []byte, filePath string, resolveCount, maxResolverDepth int,
-	cache map[string]ResolvedFile, yamlResolve, resolveReferences bool,
+	cache map[string]ResolvedFile, yamlResolve bool,
 ) (any, bool) {
 	if yamlResolve {
 		var obj yaml.Node
@@ -603,15 +599,15 @@ func (r *Resolver) resolveFileObject(
 			return nil, false
 		}
 		clearYAMLPositions(&obj)
-		if (resolveReferences || !isOpenAPI(content)) && mayReferenceYAMLFiles(content) {
-			obj = r.resolveYAMLDocument(ctx, content, &obj, filePath, resolveCount+1, maxResolverDepth, cache, resolveReferences)
+		if !isOpenAPI(content) && mayReferenceYAMLFiles(content) {
+			obj = r.resolveYAMLDocument(ctx, content, &obj, filePath, resolveCount+1, maxResolverDepth, cache)
 		}
 		if obj.Kind == yaml.DocumentNode && len(obj.Content) == 1 {
 			obj = *obj.Content[0]
 		}
 		return obj, obj.Kind != 0 && ctx.Err() == nil
 	}
-	resolved := r.Resolve(ctx, content, filePath, resolveCount+1, maxResolverDepth, cache, resolveReferences)
+	resolved := r.Resolve(ctx, content, filePath, resolveCount+1, maxResolverDepth, cache)
 	if ctx.Err() != nil {
 		return nil, false
 	}
@@ -645,7 +641,7 @@ func (r *Resolver) resolvePath(
 	value, filePath string,
 	resolveCount, maxResolverDepth int,
 	resolvedFilesCache map[string]ResolvedFile,
-	refBool bool, resolveReferences bool) (any, bool) {
+	refBool bool) (any, bool) {
 	if ctx.Err() != nil || resolveCount >= maxResolverDepth || (strings.HasPrefix(value, "#") && !refBool) || (value == "#" && refBool) {
 		return value, false
 	}
@@ -664,7 +660,7 @@ func (r *Resolver) resolvePath(
 		}
 		splitPath = strings.SplitN(path, "#", 2)
 		var isError bool
-		obj, isError = r.resolveFile(ctx, onlyFilePath, resolveCount, maxResolverDepth, resolvedFilesCache, false, resolveReferences)
+		obj, isError = r.resolveFile(ctx, onlyFilePath, resolveCount, maxResolverDepth, resolvedFilesCache, false)
 		if isError {
 			return value, false
 		}

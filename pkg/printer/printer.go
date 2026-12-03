@@ -42,9 +42,6 @@ func PrintResult(ctx context.Context, summary *model.Summary, printer *Printer, 
 
 	for index := range summary.Queries {
 		idx := len(summary.Queries) - index - 1
-		if summary.Queries[idx].Severity == model.SeverityTrace {
-			continue
-		}
 
 		// Hide suppressed findings from the CLI output: they are still emitted
 		// in SARIF via `suppressions`, but the printed list and counts should

@@ -363,7 +363,7 @@ resources:
 	ctx := context.Background()
 	for idx, tt := range have {
 		t.Run(fmt.Sprintf("test_parse_case_%d", idx), func(t *testing.T) {
-			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", true, 15)
+			_, doc, linesToIgnore, _, err := p.Parse(ctx, []byte(tt), "test.yaml", 15)
 			if want[idx].wantErr {
 				require.Error(t, err)
 			} else {
@@ -410,7 +410,7 @@ func TestModel_TestYamlParser(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			parser := Parser{}
-			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", true, 15)
+			_, got, _, _, err := parser.Parse(ctx, []byte(tt.sample), "", 15)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
@@ -487,13 +487,13 @@ jobs:
       - run: echo ${{ github.event.issue.title }}
 `)
 
-	_, full, _, _, err := p.Parse(context.Background(), content, "workflow.yml", false, 15)
+	_, full, _, _, err := p.Parse(context.Background(), content, "workflow.yml", 15)
 	require.NoError(t, err)
 	fullStep := full[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
 	require.Contains(t, fullStep, "_parsed_run")
 	require.Contains(t, fullStep, "_parsed_expressions_run")
 
-	_, lineOnly, _, _, err := p.Parse(parser.WithLineInfoOnly(context.Background()), content, "workflow.yml", false, 15)
+	_, lineOnly, _, _, err := p.Parse(parser.WithLineInfoOnly(context.Background()), content, "workflow.yml", 15)
 	require.NoError(t, err)
 	build := lineOnly[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})
 	step := build["steps"].([]interface{})[0].(map[string]interface{})
@@ -519,7 +519,7 @@ func parsedExpressionRaws(t *testing.T, m map[string]interface{}, exprKey string
 func parseWorkflowDocument(t *testing.T, content string) model.Document {
 	t.Helper()
 	p := &Parser{}
-	_, documents, _, _, err := p.Parse(context.Background(), []byte(content), "workflow.yml", false, 15)
+	_, documents, _, _, err := p.Parse(context.Background(), []byte(content), "workflow.yml", 15)
 	require.NoError(t, err)
 	require.Len(t, documents, 1)
 	return documents[0]
@@ -792,7 +792,7 @@ func TestParser_GitLabDeclarationsOnly(t *testing.T) {
 		"ref: !reference [.template]\nvariables: &vars {CHECK: false}\naliased: *base\n" +
 		"script_job: {script: &commands [echo literal]}\nreused_script: {script: *commands, variables: *vars}\n")
 	for _, path := range []string{".gitlab-ci.yml", ".gitlab-ci.yaml"} {
-		resolved, docs, _, files, err := (&Parser{}).Parse(context.Background(), content, path, true, 15)
+		resolved, docs, _, files, err := (&Parser{}).Parse(context.Background(), content, path, 15)
 		require.NoError(t, err)
 		require.Equal(t, content, resolved)
 		require.Empty(t, files)
@@ -810,13 +810,13 @@ func TestParser_GitLabDeclarationsOnly(t *testing.T) {
 			require.NotContains(t, step, "_parsed_run")
 		}
 	}
-	_, _, _, _, err := (&Parser{}).Parse(context.Background(), []byte("build: [\n"), ".gitlab-ci.yml", false, 15)
+	_, _, _, _, err := (&Parser{}).Parse(context.Background(), []byte("build: [\n"), ".gitlab-ci.yml", 15)
 	require.Error(t, err)
 }
 
 func TestParser_ParseContract(t *testing.T) {
 	ctx := context.Background()
-	parsers, err := parser.NewBuilder(ctx).Add(&Parser{}).Build([]string{"cicd"}, []string{""})
+	parsers, err := parser.NewBuilder(ctx).Add(&Parser{}).Build([]string{"cicd"})
 	require.NoError(t, err)
 	root := parsers[0]
 	content := []byte("on: push\njobs: {build: {steps: [{run: echo literal}]}}\n")
@@ -853,7 +853,7 @@ func TestParser_ParseContract(t *testing.T) {
 			t.Parallel()
 			require.Equal(t, tt.provider, provider.Entrypoint(tt.path))
 			require.Equal(t, tt.contract, root.Contract(tt.path))
-			parsed, err := root.ParseContent(ctx, tt.path, content, false, false, 1)
+			parsed, err := root.ParseContent(ctx, tt.path, content, false, 1)
 			require.NoError(t, err)
 			encoded, err := json.Marshal(parsed.Docs)
 			require.NoError(t, err)
@@ -862,7 +862,7 @@ func TestParser_ParseContract(t *testing.T) {
 			} else {
 				require.Contains(t, string(encoded), "_parsed_run", "legacy fallback retains enrichment")
 			}
-			_, err = root.ParseContent(parser.WithLineInfoOnly(ctx), tt.path, content, false, false, 1)
+			_, err = root.ParseContent(parser.WithLineInfoOnly(ctx), tt.path, content, false, 1)
 			require.NoError(t, err)
 		})
 	}
@@ -875,17 +875,15 @@ func TestParser_CILiteralReferences(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			fsys := vfs.NewMemFS(map[string][]byte{"config.yaml": []byte("injected: true\n"),
 				".github/workflows/config.yaml": []byte("injected: true\n")})
-			for _, resolve := range []bool{false, true} {
-				parsers, err := parser.NewBuilder(t.Context()).WithFS(fsys).Add(&Parser{}).Build([]string{"cicd"}, []string{""})
-				require.NoError(t, err)
-				parsed, err := parsers[0].ParseContent(t.Context(), path, content, resolve, false, 15)
-				resolved, docs, files := []byte(parsed.Content), parsed.Docs, parsed.ResolvedFiles
-				require.NoError(t, err)
-				require.Equal(t, content, resolved)
-				require.Empty(t, files)
-				step := docs[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
-				require.Equal(t, "./config.yaml", step["env"].(map[string]interface{})["CONFIG"])
-			}
+			parsers, err := parser.NewBuilder(t.Context()).WithFS(fsys).Add(&Parser{}).Build([]string{"cicd"})
+			require.NoError(t, err)
+			parsed, err := parsers[0].ParseContent(t.Context(), path, content, false, 15)
+			resolved, docs, files := []byte(parsed.Content), parsed.Docs, parsed.ResolvedFiles
+			require.NoError(t, err)
+			require.Equal(t, content, resolved)
+			require.Empty(t, files)
+			step := docs[0]["jobs"].(map[string]interface{})["build"].(map[string]interface{})["steps"].([]interface{})[0].(map[string]interface{})
+			require.Equal(t, "./config.yaml", step["env"].(map[string]interface{})["CONFIG"])
 		})
 	}
 }
@@ -915,7 +913,7 @@ func TestParser_GitHubImplicitConditions(t *testing.T) {
 			require.Equal(t, []string{condition}, parsedExpressionRaws(t, steps[0].(map[string]interface{}), "_parsed_expressions_if"))
 		}
 	}
-	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte("jobs: {if: github.ref, script: echo ok}"), ".gitlab-ci.yml", false, 15)
+	_, docs, _, _, err := (&Parser{}).Parse(t.Context(), []byte("jobs: {if: github.ref, script: echo ok}"), ".gitlab-ci.yml", 15)
 	require.NoError(t, err)
 	require.NotContains(t, docs[0]["jobs"], "_parsed_expressions_if")
 }
@@ -973,7 +971,7 @@ func TestParser_ExpressionDiagnosticLevels(t *testing.T) {
 			var output bytes.Buffer
 			log := zerolog.New(&output).Level(tc.level)
 			content := fmt.Sprintf("on: push\njobs: {build: {runs-on: ubuntu-latest, steps: [{run: %q}]}}", "echo "+tc.expression)
-			_, _, _, _, err := (&Parser{}).Parse(log.WithContext(t.Context()), []byte(content), "ci.yml", false, 15)
+			_, _, _, _, err := (&Parser{}).Parse(log.WithContext(t.Context()), []byte(content), "ci.yml", 15)
 			require.NoError(t, err)
 			if tc.want == "" {
 				require.Empty(t, output.String())
@@ -1048,19 +1046,17 @@ func TestParser_AzureNativeDeclarations(t *testing.T) {
 			for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
 				for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context()), parser.WithLineInfoOnly(t.Context())} {
 					want, wantIgnore, wantErr := yamlParser.ParseStrictNoResolve(ctx, []byte(source), path)
-					for _, resolve := range []bool{false, true} {
-						raw, got, ignore, files, err := (&Parser{}).Parse(ctx, []byte(source), path, resolve, 15)
-						if wantErr != nil {
-							require.Error(t, err)
-							require.Nil(t, got, "malformed tails must discard all documents")
-							continue
-						}
-						require.NoError(t, err)
-						require.Equal(t, []byte(source), raw)
-						require.Empty(t, files)
-						require.Equal(t, want, got, "native values and locations must survive unchanged")
-						require.Equal(t, wantIgnore, ignore)
+					raw, got, ignore, files, err := (&Parser{}).Parse(ctx, []byte(source), path, 15)
+					if wantErr != nil {
+						require.Error(t, err)
+						require.Nil(t, got, "malformed tails must discard all documents")
+						continue
 					}
+					require.NoError(t, err)
+					require.Equal(t, []byte(source), raw)
+					require.Empty(t, files)
+					require.Equal(t, want, got, "native values and locations must survive unchanged")
+					require.Equal(t, wantIgnore, ignore)
 				}
 			}
 		})

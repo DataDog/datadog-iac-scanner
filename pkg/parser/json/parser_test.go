@@ -50,7 +50,7 @@ func TestParser_Parse(t *testing.T) {
 	ctx := context.Background()
 	p := &Parser{}
 
-	_, doc, _, _, err := p.Parse(ctx, []byte(have), "test.json", true, 15)
+	_, doc, _, _, err := p.Parse(ctx, []byte(have), "test.json", 15)
 	require.NoError(t, err)
 	require.Len(t, doc, 1)
 	require.Contains(t, doc[0], "martin")
@@ -61,7 +61,7 @@ func Test_Resolve(t *testing.T) {
 	ctx := context.Background()
 	parser := &Parser{}
 
-	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.json", true, 15)
+	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.json", 15)
 	require.NoError(t, err)
 	require.Equal(t, have, string(resolved))
 }
@@ -124,7 +124,7 @@ func TestJSON_StringifyContent_NoCrossFileState(t *testing.T) {
 	p := &Parser{}
 	const nonPlan = `{"apiVersion":"v1","kind":"Pod"}`
 
-	_, _, _, _, err := p.Parse(ctx, []byte(minifiedTFPlan), "plan.json", false, 15)
+	_, _, _, _, err := p.Parse(ctx, []byte(minifiedTFPlan), "plan.json", 15)
 	require.NoError(t, err)
 
 	got, err := p.StringifyContent([]byte(nonPlan))
@@ -146,7 +146,7 @@ func TestJSON_StringifyContent_ConcurrentNonPlan(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _, _, _, _ = p.Parse(ctx, []byte(minifiedTFPlan), "plan.json", false, 15) }()
+		go func() { defer wg.Done(); _, _, _, _, _ = p.Parse(ctx, []byte(minifiedTFPlan), "plan.json", 15) }()
 		go func(idx int) {
 			defer wg.Done()
 			got, _ := p.StringifyContent([]byte(nonPlan))
@@ -195,19 +195,19 @@ func TestParser_mayResolve(t *testing.T) {
 	// When nothing can resolve, Resolve returns the content unchanged.
 	p, _ := newParser()
 	content := []byte(`{"a": ["data.aws_iam_policy_document.x.json"], "b": "plan.json"}`)
-	resolved, files, err := p.Resolve(context.Background(), content, plan, false, 15)
+	resolved, files, err := p.Resolve(context.Background(), content, plan, 15)
 	require.NoError(t, err)
 	require.Equal(t, content, resolved)
 	require.Empty(t, files)
 
 	// Files and same-file references still resolve.
-	resolved, files, err = p.Resolve(context.Background(), []byte(`{"a": "policy.json"}`), plan, false, 15)
+	resolved, files, err = p.Resolve(context.Background(), []byte(`{"a": "policy.json"}`), plan, 15)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
 	require.Contains(t, string(resolved), "2012-10-17")
 
 	resolved, files, err = p.Resolve(context.Background(),
-		[]byte(`{"definitions": {"x": {"Effect": "Deny"}}, "policy": {"$ref": "#/definitions/x"}}`), plan, true, 15)
+		[]byte(`{"definitions": {"x": {"Effect": "Deny"}}, "policy": {"$ref": "#/definitions/x"}}`), plan, 15)
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	require.Contains(t, string(resolved), "RefMetadata")

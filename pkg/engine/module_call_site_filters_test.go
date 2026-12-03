@@ -176,10 +176,10 @@ resource "aws_s3_bucket" "this" {
 			Aggregation: 1,
 		}},
 		repoPath:      repoRoot,
-		vb:            DefaultVulnerabilityBuilder,
-		flagEvaluator: featureflags.NewLocalEvaluator(),
+		vb:                  DefaultVulnerabilityBuilder,
+		flagEvaluator:       featureflags.NewLocalEvaluator(),
+		externalModulePaths: []string{packageRoot},
 	})
-	ins.SetExternalModulePaths([]string{packageRoot})
 	ins.ruleConfigs = map[string]config.IacRuleConfig{
 		"acl-rule": {OnlyPaths: []string{filepath.Join(repoRoot, "src")}},
 	}

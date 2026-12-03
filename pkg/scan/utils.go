@@ -7,9 +7,9 @@ package scan
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
@@ -21,17 +21,14 @@ import (
 
 func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.ExtractedPath, map[string]string, error) {
 	contextLogger := logger.FromContext(ctx)
-	queryExPaths, libExPaths, err := c.preparePaths(ctx)
-	if err != nil {
+	if err := c.preparePaths(ctx); err != nil {
 		return provider.ExtractedPath{}, nil, err
 	}
 
-	regularExPaths, err := provider.GetSources(ctx, c.ScanParams.Path, c.ScanParams.OutputPath)
-	if err != nil {
-		return provider.ExtractedPath{}, nil, err
+	allPaths := provider.ExtractedPath{
+		Path:          slices.Clone(c.ScanParams.Path),
+		ExtractionMap: make(map[string]model.ExtractedPathObject),
 	}
-
-	allPaths := combinePaths(regularExPaths, queryExPaths, libExPaths)
 	if len(allPaths.Path) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}
@@ -87,96 +84,19 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	return allPaths, pathTypes.FilePlatform, nil
 }
 
-func combinePaths(regular, query, library provider.ExtractedPath) provider.ExtractedPath {
-	var combinedPaths provider.ExtractedPath
-	paths := make([]string, 0, len(regular.Path))
-	combinedPathsEx := make(map[string]model.ExtractedPathObject)
-	paths = append(paths, regular.Path...)
-	combinedPaths.Path = paths
-	for k, v := range regular.ExtractionMap {
-		combinedPathsEx[k] = v
-	}
-	for k, v := range query.ExtractionMap {
-		combinedPathsEx[k] = v
-	}
-	for k, v := range library.ExtractionMap {
-		combinedPathsEx[k] = v
-	}
-
-	combinedPaths.ExtractionMap = combinedPathsEx
-	return combinedPaths
+func (c *Client) preparePaths(ctx context.Context) error {
+	return c.GetQueryPath(ctx)
 }
 
-func (c *Client) preparePaths(ctx context.Context) (queryExtPath, libExtPath provider.ExtractedPath, err error) {
-	queryExtPath, err = c.GetQueryPath(ctx)
-	if err != nil {
-		return provider.ExtractedPath{}, provider.ExtractedPath{}, err
-	}
-
-	libExtPath, err = c.getLibraryPath(ctx)
-	if err != nil {
-		return queryExtPath, provider.ExtractedPath{}, err
-	}
-
-	return queryExtPath, libExtPath, nil
-}
-
-// GetQueryPath gets all the queries paths
-func (c *Client) GetQueryPath(ctx context.Context) (provider.ExtractedPath, error) {
+// GetQueryPath resolves the queries paths.
+func (c *Client) GetQueryPath(ctx context.Context) error {
 	contextLogger := logger.FromContext(ctx)
-	queriesPath := make([]string, 0)
-	extPath := provider.ExtractedPath{
-		Path:          []string{},
-		ExtractionMap: make(map[string]model.ExtractedPathObject),
-	}
-	if c.ScanParams.ChangedDefaultQueryPath {
-		for _, queryPath := range c.ScanParams.QueriesPath {
-			extractedPath, errExtractQueries := resolvePath(ctx, queryPath, "queries-path", c.ScanParams.OutputPath)
-			if errExtractQueries != nil {
-				return extPath, errExtractQueries
-			}
-			extPath = extractedPath
-			queriesPath = append(queriesPath, extractedPath.Path[0])
-		}
-	} else {
+	if !c.ScanParams.ChangedDefaultQueryPath {
 		contextLogger.Debug().Msgf("Looking for queries in executable path and in current work directory")
-		queriesPath = append(queriesPath, defaultQueryPath(c.ScanParams.QueriesPath[0]))
+		c.ScanParams.QueriesPath = []string{defaultQueryPath(c.ScanParams.QueriesPath[0])}
 	}
-	c.ScanParams.QueriesPath = queriesPath
 	contextLogger.Info().Msgf("%v\n", c.ScanParams.QueriesPath)
-	return extPath, nil
-}
-
-func (c *Client) getLibraryPath(ctx context.Context) (provider.ExtractedPath, error) {
-	extPath := provider.ExtractedPath{
-		Path:          []string{},
-		ExtractionMap: make(map[string]model.ExtractedPathObject),
-	}
-	if c.ScanParams.ChangedDefaultLibrariesPath {
-		extractedLibrariesPath, errExtractLibraries := resolvePath(ctx, c.ScanParams.LibrariesPath, "libraries-path", c.ScanParams.OutputPath)
-		if errExtractLibraries != nil {
-			return extPath, errExtractLibraries
-		}
-
-		extPath = extractedLibrariesPath
-		c.ScanParams.LibrariesPath = extractedLibrariesPath.Path[0]
-	}
-	return extPath, nil
-}
-
-func resolvePath(ctx context.Context, flagContent, flagName, downloadDir string) (provider.ExtractedPath, error) {
-	contextLogger := logger.FromContext(ctx)
-	extractedPath, errExtractPath := provider.GetSources(ctx, []string{flagContent}, downloadDir)
-	if errExtractPath != nil {
-		return extractedPath, errExtractPath
-	}
-	if len(extractedPath.Path) != 1 {
-		err := fmt.Errorf("could not find a valid path (--%s) on %s", flagName, flagContent)
-		contextLogger.Error().Msg(err.Error())
-		return extractedPath, err
-	}
-	contextLogger.Debug().Msgf("Trying to load path (--%s) from %s", flagName, flagContent)
-	return extractedPath, nil
+	return nil
 }
 
 // analyzePaths will analyze the paths to scan to determine which type of queries to load

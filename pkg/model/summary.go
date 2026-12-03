@@ -18,10 +18,9 @@ import (
 
 // SeveritySummary contains scans' result numbers, how many vulnerabilities of each severity was detected
 type SeveritySummary struct {
-	ScanID            string           `json:"scan_id"`
-	SeverityCounters  map[Severity]int `json:"severity_counters"`
-	TotalCounter      int              `json:"total_counter"`
-	TotalBOMResources int              `json:"total_bom_resources"`
+	ScanID           string           `json:"scan_id"`
+	SeverityCounters map[Severity]int `json:"severity_counters"`
+	TotalCounter     int              `json:"total_counter"`
 }
 
 // VulnerableFile contains information of a vulnerable file and where the vulnerability was found
@@ -112,7 +111,6 @@ type Summary struct {
 	Times
 	ScannedPaths []string          `json:"paths"`
 	Queries      QueryResultSlice  `json:"queries"`
-	Bom          QueryResultSlice  `json:"bill_of_materials,omitempty"`
 	FilePaths    map[string]string `json:"-"`
 }
 
@@ -171,7 +169,6 @@ func countNotSuppressed(files []VulnerableFile) int {
 func (s *Summary) WithoutSuppressed() *Summary {
 	out := *s
 	out.Queries = filterSuppressedQueries(s.Queries)
-	out.Bom = filterSuppressedQueries(s.Bom)
 	return &out
 }
 
@@ -222,9 +219,6 @@ func canonicalExtractedName(filePath string, pathExtractionMap map[string]Extrac
 	}
 	rest := filePath[len(dir):]
 	origin := pathExtractionMap[dir]
-	if origin.LocalPath {
-		return filepath.FromSlash(filepath.Base(origin.Path) + rest), true
-	}
 	source := removeURLCredentials(origin.Path)
 	// Query parameters such as ?ref=v1.2.3 are not part of the file's location.
 	source, _, _ = strings.Cut(source, "?")
@@ -247,14 +241,9 @@ func pathWithinDir(path, dir string) bool {
 }
 
 func removeAllURLCredentials(pathExtractionMap map[string]ExtractedPathObject) []string {
-	sanitizedScannedPaths := make([]string, 0)
+	sanitizedScannedPaths := make([]string, 0, len(pathExtractionMap))
 	for _, val := range pathExtractionMap {
-		if !val.LocalPath {
-			sanitizedURL := removeURLCredentials(val.Path)
-			sanitizedScannedPaths = append(sanitizedScannedPaths, sanitizedURL)
-		} else {
-			sanitizedScannedPaths = append(sanitizedScannedPaths, val.Path)
-		}
+		sanitizedScannedPaths = append(sanitizedScannedPaths, removeURLCredentials(val.Path))
 	}
 	return sanitizedScannedPaths
 }
@@ -466,18 +455,9 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 		return severityOrder[queries[i].Severity] < severityOrder[queries[j].Severity]
 	})
 
-	materials := make([]QueryResult, 0, len(q))
-	for idx := range q {
-		if q[idx].Severity == SeverityTrace {
-			materials = append(materials, q[idx])
-			severitySummary.TotalBOMResources += countNotSuppressed(q[idx].Files)
-		}
-	}
-
 	severitySummary.SeverityCounters = sevs
 
 	return Summary{
-		Bom:             materials,
 		Counters:        counters,
 		Queries:         queries,
 		SeveritySummary: severitySummary,

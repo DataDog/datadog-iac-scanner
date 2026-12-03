@@ -265,10 +265,10 @@ func TestInspect_TwoViolationsOnOneResource_CompactedScanPathKeepsOne(t *testing
 	ins := newTestInspector(t, inspectorOpts{
 		queries:       openIngressQueries(),
 		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
-		flagEvaluator: featureflags.NewLocalEvaluator(),
+		vb:                      DefaultVulnerabilityBuilder,
+		flagEvaluator:           featureflags.NewLocalEvaluator(),
+		compactFindingsAtDecode: true,
 	})
-	ins.SetCompactFindingsAtDecode(true)
 
 	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
 	require.NoError(t, err)
@@ -657,7 +657,7 @@ func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
 	build := func(doc, name string) model.Vulnerability {
 		v, err := DefaultVulnerabilityBuilder(ctx, qCtx, &tracker.CITracker{}, map[string]interface{}{
 			"documentId": doc, "searchKey": "metadata.name={{app}}", "resourceType": "ConfigMap", "resourceName": name,
-		}, detector.NewDetectLine(3), false, 0)
+		}, detector.NewDetectLine(3), 0)
 		require.NoError(t, err)
 		return *v
 	}

@@ -274,22 +274,18 @@ func runFiles(
 		&shapeErrs,
 	)
 
-	inspector, err := engine.NewInspector(ctx,
-		&singleRuleSource{query: query, librarySource: libSource},
-		builder,
-		&noopTracker{},
-		&source.QueryInspectorParameters{
+	inspector, err := engine.NewInspector(ctx, &engine.InspectorOptions{
+		QueriesSource: &singleRuleSource{query: query, librarySource: libSource},
+		VulnBuilder:   builder,
+		Tracker:       &noopTracker{},
+		QueryParams: &source.QueryInspectorParameters{
 			FlagEvaluator: featureflags.NewLocalEvaluator(),
 		},
-		map[string]config.IacRuleConfig{},
-		rootPath,
-		false,
-		false,
-		0,
-		featureflags.NewLocalEvaluator(),
-		vfs.DiskFS{},
-		false,
-	)
+		RuleConfigs:   map[string]config.IacRuleConfig{},
+		RepoPath:      rootPath,
+		FlagEvaluator: featureflags.NewLocalEvaluator(),
+		FS:            vfs.DiskFS{},
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -324,11 +320,11 @@ func wrapShapeValidator(
 	errs *[]string,
 ) engine.VulnerabilityBuilder {
 	return func(ctx context.Context, qCtx *engine.QueryContext, tracker engine.Tracker, v interface{},
-		dl *detector.DetectLine, useOldSeverities bool, queryDuration time.Duration) (*model.Vulnerability, error) {
+		dl *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error) {
 		if m, ok := v.(map[string]interface{}); ok {
 			*errs = append(*errs, validateResultShape(m, platform, ruleID)...)
 		}
-		return engine.DefaultVulnerabilityBuilder(ctx, qCtx, tracker, v, dl, useOldSeverities, queryDuration)
+		return engine.DefaultVulnerabilityBuilder(ctx, qCtx, tracker, v, dl, queryDuration)
 	}
 }
 
@@ -417,7 +413,7 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 		if !p.Parsers.SupportedTypes()[normalizePlatform(platform)] {
 			continue
 		}
-		docs, _ := p.Parse(ctx, cleanPath, content, true, false, defaultRuleTestMaxResolverDepth)
+		docs, _ := p.Parse(ctx, cleanPath, content, false, defaultRuleTestMaxResolverDepth)
 		// Computed once per file and shared across every document's
 		// FileMetadata below; docs.Content is identical for every document.
 		linesOriginalData := scanUtils.SplitLines(docs.Content)
@@ -461,9 +457,8 @@ var (
 func getFixtureParsers(ctx context.Context) ([]*parser.Parser, error) {
 	fixtureParsersOnce.Do(func() {
 		fixtureParsers, fixtureParsersErr = scan.BuildDefaultParsers(ctx, &scan.ParserOptions{
-			IncludeJSON:    true,
-			Types:          []string{""},
-			CloudProviders: []string{""},
+			IncludeJSON: true,
+			Types:       []string{""},
 		})
 	})
 	return fixtureParsers, fixtureParsersErr

@@ -212,9 +212,9 @@ resource "aws_s3_bucket" "reachable" { acl = "public-read" }
 					ModuleRoot: filepath.Join(pkg, "selected"), PackageRoot: pkg,
 				}
 			}
-			ins.SetRemoteModuleDirectories(dirs)
-			ins.SetRemoteModuleProvenance(provenance)
-			ins.SetExternalModulePaths([]string{pkg})
+			ins.remoteModuleDirs = dirs
+			ins.remoteModuleProvenance = provenance
+			ins.externalPathRoots = map[string]bool{filepath.Clean(pkg): true}
 			var files model.FileMetadatas
 			for _, path := range paths {
 				files = append(files, parseTerraform(t, path)...)
@@ -364,14 +364,16 @@ resource "aws_s3_bucket" "root" {
 						t.Chdir(base)
 						repoPath = "repo/../repo"
 					}
-					ins := newTestInspector(t, inspectorOpts{
-						repoPath: repoPath, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-						queries: queries,
-					})
+					var opts inspectorOpts
+					opts.repoPath = repoPath
+					opts.vb = DefaultVulnerabilityBuilder
+					opts.flagEvaluator = featureflags.NewLocalEvaluator()
+					opts.queries = queries
 					if external {
-						ins.SetRemoteModuleDirectories(dirs)
-						ins.SetExternalModulePaths([]string{moduleDir})
+						opts.remoteModuleDirs = dirs
+						opts.externalModulePaths = []string{moduleDir}
 					}
+					ins := newTestInspector(t, opts)
 					ctx := context.Background()
 					findings, err := ins.Inspect(ctx, "test", files, []string{"terraform"})
 					require.NoError(t, err)

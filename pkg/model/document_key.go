@@ -51,7 +51,7 @@ func DocumentPath(path, root string, extraction map[string]ExtractedPathObject) 
 	path = filepath.FromSlash(path)
 	dir := extractedSourceDir(path, extraction)
 	source := extraction[dir]
-	if source.DocumentSource == "" && !source.LocalPath {
+	if source.DocumentSource == "" {
 		if packageRoot, pkg := enclosingDocumentPackage(path, extraction); packageRoot != "" {
 			return DocumentSource{
 				origin: pkg.DocumentSource, file: filepath.ToSlash(path[len(packageRoot):]),
@@ -63,10 +63,6 @@ func DocumentPath(path, root string, extraction map[string]ExtractedPathObject) 
 		return DocumentSource{origin: lexical}
 	}
 	file := filepath.ToSlash(path[len(dir):])
-	if source.LocalPath {
-		origin := filepath.ToSlash(getRelativePath(root, filepath.FromSlash(source.Path)))
-		return DocumentSource{origin: origin, file: file, scope: documentExtractedFile}
-	}
 	if source.DocumentSource != "" {
 		return DocumentSource{
 			origin: source.DocumentSource, file: file,

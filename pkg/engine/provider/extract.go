@@ -6,40 +6,13 @@
 package provider
 
 import (
-	"context"
-	"path/filepath"
-
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
-// ExtractedPath is a struct that contains the paths, temporary paths to remove
-// and extraction map path of the sources
-// Path is the slice of paths to scan
-// ExtractionMap is a map that correlates the temporary path to the given path
-// RemoveTmp is the slice containing temporary paths to be removed
+// ExtractedPath holds the local scan paths and a map from extracted or fetched
+// directory paths (such as resolved remote Terraform modules) to their
+// canonical source metadata.
 type ExtractedPath struct {
 	Path          []string
 	ExtractionMap map[string]model.ExtractedPathObject
-}
-
-// GetSources goes through the source slice, and determines the of source type (ex: zip, git, local).
-// It than extracts the files to be scanned. If the source given is not local, a temp dir
-// will be created where the files will be stored.
-func GetSources(ctx context.Context, source []string, downloadDir string) (ExtractedPath, error) {
-	extrStruct := ExtractedPath{
-		Path:          []string{},
-		ExtractionMap: make(map[string]model.ExtractedPathObject),
-	}
-	for _, path := range source {
-		destination := filepath.Join(downloadDir, utils.NextRandom())
-
-		extrStruct.ExtractionMap[destination] = model.ExtractedPathObject{
-			Path:      path,
-			LocalPath: true,
-		}
-
-		extrStruct.Path = append(extrStruct.Path, path)
-	}
-	return extrStruct, nil
 }
