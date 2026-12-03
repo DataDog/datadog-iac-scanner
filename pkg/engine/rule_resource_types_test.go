@@ -91,4 +91,13 @@ func TestRuleTargetedResourceTypes_WildcardDisablesFiltering(t *testing.T) {
 	if targets := RuleTargetedResourceTypes(queries); targets != nil {
 		t.Fatalf("expected nil targets when a provider-agnostic wildcard rule is present, got %#v", targets)
 	}
+
+	singleProvider := []model.QueryMetadata{
+		{Content: `lb_types := ["aws_alb", "aws_lb"]
+resource := input.document[i].resource[lb_types[x]][name]`},
+	}
+	targets := RuleTargetedResourceTypes(singleProvider)
+	if targets == nil || !targets.Matches("aws_alb") || targets.Matches("datadog_monitor") {
+		t.Fatalf("expected single-provider dynamic index to keep filtering enabled for aws_, got %#v", targets)
+	}
 }

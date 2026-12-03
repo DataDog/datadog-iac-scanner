@@ -34,7 +34,66 @@ var (
 	dynamicResourcePattern = regexp.MustCompile(
 		`(?:\bin\s+[a-zA-Z0-9_.\[\]]+\.resource(?:[^.\[\w]|$)|\.resource\[\s*[a-zA-Z_][a-zA-Z0-9_]*\s*\])`,
 	)
+	// Explicit Terraform resource/data type literals inside a rule or its data.json.
+	explicitTypeLiteralPattern = regexp.MustCompile(`"([a-z][a-z0-9]*_[a-z0-9_]+)"`)
+	// Anchored document resource/data accesses used for provider-prefix inference.
+	anchoredDocTypePattern = regexp.MustCompile(`\.(?:resource|data)(?:\.([a-z][a-z0-9]*_[a-z0-9_]+)|\[\s*"([a-z][a-z0-9]*_[a-z0-9_]+)"\s*\])`)
+	// Terraform platform library helper call (e.g. `tf_lib.get_spec_info`, `terraform.supports_tags`).
+	tfLibRefPattern = regexp.MustCompile(`\bdata\.generic\.terraform\b`)
 )
+
+// dynamicRuleProviderPrefix infers a single provider prefix (e.g. "aws_") when a
+// rule with a dynamic resource access names concrete Terraform resource types of
+// one provider (in query content or InputData). Returns ("", false) for
+// provider-agnostic wildcard rules, which must fail open.
+func dynamicRuleProviderPrefix(source, inputData string) (string, bool) {
+	prefix := ""
+	check := func(typ string) bool {
+		if !hasKnownTerraformProviderPrefix(typ) {
+			return true
+		}
+		p, _, ok := strings.Cut(typ, "_")
+		if !ok || p == "" {
+			return true
+		}
+		cand := p + "_"
+		if prefix == "" {
+			prefix = cand
+			return true
+		}
+		return prefix == cand
+	}
+	for _, m := range anchoredDocTypePattern.FindAllStringSubmatch(source, -1) {
+		typ := m[1]
+		if typ == "" {
+			typ = m[2]
+		}
+		if !check(typ) {
+			return "", false
+		}
+	}
+	for _, text := range [...]string{source, inputData} {
+		for _, m := range explicitTypeLiteralPattern.FindAllStringSubmatch(text, -1) {
+			if !check(m[1]) {
+				return "", false
+			}
+		}
+	}
+	return prefix, prefix != ""
+}
+
+func hasKnownTerraformProviderPrefix(typ string) bool {
+	for _, p := range [...]string{
+		"aws_", "azurerm_", "azuread_", "google_", "kubernetes_", "alicloud_",
+		"oci_", "digitalocean_", "tencentcloud_", "nifcloud_", "helm_",
+		"vault_", "datadog_", "cloudflare_", "github_", "gitlab_",
+	} {
+		if strings.HasPrefix(typ, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // ruleTargets decides whether a resource type can be matched by name by any of
 // the loaded rules.
@@ -93,7 +152,11 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 	for i := range queries {
 		if dynamicResourcePattern.MatchString(queries[i].Content) &&
 			!typePrefixPattern.MatchString(queries[i].Content) {
-			return nil
+			if p, ok := dynamicRuleProviderPrefix(queries[i].Content, queries[i].InputData); ok {
+				prefixes[p] = true
+			} else if !tfLibRefPattern.MatchString(queries[i].Content) {
+				return nil
+			}
 		}
 		collect(queries[i].Content)
 		collect(queries[i].InputData)
