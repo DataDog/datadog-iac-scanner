@@ -324,6 +324,18 @@ func (e *Evaluator) scheduleResources(
 	return resources
 }
 
+func blockReadsData(b *hclsyntax.Block) bool {
+	if b == nil || b.Body == nil {
+		return false
+	}
+	for _, trav := range terraform.BodyTraversals(b.Body) {
+		if len(trav) >= 2 && trav.RootName() == blockTypeData {
+			return true
+		}
+	}
+	return false
+}
+
 func neededScheduleUnits(g *blockGraph, inputs *fileInputs, filter func(string) bool) []bool {
 	needed := make([]bool, len(g.blocks))
 	queue := make([]int, 0, len(g.blocks))
@@ -334,7 +346,7 @@ func neededScheduleUnits(g *blockGraph, inputs *fileInputs, filter func(string) 
 		}
 	}
 	for i, b := range g.blocks {
-		if filter(b.Labels[0]) || inputs.forBody(b.Body) != nil {
+		if filter(b.Labels[0]) || inputs.forBody(b.Body) != nil || blockReadsData(b) {
 			mark(i)
 		}
 	}

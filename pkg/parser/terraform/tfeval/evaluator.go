@@ -1490,9 +1490,11 @@ func (e *Evaluator) applySiblingModulePrepass(
 	if len(moduleBlocks) <= 1 || scope.static.moduleOrder != nil {
 		return
 	}
+	prevIncomplete := e.scopeIncomplete
 	prelimOutputs := e.preliminaryModuleOutputs(
 		ctx, moduleBlocks, reads, evalCtx, scope, dir, rootDir, packageRoot, addr, chain, visiting,
 	)
+	e.scopeIncomplete = prevIncomplete
 	e.installModuleOutputs(ctx, evalCtx, scope, data, prelimOutputs)
 }
 

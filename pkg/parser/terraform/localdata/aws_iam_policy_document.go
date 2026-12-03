@@ -193,6 +193,22 @@ func overrideBySid(base, statements []policyStatement) []policyStatement {
 	return base
 }
 
+func dedupStrings(items []string) []string {
+	if len(items) <= 1 {
+		return items
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
 func (d decoder) statement(body hcl.Body) policyStatement {
 	content, _, _ := body.PartialContent(statementSchema)
 	if content == nil {
@@ -200,10 +216,10 @@ func (d decoder) statement(body hcl.Body) policyStatement {
 	}
 	st := policyStatement{
 		Sid:          d.str(content.Attributes["sid"]),
-		Actions:      d.list(content.Attributes["actions"]),
-		NotActions:   d.list(content.Attributes["not_actions"]),
-		Resources:    d.list(content.Attributes["resources"]),
-		NotResources: d.list(content.Attributes["not_resources"]),
+		Actions:      dedupStrings(d.list(content.Attributes["actions"])),
+		NotActions:   dedupStrings(d.list(content.Attributes["not_actions"])),
+		Resources:    dedupStrings(d.list(content.Attributes["resources"])),
+		NotResources: dedupStrings(d.list(content.Attributes["not_resources"])),
 	}
 	// The provider defaults effect when it is omitted or null.
 	if attr := content.Attributes["effect"]; attr == nil {
