@@ -1700,8 +1700,11 @@ resource "aws_s3_bucket" "disabled" {
 func TestResolveModuleDocuments_ProviderOverrideKeepsOverrideDocument(t *testing.T) {
 	root := t.TempDir()
 	mainFile := writeFile(t, root, "main.tf", `
+variable "insecure" {
+  default = false
+}
 provider "kubernetes" {
-  insecure = false
+  insecure = var.insecure
 }
 resource "aws_s3_bucket" "b" {
   bucket = "x"
@@ -1724,7 +1727,7 @@ provider "kubernetes" {
 		require.NoError(t, err)
 		switch filepath.Base(f.FilePath) {
 		case "main.tf":
-			require.Equal(t, "false", string(raw), "base provider file must not absorb override attributes")
+			require.Equal(t, "false", string(raw), "base provider file must resolve var.insecure without absorbing override")
 		case "override.tf":
 			require.Equal(t, "true", string(raw), "override provider file must stay unsuppressed for attribution")
 		}

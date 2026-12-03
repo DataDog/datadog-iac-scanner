@@ -19,8 +19,8 @@ import (
 // them to a library helper (`module_equivalent_key("aws", source,
 // "aws_s3_bucket", key)`). Both forms are picked up here.
 var (
-	resourceFieldPattern = regexp.MustCompile(`resource\.([a-z][a-z0-9_]*)`)
-	resourceIndexPattern = regexp.MustCompile(`resource\[\s*"([^"\s]+)"\s*\]`)
+	resourceFieldPattern = regexp.MustCompile(`\.resource\.([a-z][a-z0-9_]*)`)
+	resourceIndexPattern = regexp.MustCompile(`\.resource\[\s*"([^"\s]+)"\s*\]`)
 	// Rego imports and data documents (`data.generic.terraform`) share the
 	// data. prefix; Terraform type names always hold an underscore.
 	dataFieldPattern   = regexp.MustCompile(`\bdata\.([a-z][a-z0-9]*_[a-z0-9_]*)`)
@@ -179,8 +179,12 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 // common library is excluded because it accesses generic fields (such as
 // `resource.labels`) rather than Terraform resource types.
 func (c *Inspector) platformRuleLibraries(platform string) []string {
-	if lib, ok := c.QueryLoader.platformLibraries[strings.ToLower(platform)]; ok && lib.LibraryCode != "" {
-		return []string{lib.LibraryCode}
+	var libs []string
+	if c.QueryLoader.commonLibrary.LibraryCode != "" {
+		libs = append(libs, c.QueryLoader.commonLibrary.LibraryCode)
 	}
-	return nil
+	if lib, ok := c.QueryLoader.platformLibraries[strings.ToLower(platform)]; ok && lib.LibraryCode != "" {
+		libs = append(libs, lib.LibraryCode)
+	}
+	return libs
 }

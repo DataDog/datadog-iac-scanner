@@ -744,7 +744,7 @@ func evaluateRoot(ctx context.Context, worker *tfeval.Evaluator, dir string) (r 
 	r.moduleCalls = worker.TakeRootModuleCalls()
 	if r.err == nil {
 		r.declarations = worker.ResourceDeclarations(ctx, dir)
-		r.providers = worker.RootProviders()
+		r.providers = worker.RootFileProviders()
 	}
 	return r
 }

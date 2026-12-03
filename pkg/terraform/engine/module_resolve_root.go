@@ -115,10 +115,8 @@ func (m *rootMerge) rootProjectionFor(fileID string) *rootDocumentResources {
 }
 
 func (m *rootMerge) addRootProviders(providers []*tfeval.ProviderConfig) {
-	// Providers are projected only for non-override blocks so findings in
-	// override files keep override-file attribution and suppression scope.
 	for _, p := range providers {
-		if p == nil || p.Name == "" || len(p.ConsumedFiles) > 0 {
+		if p == nil || p.Name == "" {
 			continue
 		}
 		fm := m.byAbsPath[absPath(p.DefinedIn, m.repoPath)]

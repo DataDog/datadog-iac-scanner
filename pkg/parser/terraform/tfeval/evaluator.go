@@ -226,14 +226,28 @@ type Evaluator struct {
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
 	rootModuleCalls   []ResolvedModuleCall
+	// FileProviders holds the per-file evaluated provider blocks (without
+	// cross-file override merging) for legacy document projection so each file
+	// retains both evaluated attributes and written-file attribution.
+	rootFileProviders []*ProviderConfig
 	rootProviders     []*ProviderConfig
 	childProviders    map[string][]*ProviderConfig
 	moduleProviders   map[string]map[string]string
 }
 
-// RootProviders returns the evaluated provider blocks of the most recent
-// EvaluateModule call's root directory.
+// RootProviders returns the evaluated effective provider blocks of the most
+// recent EvaluateModule call's root directory.
 func (e *Evaluator) RootProviders() []*ProviderConfig {
+	return e.rootProviders
+}
+
+// RootFileProviders returns the per-file evaluated provider blocks of the most
+// recent EvaluateModule call's root directory (without cross-file override
+// merging) so each source file keeps evaluated values and its own provenance.
+func (e *Evaluator) RootFileProviders() []*ProviderConfig {
+	if len(e.rootFileProviders) > 0 {
+		return e.rootFileProviders
+	}
 	return e.rootProviders
 }
 
@@ -791,6 +805,7 @@ func (e *Evaluator) EvaluateModule(
 	e.instances = nil
 	e.instanceWatermark = 0
 	e.rootModuleCalls = nil
+	e.rootFileProviders = nil
 	e.rootProviders = nil
 	e.childProviders = nil
 	e.moduleProviders = nil
@@ -931,6 +946,7 @@ func (e *Evaluator) finishSkippedRootEvaluation(
 	if addr == "" && len(parsed.providers) > 0 {
 		e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 		e.rootProviders = e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
+		e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	if err := ctx.Err(); err != nil {
 		e.instances = e.instances[:instancesBefore]
@@ -968,6 +984,7 @@ func (e *Evaluator) finalizeChainEvaluation(
 		provs := e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
 		if addr == "" {
 			e.rootProviders = provs
+			e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 		} else {
 			if e.childProviders == nil {
 				e.childProviders = make(map[string][]*ProviderConfig)
@@ -1091,6 +1108,7 @@ func (e *Evaluator) reuseCachedEvaluation(
 	}
 	if addr == "" && len(entry.rootProviders) > 0 {
 		e.rootProviders = entry.rootProviders
+		e.rootFileProviders = entry.rootFileProviders
 	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 	return resources, outputs, true
@@ -1161,6 +1179,7 @@ func (e *Evaluator) cacheEvaluation(
 	}
 	if addr == "" {
 		entry.rootProviders = e.rootProviders
+		entry.rootFileProviders = e.rootFileProviders
 	}
 	e.instanceWatermark = max(e.instanceWatermark, len(e.instances))
 	entry.enteredIdentities = effects.entered

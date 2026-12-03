@@ -61,6 +61,7 @@ type evalCacheEntry struct {
 	enteredIdentities *directorySet
 	blockedIdentities *directorySet
 	rootProviders     []*ProviderConfig
+	rootFileProviders []*ProviderConfig
 	childProviders    map[string][]*ProviderConfig
 	moduleProviders   map[string]map[string]string
 }

@@ -138,6 +138,29 @@ func mergeProviderBlockOverride(base, override *hclsyntax.Block) *hclsyntax.Bloc
 	return &mergedBlock
 }
 
+// evalRawFileProviderBlocks evaluates every written provider block in bodies
+// without cross-file override merging so legacy document projection preserves
+// both evaluated expressions and per-file attribution/suppression provenance.
+func (e *Evaluator) evalRawFileProviderBlocks(
+	ctx context.Context,
+	bodies []*hclsyntax.Body,
+	evalCtx *hcl.EvalContext,
+	scope *ModuleScope,
+) []*ProviderConfig {
+	var raw []*hclsyntax.Block
+	for _, body := range bodies {
+		for _, block := range body.Blocks {
+			if block.Type == KindProvider && len(block.Labels) >= 1 {
+				raw = append(raw, block)
+			}
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return e.evalProviderBlocks(ctx, raw, nil, evalCtx, scope)
+}
+
 func (e *Evaluator) evalProviderBlocks(
 	ctx context.Context,
 	blocks []*hclsyntax.Block,
