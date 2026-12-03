@@ -619,22 +619,23 @@ func bodyReadsData(body *hclsyntax.Body, locals map[string]hclsyntax.Expression)
 	return false
 }
 
-func localExprReadsData(name string, exprs map[string]hclsyntax.Expression, visiting map[string]bool) bool {
+func localExprReadsData(name string, exprs map[string]hclsyntax.Expression, visited map[string]bool) bool {
 	expr, ok := exprs[name]
-	if !ok || visiting[name] {
+	if !ok || visited[name] {
 		return false
 	}
-	if visiting == nil {
-		visiting = make(map[string]bool)
+	if visited == nil {
+		visited = make(map[string]bool)
 	}
-	visiting[name] = true
-	defer delete(visiting, name)
+	// Keep visited locals marked across branches to avoid exponential traversal
+	// on diamond/branching local dependency graphs.
+	visited[name] = true
 	for _, trav := range expr.Variables() {
 		switch trav.RootName() {
 		case blockTypeData:
 			return true
 		case KindLocal:
-			if dep, ok := terraform.LocalTraversalName(trav); ok && localExprReadsData(dep, exprs, visiting) {
+			if dep, ok := terraform.LocalTraversalName(trav); ok && localExprReadsData(dep, exprs, visited) {
 				return true
 			}
 		}
@@ -1058,8 +1059,9 @@ func (e *Evaluator) finalizeChainEvaluation(
 ) (*resourceTree, map[string]cty.Value, error) {
 	e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 
+	allowFilter := addr == "" && e.rootResourceFilter != nil && len(parsed.overrides) == 0
 	rootResources := e.scheduleResources(
-		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, len(parsed.outputs) > 0, addr == "" && e.rootResourceFilter != nil,
+		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, len(parsed.outputs) > 0, allowFilter,
 	)
 
 	scope.Local = evalCtx.Variables["local"]
