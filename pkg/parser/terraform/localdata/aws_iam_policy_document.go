@@ -193,6 +193,22 @@ func overrideBySid(base, statements []policyStatement) []policyStatement {
 	return base
 }
 
+func dedupStrings(items []string) []string {
+	if len(items) <= 1 {
+		return items
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
 func (d decoder) statement(body hcl.Body) policyStatement {
 	content, _, _ := body.PartialContent(statementSchema)
 	if content == nil {
@@ -200,10 +216,10 @@ func (d decoder) statement(body hcl.Body) policyStatement {
 	}
 	st := policyStatement{
 		Sid:          d.str(content.Attributes["sid"]),
-		Actions:      d.list(content.Attributes["actions"]),
-		NotActions:   d.list(content.Attributes["not_actions"]),
-		Resources:    d.list(content.Attributes["resources"]),
-		NotResources: d.list(content.Attributes["not_resources"]),
+		Actions:      dedupStrings(d.list(content.Attributes["actions"])),
+		NotActions:   dedupStrings(d.list(content.Attributes["not_actions"])),
+		Resources:    dedupStrings(d.list(content.Attributes["resources"])),
+		NotResources: dedupStrings(d.list(content.Attributes["not_resources"])),
 	}
 	// The provider defaults effect when it is omitted or null.
 	if attr := content.Attributes["effect"]; attr == nil {
@@ -245,7 +261,7 @@ func (d decoder) principal(into map[string][]string, body hcl.Body) map[string][
 	if into == nil {
 		into = map[string][]string{}
 	}
-	into[typ] = append(into[typ], ids...)
+	into[typ] = dedupStrings(append(into[typ], ids...))
 	return into
 }
 
@@ -328,16 +344,20 @@ func (d decoder) documents(attr *hcl.Attribute) ([]policyDocument, bool) {
 	return out, true
 }
 
+// renderedStatement is one statement in the shape terraform-provider-aws writes
+// to the json attribute: AWS IAM policy grammar keys (Action, Principal,
+// Resource, NotAction, NotPrincipal, NotResource), with single-element lists
+// collapsed to strings and every-principal written as "*".
 type renderedStatement struct {
-	Actions       []string                       `json:"Actions,omitempty"`
-	Condition     map[string]map[string][]string `json:"Condition,omitempty"`
-	Effect        string                         `json:"Effect,omitempty"`
-	NotActions    []string                       `json:"Not_actions,omitempty"`
-	NotPrincipals map[string][]string            `json:"Not_principals,omitempty"`
-	NotResources  []string                       `json:"Not_resources,omitempty"`
-	Principals    map[string][]string            `json:"Principals,omitempty"`
-	Resources     []string                       `json:"Resources,omitempty"`
-	Sid           string                         `json:"Sid,omitempty"`
+	Action       interface{}                       `json:"Action,omitempty"`
+	Condition    map[string]map[string]interface{} `json:"Condition,omitempty"`
+	Effect       string                            `json:"Effect,omitempty"`
+	NotAction    interface{}                       `json:"NotAction,omitempty"`
+	NotPrincipal interface{}                       `json:"NotPrincipal,omitempty"`
+	NotResource  interface{}                       `json:"NotResource,omitempty"`
+	Principal    interface{}                       `json:"Principal,omitempty"`
+	Resource     interface{}                       `json:"Resource,omitempty"`
+	Sid          string                            `json:"Sid,omitempty"`
 }
 
 type renderedPolicy struct {
@@ -346,8 +366,60 @@ type renderedPolicy struct {
 	Version   string              `json:"Version,omitempty"`
 }
 
-// render renders the policy in the shape rules read from the data source's json
-// attribute.
+func collapseList(list []string) interface{} {
+	switch len(list) {
+	case 0:
+		return nil
+	case 1:
+		return list[0]
+	default:
+		return list
+	}
+}
+
+func collapsePrincipal(p map[string][]string) interface{} {
+	if len(p) == 0 {
+		return nil
+	}
+	if ids, ok := p["*"]; ok && len(p) == 1 && len(ids) == 1 && ids[0] == "*" {
+		return "*"
+	}
+	out := make(map[string]interface{}, len(p))
+	for k, ids := range p {
+		if v := collapseList(ids); v != nil {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func collapseCondition(c map[string]map[string][]string) map[string]map[string]interface{} {
+	if len(c) == 0 {
+		return nil
+	}
+	out := make(map[string]map[string]interface{}, len(c))
+	for test, vars := range c {
+		collapsedVars := make(map[string]interface{}, len(vars))
+		for k, vals := range vars {
+			if v := collapseList(vals); v != nil {
+				collapsedVars[k] = v
+			}
+		}
+		if len(collapsedVars) > 0 {
+			out[test] = collapsedVars
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// render renders the policy in the shape terraform-provider-aws writes to the
+// json attribute.
 func (p policyDocument) render() (string, error) {
 	// The provider writes its default version when none is given.
 	version := p.Version
@@ -361,15 +433,15 @@ func (p policyDocument) render() (string, error) {
 	for i := range p.Statements {
 		st := &p.Statements[i]
 		out.Statement[i] = renderedStatement{
-			Actions:       st.Actions,
-			Condition:     st.Condition,
-			Effect:        st.Effect,
-			NotActions:    st.NotActions,
-			NotPrincipals: st.NotPrincipals,
-			NotResources:  st.NotResources,
-			Principals:    st.Principals,
-			Resources:     st.Resources,
-			Sid:           st.Sid,
+			Action:       collapseList(st.Actions),
+			Condition:    collapseCondition(st.Condition),
+			Effect:       st.Effect,
+			NotAction:    collapseList(st.NotActions),
+			NotPrincipal: collapsePrincipal(st.NotPrincipals),
+			NotResource:  collapseList(st.NotResources),
+			Principal:    collapsePrincipal(st.Principals),
+			Resource:     collapseList(st.Resources),
+			Sid:          st.Sid,
 		}
 	}
 	buf := &bytes.Buffer{}
