@@ -2536,12 +2536,12 @@ func TestParse_tfplanFallsBackToWholeParse(t *testing.T) {
 	// A plan without a root module stays a plain JSON document instead of
 	// panicking.
 	_, docs, _, _, err := (&Parser{}).Parse(context.Background(),
-		[]byte(`{"format_version": "1.2", "planned_values": {}, "configuration": []}`), "plan.json", false, 15)
+		[]byte(`{"format_version": "1.2", "planned_values": {}, "configuration": []}`), "plan.json", 15)
 	require.NoError(t, err)
 	require.NotContains(t, docs[0], "resource")
 	// An unsupported plan stays a plain JSON document, as before.
 	_, docs, _, _, err = (&Parser{}).Parse(context.Background(),
-		[]byte(`{"format_version": "9.0", "planned_values": {"root_module": {}}}`), "plan.json", false, 15)
+		[]byte(`{"format_version": "9.0", "planned_values": {"root_module": {}}}`), "plan.json", 15)
 	require.NoError(t, err)
 	require.Contains(t, docs[0], "planned_values")
 	require.NotContains(t, docs[0], "resource")

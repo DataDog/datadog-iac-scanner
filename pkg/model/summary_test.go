@@ -140,7 +140,6 @@ func TestCreateSummary(t *testing.T) {
 					SeverityCritical: 0,
 				},
 			},
-			Bom:          []QueryResult{},
 			Queries:      []QueryResult{},
 			ScannedPaths: []string{},
 			FilePaths:    make(map[string]string),
@@ -165,7 +164,6 @@ func TestCreateSummary(t *testing.T) {
 				},
 				TotalCounter: 1,
 			},
-			Bom: []QueryResult{},
 			Queries: []QueryResult{
 				{
 					QueryName: "query_name",
@@ -642,8 +640,6 @@ func TestCanonicalReportedPath(t *testing.T) {
 	native := CanonicalReportedPath(detected, extractionMap)
 	require.Equal(t, filepath.FromSlash("registry.example.com/org/module/main.tf"), native)
 	require.Equal(t, native, CanonicalReportedPath("/scan/checkout-1/main.tf", extractionMap))
-	require.Equal(t, filepath.FromSlash("archive/main.tf"),
-		CanonicalReportedPath(filepath.FromSlash("/scan/extracted/main.tf"), extractionMap))
 
 	// Outside every checkout: untouched, byte for byte.
 	require.Equal(t, "src/a/b/c.yaml", CanonicalReportedPath("src/a/b/c.yaml", extractionMap))

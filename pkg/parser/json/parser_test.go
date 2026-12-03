@@ -207,7 +207,7 @@ func TestParser_mayResolve(t *testing.T) {
 	require.Contains(t, string(resolved), "2012-10-17")
 
 	resolved, files, err = p.Resolve(context.Background(),
-		[]byte(`{"definitions": {"x": {"Effect": "Deny"}}, "policy": {"$ref": "#/definitions/x"}}`), plan, true, 15)
+		[]byte(`{"definitions": {"x": {"Effect": "Deny"}}, "policy": {"$ref": "#/definitions/x"}}`), plan, 15)
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	require.Contains(t, string(resolved), "RefMetadata")

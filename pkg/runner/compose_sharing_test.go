@@ -177,8 +177,8 @@ type countingCIParser struct {
 	calls map[string]int
 }
 
-func (p *countingCIParser) Parse(ctx context.Context, content []byte, path string, resolve bool, depth int) (
+func (p *countingCIParser) Parse(ctx context.Context, content []byte, path string, depth int) (
 	[]byte, []model.Document, []int, map[string]model.ResolvedFile, error) {
 	p.calls[p.ParseContract(path)]++
-	return p.Parser.Parse(ctx, content, path, resolve, depth)
+	return p.Parser.Parse(ctx, content, path, depth)
 }

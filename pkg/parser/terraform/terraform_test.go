@@ -226,7 +226,7 @@ resource "aws_s3_bucket" "b" { bucket = var.name }
 	_, tfDoc, _, _, err := parser.Parse(context.Background(), []byte(`
 variable "name" { default = "from-tf" }
 resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tf, true, 15)
+`), tf, 15)
 	require.NoError(t, err)
 	tfBucket := fmt.Sprint(tfDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
 	require.Contains(t, tfBucket, "from-tf")
@@ -235,7 +235,7 @@ resource "aws_s3_bucket" "b" { bucket = var.name }
 	_, tofuDoc, _, _, err := parser.Parse(context.Background(), []byte(`
 variable "name" { default = "from-tofu" }
 resource "aws_s3_bucket" "b" { bucket = var.name }
-`), tofu, true, 15)
+`), tofu, 15)
 	require.NoError(t, err)
 	tofuBucket := fmt.Sprint(tofuDoc[0]["resource"].(model.Document)["aws_s3_bucket"].(model.Document)["b"].(model.Document)["bucket"])
 	require.Contains(t, tofuBucket, "from-tofu")

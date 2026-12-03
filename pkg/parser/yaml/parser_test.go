@@ -432,7 +432,7 @@ func Test_Resolve(t *testing.T) {
 		name: test2
 	`
 
-	resolved, resolvedFiles := resolve(ctx, nil, []byte(have), "test.yaml", true, 15)
+	resolved, resolvedFiles := resolve(ctx, nil, []byte(have), "test.yaml", 15)
 	require.Nil(t, resolved, "a file without references is decoded as is")
 	require.Empty(t, resolvedFiles)
 }
@@ -614,7 +614,7 @@ func TestParse_ResolvedFileKeepsDocumentsAndLines(t *testing.T) {
 
 func TestNoDocumentsError(t *testing.T) {
 	ctx := context.Background()
-	_, _, _, _, err := ParseWithNodeTransform(ctx, nil, []byte("# only a comment\n"), "empty.yaml", false, 15, nil)
+	_, _, _, _, err := ParseWithNodeTransform(ctx, nil, []byte("# only a comment\n"), "empty.yaml", 15, nil)
 	require.ErrorIs(t, err, ErrNoDocuments, "a file with no document is empty")
 
 	for _, prefix := range []string{"", "valid: true\n---\n"} {
@@ -638,7 +638,7 @@ func TestNoDocumentsError(t *testing.T) {
 	_, err = convertResolvedNodes(ctx, []*yaml.Node{&scalar}, "resolved.yaml", nil)
 	require.ErrorIs(t, err, ErrNoConvertibleDocuments, "content that cannot be converted is not an empty file")
 	require.NotErrorIs(t, err, ErrNoDocuments)
-	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("just a string\n"), "scalar.yaml", false, 15, nil)
+	_, _, _, _, err = ParseWithNodeTransform(ctx, nil, []byte("just a string\n"), "scalar.yaml", 15, nil)
 	require.ErrorIs(t, err, ErrNoConvertibleDocuments)
 }
 
@@ -723,15 +723,13 @@ func TestResolvedReferencesWithAliases(t *testing.T) {
 
 func TestAliasesKeepDuplicateKeyCompatibility(t *testing.T) {
 	source := []byte("unsafe: true\n---\nlabels: &labels {app: test}\nannotations: *labels\ndata: {key: first, key: last}\n")
-	for _, resolve := range []bool{false, true} {
-		metadata := &model.YAMLParseMetadata{}
-		_, docs, _, _, err := Parse(model.WithYAMLParseMetadata(t.Context(), metadata), nil, source, "duplicate.yaml", resolve, 15)
-		require.NoError(t, err)
-		require.Len(t, docs, 2)
-		require.Equal(t, true, docs[0]["unsafe"])
-		require.Equal(t, "last", docs[1]["data"].(map[string]interface{})["key"])
-		require.Empty(t, metadata.Diagnostics)
-	}
+	metadata := &model.YAMLParseMetadata{}
+	_, docs, _, _, err := Parse(model.WithYAMLParseMetadata(t.Context(), metadata), nil, source, "duplicate.yaml", 15)
+	require.NoError(t, err)
+	require.Len(t, docs, 2)
+	require.Equal(t, true, docs[0]["unsafe"])
+	require.Equal(t, "last", docs[1]["data"].(map[string]interface{})["key"])
+	require.Empty(t, metadata.Diagnostics)
 }
 
 // TestIsSkippedDocumentMatchesParser pins the shared skip rule to the runtime

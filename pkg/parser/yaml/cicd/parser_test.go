@@ -1046,19 +1046,17 @@ func TestParser_AzureNativeDeclarations(t *testing.T) {
 			for _, path := range []string{"azure-pipelines.yml", "ci/azure-pipelines.yaml"} {
 				for _, ctx := range []context.Context{t.Context(), model.WithLazyLineInfo(t.Context()), parser.WithLineInfoOnly(t.Context())} {
 					want, wantIgnore, wantErr := yamlParser.ParseStrictNoResolve(ctx, []byte(source), path)
-					for _, resolve := range []bool{false, true} {
-						raw, got, ignore, files, err := (&Parser{}).Parse(ctx, []byte(source), path, resolve, 15)
-						if wantErr != nil {
-							require.Error(t, err)
-							require.Nil(t, got, "malformed tails must discard all documents")
-							continue
-						}
-						require.NoError(t, err)
-						require.Equal(t, []byte(source), raw)
-						require.Empty(t, files)
-						require.Equal(t, want, got, "native values and locations must survive unchanged")
-						require.Equal(t, wantIgnore, ignore)
+					raw, got, ignore, files, err := (&Parser{}).Parse(ctx, []byte(source), path, 15)
+					if wantErr != nil {
+						require.Error(t, err)
+						require.Nil(t, got, "malformed tails must discard all documents")
+						continue
 					}
+					require.NoError(t, err)
+					require.Equal(t, []byte(source), raw)
+					require.Empty(t, files)
+					require.Equal(t, want, got, "native values and locations must survive unchanged")
+					require.Equal(t, wantIgnore, ignore)
 				}
 			}
 		})

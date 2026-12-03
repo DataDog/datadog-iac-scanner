@@ -40,7 +40,7 @@ func TestEnsureLineInfoDocument_matchesEagerParse(t *testing.T) {
 	p := buildTestParser(t, ctx, func(b *parser.Builder) *parser.Builder {
 		return b.Add(terraformParser.NewDefault())
 	})
-	parsed, err := p.Parse(ctx, path, content, 15)
+	parsed, err := p.Parse(ctx, path, content, false, 15)
 	require.NoError(t, err)
 	require.Len(t, parsed.Docs, 1)
 
@@ -79,7 +79,7 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 	p := buildTestParser(t, ctx, func(b *parser.Builder) *parser.Builder {
 		return b.Add(jp)
 	})
-	parsed, err := p.Parse(ctx, path, minified, 1)
+	parsed, err := p.Parse(ctx, path, minified, false, 1)
 	require.NoError(t, err)
 	require.NotEqual(t, string(minified), parsed.Content)
 
@@ -97,7 +97,7 @@ func TestEnsureLineInfoDocument_minifiedTFPlanUsesOriginalData(t *testing.T) {
 
 	// The lazy document holds the resource lines of a full reparse, the
 	// only part of a plan line detection reads.
-	reparsed, err := p.Parse(ctx, path, []byte(parsed.Content), 1)
+	reparsed, err := p.Parse(ctx, path, []byte(parsed.Content), false, 1)
 	require.NoError(t, err)
 	lazyJ, err := json.Marshal(lazyDoc)
 	require.NoError(t, err)
@@ -133,7 +133,7 @@ func TestYAMLAliasMetadataSurvivesSharedParse(t *testing.T) {
 				}
 			}
 			content := []byte(source)
-			parsed, err := p.Parse(parser.WithLazyLineInfo(ctx), "first.yaml", content, 15)
+			parsed, err := p.Parse(parser.WithLazyLineInfo(ctx), "first.yaml", content, false, 15)
 			require.NoError(t, err)
 			require.Equal(t, []bool{false, false, true}, parsed.YAMLAliasDocuments)
 			require.Equal(t, []int{1, 5, 8}, parsed.YAMLSourceLines)

@@ -144,7 +144,6 @@ func Test_PrintOutput(t *testing.T) {
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",
@@ -186,7 +185,6 @@ func Test_PrintOutput(t *testing.T) {
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",
@@ -228,7 +226,6 @@ func Test_PrintOutput(t *testing.T) {
 					"./assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled",
 				},
 				Queries: model.QueryResultSlice{},
-				Bom:     model.QueryResultSlice{},
 				FilePaths: map[string]string{
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive7.tf",
 					"assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf": "/home/miguel/cx/kics/assets/queries/terraform/alicloud/action_trail_logging_all_regions_disabled/test/positive5.tf",
