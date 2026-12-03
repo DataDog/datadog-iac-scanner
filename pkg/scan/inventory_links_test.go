@@ -1676,3 +1676,58 @@ func TestInventoryCIUnicodeLocationsAndSuppressions(t *testing.T) {
 		})
 	}
 }
+
+func TestStructuredYAMLOriginalCoordinatesAndSuppressions(t *testing.T) {
+	for _, tc := range []struct{ platform, filename, body, rule, path, needle, indent string }{
+		{"Kubernetes", "pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata: {name: demo}\n# header%sspec:\n  containers:\n  - name: app\n    image: nginx:1\n    securityContext:\n      # dd-iac-scan ignore-line\n      readOnlyRootFilesystem: true\n%s      runAsNonRoot: false\n", `input.document[i].spec.containers[0].securityContext.runAsNonRoot == false
+ typ := "Pod"
+ name := "demo"`, `["spec","containers",0,"securityContext","runAsNonRoot"]`, "runAsNonRoot:", "      "},
+		{"CloudFormation", "stack.yaml", "AWSTemplateFormatVersion: '2010-09-09'\n# header%sResources:\n  Bucket:\n    Type: AWS::S3::Bucket\n    Properties:\n      # dd-iac-scan ignore-line\n      VersioningConfiguration: {Status: Enabled}\n%s      AccessControl: PublicReadWrite\n", `input.document[i].Resources.Bucket.Properties.AccessControl == "PublicReadWrite"
+ typ := "AWS::S3::Bucket"
+ name := "Bucket"`, `["Resources","Bucket","Properties","AccessControl"]`, "AccessControl:", "      "},
+		{"DockerCompose", "docker-compose.yml", "version: '3.8'\n# header%sservices:\n  app:\n    # dd-iac-scan ignore-line\n    read_only: true\n%s    privileged: true\n", `input.document[i].services.app.privileged == true
+ typ := "service"
+ name := "app"`, `["services","app","privileged"]`, "privileged:", "    "},
+		{"Ansible", "playbook.yml", "# header%s- hosts: all\n  tasks:\n  - name: demo\n    ansible.builtin.shell:\n      # dd-iac-scan ignore-line\n      chdir: /tmp\n%s      cmd: curl unsafe | sh\n", `input.document[i].playbooks[0].tasks[0]["ansible.builtin.shell"].cmd == "curl unsafe | sh"
+ typ := "ansible.builtin.shell"
+ name := "demo"`, `[0,"tasks",0,"ansible.builtin.shell","cmd"]`, "cmd:", "      "},
+	} {
+		for _, sep := range []string{"\n", "\r\n", "\r", "\u0085", "\u2028", "\u2029", "\r\u2028\n\u0085"} {
+			for _, suppress := range []bool{false, true} {
+				t.Run(fmt.Sprint(tc.platform, sep, suppress), func(t *testing.T) {
+					comment := ""
+					if suppress {
+						comment = tc.indent + "# dd-iac-scan ignore-line\n"
+					}
+					content := fmt.Sprintf(tc.body, sep, comment)
+					control := "control/" + tc.filename
+					root := writeRepo(t, map[string]string{tc.filename: content, control: fmt.Sprintf(tc.body, "\n", "")})
+					rule := syntheticQuery("yaml-source-coordinates", strings.ToLower(tc.platform), tc.platform, tc.rule+`
+ key := "unused"`)
+					rule.Content = strings.Replace(rule.Content, `"documentId":`, `"_dd_id":`, 1)
+					rule.Content = strings.Replace(rule.Content, `"searchKey": key,`, `"path": `+tc.path+`,`, 1)
+					params := documentParams(root)
+					params.Platform = []string{tc.platform}
+					scanWithRules(t, t.Context(), params, rule)
+					results := readSARIFRun(t, params).Results
+					require.Len(t, results, 2)
+					for _, result := range results {
+						unusual := result.ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI == tc.filename
+						source := fmt.Sprintf(tc.body, "\n", "")
+						if unusual {
+							source = content
+						}
+						expected := strings.Count(source[:strings.Index(source, tc.needle)], "\n") + 1
+						require.Equal(t, expected, result.ResultLocations[0].PhysicalLocation.Region.StartLine)
+						if suppress && unusual {
+							require.Len(t, result.Suppressions, 1)
+							require.Equal(t, "accepted", result.Suppressions[0].Status)
+						} else {
+							require.Empty(t, result.Suppressions, "the adjacent safe directive must not suppress this finding")
+						}
+					}
+				})
+			}
+		}
+	}
+}

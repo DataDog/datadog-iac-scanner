@@ -93,6 +93,7 @@ var (
 
 // VulnerabilityLines is the representation of the found line for issue
 type VulnerabilityLines struct {
+	SuppressionLine        int `json:"-"`
 	Line                   int
 	VulnLines              *[]CodeLine
 	LineWithVulnerability  string
@@ -589,7 +590,7 @@ func (f *FileMetadata) SetLazyLines() {
 
 // SetReleaseOriginalDataAfterLineInfo instructs EnsureLineInfoDocument to
 // release OriginalData after populating LineInfoDocument and
-// LinesOriginalData, except for Terraform and CI/CD source consumers.
+// LinesOriginalData, except for Terraform and YAML source consumers.
 func (f *FileMetadata) SetReleaseOriginalDataAfterLineInfo(release bool) {
 	f.releaseOriginalDataAfterLineInfo = release
 }
@@ -999,10 +1000,10 @@ func (f *FileMetadata) ensureLineInfoDocumentLocked(ctx context.Context) error {
 	// Lines() so the write shares linesLazy.once with concurrent Lines()
 	// callers instead of racing on the LinesOriginalData field.
 	f.Lines()
-	// Terraform and CI/CD source lookup require original bytes. Display lines
+	// Terraform and YAML source lookup require original bytes. Display lines
 	// cannot reconstruct YAML syntax after carriage returns have been stripped.
 	if f.releaseOriginalDataAfterLineInfo &&
-		f.Kind != KindTerraform && f.Kind != KindTerraformPlan && f.Platform != platforms.CICD {
+		f.Kind != KindTerraform && f.Kind != KindTerraformPlan && f.Kind != KindYAML && f.Kind != KindYML {
 		f.OriginalData = ""
 	}
 	return nil
@@ -1048,11 +1049,13 @@ type QueryMetadata struct {
 // Vulnerability is a representation of a detected vulnerability in scanned files
 // after running a query
 type Vulnerability struct {
-	ID       int    `json:"id"`
-	ScanID   string `db:"scan_id" json:"-"`
-	FileID   string `db:"file_id" json:"-"`
-	FileName string `db:"file_name" json:"fileName"`
-	QueryID  string `db:"query_id" json:"queryID"`
+	// SuppressionLine retains a legacy YAML coordinate when display lines differ.
+	SuppressionLine int    `json:"-"`
+	ID              int    `json:"id"`
+	ScanID          string `db:"scan_id" json:"-"`
+	FileID          string `db:"file_id" json:"-"`
+	FileName        string `db:"file_name" json:"fileName"`
+	QueryID         string `db:"query_id" json:"queryID"`
 	// DefaultRuleID is the canonical CSPM concept; QueryID remains the IaC rule identity.
 	DefaultRuleID         string           `json:"defaultRuleId,omitempty"`
 	LegacyQueryID         string           `db:"legacy_query_id" json:"legacyQueryID"`
