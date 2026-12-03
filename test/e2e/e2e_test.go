@@ -331,6 +331,12 @@ DatadogPolicy contains result if {
 	require.NotEmpty(t, fingerprints(moved, "prod/tfplan.json"))
 	require.Equal(t, fingerprints(first, "prod/tfplan.json"), fingerprints(moved, "prod/tfplan.json"),
 		"moving the plan directory must not change fingerprints")
+
+	// A repository file at the stripped path shares the location but not the fingerprint.
+	both := scanRepo(t, "plans", filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("prod", "tfplan.json"))
+	require.Len(t, fingerprints(both, "prod/tfplan.json"), 2*len(fingerprints(moved, "prod/tfplan.json")))
+	require.Len(t, slices.Compact(fingerprints(both, "prod/tfplan.json")), len(fingerprints(both, "prod/tfplan.json")),
+		"a plan-dir file and a repository file must not share fingerprints")
 }
 
 // Test_E2ETerraformPlanFlag verifies that:
