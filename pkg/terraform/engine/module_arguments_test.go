@@ -10,10 +10,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/require"
@@ -710,23 +710,23 @@ func TestModuleAttributionForResourceNarrowsCallSite(t *testing.T) {
 			Line:           line,
 		}
 	}
-	got := engine.ModuleAttributionForResource(attrs, policy(12))
+	got := tffindings.ModuleAttributionForResource(attrs, policy(12))
 	require.Equal(t, argument, got.CallSite)
 	require.Equal(t, model.ArgumentControlCaller, got.ArgumentControl)
 	require.Nil(t, got.Arguments)
 
-	got = engine.ModuleAttributionForResource(attrs, policy(14))
+	got = tffindings.ModuleAttributionForResource(attrs, policy(14))
 	require.Equal(t, whole, got.CallSite, "a value not traced keeps the call's source line")
 	require.Equal(t, model.ArgumentControlUnknown, got.ArgumentControl)
 
-	got = engine.ModuleAttributionForResource(attrs, policy(10))
+	got = tffindings.ModuleAttributionForResource(attrs, policy(10))
 	require.Equal(t, whole, got.CallSite)
 	require.Equal(t, model.ArgumentControlModule, got.ArgumentControl)
 	require.Equal(t, model.ArgumentControlModule, attrs[moduleAttributionKey("aws_s3_bucket_policy", "this")].ArgumentControl,
 		"narrowing works on a clone")
 
 	attrs[moduleAttributionKey("aws_s3_bucket", "this")] = nil
-	require.Nil(t, engine.ModuleAttributionForResource(attrs, &model.Vulnerability{
+	require.Nil(t, tffindings.ModuleAttributionForResource(attrs, &model.Vulnerability{
 		ResourceType:   "aws_s3_bucket",
 		TerraformBlock: moduleAttributionKey("aws_s3_bucket", "this"),
 		BlockLocation:  model.ResourceLocation{Start: model.ResourceLine{Line: 1, Col: 1}},
@@ -763,7 +763,7 @@ func TestBuildModuleAttributionAnchorsOnSourceArgument(t *testing.T) {
 	require.Equal(t, 2, attr.CallSite.LineEnd)
 	require.Equal(t, 1, attr.ModulePath[0].CodeLocation.LineStart)
 
-	narrowed := engine.ModuleAttributionForResource(
+	narrowed := tffindings.ModuleAttributionForResource(
 		map[model.TerraformBlock]*model.ModuleAttribution{moduleAttributionKey("aws_s3_bucket", "this"): attr},
 		&model.Vulnerability{
 			ResourceType:   "aws_s3_bucket",
@@ -775,7 +775,7 @@ func TestBuildModuleAttributionAnchorsOnSourceArgument(t *testing.T) {
 	require.Equal(t, 3, narrowed.CallSite.LineStart, "a finding set by an argument points at it")
 	require.Equal(t, model.ArgumentControlCaller, narrowed.ArgumentControl)
 
-	missing := engine.ModuleAttributionForResource(
+	missing := tffindings.ModuleAttributionForResource(
 		map[model.TerraformBlock]*model.ModuleAttribution{moduleAttributionKey("aws_s3_bucket", "this"): attr},
 		&model.Vulnerability{
 			ResourceType:   "aws_s3_bucket",

@@ -60,6 +60,9 @@ type evalCacheEntry struct {
 	stoppedDirs       []string
 	enteredIdentities *directorySet
 	blockedIdentities *directorySet
+	rootProviders     []*ProviderConfig
+	childProviders    map[string][]*ProviderConfig
+	moduleProviders   map[string]map[string]string
 }
 
 // rebase returns the cached resources as they would have been recorded had the

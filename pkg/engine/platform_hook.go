@@ -19,7 +19,6 @@ import (
 // and applying caller-level path filters and suppressions).
 type FindingRouter interface {
 	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
-	Occurrences(documentID string) []*model.ResourceOccurrence
 }
 
 // PlatformEvalRequest carries the generic scan inputs needed by a PlatformHook
@@ -30,7 +29,6 @@ type PlatformEvalRequest struct {
 	Queries       []model.QueryMetadata
 	RepoPath      string
 	FS            vfs.FS
-	NumWorkers    int
 	Inventory     InventorySink
 	Occurrences   DocumentOccurrenceIndex
 	RuleLibraries func(platform string) []string
@@ -50,20 +48,4 @@ type PlatformEvalPlan struct {
 type PlatformHook interface {
 	PrepareEval(ctx context.Context, req *PlatformEvalRequest) (*PlatformEvalPlan, error)
 	IsExternalPath(filePath string) bool
-}
-
-// occurrenceOnlyRouter serves document occurrences when no PlatformHook
-// provides a FindingRouter (e.g. non-Terraform scans with inventory enabled).
-type occurrenceOnlyRouter struct {
-	occurrences DocumentOccurrenceIndex
-}
-
-func (r occurrenceOnlyRouter) Route(
-	_ context.Context, _ map[string]config.IacRuleConfig, vulns []model.Vulnerability,
-) []model.Vulnerability {
-	return vulns
-}
-
-func (r occurrenceOnlyRouter) Occurrences(documentID string) []*model.ResourceOccurrence {
-	return r.occurrences[documentID]
 }

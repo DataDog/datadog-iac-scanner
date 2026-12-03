@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -36,17 +37,17 @@ func TestUnqualifiedDataOverrideSource(t *testing.T) {
 	sources := map[model.TerraformBlock]*model.TerraformOverrideSource{key: source}
 	blocks := model.Document{"local_file": model.Document{"example": model.Document{}}}
 	file := &model.FileMetadata{TerraformOverrides: withUnqualifiedDataOverrides(sources, model.Document{"data": blocks}, nil)}
-	finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
+	finding, declaration := tffindings.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.NotNil(t, finding)
 	require.Equal(t, "override", finding.SourceFileID)
 	require.Equal(t, key, declaration)
-	finding, _ = engine.TerraformFindingSource(file, nil, "resource.local_file[example].filename")
+	finding, _ = tffindings.TerraformFindingSource(file, nil, "resource.local_file[example].filename")
 	require.Nil(t, finding)
 
 	file.TerraformOverrides = withUnqualifiedDataOverrides(sources, model.Document{"resource": blocks, "data": blocks}, nil)
-	finding, _ = engine.TerraformFindingSource(file, nil, "local_file[example].filename")
+	finding, _ = tffindings.TerraformFindingSource(file, nil, "local_file[example].filename")
 	require.Nil(t, finding)
-	finding, _ = engine.TerraformFindingSource(file, nil, "data.local_file[example].filename")
+	finding, _ = tffindings.TerraformFindingSource(file, nil, "data.local_file[example].filename")
 	require.NotNil(t, finding)
 }
 
@@ -112,7 +113,7 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 			require.Equal(t, tc.wantAlias, gotAlias)
 			if gotAlias {
 				file := &model.FileMetadata{TerraformOverrides: got}
-				finding, declaration := engine.TerraformFindingSource(file, nil, "local_file[example].filename")
+				finding, declaration := tffindings.TerraformFindingSource(file, nil, "local_file[example].filename")
 				require.NotNil(t, finding)
 				require.Equal(t, "override", finding.SourceFileID)
 				require.Equal(t, dataBlock, declaration)
@@ -124,9 +125,9 @@ func TestUnqualifiedExpandedDataOverrideSource(t *testing.T) {
 func TestTerraformLegacyPath(t *testing.T) {
 	path := model.SourcePath{{Key: "data"}, {Key: "local_file"}, {Key: "example"}, {Key: "filename"}}
 	for length := range 3 {
-		require.Empty(t, engine.TerraformLegacyPath(path[:length]))
+		require.Empty(t, tffindings.TerraformLegacyPath(path[:length]))
 	}
-	require.Equal(t, "data.local_file[{{example}}].filename", engine.TerraformLegacyPath(path))
+	require.Equal(t, "data.local_file[{{example}}].filename", tffindings.TerraformLegacyPath(path))
 }
 
 // writeFile creates dir/name with content and returns the absolute path.
@@ -1598,7 +1599,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 			for _, property := range []string{"acl", "tags[0].name", "lifecycle.ignore_changes[0]"} {
 				key := prefix + fmt.Sprintf(format, "this") + "." + property
 				t.Run(key, func(t *testing.T) {
-					block, field := engine.OverrideFindingPath(nil, key)
+					block, field := tffindings.OverrideFindingPath(nil, key)
 					require.Equal(t, model.TerraformBlock{
 						Kind: strings.TrimSuffix(prefix, "."), Type: "aws_s3_bucket", Name: "this",
 					}, block)
@@ -1615,7 +1616,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 					file := &model.FileMetadata{TerraformOverrides: map[model.TerraformBlock]*model.TerraformOverrideSource{
 						canonical: {Fields: map[string]string{field: "override"}},
 					}}
-					finding, declaration := engine.TerraformFindingSource(file, nil, key)
+					finding, declaration := tffindings.TerraformFindingSource(file, nil, key)
 					require.NotNil(t, finding)
 					require.Equal(t, "override", finding.SourceFileID)
 					require.Equal(t, canonical, declaration)
@@ -1624,7 +1625,7 @@ func TestTerraformFindingPathNormalizesLegacyLabels(t *testing.T) {
 		}
 	}
 	path := model.SourcePath{{Key: "resource"}, {Key: "aws_s3_bucket"}, {Key: "{{literal}}"}, {Key: "acl"}}
-	block, field := engine.OverrideFindingPath(path, "")
+	block, field := tffindings.OverrideFindingPath(path, "")
 	require.Equal(t, "{{literal}}", block.Name, "structured source keys are literal and never use legacy wrapping")
 	require.Equal(t, "acl", field)
 }

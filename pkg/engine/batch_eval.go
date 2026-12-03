@@ -197,6 +197,7 @@ func (c *Inspector) evalQueryBatch(
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	plans []ruleExecPlan,
 	out []QueryResult,
 ) {
@@ -217,7 +218,7 @@ func (c *Inspector) evalQueryBatch(
 				plan = &plans[qid]
 			}
 			out[qid] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, qid,
-				baseStores, baseDataHashes, sharedQueries, routing, plan)
+				baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 		}
 		return
 	}
@@ -255,6 +256,7 @@ func (c *Inspector) evalQueryBatch(
 			FlagEvaluator:           c.flagEvaluator,
 			discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 			findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+			occurrences:             occurrences,
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil
 

@@ -252,21 +252,25 @@ func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot
 
 	bodies, sources := assembleRootSlots(slots, false)
 	varDecls, localExprs, modules, resources, outputs := collectBlocks(bodies)
+	providers, providerConsumed := collectProviderBlocks(bodies)
 	dataBlocks := collectDataBlocks(bodies)
 	if deferredCount > 0 && len(modules) > 0 && rootNeedsDeferredResourceFiles(modules, localExprs, dataBlocks) {
 		bodies, sources = assembleRootSlots(slots, true)
 		varDecls, localExprs, modules, resources, outputs = collectBlocks(bodies)
+		providers, providerConsumed = collectProviderBlocks(bodies)
 		dataBlocks = collectDataBlocks(bodies)
 	}
 
 	dp := dirParse{
-		bodies:     bodies,
-		sources:    sources,
-		varDecls:   varDecls,
-		localExprs: localExprs,
-		modules:    modules,
-		resources:  resources,
-		outputs:    outputs,
+		bodies:           bodies,
+		sources:          sources,
+		varDecls:         varDecls,
+		localExprs:       localExprs,
+		modules:          modules,
+		providers:        providers,
+		providerConsumed: providerConsumed,
+		resources:        resources,
+		outputs:          outputs,
 	}
 	dp.resourceTypes = declaredResourceTypes(dp.resources)
 	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, dataBlocks)

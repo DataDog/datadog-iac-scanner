@@ -3,29 +3,28 @@
  *
  * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
  */
-package engine
+package tffindings
 
 import (
-	"context"
-	"errors"
 	pathpkg "path"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
 const (
-	terraformResourceBlock  = "resource"
+	ResourceBlock           = "resource"
+	DataRoot                = "data"
+	terraformResourceBlock  = ResourceBlock
 	terraformLifecycleBlock = "lifecycle"
-	dataRoot                = "data"
+	dataRoot                = DataRoot
 	dataTypePrefix          = "data."
 )
 
 // asStringMap accepts either shape a parsed document uses for an object.
-func asStringMap(v interface{}) (map[string]interface{}, bool) {
+func AsStringMap(v interface{}) (map[string]interface{}, bool) {
 	switch m := v.(type) {
 	case map[string]interface{}:
 		return m, true
@@ -255,40 +254,6 @@ func legacyTerraformBlockPath(key string) (typ, name, tail string) {
 	name = strings.Trim(name, `"'`)
 	name = strings.Trim(strings.TrimSuffix(strings.TrimPrefix(name, "{{"), "}}"), `"'`)
 	return typ, name, tail
-}
-
-func (q *QueryContext) findingSourceFile(file *model.FileMetadata, override *model.TerraformOverrideFinding) *model.FileMetadata {
-	if override != nil && override.SourceFileID != "" {
-		if written := q.Files[override.SourceFileID]; written != nil {
-			return written
-		}
-	}
-	return file
-}
-
-func isJSONTerraformConfig(filePath string) bool {
-	lower := strings.ToLower(filePath)
-	return strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json")
-}
-
-func (q *QueryContext) locateStructuredFinding(
-	ctx context.Context, file *model.FileMetadata, override *model.TerraformOverrideFinding, path model.SourcePath, d *detector.DetectLine,
-) (model.VulnerabilityLines, error) {
-	if override == nil || override.SourceFileID == "" || !isJSONTerraformConfig(file.FilePath) {
-		return q.locateWrittenSource(ctx, file, path, d)
-	}
-	// Use the existing JSON detector when an effective HCL path leads to a
-	// JSON override. The written-path resolver currently supports native HCL.
-	key := TerraformLegacyPath(path)
-	if key == "" {
-		// This error deliberately drops the finding because its written location is unknown.
-		return model.VulnerabilityLines{}, errors.New("incomplete Terraform block path")
-	}
-	lines := d.DetectLine(ctx, file, key)
-	if lines.Line < 1 {
-		return lines, errors.New("no written location in the Terraform JSON override")
-	}
-	return lines, nil
 }
 
 // TerraformLegacyPath formats a structured Terraform SourcePath as a legacy search key.

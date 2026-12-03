@@ -346,7 +346,8 @@ type QueryContext struct {
 	discardLineInfoAfterUse bool
 	// findings collects this rule's results. Nil when the context was not built
 	// for a scan; DecodeQueryResults then keeps every decoded finding.
-	findings *findingSet
+	findings    *findingSet
+	occurrences DocumentOccurrenceIndex
 	// cachedFrameworks caches the per-query framework slice extracted from
 	// Query.Metadata.Metadata so decoding thousands of findings for one rule
 	// does not rebuild it per finding.
@@ -492,7 +493,11 @@ type QueryResult struct {
 func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[string]*model.FileMetadata,
 	payloads platformPayloads, queries []model.QueryMetadata, queryID int,
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
-	sharedQueries map[int]*rego.PreparedEvalQuery, routing FindingRouter, plan *ruleExecPlan) QueryResult {
+	sharedQueries map[int]*rego.PreparedEvalQuery,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
+	plan *ruleExecPlan,
+) QueryResult {
 	contextLogger := logger.FromContext(ctx)
 
 	if plan != nil && plan.skip {
@@ -538,6 +543,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		FlagEvaluator:           c.flagEvaluator,
 		discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 		findings:                newFindingSet(c.compactFindingsAtDecode, routing),
+		occurrences:             occurrences,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -575,7 +581,6 @@ func (c *Inspector) Inspect(
 			Queries:       queries,
 			RepoPath:      c.repoPath,
 			FS:            c.fsys,
-			NumWorkers:    c.numWorkers,
 			Inventory:     c.inventory,
 			Occurrences:   occurrences,
 			RuleLibraries: c.platformRuleLibraries,
@@ -597,9 +602,6 @@ func (c *Inspector) Inspect(
 		// already been read; they are only joined once findings need to be
 		// attributed back to a call site.
 		files = append(files, evalPlan.SyntheticFiles...)
-	}
-	if routing == nil && len(occurrences) > 0 {
-		routing = occurrenceOnlyRouter{occurrences: occurrences}
 	}
 
 	// Compute the file map once and share it (read-only) across all workers and
@@ -675,7 +677,7 @@ func (c *Inspector) Inspect(
 		len(sharedQueries)+batchedCount, len(queries))
 
 	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches)
+		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches)
 	if err != nil {
 		return nil, err
 	}
@@ -725,7 +727,7 @@ func (c *Inspector) executeQueries( //nolint:unused // invoked directly by inspe
 	routing FindingRouter,
 ) ([]model.Vulnerability, error) {
 	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, nil, nil)
+		baseStores, baseDataHashes, sharedQueries, routing, nil, nil, nil)
 }
 
 type queryEvalUnit struct {
@@ -762,6 +764,7 @@ func (c *Inspector) runQueryUnits(
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 	results []QueryResult,
@@ -774,7 +777,7 @@ func (c *Inspector) runQueryUnits(
 					plan = &rulePlans[i]
 				}
 				results[i] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, i,
-					baseStores, baseDataHashes, sharedQueries, routing, plan)
+					baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 				return nil
 			})
 	}
@@ -783,7 +786,7 @@ func (c *Inspector) runQueryUnits(
 		func(ctx context.Context, u queryEvalUnit, _ int) error {
 			if u.batchIdx >= 0 {
 				c.evalQueryBatch(ctx, scanID, filesMap, payloads, queries, batches[u.batchIdx],
-					baseStores, baseDataHashes, sharedQueries, routing, rulePlans, results)
+					baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, results)
 				return nil
 			}
 			var plan *ruleExecPlan
@@ -791,7 +794,7 @@ func (c *Inspector) runQueryUnits(
 				plan = &rulePlans[u.queryID]
 			}
 			results[u.queryID] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, u.queryID,
-				baseStores, baseDataHashes, sharedQueries, routing, plan)
+				baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
 			return nil
 		})
 }
@@ -806,6 +809,7 @@ func (c *Inspector) executeQueriesWithPlans(
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
 ) ([]model.Vulnerability, error) {
@@ -836,7 +840,7 @@ func (c *Inspector) executeQueriesWithPlans(
 
 	results := make([]QueryResult, len(queries))
 	err := c.runQueryUnits(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, rulePlans, batches, results)
+		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches, results)
 	// The closure never returns a non-nil error itself, so ForEach only reports
 	// context cancellation here; surfacing it keeps a canceled scan from being
 	// reported as a successful scan with partial/empty results.

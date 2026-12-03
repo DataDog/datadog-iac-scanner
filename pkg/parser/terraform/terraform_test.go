@@ -452,7 +452,7 @@ func TestParser_EvaluatesFileFunction(t *testing.T) {
 				fsys = vfs.NewMemFS(map[string][]byte{tf: src, filepath.Join(dir, "note.txt"): []byte("owned")})
 				want, absent = "owned", "caught"
 			}
-			parser := NewDefaultWithParams(fsys, "", model.SCIInfo{})
+			parser := NewDefaultWithParams(fsys, model.SCIInfo{})
 			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
@@ -505,7 +505,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			require.NoError(t, os.WriteFile(cert, []byte("conflicting invalid host certificate"), 0600))
 			path := filepath.Join(dir, format.name)
 			source := []byte(format.source)
-			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), "", model.SCIInfo{})
+			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
 			for range 2 {
 				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/open-policy-agent/opa/v1/ast"
 )
 
@@ -133,7 +134,7 @@ func (b *docIndexBuilder) addDoc(doc interface{}, keys []string) {
 		b.addUnknownDoc(doc)
 		return
 	}
-	m, ok := asStringMap(doc)
+	m, ok := tffindings.AsStringMap(doc)
 	for _, key := range keys {
 		if !b.neededPlatforms[key] {
 			continue
@@ -148,7 +149,7 @@ func (b *docIndexBuilder) addDoc(doc interface{}, keys []string) {
 
 func (b *docIndexBuilder) addUnknownDoc(doc interface{}) {
 	var entry unknownDocEntry
-	if m, ok := asStringMap(doc); ok {
+	if m, ok := tffindings.AsStringMap(doc); ok {
 		if b.neededPlatforms[platformTerraform] {
 			entry.tfSections, entry.tfTypes = extractTerraformDocFacts(m)
 		}
@@ -207,12 +208,12 @@ func (b *docIndexBuilder) indexPlatformDoc(key string, pos int, m map[string]int
 }
 
 func extractTerraformDocFacts(doc map[string]interface{}) (sections []string, types []tfResourceKey) {
-	for _, sec := range [...]string{tfSectionResource, dataRoot, tfSectionProvider} {
+	for _, sec := range [...]string{tfSectionResource, tffindings.DataRoot, tfSectionProvider} {
 		raw, exists := doc[sec]
 		if !exists {
 			continue
 		}
-		m, ok := asStringMap(raw)
+		m, ok := tffindings.AsStringMap(raw)
 		if !ok {
 			continue
 		}
@@ -296,7 +297,7 @@ func markNodeVisited(visited map[nodeVisitKey]struct{}, ptr uintptr, n int) bool
 }
 
 func collectObjectKeys(node interface{}, seen map[string]struct{}, visited map[nodeVisitKey]struct{}) {
-	if v, ok := asStringMap(node); ok {
+	if v, ok := tffindings.AsStringMap(node); ok {
 		if markNodeVisited(visited, reflect.ValueOf(v).Pointer(), -1) {
 			return
 		}
@@ -319,7 +320,7 @@ func collectObjectKeys(node interface{}, seen map[string]struct{}, visited map[n
 }
 
 func collectCFNTypes(node interface{}, seen map[string]struct{}, visited map[nodeVisitKey]struct{}) {
-	if v, ok := asStringMap(node); ok {
+	if v, ok := tffindings.AsStringMap(node); ok {
 		if markNodeVisited(visited, reflect.ValueOf(v).Pointer(), -1) {
 			return
 		}
@@ -1376,7 +1377,7 @@ func collectTerraformRefPred(
 	}
 	secStr := string(sec)
 	switch secStr {
-	case tfSectionResource, dataRoot, tfSectionProvider:
+	case tfSectionResource, tffindings.DataRoot, tfSectionProvider:
 		if len(tail) >= 2 {
 			switch t := tail[1].Value.(type) {
 			case ast.String:

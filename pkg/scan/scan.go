@@ -354,20 +354,11 @@ func (c *Client) createService(
 		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
 	}
 
-	var mergeAllow []string
-	if c.inMemory {
-		mergeAllow = append(append([]string{}, paths...), remoteModulePaths...)
-	} else {
-		mergeAllow = append(append([]string{}, c.walkInventory...), remoteModulePaths...)
-	}
-
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
-		FS:                c.fsys,
-		TerraformVarsPath: c.ScanParams.TerraformVarsPath,
-		SCIInfo:           c.ScanParams.SCIInfo,
-		MergeAllow:        mergeAllow,
-		IncludeJSON:       c.ScanParams.ShouldScanTfPlans,
-		Types:             types,
+		FS:          c.fsys,
+		SCIInfo:     c.ScanParams.SCIInfo,
+		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
+		Types:       types,
 	})
 	if err != nil {
 		return nil, err

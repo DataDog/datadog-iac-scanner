@@ -11,10 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
@@ -745,7 +745,7 @@ func cloneModuleAttributions(attrs map[model.TerraformBlock]*model.ModuleAttribu
 	}
 	out := make(map[model.TerraformBlock]*model.ModuleAttribution, len(attrs))
 	for key, attr := range attrs {
-		out[key] = engine.CloneModuleAttribution(attr)
+		out[key] = tffindings.CloneModuleAttribution(attr)
 	}
 	return out
 }

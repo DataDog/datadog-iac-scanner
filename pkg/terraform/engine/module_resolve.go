@@ -148,6 +148,47 @@ func logModuleInstantiationSummary(log *zerolog.Logger, res *moduleResolutionRes
 // declaresTargetedResource reports whether any scanned Terraform file declares
 // a resource or data type some rule can match by name, in its document or,
 // failing that, in its source (see writesTargetedBlock).
+// hasUnresolvedRemoteModuleCall reports whether any scanned Terraform file
+// declares a non-local module call whose target directory is not resolved, so
+// root evaluation still projects variable-backed call arguments for retained
+// registry/remote calls without forcing evaluation of untargeted local module trees.
+func hasUnresolvedRemoteModuleCall(
+	ctx context.Context,
+	files model.FileMetadatas,
+	repoPath string,
+	resolver tfeval.RemoteResolver,
+	fsys vfs.FS,
+) bool {
+	for _, f := range files {
+		if f == nil || !tfpath.IsConfig(f.FilePath) {
+			continue
+		}
+		modules := docAsMap(f.Document["module"])
+		if len(modules) == 0 {
+			continue
+		}
+		fileDir := filepath.Dir(absPath(f.FilePath, repoPath))
+		for name, callRaw := range modules {
+			call := docAsMap(callRaw)
+			if call == nil {
+				continue
+			}
+			source, _ := call["source"].(string)
+			if source == "" || tfmodules.LooksLikeLocalModuleSource(source) {
+				continue
+			}
+			version, _ := call["version"].(string)
+			resolvedDir, _ := resolveModuleTargetDir(
+				ctx, fsys, fileDir, repoPath, source, version, f.FilePath, name, resolver,
+			)
+			if resolvedDir == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func declaresTargetedResource(ctx context.Context, files model.FileMetadatas, targets *engine.RuleTargets) bool {
 	if targets == nil {
 		return true
@@ -539,19 +580,24 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		) {
 			m.unresolvedModuleDirs[called] = true
 		}
+		if fallbackCount := m.projectFallbackRootFiles(dir); fallbackCount > 0 {
+			*m.rootEvalOK = true
+			*m.resourceCount += fallbackCount
+		}
 		return
 	}
-	ambiguous, taintedBlocks, taintedLocals := ambiguousRootDeclarations(result.declarations, result.locals, m.repoPath)
-	if len(ambiguous) > 0 {
-		// Ambiguous root declarations cannot safely replace individual source
-		// blocks; keep those specific blocks on the legacy document path while
-		// projecting all unique root declarations and called child modules.
+	rootDeclarationsUnique := uniqueRootDeclarations(result.declarations)
+	if !rootDeclarationsUnique {
+		// Duplicate root addresses cannot safely be projected across sibling
+		// files as one module; evaluate each file independently via tfeval while
+		// still projecting called child modules.
 		log := logger.FromContext(m.ctx)
-		log.Warn().Str("root", dir).Int("ambiguous_blocks", len(ambiguous)).
-			Msg("tfeval: keeping ambiguous root blocks on the legacy document path")
+		log.Warn().Str("root", dir).Msg("tfeval: evaluating ambiguous root per file")
 	}
-	// Root suppression includes declarations with zero instances.
-	m.recordRootDeclarations(result.declarations, ambiguous)
+	if rootDeclarationsUnique {
+		// Root suppression includes declarations with zero instances.
+		m.recordRootDeclarations(result.declarations)
+	}
 	// This also records live overrides in successfully evaluated child modules.
 	m.overrides.record(m.ctx, m.evaluator, result.resources)
 	// Every resource and data source of the root, before instantiation keeps
@@ -567,8 +613,14 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		m.actualCalledDirs[d] = true
 	}
 	attributions := newModuleAttributionCache()
-	rootCount := m.addRootResources(result.resources, ambiguous)
-	m.addRootModuleCalls(result.moduleCalls, taintedBlocks, taintedLocals)
+	var rootCount int
+	if rootDeclarationsUnique {
+		rootCount = m.addRootResources(result.resources)
+		m.addRootProviders(result.providers)
+		m.addRootModuleCalls(result.moduleCalls)
+	} else {
+		rootCount = m.projectFallbackRootFiles(dir)
+	}
 	docs, syn, count := instantiatedDocs(
 		m.ctx, result.resources, m.byAbsPath, m.repoPath, m.targets, m.seen, m.extras, m.instantiated, m.lookup,
 		attributions, occurrences, occurrenceDocuments)
@@ -581,8 +633,8 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 // rootResult is a root evaluated by a worker.
 type rootResult struct {
 	resources    []tfeval.ResolvedResource
+	providers    []*tfeval.ProviderConfig
 	declarations []*hclsyntax.Block
-	locals       map[string]hclsyntax.Expression
 	moduleCalls  []tfeval.ResolvedModuleCall
 	instances    []tfeval.ModuleInstance
 	childDirs    map[string]bool
@@ -668,7 +720,7 @@ func evaluateRoot(ctx context.Context, worker *tfeval.Evaluator, dir string) (r 
 	r.moduleCalls = worker.TakeRootModuleCalls()
 	if r.err == nil {
 		r.declarations = worker.ResourceDeclarations(ctx, dir)
-		r.locals = worker.RootLocals(ctx, dir)
+		r.providers = worker.RootProviders()
 	}
 	return r
 }
@@ -795,7 +847,7 @@ func resolveModuleDocuments(
 	// External module files still need their calls, whatever they declare.
 	moduleCalls := newModuleCallIndex(filesByDir, externalModuleFile)
 	declaresResource := declaresTargetedResource(ctx, files, targets)
-	if moduleCalls == nil && !declaresResource {
+	if moduleCalls == nil && !declaresResource && !hasUnresolvedRemoteModuleCall(ctx, files, repoPath, resolver, fsys) {
 		inv.evaluateAllRoots(ctx, fsys, mergeAllow, resolver, filesByDir, dirsWithTf)
 		return moduleResolutionResult{}
 	}

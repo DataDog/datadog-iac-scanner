@@ -43,10 +43,9 @@ type Converter func(
 // variable, local, data-source, override, and module evaluation is performed
 // once by tfeval.
 type Parser struct {
-	convertFunc       Converter
-	numOfRetries      int
-	terraformVarsPath string
-	sciInfo           model.SCIInfo
+	convertFunc  Converter
+	numOfRetries int
+	sciInfo      model.SCIInfo
 
 	// fsys is the filesystem used for link-placeholder and certificate reads.
 	// Defaults to the real disk; the HTTP server injects an in-memory FS.
@@ -63,12 +62,11 @@ func NewDefault() *Parser {
 }
 
 // nolint:gocritic
-func NewDefaultWithParams(fsys vfs.FS, terraformVarsPath string, sciInfo model.SCIInfo) *Parser {
+func NewDefaultWithParams(fsys vfs.FS, sciInfo model.SCIInfo) *Parser {
 	parser := NewDefault()
 	if fsys != nil {
 		parser.fsys = fsys
 	}
-	parser.terraformVarsPath = terraformVarsPath
 	parser.sciInfo = sciInfo
 	return parser
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
 // findingRouting turns the findings a rule raises on scanned Terraform
@@ -49,14 +50,6 @@ func newFindingRouting(
 		}
 	}
 	return &findingRouting{extras: extras, moduleFiles: moduleFiles, callers: callers, external: outside}
-}
-
-// Occurrences returns the indexed resource occurrences for documentID.
-func (r *findingRouting) Occurrences(documentID string) []*model.ResourceOccurrence {
-	if r == nil {
-		return nil
-	}
-	return r.occurrences[documentID]
 }
 
 // Route turns one rule's decoded findings into the findings the scan reports
@@ -150,7 +143,7 @@ func expandModuleFindings(
 			vCopy := vulns[i]
 			vCopy.ModuleCallChain = ex.callChain
 			vCopy.FileID = ex.docID
-			vCopy.ModuleAttribution = engine.ModuleAttributionForResource(ex.attributions, &vCopy)
+			vCopy.ModuleAttribution = tffindings.ModuleAttributionForResource(ex.attributions, &vCopy)
 			if occurrences != nil {
 				vCopy.ResourceOccurrences = engine.CallerOccurrences(vulns[i].ResourceOccurrences, occurrences[ex.docID])
 			}

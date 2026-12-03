@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/require"
@@ -262,9 +262,9 @@ func TestModuleAttributionForResourceUsesNarrowestArgument(t *testing.T) {
 		v.BlockLocation.Start.Line, v.BlockLocation.Start.Col = 1, 1
 		return v
 	}
-	inside := engine.ModuleAttributionForResource(attrs, vuln(4))
+	inside := tffindings.ModuleAttributionForResource(attrs, vuln(4))
 	require.Equal(t, model.ArgumentControlModule, inside.ArgumentControl)
-	outside := engine.ModuleAttributionForResource(attrs, vuln(3))
+	outside := tffindings.ModuleAttributionForResource(attrs, vuln(3))
 	require.Equal(t, model.ArgumentControlCaller, outside.ArgumentControl)
 	require.Equal(t, 9, outside.CallSite.LineStart)
 }

@@ -9,9 +9,9 @@ import (
 	pathpkg "path"
 	"path/filepath"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
 // moduleCall is one evaluated call of a module directory.
@@ -150,7 +150,7 @@ func attributeModuleFileFindings(vulns []model.Vulnerability, files map[string]*
 // moduleFileAttribution returns the call's attribution with its code location
 // at the finding inside the file named name.
 func moduleFileAttribution(call *model.ModuleAttribution, name string, v *model.Vulnerability) *model.ModuleAttribution {
-	attr := engine.CloneModuleAttribution(call)
+	attr := tffindings.CloneModuleAttribution(call)
 	attr.ModuleCodeLocation = model.SourceLocation{
 		Filename:    pathpkg.Join(call.ModuleCodeLocation.Filename, name),
 		LineStart:   v.Line,
@@ -158,6 +158,6 @@ func moduleFileAttribution(call *model.ModuleAttribution, name string, v *model.
 		ColumnStart: 1,
 		ColumnEnd:   2,
 	}
-	engine.NarrowCodeLocation(&attr.ModuleCodeLocation, v)
+	tffindings.NarrowCodeLocation(&attr.ModuleCodeLocation, v)
 	return attr
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
 func terraformInstanceFor(file *model.FileMetadata, resourceType, name string) (model.TerraformInstance, bool) {
@@ -26,8 +27,8 @@ func terraformInstanceKeyFor(
 	kind := tfSectionResource
 	typ := resourceType
 	explicitKind := false
-	if rest, ok := strings.CutPrefix(typ, dataRoot+"."); ok {
-		kind, typ, explicitKind = dataRoot, rest, true
+	if rest, ok := strings.CutPrefix(typ, tffindings.DataRoot+"."); ok {
+		kind, typ, explicitKind = tffindings.DataRoot, rest, true
 	} else if rest, ok := strings.CutPrefix(typ, tfSectionResource+"."); ok {
 		kind, typ, explicitKind = tfSectionResource, rest, true
 	}
@@ -39,7 +40,7 @@ func terraformInstanceKeyFor(
 	// Prefer a resource when both namespaces contain the same type/name, which
 	// preserves the historical interpretation, then fall back to data.
 	if !explicitKind {
-		candidate := model.TerraformInstanceKey{Kind: dataRoot, Type: typ, Name: name}
+		candidate := model.TerraformInstanceKey{Kind: tffindings.DataRoot, Type: typ, Name: name}
 		if instance, ok := file.TerraformInstances[candidate]; ok {
 			return candidate, instance, true
 		}
@@ -61,14 +62,14 @@ func terraformInstanceFromSearchKey(
 	}
 	kind, typ := tfSectionResource, resourceType
 	explicitKind := false
-	for _, candidate := range []string{dataRoot, tfSectionResource} {
+	for _, candidate := range []string{tffindings.DataRoot, tfSectionResource} {
 		if rest, ok := strings.CutPrefix(typ, candidate+"."); ok {
 			kind, typ, explicitKind = candidate, rest, true
 			break
 		}
 	}
 	if !explicitKind {
-		for _, candidate := range []string{dataRoot, tfSectionResource} {
+		for _, candidate := range []string{tffindings.DataRoot, tfSectionResource} {
 			if hasTerraformSelectorPrefix(searchKey, candidate, typ) {
 				kind, explicitKind = candidate, true
 				break
@@ -84,7 +85,7 @@ func terraformInstanceFromSearchKey(
 	}
 	kinds := []string{kind}
 	if !explicitKind {
-		kinds = []string{tfSectionResource, dataRoot}
+		kinds = []string{tfSectionResource, tffindings.DataRoot}
 	}
 	for _, candidateKind := range kinds {
 		if key, selector, ok := terraformInstanceInNamespace(file, candidateKind, typ, searchKey); ok {
@@ -182,7 +183,7 @@ func terraformInstanceFromPath(
 		return model.TerraformInstanceKey{}, model.TerraformInstance{}, false
 	}
 	key := model.TerraformInstanceKey{Kind: path[0].Key, Type: path[1].Key, Name: path[2].Key}
-	if key.Kind != tfSectionResource && key.Kind != dataRoot {
+	if key.Kind != tfSectionResource && key.Kind != tffindings.DataRoot {
 		return model.TerraformInstanceKey{}, model.TerraformInstance{}, false
 	}
 	instance, ok := file.TerraformInstances[key]
