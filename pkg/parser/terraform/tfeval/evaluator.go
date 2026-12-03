@@ -82,9 +82,6 @@ type ResolvedResource struct {
 
 	// Data marks an instance of a data block rather than a resource.
 	Data bool
-	// Provider holds the effective evaluated provider block for this resource,
-	// resolved from root provider declarations, aliases, and module `providers` maps.
-	Provider *ProviderConfig
 }
 
 // CallSite records one hop in a module call chain.
@@ -226,39 +223,17 @@ type Evaluator struct {
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
 	rootModuleCalls   []ResolvedModuleCall
-	// FileProviders holds the per-file evaluated provider blocks (without
+	// rootFileProviders holds per-file evaluated root provider blocks (without
 	// cross-file override merging) for legacy document projection so each file
 	// retains both evaluated attributes and written-file attribution.
-	rootFileProviders   []*ProviderConfig
-	rootProviders       []*ProviderConfig
-	childProviders      map[string][]*ProviderConfig
-	moduleProviders     map[string]map[string]string
-	evaluatedChildDecls map[string][]DeclaredBlock
-}
-
-// TakeEvaluatedChildDecls returns the resource/data declarations parsed and
-// evaluated inside child module directories during the most recent
-// EvaluateModule call and forgets them.
-func (e *Evaluator) TakeEvaluatedChildDecls() map[string][]DeclaredBlock {
-	decls := e.evaluatedChildDecls
-	e.evaluatedChildDecls = nil
-	return decls
-}
-
-// RootProviders returns the evaluated effective provider blocks of the most
-// recent EvaluateModule call's root directory.
-func (e *Evaluator) RootProviders() []*ProviderConfig {
-	return e.rootProviders
+	rootFileProviders []*ProviderConfig
 }
 
 // RootFileProviders returns the per-file evaluated provider blocks of the most
 // recent EvaluateModule call's root directory (without cross-file override
 // merging) so each source file keeps evaluated values and its own provenance.
 func (e *Evaluator) RootFileProviders() []*ProviderConfig {
-	if len(e.rootFileProviders) > 0 {
-		return e.rootFileProviders
-	}
-	return e.rootProviders
+	return e.rootFileProviders
 }
 
 // ModuleViews returns the filesystem to read moduleDir through (parse and file
@@ -270,21 +245,19 @@ type ModuleViews func(rootDir, callAddr, moduleDir string) vfs.FS
 // dirParse is a parsed module directory: its files, the blocks evaluation
 // reads, and the graph of its locals and data blocks.
 type dirParse struct {
-	bodies           []*hclsyntax.Body
-	sources          map[string][]byte
-	overrides        []ResourceOverride
-	declarations     map[*hclsyntax.Body]*hclsyntax.Body
-	varDecls         map[string]variableDecl
-	localExprs       map[string]hclsyntax.Expression
-	modules          []*hclsyntax.Block
-	providers        []*hclsyntax.Block
-	providerConsumed map[*hclsyntax.Block][]string
-	resources        []*hclsyntax.Block
-	outputs          map[string]hclsyntax.Expression
-	resourceTypes    map[string]struct{}
-	locals           *localGraph
-	static           *dirStatic
-	err              error
+	bodies        []*hclsyntax.Body
+	sources       map[string][]byte
+	overrides     []ResourceOverride
+	declarations  map[*hclsyntax.Body]*hclsyntax.Body
+	varDecls      map[string]variableDecl
+	localExprs    map[string]hclsyntax.Expression
+	modules       []*hclsyntax.Block
+	resources     []*hclsyntax.Block
+	outputs       map[string]hclsyntax.Expression
+	resourceTypes map[string]struct{}
+	locals        *localGraph
+	static        *dirStatic
+	err           error
 }
 
 func New() *Evaluator {
@@ -382,7 +355,6 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 		}
 		bodies = dp.bodies
 		dp.varDecls, dp.localExprs, dp.modules, dp.resources, dp.outputs = collectBlocks(bodies)
-		dp.providers, dp.providerConsumed = collectProviderBlocks(bodies)
 		dp.resourceTypes = declaredResourceTypes(dp.resources)
 		dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, collectDataBlocks(bodies))
 		dp.static = newDirStatic(&dp)
@@ -494,8 +466,6 @@ type parsedFallbackFile struct {
 	varDecls   map[string]variableDecl
 	localExprs map[string]hclsyntax.Expression
 	modules    []*hclsyntax.Block
-	provBlocks []*hclsyntax.Block
-	provCons   map[*hclsyntax.Block][]string
 	resources  []*hclsyntax.Block
 	dataBlocks []*hclsyntax.Block
 	outputs    map[string]hclsyntax.Expression
@@ -536,7 +506,6 @@ func parseFallbackFiles(
 		}
 		bodies := []*hclsyntax.Body{body}
 		vd, le, mods, res, outs := collectBlocks(bodies)
-		pb, pc := collectProviderBlocks(bodies)
 		db := collectDataBlocks(bodies)
 		for name := range vd {
 			varCounts[name]++
@@ -547,8 +516,7 @@ func parseFallbackFiles(
 		parsed = append(parsed, parsedFallbackFile{
 			path: f.Path, src: f.Src, body: body,
 			varDecls: vd, localExprs: le, modules: mods,
-			provBlocks: pb, provCons: pc, resources: res,
-			dataBlocks: db, outputs: outs,
+			resources: res, dataBlocks: db, outputs: outs,
 		})
 	}
 	sharedVars = make(map[string]variableDecl)
@@ -583,13 +551,13 @@ func (e *Evaluator) EvaluateDirRootShallow(
 	if parsed.err != nil {
 		return nil, nil
 	}
-	if len(parsed.providers) == 0 && len(parsed.modules) == 0 {
+	if !hasProviderBlocks(parsed.bodies) && len(parsed.modules) == 0 {
 		return nil, nil
 	}
 	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs, e.fsys)
 	e.loadRootFileInputs(ctx, &parsed, inputs, scope)
 	evalCtx := scope.evalCtx
-	if len(parsed.providers) > 0 {
+	if hasProviderBlocks(parsed.bodies) {
 		providers = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	if len(parsed.modules) > 0 {
@@ -612,15 +580,13 @@ func (e *Evaluator) evaluateFallbackFile(
 	maps.Copy(mergedLocals, pf.localExprs)
 
 	dp := dirParse{
-		bodies:           []*hclsyntax.Body{pf.body},
-		sources:          map[string][]byte{pf.path: pf.src},
-		varDecls:         mergedVars,
-		localExprs:       mergedLocals,
-		modules:          pf.modules,
-		providers:        pf.provBlocks,
-		providerConsumed: pf.provCons,
-		resources:        pf.resources,
-		outputs:          pf.outputs,
+		bodies:     []*hclsyntax.Body{pf.body},
+		sources:    map[string][]byte{pf.path: pf.src},
+		varDecls:   mergedVars,
+		localExprs: mergedLocals,
+		modules:    pf.modules,
+		resources:  pf.resources,
+		outputs:    pf.outputs,
 	}
 	dp.resourceTypes = declaredResourceTypes(dp.resources)
 	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, pf.dataBlocks)
@@ -639,11 +605,7 @@ func (e *Evaluator) evaluateFallbackFile(
 	}
 	resources = append(resources, data.resolved(scope)...)
 
-	var providers []*ProviderConfig
-	if len(pf.provBlocks) > 0 {
-		providers = e.evalProviderBlocks(ctx, pf.provBlocks, pf.provCons, evalCtx, scope)
-		bindResourceProviders(resources, providers, nil, nil)
-	}
+	providers := e.evalRawFileProviderBlocks(ctx, dp.bodies, evalCtx, scope)
 	var calls []ResolvedModuleCall
 	if len(pf.modules) > 0 {
 		calls = e.evalRootModuleCalls(ctx, pf.modules, scope, evalCtx)
@@ -856,13 +818,8 @@ func (e *Evaluator) EvaluateModule(
 	e.instanceWatermark = 0
 	e.rootModuleCalls = nil
 	e.rootFileProviders = nil
-	e.rootProviders = nil
-	e.childProviders = nil
-	e.moduleProviders = nil
-	e.evaluatedChildDecls = nil
 	tree, outputs, err := e.evaluateChain(ctx, abs, abs, "", inputs, "", nil, visiting, allVisited)
 	resources = materializeResources(tree.flatten(ctx))
-	bindResourceProviders(resources, e.rootProviders, e.childProviders, e.moduleProviders)
 	visitedChildDirs = map[string]bool{}
 	allVisited.copyInto(visitedChildDirs)
 	if err == nil {
@@ -938,7 +895,6 @@ func (e *Evaluator) evaluateChain(
 	visiting[identity] = true
 	defer delete(visiting, identity)
 	instancesBefore := len(e.instances)
-	defer e.pushSubtreeChildDecls()()
 
 	// The cache needs this subtree's complete footprint, including directories
 	// another sibling already visited. Keep the caller's coverage independent.
@@ -995,9 +951,8 @@ func (e *Evaluator) finishSkippedRootEvaluation(
 	instancesBefore int,
 	childResources []*resourceTree,
 ) (*resourceTree, error) {
-	if addr == "" && len(parsed.providers) > 0 {
+	if addr == "" && hasProviderBlocks(parsed.bodies) {
 		e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
-		e.rootProviders = e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
 		e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	if err := ctx.Err(); err != nil {
@@ -1032,17 +987,8 @@ func (e *Evaluator) finalizeChainEvaluation(
 	)
 
 	scope.Local = evalCtx.Variables["local"]
-	if len(parsed.providers) > 0 {
-		provs := e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
-		if addr == "" {
-			e.rootProviders = provs
-			e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
-		} else {
-			if e.childProviders == nil {
-				e.childProviders = make(map[string][]*ProviderConfig)
-			}
-			e.childProviders[addr] = provs
-		}
+	if addr == "" && hasProviderBlocks(parsed.bodies) {
+		e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	for i := range rootResources {
 		rootResources[i].Scope = scope
@@ -1057,9 +1003,6 @@ func (e *Evaluator) finalizeChainEvaluation(
 	}
 	if addr == "" && len(parsed.modules) > 0 {
 		e.rootModuleCalls = e.evalRootModuleCalls(ctx, parsed.modules, scope, evalCtx)
-	}
-	if addr != "" {
-		e.recordEvaluatedChildDecls(cacheKey.dir, parsed)
 	}
 
 	// A canceled or timed-out scan may have stopped mid-expansion. Do not
@@ -1147,26 +1090,8 @@ func (e *Evaluator) reuseCachedEvaluation(
 	if !entry.compatible(ctx, visiting) {
 		return nil, nil, false
 	}
-	if len(entry.childProviders) > 0 {
-		if e.childProviders == nil {
-			e.childProviders = make(map[string][]*ProviderConfig, len(entry.childProviders))
-		}
-		for origAddr, provs := range entry.childProviders {
-			e.childProviders[rebaseModuleAddr(entry.baseAddr, addr, origAddr)] = provs
-		}
-	}
-	if len(entry.moduleProviders) > 0 {
-		if e.moduleProviders == nil {
-			e.moduleProviders = make(map[string]map[string]string, len(entry.moduleProviders))
-		}
-		maps.Copy(e.moduleProviders, entry.moduleProviders)
-	}
-	if addr == "" && len(entry.rootProviders) > 0 {
-		e.rootProviders = entry.rootProviders
+	if addr == "" && len(entry.rootFileProviders) > 0 {
 		e.rootFileProviders = entry.rootFileProviders
-	}
-	if len(entry.evaluatedChildDecls) > 0 {
-		e.evaluatedChildDecls = mergeDeclaredBlocksMap(e.evaluatedChildDecls, entry.evaluatedChildDecls)
 	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 	return resources, outputs, true
@@ -1210,72 +1135,6 @@ func (e *Evaluator) preinjectResourceRefs(
 	if data.readsOwnResources() {
 		data.refresh(ctx, evalCtx)
 	}
-}
-
-func (e *Evaluator) pushSubtreeChildDecls() func() {
-	prev := e.evaluatedChildDecls
-	e.evaluatedChildDecls = nil
-	return func() {
-		e.evaluatedChildDecls = mergeDeclaredBlocksMap(prev, e.evaluatedChildDecls)
-	}
-}
-
-func mergeDeclaredBlocksMap(dst, src map[string][]DeclaredBlock) map[string][]DeclaredBlock {
-	if len(src) == 0 {
-		return dst
-	}
-	if dst == nil {
-		dst = make(map[string][]DeclaredBlock, len(src))
-	}
-	for dir, incoming := range src {
-		existing := dst[dir]
-		if len(existing) == 0 {
-			dst[dir] = slices.Clone(incoming)
-			continue
-		}
-		seen := make(map[DeclaredBlock]struct{}, len(existing))
-		for _, d := range existing {
-			seen[d] = struct{}{}
-		}
-		for _, d := range incoming {
-			if _, ok := seen[d]; !ok {
-				seen[d] = struct{}{}
-				existing = append(existing, d)
-			}
-		}
-		dst[dir] = existing
-	}
-	return dst
-}
-
-func (e *Evaluator) recordDisabledChildModule(
-	ctx context.Context,
-	planLen int,
-	dir, packageRoot string,
-	fsys vfs.FS,
-	allVisited *directorySet,
-) {
-	if planLen != 0 {
-		return
-	}
-	parsed := e.parseDirIn(ctx, dir, packageRoot, fsys)
-	if parsed.err != nil {
-		return
-	}
-	allVisited.add(dir)
-	e.recordEvaluatedChildDecls(dir, &parsed)
-}
-
-func (e *Evaluator) recordEvaluatedChildDecls(dir string, parsed *dirParse) {
-	var dataBlocks []*hclsyntax.Block
-	if parsed.locals != nil {
-		dataBlocks = parsed.locals.dataBlocks
-	}
-	decls := declaredBlocksOf(parsed.resources, dataBlocks)
-	if len(decls) == 0 {
-		return
-	}
-	e.evaluatedChildDecls = mergeDeclaredBlocksMap(e.evaluatedChildDecls, map[string][]DeclaredBlock{dir: decls})
 }
 
 // injectEmptyResourceRefs publishes Terraform's empty collection values
@@ -1432,12 +1291,8 @@ func (e *Evaluator) cacheEvaluation(
 	entry := &evalCacheEntry{
 		resources: resources, instances: instances[:len(instances):len(instances)], outputs: outputs,
 		visitedDirs: subtreeVisited, stoppedDirs: stoppedDirs, baseAddr: addr, baseChain: chain,
-		childProviders:      maps.Clone(e.childProviders),
-		moduleProviders:     maps.Clone(e.moduleProviders),
-		evaluatedChildDecls: maps.Clone(e.evaluatedChildDecls),
 	}
 	if addr == "" {
-		entry.rootProviders = e.rootProviders
 		entry.rootFileProviders = e.rootFileProviders
 	}
 	e.instanceWatermark = max(e.instanceWatermark, len(e.instances))
@@ -1518,9 +1373,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 			continue
 		}
 		plan := moduleInstances(ctx, mb, callCtx)
-		e.recordDisabledChildModule(ctx, plan.Len(), call.dir, call.packageRoot, scope.fsys, allVisited)
 		site := call.site(scope)
-		e.recordModuleProviderMap(site.CalledFrom, call.label, mb)
 		// Do not pre-size to plan.Len(): an uncapped count panics before cancel.
 		outs := make([]cty.Value, 0)
 		for i := range plan.Len() {
@@ -2106,6 +1959,12 @@ func (e *Evaluator) evalRootModuleCalls(
 			})
 			continue
 		}
+		// When override.tf specifies source, project variable-backed arguments
+		// onto that override document so base source and override args never mix.
+		definedIn := block.TypeRange.Filename
+		if srcAttr := block.Body.Attributes[metaArgSource]; srcAttr != nil && srcAttr.SrcRange.Filename != "" {
+			definedIn = srcAttr.SrcRange.Filename
+		}
 		attrs := make(map[string]cty.Value, len(block.Body.Attributes))
 		for name, attr := range block.Body.Attributes {
 			if isModuleMetaAttr(name) || len(attr.Expr.Variables()) == 0 {
@@ -2126,7 +1985,7 @@ func (e *Evaluator) evalRootModuleCalls(
 			Body:          block.Body,
 			Scope:         scope,
 			documentScope: state.document,
-			DefinedIn:     block.TypeRange.Filename,
+			DefinedIn:     definedIn,
 		}
 		doc := AttributesToDocumentWithContext(ctx, r)
 		if len(doc) == 0 {
@@ -2134,7 +1993,7 @@ func (e *Evaluator) evalRootModuleCalls(
 		}
 		out = append(out, ResolvedModuleCall{
 			Name:      block.Labels[0],
-			DefinedIn: block.TypeRange.Filename,
+			DefinedIn: definedIn,
 			Body:      block.Body,
 			Attrs:     doc,
 		})

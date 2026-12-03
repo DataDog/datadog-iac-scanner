@@ -369,7 +369,7 @@ resource "aws_s3_bucket" "a" { bucket = local.derived }
 	evaluateRootModules(
 		context.Background(), evaluator, roots, filesByDir, repo, nil, nil, nil,
 		byAbsPath, seen, extras, instantiated, rootResources,
-		map[string]bool{}, map[string]bool{}, map[string]bool{}, nil,
+		map[string]bool{}, map[string]bool{}, map[string]bool{},
 		&docs, &synthetic, &resourceCount, &rootEvalOK, moduleCalls, nil, nil,
 	)
 
@@ -1734,17 +1734,18 @@ provider "kubernetes" {
 	}
 }
 
-func TestResolveModuleDocuments_ChildModuleZeroCountAndEmptyForEachSuppressed(t *testing.T) {
+func TestResolveModuleDocuments_ExternalModuleZeroCountAndEmptyForEachSuppressed(t *testing.T) {
 	root := t.TempDir()
-	modDir := filepath.Join(root, "mod")
-	require.NoError(t, os.MkdirAll(modDir, 0o755))
+	extDir := filepath.Join(t.TempDir(), "remote_mod")
+	require.NoError(t, os.MkdirAll(extDir, 0o755))
 
 	rootFile := writeFile(t, root, "main.tf", `
 module "svc" {
-  source = "./mod"
+  source  = "registry.terraform.io/hashicorp/example/aws"
+  version = "1.0.0"
 }
 `)
-	modFile := writeFile(t, modDir, "main.tf", `
+	modFile := writeFile(t, extDir, "main.tf", `
 variable "enable_alt" {
   default = false
 }
@@ -1778,19 +1779,30 @@ DatadogPolicy contains r if {
 	}})
 
 	hook := NewOrchestrator()
+	hook.SetRemoteModules(map[string]RemoteModuleProvenance{
+		RemoteModuleKey(root, "registry.terraform.io/hashicorp/example/aws", "1.0.0"): {
+			Source:          "registry.terraform.io/hashicorp/example/aws",
+			ResolvedVersion: "1.0.0",
+			CanonicalSource: "registry.terraform.io/hashicorp/example/aws",
+			SourceType:      "registry",
+			ModuleRoot:      extDir,
+			PackageRoot:     extDir,
+		},
+	})
+	hook.SetExternalModulePaths([]string{extDir})
 	docs, _, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
 
 	require.Len(t, docs, 1, "only the deployed active bucket should be instantiated")
 	for _, f := range files {
-		if filepath.Base(filepath.Dir(f.FilePath)) != "mod" {
+		if filepath.Dir(f.FilePath) != extDir {
 			continue
 		}
 		resMap := docAsMap(f.Document["resource"])
 		require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "active")
 		require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "disabled_count",
-			"zero-count child module resource must be suppressed from raw module doc")
+			"zero-count external module resource must be suppressed from raw module doc")
 		require.NotContains(t, docAsMap(resMap["aws_cloudwatch_log_group"]), "disabled_foreach",
-			"empty-for_each child module resource must be suppressed from raw module doc")
+			"empty-for_each external module resource must be suppressed from raw module doc")
 	}
 }
 
@@ -1988,8 +2000,8 @@ DatadogPolicy contains r if {
 
 func TestResolveModuleDocuments_DisabledLocalModuleConsistentAcrossCreateAndCountZero(t *testing.T) {
 	cases := []struct {
-		name     string
-		rootHCL  string
+		name    string
+		rootHCL string
 	}{
 		{
 			name:    "disabled via create=false",
@@ -2034,8 +2046,8 @@ DatadogPolicy contains r if {
 					continue
 				}
 				resMap := docAsMap(f.Document["resource"])
-				require.NotContains(t, docAsMap(resMap["aws_s3_bucket"]), "b",
-					"disabled local module resource must be suppressed consistently for both create=false and count=0")
+				require.NotEmpty(t, docAsMap(resMap["aws_s3_bucket"]),
+					"disabled local repo module must remain scanned consistently for both create=false and count=0")
 			}
 		})
 	}
