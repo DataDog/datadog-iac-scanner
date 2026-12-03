@@ -1184,10 +1184,83 @@ func (e *Evaluator) preinjectResourceRefs(
 	}
 	resources := e.evalResourceBlocks(ctx, resourceBlocks, evalCtx, addr, chain, scope.fileInputs)
 	injected := injectResourceRefs(evalCtx, resources, scope.static.resourceAttrs)
+	if injectEmptyResourceRefs(evalCtx, resourceBlocks, resources) {
+		injected = true
+	}
 	evalCtx.Variables["local"] = e.resolveLocalsIncremental(scope, evalCtx, injected, false)
 	if data.readsOwnResources() {
 		data.refresh(ctx, evalCtx)
 	}
+}
+
+// injectEmptyResourceRefs publishes Terraform's empty collection values
+// (cty.EmptyTupleVal for count = 0, cty.EmptyObjectVal for for_each = {}) into
+// evalCtx for declared resources that emitted zero instances during preinjection,
+// so module arguments referencing length(aws_s3_bucket.empty) evaluate faithfully.
+func injectEmptyResourceRefs(evalCtx *hcl.EvalContext, blocks []*hclsyntax.Block, emitted []ResolvedResource) bool {
+	hasEmitted := emittedResourceBaseKeys(emitted)
+	empties := collectEmptyResourceCollections(blocks, hasEmitted)
+	if len(empties) == 0 {
+		return false
+	}
+	changed := false
+	for typ, addMap := range empties {
+		merged := existingObjectAttrs(evalCtx.Variables[typ], len(addMap))
+		for name, val := range addMap {
+			if _, exists := merged[name]; !exists {
+				merged[name] = val
+				changed = true
+			}
+		}
+		evalCtx.Variables[typ] = cty.ObjectVal(merged)
+	}
+	return changed
+}
+
+func emittedResourceBaseKeys(emitted []ResolvedResource) map[string]bool {
+	out := make(map[string]bool, len(emitted))
+	for i := range emitted {
+		if !emitted[i].Data {
+			out[emitted[i].Type+"."+ResourceBaseName(emitted[i].Name)] = true
+		}
+	}
+	return out
+}
+
+func collectEmptyResourceCollections(blocks []*hclsyntax.Block, hasEmitted map[string]bool) map[string]map[string]cty.Value {
+	empties := make(map[string]map[string]cty.Value)
+	for _, b := range blocks {
+		if len(b.Labels) < 2 {
+			continue
+		}
+		typ, name := b.Labels[0], b.Labels[1]
+		if hasEmitted[typ+"."+name] {
+			continue
+		}
+		var emptyVal cty.Value
+		if _, hasCount := b.Body.Attributes[metaArgCount]; hasCount {
+			emptyVal = cty.EmptyTupleVal
+		} else if _, hasForEach := b.Body.Attributes[metaArgForEach]; hasForEach {
+			emptyVal = cty.EmptyObjectVal
+		} else {
+			continue
+		}
+		if empties[typ] == nil {
+			empties[typ] = make(map[string]cty.Value)
+		}
+		empties[typ][name] = emptyVal
+	}
+	return empties
+}
+
+func existingObjectAttrs(v cty.Value, extraCap int) map[string]cty.Value {
+	out := make(map[string]cty.Value, extraCap)
+	if v != cty.NilVal && v.IsKnown() && !v.IsNull() && v.Type().IsObjectType() {
+		for k, attr := range v.AsValueMap() {
+			out[k] = attr
+		}
+	}
+	return out
 }
 
 func (e *Evaluator) cacheEvaluation(

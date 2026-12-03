@@ -182,8 +182,42 @@ func probeLocalModuleCalls(
 	}
 }
 
-// unresolvedRemoteModuleDirs returns the sorted root directories that declare
-// at least one non-local module call whose target directory is not resolved.
+func collectLocalCalledDirs(
+	ctx context.Context,
+	files model.FileMetadatas,
+	repoPath string,
+	resolver tfeval.RemoteResolver,
+	fsys vfs.FS,
+) map[string]bool {
+	out := make(map[string]bool)
+	for _, f := range files {
+		if f == nil || !tfpath.IsConfig(f.FilePath) {
+			continue
+		}
+		fileDir := filepath.Dir(absPath(f.FilePath, repoPath))
+		for name, callRaw := range docAsMap(f.Document["module"]) {
+			call := docAsMap(callRaw)
+			if call == nil {
+				continue
+			}
+			source, _ := call["source"].(string)
+			if source == "" || !tfmodules.LooksLikeLocalModuleSource(source) {
+				continue
+			}
+			version, _ := call["version"].(string)
+			if resolvedDir, _ := resolveModuleTargetDir(
+				ctx, fsys, fileDir, repoPath, source, version, f.FilePath, name, resolver,
+			); resolvedDir != "" {
+				out[resolvedDir] = true
+			}
+		}
+	}
+	return out
+}
+
+// unresolvedRemoteModuleDirs returns the sorted root directories (excluding
+// directories called as local child modules by another file) that declare at
+// least one non-local module call whose target directory is not resolved.
 func unresolvedRemoteModuleDirs(
 	ctx context.Context,
 	files model.FileMetadatas,
@@ -191,6 +225,7 @@ func unresolvedRemoteModuleDirs(
 	resolver tfeval.RemoteResolver,
 	fsys vfs.FS,
 ) []string {
+	localCalledDirs := collectLocalCalledDirs(ctx, files, repoPath, resolver, fsys)
 	seen := make(map[string]bool)
 	var dirs []string
 	for _, f := range files {
@@ -202,7 +237,7 @@ func unresolvedRemoteModuleDirs(
 			continue
 		}
 		fileDir := filepath.Dir(absPath(f.FilePath, repoPath))
-		if seen[fileDir] {
+		if seen[fileDir] || localCalledDirs[fileDir] {
 			continue
 		}
 		for name, callRaw := range modules {
@@ -872,19 +907,20 @@ func isContextError(err error) bool {
 }
 
 // suppressEvaluatedChildModuleDeclarations records every targeted resource and
-// data block in evaluated child/remote module directories so blocks whose count
-// or for_each evaluated to empty (0 instances) do not emit false positives for
-// non-deployed resources. Local modules inside the repository that produced zero
-// instances (for example, disabled via `create = false`) are left intact so
-// their own source files remain scanned consistently with `count = 0` module
-// calls; external/remote modules and active modules suppress empty expansions.
+// data declaration that tfeval actually parsed and evaluated inside a called
+// child/remote module directory (excluding unresolved/failed directories and
+// root directories). This removes blocks whose count or for_each evaluated to
+// empty (0 instances) independently of which unrelated rules are loaded, while
+// never suppressing declarations from unparsed/skipped files or uncalled
+// standalone modules.
 func suppressEvaluatedChildModuleDeclarations(
+	ctx context.Context,
+	evaluator *tfeval.Evaluator,
 	actualCalledDirs map[string]bool,
-	strippedDirs map[string]bool,
 	unresolvedModuleDirs map[string]bool,
 	successfulRoots map[string]bool,
-	filesByDir map[string][]*model.FileMetadata,
-	externalModuleFile func(string) bool,
+	byAbsPath map[string]*model.FileMetadata,
+	repoPath string,
 	targets *engine.RuleTargets,
 	instantiated instantiatedIndex,
 ) {
@@ -892,41 +928,25 @@ func suppressEvaluatedChildModuleDeclarations(
 		if unresolvedModuleDirs[dir] || successfulRoots[dir] {
 			continue
 		}
-		files := filesByDir[dir]
-		if !strippedDirs[dir] && !dirHasExternalFile(files, externalModuleFile) {
-			continue
-		}
-		for _, f := range files {
-			if f == nil || !tfpath.IsConfig(f.FilePath) {
+		for _, block := range evaluator.ResourceDeclarations(ctx, dir) {
+			if len(block.Labels) < 2 {
 				continue
 			}
-			for _, sec := range [...]struct {
-				key    string
-				prefix string
-			}{{terraformResourceBlock, ""}, {dataRoot, dataTypePrefix}} {
-				for typ, namesRaw := range docAsMap(f.Document[sec.key]) {
-					if !targets.Matches(typ) {
-						continue
-					}
-					for name := range docAsMap(namesRaw) {
-						instantiated.add(f.ID, sec.prefix+typ, name)
-					}
-				}
+			typ, name := block.Labels[0], block.Labels[1]
+			if !targets.Matches(typ) {
+				continue
 			}
+			fm := byAbsPath[absPath(block.DefRange().Filename, repoPath)]
+			if fm == nil {
+				continue
+			}
+			kind := typ
+			if block.Type == dataRoot {
+				kind = dataTypePrefix + typ
+			}
+			instantiated.add(fm.ID, kind, name)
 		}
 	}
-}
-
-func dirHasExternalFile(files []*model.FileMetadata, externalModuleFile func(string) bool) bool {
-	if externalModuleFile == nil {
-		return false
-	}
-	for _, f := range files {
-		if f != nil && externalModuleFile(f.FilePath) {
-			return true
-		}
-	}
-	return false
 }
 
 func scrubInstantiatedForUnresolvedDirs(
@@ -1060,7 +1080,6 @@ func resolveModuleDocuments(
 	collectNotEvaluatedDirs(
 		ctx, evaluator, filesByDir, repoPath, resolver, unresolvedModuleDirs,
 	)
-	evaluator.ReleaseCaches()
 	inv.evaluateSkippedRoots(ctx, fsys, mergeAllow, resolver, roots, evaluatedRoots)
 
 	// If every root evaluation failed, do not strip or suppress module bodies: that would
@@ -1069,6 +1088,7 @@ func resolveModuleDocuments(
 	// budget and truncation stats of a failed evaluation are moot, since nothing it
 	// computed reaches the scan output.
 	if !rootEvalOK {
+		evaluator.ReleaseCaches()
 		return moduleResolutionResult{rootCount: len(roots)}
 	}
 
@@ -1095,8 +1115,9 @@ func resolveModuleDocuments(
 	}
 
 	suppressEvaluatedChildModuleDeclarations(
-		actualCalledDirs, strippedDirs, unresolvedModuleDirs, successfulRoots, filesByDir, externalModuleFile, targets, instantiated,
+		ctx, evaluator, actualCalledDirs, unresolvedModuleDirs, successfulRoots, byAbsPath, repoPath, targets, instantiated,
 	)
+	evaluator.ReleaseCaches()
 	scrubInstantiatedForUnresolvedDirs(instantiated, files, unresolvedModuleDirs, repoPath)
 
 	result := moduleResolutionResult{

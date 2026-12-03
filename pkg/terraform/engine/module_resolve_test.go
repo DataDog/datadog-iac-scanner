@@ -1793,3 +1793,94 @@ DatadogPolicy contains r if {
 			"empty-for_each child module resource must be suppressed from raw module doc")
 	}
 }
+
+func TestResolveModuleDocuments_EmptyRootResourceRefFlowsToChildModule(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "mod")
+	require.NoError(t, os.MkdirAll(modDir, 0o755))
+
+	rootFile := writeFile(t, root, "main.tf", `
+resource "aws_s3_bucket" "empty" {
+  count  = 0
+  bucket = "never"
+}
+module "svc" {
+  source  = "./mod"
+  logging = try(length(aws_s3_bucket.empty) == 0, false)
+}
+`)
+	modFile := writeFile(t, modDir, "main.tf", `
+variable "logging" {
+  default = false
+}
+resource "aws_s3_bucket" "data" {
+  bucket = "data-bucket"
+}
+resource "aws_s3_bucket" "logs" {
+  count  = var.logging ? 1 : 0
+  bucket = "logs-bucket"
+}
+`)
+
+	files := append(parseTerraform(t, rootFile), parseTerraform(t, modFile)...)
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_s3_bucket[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	docs, _, _, _ := hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	require.Len(t, docs, 1, "mod/main.tf should produce one instantiated document")
+	resMap := docAsMap(docs[0]["resource"])
+	buckets := docAsMap(resMap["aws_s3_bucket"])
+	require.Contains(t, buckets, "data")
+	require.Contains(t, buckets, "logs", "length(aws_s3_bucket.empty) == 0 must evaluate to true and instantiate logs alongside data")
+}
+
+func TestResolveModuleDocuments_NoTargetFastPathDoesNotDisableChildRemoteCall(t *testing.T) {
+	root := t.TempDir()
+	wrapperDir := filepath.Join(root, "wrapper")
+	require.NoError(t, os.MkdirAll(wrapperDir, 0o755))
+
+	rootFile := writeFile(t, root, "main.tf", `
+module "w" {
+  source  = "./wrapper"
+  enabled = true
+}
+`)
+	wrapperFile := writeFile(t, wrapperDir, "main.tf", `
+variable "enabled" {
+  default = false
+}
+module "remote_svc" {
+  count  = var.enabled ? 1 : 0
+  source = "terraform-aws-modules/s3-bucket/aws"
+  acl    = "public-read"
+}
+`)
+
+	files := append(parseTerraform(t, rootFile), parseTerraform(t, wrapperFile)...)
+	targets := engine.RuleTargetedResourceTypes([]model.QueryMetadata{{
+		Content: `package datadog
+DatadogPolicy contains r if {
+	some doc in input.document
+	r := doc.resource.aws_kms_key[_]
+}`,
+	}})
+
+	hook := NewOrchestrator()
+	_, _, _, _ = hook.instantiateLocalModules(t.Context(), files, root, vfs.DiskFS{}, nil, targets, nil)
+
+	for _, f := range files {
+		if filepath.Base(filepath.Dir(f.FilePath)) != "wrapper" {
+			continue
+		}
+		mods := docAsMap(f.Document["module"])
+		require.Contains(t, mods, "remote_svc",
+			"called child module must not be evaluated standalone with default enabled=false and have its live remote call deleted")
+	}
+}
