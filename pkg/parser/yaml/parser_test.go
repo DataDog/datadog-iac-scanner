@@ -761,7 +761,7 @@ func TestIsSkippedDocumentMatchesParser(t *testing.T) {
 			require.Equal(t, tc.skipped, IsSkippedDocument(&node, true))
 
 			ctx := model.WithLazyLineInfo(context.Background())
-			_, docs, _, _, _ := Parse(ctx, vfs.NewMemFS(nil), []byte(tc.src), "f.yaml", false, 0)
+			_, docs, _, _, _ := Parse(ctx, vfs.NewMemFS(nil), []byte(tc.src), "f.yaml", 0)
 			require.Equal(t, tc.skipped, len(docs) == 0, "the parser must agree on %q", tc.src)
 		})
 	}

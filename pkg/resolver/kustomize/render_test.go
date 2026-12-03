@@ -205,7 +205,7 @@ func TestRenderSourceIndexMatchesParser(t *testing.T) {
 			require.Zero(t, res.MappingFailures)
 
 			_, parsed, _, _, err := yamlparser.Parse(model.WithLazyLineInfo(context.Background()), vfs.NewMemFS(nil),
-				[]byte(content), "a.yaml", false, 0)
+				[]byte(content), "a.yaml", 0)
 			require.NoError(t, err)
 			want := map[string]int{}
 			for i, d := range parsed {

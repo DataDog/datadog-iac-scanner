@@ -739,7 +739,7 @@ func TestYAMLDocumentIndexMatchesParser(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, docs, _, _, err := parseryaml.Parse(model.WithLazyLineInfo(context.Background()), vfs.NewMemFS(nil),
-				[]byte(content), "f.yaml", false, 0)
+				[]byte(content), "f.yaml", 0)
 			require.NoError(t, err)
 			require.Len(t, parseYAMLFile(content, false).ranges, len(docs))
 		})
