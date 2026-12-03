@@ -177,8 +177,8 @@ resource "aws_iam_policy" "consumer" {
 			}
 			doc := AttributesToDocument(&consumer)
 			if !tc.known {
-				require.Contains(t, doc["policy"], `"Actions":`)
-				require.Contains(t, doc["selected"], `"Actions":`)
+				require.Contains(t, doc["policy"], `"Action":`)
+				require.Contains(t, doc["selected"], `"Action":`)
 				require.Contains(t, doc["selected_contains"], "strcontains(")
 				require.Contains(t, doc["contains_action"], "strcontains(")
 			}

@@ -1915,3 +1915,63 @@ DatadogPolicy contains result if {
 		})
 	}
 }
+
+func TestInspect_RootProviderDefaultTagsResolvedFromVariables(t *testing.T) {
+	root := t.TempDir()
+	providersPath := writeCallerFixture(t, root, "providers.tf", `
+provider "aws" {
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      Team = var.team_name
+    }
+  }
+}
+`)
+	mainPath := writeCallerFixture(t, root, "main.tf", `
+variable "team_name" {
+  default = "security"
+}
+resource "aws_s3_bucket" "this" {
+  bucket = "app-logs"
+}
+`)
+
+	rule := `package datadog
+
+DatadogPolicy contains result if {
+	some doc in input.document
+	doc.provider.aws.default_tags.tags.Team == "security"
+	some doc2 in input.document
+	some name, _ in doc2.resource.aws_s3_bucket
+	result := {
+		"documentId": doc2.id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s]", [name]),
+	}
+}
+`
+	var files model.FileMetadatas
+	files = append(files, parseTerraform(t, providersPath)...)
+	files = append(files, parseTerraform(t, mainPath)...)
+
+	ins := newTestInspector(t, inspectorOpts{
+		queries: []model.QueryMetadata{{
+			Query:       "provider_tag_rule",
+			Content:     rule,
+			InputData:   "{}",
+			Platform:    "terraform",
+			Metadata:    map[string]interface{}{"id": "provider-tag-rule"},
+			Aggregation: 1,
+		}},
+		repoPath:      root,
+		vb:            DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	require.Len(t, vulns, 1, "provider default_tags referencing var.team_name must resolve through tfeval")
+}

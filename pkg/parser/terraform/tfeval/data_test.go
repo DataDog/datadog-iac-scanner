@@ -130,8 +130,8 @@ func TestDataPolicyDocumentResolvesInModule(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			want := `{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Principals":{"AWS":["*"]},` +
-				`"Resources":["${aws_sqs_queue.q.arn}"]}],"Version":"2012-10-17"}` + "\n"
+			want := `{"Statement":[{"Action":"sqs:*","Effect":"Allow","Principal":{"AWS":"*"},` +
+				`"Resource":"${aws_sqs_queue.q.arn}"}],"Version":"2012-10-17"}` + "\n"
 			for _, name := range []string{"direct", "via_local"} {
 				doc := AttributesToDocument(ptr(findResource(t, resources, "aws_sqs_queue_policy", name)))
 				require.Equal(t, want, doc["policy"], name)
@@ -365,7 +365,7 @@ func TestDataPolicyDocumentInJSONModule(t *testing.T) {
   }}}
 }`}, callChild)
 	doc := AttributesToDocument(ptr(findResource(t, resources, "aws_sqs_queue_policy", "p")))
-	require.Equal(t, `{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Principals":{"AWS":["*"]},"Sid":"Base"}],"Version":"2012-10-17"}`+"\n", doc["policy"])
+	require.Equal(t, `{"Statement":[{"Action":"sqs:*","Effect":"Allow","Principal":{"AWS":"*"},"Sid":"Base"}],"Version":"2012-10-17"}`+"\n", doc["policy"])
 }
 
 func TestDataReadingDataThroughLocal(t *testing.T) {
@@ -576,8 +576,8 @@ module "c" {
 
 	doc := AttributesToDocument(ptr(findResource(t, resources, "aws_sqs_queue_policy", "p")))
 	require.Equal(t, `{"Statement":[`+
-		`{"Actions":["s3:GetObject","a:*"],"Effect":"Allow","Resources":["arn:aws:s3:::a/x"],"Sid":"a"},`+
-		`{"Actions":["s3:GetObject","b:*"],"Effect":"Allow","Resources":["arn:aws:s3:::b/x"],"Sid":"b"}],`+
+		`{"Action":["s3:GetObject","a:*"],"Effect":"Allow","Resource":"arn:aws:s3:::a/x","Sid":"a"},`+
+		`{"Action":["s3:GetObject","b:*"],"Effect":"Allow","Resource":"arn:aws:s3:::b/x","Sid":"b"}],`+
 		`"Version":"2012-10-17"}`+"\n", doc["policy"])
 	role := AttributesToDocument(ptr(findResource(t, resources, "aws_iam_role", "consumer")))
 	policies := role["inline_policy"].([]interface{})

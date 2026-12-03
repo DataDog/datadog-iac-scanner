@@ -82,6 +82,9 @@ type ResolvedResource struct {
 
 	// Data marks an instance of a data block rather than a resource.
 	Data bool
+	// Provider holds the effective evaluated provider block for this resource,
+	// resolved from root provider declarations, aliases, and module `providers` maps.
+	Provider *ProviderConfig
 }
 
 // CallSite records one hop in a module call chain.
@@ -222,11 +225,35 @@ type Evaluator struct {
 	// skipRootResources avoids evaluating root-level resources and outputs when
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
-	rootModuleCalls   []ResolvedModuleCall
-	// rootFileProviders holds per-file evaluated root provider blocks (without
-	// cross-file override merging) for legacy document projection so each file
-	// retains both evaluated attributes and written-file attribution.
+	// rootResourceFilter, when set, restricts root-level block evaluation to
+	// resource/data types matching the filter and their transitive dependencies.
+	rootResourceFilter func(string) bool
+
+	// Per-EvaluateModule state: root-level evaluated providers, module call
+	// provider remappings, evaluated root module call inputs, and whether any
+	// skipped file or unresolved/failed module call made this root's scope
+	// incomplete.
 	rootFileProviders []*ProviderConfig
+	rootProviders     []*ProviderConfig
+	childProviders    map[string][]*ProviderConfig
+	moduleProviders   map[string]map[string]string
+	rootModuleCalls   []ResolvedModuleCall
+	scopeIncomplete   bool
+}
+
+// SetRootResourceFilter limits root-level resource and data block evaluation
+// to blocks matching fn and their transitive dependencies. Changing the filter
+// invalidates cached root evaluations so subsequent calls do not reuse stale
+// filtered results.
+func (e *Evaluator) SetRootResourceFilter(fn func(string) bool) {
+	e.rootResourceFilter = fn
+	e.ReleaseEvalCache()
+}
+
+// RootProviders returns the evaluated effective provider blocks of the most
+// recent EvaluateModule call's root directory.
+func (e *Evaluator) RootProviders() []*ProviderConfig {
+	return e.rootProviders
 }
 
 // RootFileProviders returns the per-file evaluated provider blocks of the most
@@ -234,6 +261,13 @@ type Evaluator struct {
 // merging) so each source file keeps evaluated values and its own provenance.
 func (e *Evaluator) RootFileProviders() []*ProviderConfig {
 	return e.rootFileProviders
+}
+
+// ScopeComplete reports whether the most recent EvaluateModule call evaluated
+// every configuration file and every module call in the root's subtree without
+// skipped files, unresolved module sources, or failed/cyclic module calls.
+func (e *Evaluator) ScopeComplete() bool {
+	return !e.scopeIncomplete
 }
 
 // ModuleViews returns the filesystem to read moduleDir through (parse and file
@@ -245,19 +279,22 @@ type ModuleViews func(rootDir, callAddr, moduleDir string) vfs.FS
 // dirParse is a parsed module directory: its files, the blocks evaluation
 // reads, and the graph of its locals and data blocks.
 type dirParse struct {
-	bodies        []*hclsyntax.Body
-	sources       map[string][]byte
-	overrides     []ResourceOverride
-	declarations  map[*hclsyntax.Body]*hclsyntax.Body
-	varDecls      map[string]variableDecl
-	localExprs    map[string]hclsyntax.Expression
-	modules       []*hclsyntax.Block
-	resources     []*hclsyntax.Block
-	outputs       map[string]hclsyntax.Expression
-	resourceTypes map[string]struct{}
-	locals        *localGraph
-	static        *dirStatic
-	err           error
+	bodies           []*hclsyntax.Body
+	sources          map[string][]byte
+	skippedFiles     []string
+	overrides        []ResourceOverride
+	declarations     map[*hclsyntax.Body]*hclsyntax.Body
+	varDecls         map[string]variableDecl
+	localExprs       map[string]hclsyntax.Expression
+	modules          []*hclsyntax.Block
+	providers        []*hclsyntax.Block
+	providerConsumed map[*hclsyntax.Block][]string
+	resources        []*hclsyntax.Block
+	outputs          map[string]hclsyntax.Expression
+	resourceTypes    map[string]struct{}
+	locals           *localGraph
+	static           *dirStatic
+	err              error
 }
 
 func New() *Evaluator {
@@ -343,8 +380,8 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 	}
 	e.parseMu.Unlock()
 
-	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
-	dp := dirParse{bodies: bodies, sources: sources, err: err}
+	bodies, sources, skippedFiles, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
+	dp := dirParse{bodies: bodies, sources: sources, skippedFiles: skippedFiles, err: err}
 	if err == nil {
 		dp.bodies, dp.overrides = resolveResourceOverrides(ctx, bodies, sources)
 		if len(dp.overrides) > 0 {
@@ -355,6 +392,7 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 		}
 		bodies = dp.bodies
 		dp.varDecls, dp.localExprs, dp.modules, dp.resources, dp.outputs = collectBlocks(bodies)
+		dp.providers, dp.providerConsumed = collectProviderBlocks(bodies)
 		dp.resourceTypes = declaredResourceTypes(dp.resources)
 		dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, collectDataBlocks(bodies))
 		dp.static = newDirStatic(&dp)
@@ -371,20 +409,21 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 // and skipped directories are its own.
 func (e *Evaluator) Fork() *Evaluator {
 	return &Evaluator{
-		funcs:             e.funcs,
-		fsys:              e.fsys,
-		moduleViews:       e.moduleViews,
-		explicitRootVars:  e.explicitRootVars,
-		cache:             make(map[evalCacheKey]*evalCacheEntry),
-		remoteResolver:    e.remoteResolver,
-		notEvaluatedDirs:  make(map[string]bool),
-		parseMu:           e.parseMu,
-		dirCache:          e.dirCache,
-		funcFS:            e.funcFS,
-		viewFuncFS:        e.viewFuncFS,
-		mergeAllow:        e.mergeAllow,
-		trackInstances:    e.trackInstances,
-		skipRootResources: e.skipRootResources,
+		funcs:              e.funcs,
+		fsys:               e.fsys,
+		moduleViews:        e.moduleViews,
+		explicitRootVars:   e.explicitRootVars,
+		cache:              make(map[evalCacheKey]*evalCacheEntry),
+		remoteResolver:     e.remoteResolver,
+		notEvaluatedDirs:   make(map[string]bool),
+		parseMu:            e.parseMu,
+		dirCache:           e.dirCache,
+		funcFS:             e.funcFS,
+		viewFuncFS:         e.viewFuncFS,
+		mergeAllow:         e.mergeAllow,
+		trackInstances:     e.trackInstances,
+		skipRootResources:  e.skipRootResources,
+		rootResourceFilter: e.rootResourceFilter,
 	}
 }
 
@@ -551,13 +590,13 @@ func (e *Evaluator) EvaluateDirRootShallow(
 	if parsed.err != nil {
 		return nil, nil
 	}
-	if !hasProviderBlocks(parsed.bodies) && len(parsed.modules) == 0 {
+	if len(parsed.providers) == 0 && len(parsed.modules) == 0 {
 		return nil, nil
 	}
 	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs, e.fsys)
 	e.loadRootFileInputs(ctx, &parsed, inputs, scope)
 	evalCtx := scope.evalCtx
-	if hasProviderBlocks(parsed.bodies) {
+	if len(parsed.providers) > 0 {
 		providers = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	if len(parsed.modules) > 0 {
@@ -598,7 +637,7 @@ func (e *Evaluator) evaluateFallbackFile(
 	data := newModuleData(e, &dp, "", nil, scope.fileInputs)
 	data.refresh(ctx, evalCtx)
 
-	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil)
+	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil, false, false)
 	scope.Local = evalCtx.Variables["local"]
 	for j := range resources {
 		resources[j].Scope = scope
@@ -818,8 +857,15 @@ func (e *Evaluator) EvaluateModule(
 	e.instanceWatermark = 0
 	e.rootModuleCalls = nil
 	e.rootFileProviders = nil
+	e.rootProviders = nil
+	e.childProviders = nil
+	e.moduleProviders = nil
+	e.scopeIncomplete = false
 	tree, outputs, err := e.evaluateChain(ctx, abs, abs, "", inputs, "", nil, visiting, allVisited)
 	resources = materializeResources(tree.flatten(ctx))
+	if err == nil {
+		bindResourceProviders(resources, e.rootProviders, e.childProviders, e.moduleProviders)
+	}
 	visitedChildDirs = map[string]bool{}
 	allVisited.copyInto(visitedChildDirs)
 	if err == nil {
@@ -880,21 +926,17 @@ func (e *Evaluator) evaluateChain(
 		inputs:      inputsKey,
 		canSkipRoot: canSkipRoot,
 	}
-	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, &cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
+	if resources, outputs, hit := e.lookupChainCache(ctx, run, &cacheKey, inputsKeyOK, inputs, addr, chain, visiting, allVisited); hit {
 		return resources, outputs, nil
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
-	}
-	if entry := run.partialResult(ctx, &cacheKey, inputs, visiting); entry != nil {
-		resources, outputs := e.restoreCachedEvaluation(entry, addr, chain, allVisited)
-		return resources, outputs, nil
 	}
 
 	visiting[identity] = true
 	defer delete(visiting, identity)
 	instancesBefore := len(e.instances)
+	defer e.pushChainState()()
 
 	// The cache needs this subtree's complete footprint, including directories
 	// another sibling already visited. Keep the caller's coverage independent.
@@ -903,20 +945,12 @@ func (e *Evaluator) evaluateChain(
 
 	parsed := e.parseDirForChain(ctx, dir, packageRoot, addr, fsys)
 	if parsed.err != nil {
+		e.scopeIncomplete = true
 		return nil, nil, parsed.err
 	}
-	moduleBlocks, resourceBlocks := parsed.modules, parsed.resources
-	scope := e.newModuleScope(ctx, dir, rootDir, &parsed, inputs, fsys)
-	if addr == "" {
-		e.loadRootFileInputs(ctx, &parsed, inputs, scope)
-	}
+	scope, data := e.prepareChainScope(ctx, dir, rootDir, addr, &parsed, inputs, chain, fsys)
 	evalCtx := scope.evalCtx
-	data := newModuleData(e, &parsed, addr, chain, scope.fileInputs)
-	// Module-call preparation retains its existing data view. Without calls,
-	// resources and data are resolved together by the dependency schedule.
-	if len(moduleBlocks) > 0 {
-		data.refresh(ctx, evalCtx)
-	}
+	moduleBlocks, resourceBlocks := parsed.modules, parsed.resources
 
 	e.preinjectResourceRefs(ctx, resourceBlocks, moduleBlocks, scope, evalCtx, data, addr, chain)
 
@@ -940,6 +974,89 @@ func (e *Evaluator) evaluateChain(
 	)
 }
 
+func (e *Evaluator) prepareChainScope(
+	ctx context.Context,
+	dir, rootDir, addr string,
+	parsed *dirParse,
+	inputs map[string]cty.Value,
+	chain *callChain,
+	fsys vfs.FS,
+) (*ModuleScope, *moduleData) {
+	if len(parsed.skippedFiles) > 0 {
+		e.scopeIncomplete = true
+	}
+	for _, mb := range parsed.modules {
+		e.recordModuleProviderMap(mb.TypeRange.Filename, blockLabel(mb), mb)
+	}
+	scope := e.newModuleScope(ctx, dir, rootDir, parsed, inputs, fsys)
+	if addr == "" {
+		e.loadRootFileInputs(ctx, parsed, inputs, scope)
+	}
+	data := newModuleData(e, parsed, addr, chain, scope.fileInputs)
+	// Module-call preparation retains its existing data view. Without calls,
+	// resources and data are resolved together by the dependency schedule.
+	if len(parsed.modules) > 0 {
+		data.refresh(ctx, scope.evalCtx)
+	}
+	return scope, data
+}
+
+func (e *Evaluator) lookupChainCache(
+	ctx context.Context,
+	run *evaluationRun,
+	cacheKey *evalCacheKey,
+	inputsKeyOK bool,
+	inputs map[string]cty.Value,
+	addr string,
+	chain *callChain,
+	visiting map[string]bool,
+	allVisited *directorySet,
+) (*resourceTree, map[string]cty.Value, bool) {
+	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
+		return resources, outputs, true
+	}
+	if ctx.Err() != nil {
+		return nil, nil, false
+	}
+	if entry := run.partialResult(ctx, cacheKey, inputs, visiting); entry != nil {
+		resources, outputs := e.restoreCachedEvaluation(entry, addr, chain, allVisited)
+		return resources, outputs, true
+	}
+	return nil, nil, false
+}
+
+func (e *Evaluator) pushChainState() func() {
+	prevIncomplete := e.scopeIncomplete
+	prevChildProviders := e.childProviders
+	prevModProviders := e.moduleProviders
+	e.scopeIncomplete = false
+	e.childProviders = nil
+	e.moduleProviders = nil
+	return func() {
+		if prevIncomplete {
+			e.scopeIncomplete = true
+		}
+		if len(prevChildProviders) > 0 {
+			if e.childProviders == nil {
+				e.childProviders = prevChildProviders
+			} else {
+				for childAddr, provs := range prevChildProviders {
+					if _, exists := e.childProviders[childAddr]; !exists {
+						e.childProviders[childAddr] = provs
+					}
+				}
+			}
+		}
+		if len(prevModProviders) > 0 {
+			if e.moduleProviders == nil {
+				e.moduleProviders = prevModProviders
+			} else {
+				maps.Copy(e.moduleProviders, prevModProviders)
+			}
+		}
+	}
+}
+
 func (e *Evaluator) finishSkippedRootEvaluation(
 	ctx context.Context,
 	parsed *dirParse,
@@ -951,8 +1068,9 @@ func (e *Evaluator) finishSkippedRootEvaluation(
 	instancesBefore int,
 	childResources []*resourceTree,
 ) (*resourceTree, error) {
-	if addr == "" && hasProviderBlocks(parsed.bodies) {
+	if addr == "" && len(parsed.providers) > 0 {
 		e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
+		e.rootProviders = e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
 		e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
 	if err := ctx.Err(); err != nil {
@@ -982,13 +1100,24 @@ func (e *Evaluator) finalizeChainEvaluation(
 ) (*resourceTree, map[string]cty.Value, error) {
 	e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 
+	allowFilter := addr == "" && e.rootResourceFilter != nil && len(parsed.overrides) == 0
+	evalOutputs := len(parsed.outputs) > 0
 	rootResources := e.scheduleResources(
-		ctx, resourceBlocks, scope, evalCtx, data, addr, chain,
+		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, evalOutputs, allowFilter,
 	)
 
 	scope.Local = evalCtx.Variables["local"]
-	if addr == "" && hasProviderBlocks(parsed.bodies) {
-		e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
+	if len(parsed.providers) > 0 {
+		provs := e.evalProviderBlocks(ctx, parsed.providers, parsed.providerConsumed, evalCtx, scope)
+		if addr == "" {
+			e.rootProviders = provs
+			e.rootFileProviders = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
+		} else {
+			if e.childProviders == nil {
+				e.childProviders = make(map[string][]*ProviderConfig)
+			}
+			e.childProviders[addr] = provs
+		}
 	}
 	for i := range rootResources {
 		rootResources[i].Scope = scope
@@ -1090,7 +1219,25 @@ func (e *Evaluator) reuseCachedEvaluation(
 	if !entry.compatible(ctx, visiting) {
 		return nil, nil, false
 	}
-	if addr == "" && len(entry.rootFileProviders) > 0 {
+	if entry.scopeIncomplete {
+		e.scopeIncomplete = true
+	}
+	if len(entry.childProviders) > 0 {
+		if e.childProviders == nil {
+			e.childProviders = make(map[string][]*ProviderConfig, len(entry.childProviders))
+		}
+		for origAddr, provs := range entry.childProviders {
+			e.childProviders[rebaseModuleAddr(entry.baseAddr, addr, origAddr)] = provs
+		}
+	}
+	if len(entry.moduleProviders) > 0 {
+		if e.moduleProviders == nil {
+			e.moduleProviders = make(map[string]map[string]string, len(entry.moduleProviders))
+		}
+		maps.Copy(e.moduleProviders, entry.moduleProviders)
+	}
+	if addr == "" && len(entry.rootProviders) > 0 {
+		e.rootProviders = entry.rootProviders
 		e.rootFileProviders = entry.rootFileProviders
 	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
@@ -1108,6 +1255,26 @@ func (e *Evaluator) restoreCachedEvaluation(
 	allVisited.include(entry.visitedDirs)
 	for _, stopped := range entry.stoppedDirs {
 		e.evaluation.recordStop(stopped, e.notEvaluatedDirs)
+	}
+	if entry.scopeIncomplete {
+		e.scopeIncomplete = true
+	}
+	if addr == "" && len(entry.rootProviders) > 0 {
+		e.rootProviders = entry.rootProviders
+	}
+	if len(entry.childProviders) > 0 {
+		if e.childProviders == nil {
+			e.childProviders = make(map[string][]*ProviderConfig, len(entry.childProviders))
+		}
+		for origAddr, provs := range entry.childProviders {
+			e.childProviders[rebaseModuleAddr(entry.baseAddr, addr, origAddr)] = provs
+		}
+	}
+	if len(entry.moduleProviders) > 0 {
+		if e.moduleProviders == nil {
+			e.moduleProviders = make(map[string]map[string]string, len(entry.moduleProviders))
+		}
+		maps.Copy(e.moduleProviders, entry.moduleProviders)
 	}
 	rebased := chainRebaser{entry.baseChain: chain}
 	e.appendInstances(entry.rebaseInstances(addr, chain, rebased))
@@ -1291,8 +1458,12 @@ func (e *Evaluator) cacheEvaluation(
 	entry := &evalCacheEntry{
 		resources: resources, instances: instances[:len(instances):len(instances)], outputs: outputs,
 		visitedDirs: subtreeVisited, stoppedDirs: stoppedDirs, baseAddr: addr, baseChain: chain,
+		scopeIncomplete: e.scopeIncomplete,
+		childProviders:  maps.Clone(e.childProviders),
+		moduleProviders: maps.Clone(e.moduleProviders),
 	}
 	if addr == "" {
+		entry.rootProviders = e.rootProviders
 		entry.rootFileProviders = e.rootFileProviders
 	}
 	e.instanceWatermark = max(e.instanceWatermark, len(e.instances))
@@ -1369,11 +1540,13 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 		}
 		call, ok := e.resolveModuleCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
 		if !ok {
+			e.scopeIncomplete = true
 			results.finish(blockIndex)
 			continue
 		}
 		plan := moduleInstances(ctx, mb, callCtx)
 		site := call.site(scope)
+		e.recordModuleProviderMap(site.CalledFrom, call.label, mb)
 		// Do not pre-size to plan.Len(): an uncapped count panics before cancel.
 		outs := make([]cty.Value, 0)
 		for i := range plan.Len() {
@@ -1396,6 +1569,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 				childChain, visiting, allVisited,
 			)
 			if cErr != nil {
+				e.scopeIncomplete = true
 				if isReportableModuleEvalError(cErr) {
 					contextLogger.Warn().Msgf("tfeval: failed to evaluate module %q at %s: %v", call.label, call.dir, cErr)
 				}
