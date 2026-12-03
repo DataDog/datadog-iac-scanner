@@ -270,8 +270,8 @@ func TestInspect_TwoViolationsOnOneResource_InspectReturnsBoth(t *testing.T) {
 func TestInspect_TwoViolationsOnOneResource_CompactedScanPathKeepsOne(t *testing.T) {
 	files, root := twoIngressBlocks(t)
 	ins := newTestInspector(t, inspectorOpts{
-		queries:       openIngressQueries(),
-		repoPath:      root,
+		queries:                 openIngressQueries(),
+		repoPath:                root,
 		vb:                      DefaultVulnerabilityBuilder,
 		flagEvaluator:           featureflags.NewLocalEvaluator(),
 		compactFindingsAtDecode: true,

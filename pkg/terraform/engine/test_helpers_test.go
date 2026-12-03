@@ -56,6 +56,7 @@ type inspectorOpts struct {
 	flagEvaluator    featureflags.FlagEvaluator
 	fsys             vfs.FS
 	useRulesCache    bool
+	inventory        engine.InventorySink
 }
 
 func newTestInspector(t *testing.T, opts inspectorOpts) *engine.Inspector {
@@ -81,7 +82,7 @@ func newTestInspectorWithHook(t *testing.T, opts inspectorOpts) (*engine.Inspect
 	}
 	if opts.vb == nil {
 		opts.vb = func(_ context.Context, _ *engine.QueryContext, _ engine.Tracker, _ interface{},
-			_ *detector.DetectLine, _ bool, _ time.Duration) (*model.Vulnerability, error) {
+			_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 			return &model.Vulnerability{}, nil
 		}
 	}
@@ -108,6 +109,7 @@ func newTestInspectorWithHook(t *testing.T, opts inspectorOpts) (*engine.Inspect
 		FS:            opts.fsys,
 		UseRulesCache: opts.useRulesCache,
 		PlatformHook:  hook,
+		Inventory:     opts.inventory,
 	})
 	require.NoError(t, err)
 

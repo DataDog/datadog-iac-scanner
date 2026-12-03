@@ -10,14 +10,12 @@ import (
 	"errors"
 	"runtime"
 	"runtime/debug"
-	"strings"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	tfparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 )
 
 type serviceSlice []*Service
@@ -36,20 +34,9 @@ func PrepareAndScan(
 	}
 	metrics.Metric.Start("prepare_sources")
 
-	// Scope the bounded HCL parse cache strictly to prepare_sources so Terraform
-	// file, variable, and data-source parses share ASTs without retaining or
-	// refilling cached ASTs during StartScan/eval peak memory.
-	prepareCtx := ctx
-	var prepareHCLCache *tfparser.HCLCache
-	if hasTerraformService(services) && tfparser.HCLCacheFromContext(ctx) == nil {
-		prepareHCLCache = tfparser.NewHCLCache(0)
-		defer prepareHCLCache.Close()
-		prepareCtx = tfparser.WithHCLCache(ctx, prepareHCLCache)
-	}
-
 	// The disk walk serves every disk scan.
 	if fsp, ok := DiskSourceProvider(services); ok {
-		err := PrepareDiskSources(prepareCtx, fsp, services, scanID, maxResolverDepth)
+		err := PrepareDiskSources(ctx, fsp, services, scanID, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {
@@ -58,20 +45,20 @@ func PrepareAndScan(
 		// The cached file bytes were only needed during the shared walk; release them
 		// before eval so they are not held through the query phase.
 		fsp.ReleaseContentCache()
-		releasePrepareState(services, prepareHCLCache)
+		releasePrepareState(services)
 		return StartScan(ctx, scanID, services)
 	}
 
 	// The in-memory (server) dispatch: one pass over the pushed files, rendering
 	// each pushed Helm chart once.
 	if mp, ok := MemorySourceProvider(services); ok {
-		err := PrepareMemorySources(prepareCtx, mp, services, scanID, maxResolverDepth)
+		err := PrepareMemorySources(ctx, mp, services, scanID, maxResolverDepth)
 		metrics.Metric.Stop()
 		memwatch.Sample(ctx, memwatch.PhasePrepareSources)
 		if err != nil {
 			return err
 		}
-		releasePrepareState(services, prepareHCLCache)
+		releasePrepareState(services)
 		return StartScan(ctx, scanID, services)
 	}
 
@@ -80,24 +67,9 @@ func PrepareAndScan(
 	return errors.New("services must share one source provider")
 }
 
-func hasTerraformService(services serviceSlice) bool {
-	for _, s := range services {
-		if s == nil || s.Parser == nil {
-			continue
-		}
-		for _, p := range s.Parser.Platform {
-			if strings.EqualFold(p, "terraform") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // releasePrepareState drops the dedup state that only the prepare phase uses,
 // so it is not held through eval.
-func releasePrepareState(services serviceSlice, hclCache *tfparser.HCLCache) {
-	hclCache.Close()
+func releasePrepareState(services serviceSlice) {
 	for _, s := range services {
 		s.ClearContentInterner()
 		s.ClearParsedShares()

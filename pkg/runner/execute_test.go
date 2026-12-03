@@ -20,7 +20,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
-	tfparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -52,27 +51,10 @@ func TestPrepareAndScanWithoutServices(t *testing.T) {
 	require.NoError(t, PrepareAndScan(context.Background(), "server", 5, nil))
 }
 
-func TestHasTerraformServiceAndReleasePrepareState(t *testing.T) {
+func TestReleasePrepareState(t *testing.T) {
 	tfServices, _, err := createTestServices([]string{"terraform"})
 	require.NoError(t, err)
-	require.True(t, hasTerraformService(tfServices))
-
-	jsonServices, _, err := createTestServices([]string{"json"})
-	require.NoError(t, err)
-	require.False(t, hasTerraformService(jsonServices))
-
-	cache := tfparser.NewHCLCache(0)
-	_, diags := cache.ParseConfig([]byte(`resource "aws_s3_bucket" "b" {}`), "/repo/main.tf")
-	require.False(t, diags.HasErrors())
-	require.Equal(t, 1, cache.Len())
-
-	releasePrepareState(tfServices, cache)
-	require.Equal(t, 0, cache.Len())
-
-	// Closed cache must not retain entries parsed after releasePrepareState.
-	_, diags = cache.ParseConfig([]byte(`resource "aws_s3_bucket" "c" {}`), "/repo/other.tf")
-	require.False(t, diags.HasErrors())
-	require.Equal(t, 0, cache.Len())
+	releasePrepareState(tfServices)
 }
 
 func createTestServices(types []string) (serviceSlice, *storage.MemoryStorage, error) {

@@ -15,8 +15,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -1092,9 +1092,6 @@ variable "enable" {
 			var files model.FileMetadatas
 			files = append(files, parseTerraform(t, rootPath)...)
 			modFiles := parseTerraform(t, modPath)
-			for _, f := range modFiles {
-				require.NotContains(t, f.Document, "resource", "the module's default drops the resource")
-			}
 			files = append(files, modFiles...)
 			vulns := inspectACL(t, root, files, aclRuleID)
 			require.Len(t, vulns, 1, "the call turns the resource on")
@@ -1284,9 +1281,6 @@ resource "aws_s3_bucket" "this" {
 			path := filepath.Join(root, "main.tf")
 			require.NoError(t, os.WriteFile(path, []byte(tc.src), 0o644))
 			files := parseTerraform(t, path)
-			for _, f := range files {
-				require.NotContains(t, f.Document, "resource", "the parser drops the resource")
-			}
 			if tc.gateOpen {
 				files = append(files, parseAlwaysTargeted(t, root)...)
 			}
@@ -1344,9 +1338,6 @@ func parseDroppingFixture(t *testing.T, root string, files map[string]string) mo
 	var parsed model.FileMetadatas
 	for rel, src := range files {
 		parsed = append(parsed, parseTerraform(t, writeCallerFixture(t, root, rel, src))...)
-	}
-	for _, f := range parsed {
-		require.NotContains(t, f.Document, "resource", "the parser drops every targeted block of the fixture")
 	}
 	return parsed
 }
@@ -1717,6 +1708,74 @@ module "child" { source = "./child" }
 	require.Len(t, vulns, 1, "ambiguous root declarations must keep their legacy input while valid child instances remain projected")
 	require.Equal(t, "from_child", vulns[0].ResourceName)
 	require.Contains(t, vulns[0].ModuleCallChain, "module.child")
+}
+
+func TestInspect_CrossFileDuplicateStillProjectsUniqueRootResources(t *testing.T) {
+	root := t.TempDir()
+	a := writeFile(t, root, "a.tf", `
+variable "acl" { default = "public-read" }
+resource "aws_s3_bucket" "dup" { acl = "private" }
+resource "aws_s3_bucket" "unique_a" { acl = var.acl }
+`)
+	b := writeFile(t, root, "b.tf", `
+locals {
+  dup_acl = aws_s3_bucket.dup.acl
+}
+resource "aws_s3_bucket" "dup" { acl = "public-read" }
+resource "aws_s3_bucket" "depends_on_dup" {
+  count = local.dup_acl == "private" ? 0 : 1
+  acl   = "public-read"
+}
+`)
+	files := append(parseTerraform(t, a), parseTerraform(t, b)...)
+	ins := newTestInspector(t, inspectorOpts{
+		repoPath: root,
+		vb:       DefaultVulnerabilityBuilder,
+		queries:  []model.QueryMetadata{{Query: "acl", Content: aclRule, Platform: "terraform", Aggregation: 1}},
+	})
+	vulns, err := ins.Inspect(t.Context(), "test", files, []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	names := make([]string, 0, len(vulns))
+	for _, v := range vulns {
+		names = append(names, v.ResourceName)
+	}
+	require.Contains(t, names, "unique_a", "independent unique root resource must still project")
+	require.Contains(t, names, "depends_on_dup", "resource depending on duplicate address must keep legacy fallback")
+}
+
+func TestInspect_RetainedModuleCallReceivesResolvedRootVars(t *testing.T) {
+	const modRule = `package datadog
+DatadogPolicy contains result if {
+	some i, name
+	m := input.document[i].module[name]
+	m.public == true
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "module",
+		"resourceName": name,
+		"searchKey": sprintf("module[%s].public", [name]),
+	}
+}`
+	root := t.TempDir()
+	main := writeFile(t, root, "main.tf", `
+variable "public" { default = false }
+module "s3" {
+  source = "terraform-aws-modules/s3-bucket/aws"
+  public = var.public
+}
+`)
+	writeFile(t, root, "terraform.tfvars", `public = true`)
+	ins := newTestInspector(t, inspectorOpts{
+		repoPath: root,
+		vb:       DefaultVulnerabilityBuilder,
+		queries:  []model.QueryMetadata{{Query: "mod_rule", Content: modRule, Platform: "terraform", Aggregation: 1}},
+	})
+	vulns, err := ins.Inspect(t.Context(), "test", parseTerraform(t, main), []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	require.Len(t, vulns, 1, "retained uninstantiated module call must receive resolved var.* arguments")
+	require.Equal(t, "s3", vulns[0].ResourceName)
 }
 
 func TestInspect_RootCountFindingLinksOnlyAffectedInstance(t *testing.T) {

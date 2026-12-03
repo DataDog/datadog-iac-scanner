@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -69,11 +68,6 @@ func TestVariableOverrideDefaultParity(t *testing.T) {
 			const resource = `resource "example" "this" { value = var.value }`
 			tc.files["main.tf"] = resource
 			dir := writeModule(t, t.TempDir(), "module", tc.files)
-
-			parser := terraform.NewDefault()
-			_, vars, err := parser.Resolve(t.Context(), []byte(resource), filepath.Join(dir, "main.tf"), 0)
-			require.NoError(t, err)
-			require.True(t, tc.want.RawEquals(vars["var"].GetAttr("value")), "parser default: %#v", vars["var"])
 
 			resources, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 			require.NoError(t, err)

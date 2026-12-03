@@ -1212,6 +1212,30 @@ resource "aws_s3_bucket" "b" {
 	requireString(t, r.Attributes, "role_arn", "arn:dev")
 }
 
+func TestEvaluateModule_BindsUndeclaredTfvarsInputs(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "root", map[string]string{
+		"main.tf":          `resource "aws_instance" "x" { user_data = var.undeclared_val }`,
+		"terraform.tfvars": `undeclared_val = "from-tfvars"`,
+	})
+	e := New()
+	resources, _, _, err := e.EvaluateModule(t.Context(), dir, e.LoadRootVarsWithContext(t.Context(), dir))
+	require.NoError(t, err)
+	r := findResource(t, resources, "aws_instance", "x")
+	requireString(t, r.Attributes, "user_data", "from-tfvars")
+
+	// Child modules must NOT invent undeclared variables from caller arguments.
+	parent := t.TempDir()
+	writeModule(t, parent, "child", map[string]string{
+		"main.tf": `resource "aws_s3_bucket" "b" { count = try(var.undeclared_flag, false) ? 1 : 0 }`,
+	})
+	caller := writeModule(t, parent, "root", map[string]string{
+		"main.tf": `module "c" { source = "../child"; undeclared_flag = true }`,
+	})
+	childRes, _, _, err := New().EvaluateModule(t.Context(), caller, nil)
+	require.NoError(t, err)
+	require.Empty(t, childRes, "undeclared caller arguments must not become child variables")
+}
+
 func TestCanonicalInputsKey_NullTypeDistinct(t *testing.T) {
 	// cty.NullVal(cty.String) and cty.NullVal(cty.Number) must produce different
 	// cache keys; before the fix both encoded to "x=null\n".

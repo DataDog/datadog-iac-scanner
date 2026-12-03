@@ -113,9 +113,13 @@ func (o *Orchestrator) instantiateLocalModules(
 			// with no instances. Failed evaluations retain their original input.
 			// Other blocks (variable/output/locals) remain available to rules.
 			removeInstantiatedResources(f.Document, replaced)
-			if projection := res.rootResources[f.ID]; projection != nil {
+		}
+		if projection := res.rootResources[f.ID]; projection != nil {
+			if !res.unresolvedModuleDirs[moduleFileDir(f.FilePath, res.evaluationBase)] {
 				overlayRootResources(f.Document, projection)
-				f.TerraformInstances = projection.instances
+				if len(projection.instances) > 0 {
+					f.TerraformInstances = projection.instances
+				}
 			}
 		}
 		// Only remove local module call-sites that were instantiated; remote/registry
@@ -537,19 +541,17 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		}
 		return
 	}
-	rootDeclarationsUnique := uniqueRootDeclarations(result.declarations)
-	if !rootDeclarationsUnique {
-		// The native evaluator remains useful for best-effort inventory, but
-		// duplicate root addresses cannot safely replace individual source blocks.
-		// Called child modules still have independent source documents and remain
-		// safe to project.
+	ambiguous, taintedBlocks, taintedLocals := ambiguousRootDeclarations(result.declarations, result.locals, m.repoPath)
+	if len(ambiguous) > 0 {
+		// Ambiguous root declarations cannot safely replace individual source
+		// blocks; keep those specific blocks on the legacy document path while
+		// projecting all unique root declarations and called child modules.
 		log := logger.FromContext(m.ctx)
-		log.Warn().Str("root", dir).Msg("tfeval: keeping ambiguous root on the legacy document path")
+		log.Warn().Str("root", dir).Int("ambiguous_blocks", len(ambiguous)).
+			Msg("tfeval: keeping ambiguous root blocks on the legacy document path")
 	}
-	if rootDeclarationsUnique {
-		// Root suppression includes declarations with zero instances.
-		m.recordRootDeclarations(result.declarations)
-	}
+	// Root suppression includes declarations with zero instances.
+	m.recordRootDeclarations(result.declarations, ambiguous)
 	// This also records live overrides in successfully evaluated child modules.
 	m.overrides.record(m.ctx, m.evaluator, result.resources)
 	// Every resource and data source of the root, before instantiation keeps
@@ -565,10 +567,8 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		m.actualCalledDirs[d] = true
 	}
 	attributions := newModuleAttributionCache()
-	var rootCount int
-	if rootDeclarationsUnique {
-		rootCount = m.addRootResources(result.resources)
-	}
+	rootCount := m.addRootResources(result.resources, ambiguous)
+	m.addRootModuleCalls(result.moduleCalls, taintedBlocks, taintedLocals)
 	docs, syn, count := instantiatedDocs(
 		m.ctx, result.resources, m.byAbsPath, m.repoPath, m.targets, m.seen, m.extras, m.instantiated, m.lookup,
 		attributions, occurrences, occurrenceDocuments)
@@ -582,6 +582,8 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 type rootResult struct {
 	resources    []tfeval.ResolvedResource
 	declarations []*hclsyntax.Block
+	locals       map[string]hclsyntax.Expression
+	moduleCalls  []tfeval.ResolvedModuleCall
 	instances    []tfeval.ModuleInstance
 	childDirs    map[string]bool
 	err          error
@@ -663,8 +665,10 @@ func evaluateRoot(ctx context.Context, worker *tfeval.Evaluator, dir string) (r 
 	}()
 	r.resources, _, r.childDirs, r.err = worker.EvaluateModule(ctx, dir, worker.LoadRootVarsWithContext(ctx, dir))
 	r.instances = worker.TakeModuleInstances()
+	r.moduleCalls = worker.TakeRootModuleCalls()
 	if r.err == nil {
 		r.declarations = worker.ResourceDeclarations(ctx, dir)
+		r.locals = worker.RootLocals(ctx, dir)
 	}
 	return r
 }

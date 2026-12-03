@@ -38,9 +38,6 @@ type ParserOptions struct {
 // builds the filtered parser slice for the requested platforms.
 func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Parser, error) {
 	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.TerraformVarsPath, opts.SCIInfo)
-	if len(opts.MergeAllow) > 0 {
-		tfParser.SetMergeAllow(opts.MergeAllow)
-	}
 
 	b := parser.NewBuilder(ctx).
 		WithFS(opts.FS).

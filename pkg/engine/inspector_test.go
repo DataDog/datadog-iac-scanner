@@ -70,9 +70,6 @@ type inspectorOpts struct {
 	tracker                 Tracker
 	flagEvaluator           featureflags.FlagEvaluator
 	useRulesCache           bool
-	remoteModuleDirs        map[string]RemoteModuleDirectory
-	remoteModuleProvenance  map[string]RemoteModuleProvenance
-	externalModulePaths     []string
 	inventory               InventorySink
 	compactFindingsAtDecode bool
 }
@@ -119,9 +116,6 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 		FlagEvaluator:           opts.flagEvaluator,
 		FS:                      vfs.DiskFS{},
 		UseRulesCache:           opts.useRulesCache,
-		RemoteModuleDirs:        opts.remoteModuleDirs,
-		RemoteModuleProvenance:  opts.remoteModuleProvenance,
-		ExternalModulePaths:     opts.externalModulePaths,
 		Inventory:               opts.inventory,
 		CompactFindingsAtDecode: opts.compactFindingsAtDecode,
 	})

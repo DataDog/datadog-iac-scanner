@@ -221,6 +221,7 @@ type Evaluator struct {
 	// skipRootResources avoids evaluating root-level resources and outputs when
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
+	rootModuleCalls   []ResolvedModuleCall
 }
 
 // ModuleViews returns the filesystem to read moduleDir through (parse and file
@@ -400,6 +401,32 @@ func (e *Evaluator) SetTrackModuleInstances(track bool) { e.trackInstances = tra
 // dir using the evaluator's parse cache. After successful root evaluation, this
 // also accounts for declarations that expanded to zero instances. Files skipped
 // by the parser contribute no declarations. Call before ForgetRootParse.
+// ResolvedModuleCall holds the evaluated non-meta input arguments of a root
+// module call block so retained uninstantiated/registry module calls still
+// expose resolved variable and local values to call-site rules. Disabled marks
+// calls that expanded to zero instances (e.g. count = 0) so they are removed.
+type ResolvedModuleCall struct {
+	Name      string
+	DefinedIn string
+	Body      *hclsyntax.Body
+	Attrs     map[string]interface{}
+	Disabled  bool
+}
+
+// RootLocals returns the parsed local expressions of dir.
+func (e *Evaluator) RootLocals(ctx context.Context, dir string) map[string]hclsyntax.Expression {
+	parsed := e.parseDir(ctx, dir, "")
+	return parsed.localExprs
+}
+
+// TakeRootModuleCalls returns the evaluated root module call arguments from
+// the last EvaluateModule and forgets them.
+func (e *Evaluator) TakeRootModuleCalls() []ResolvedModuleCall {
+	calls := e.rootModuleCalls
+	e.rootModuleCalls = nil
+	return calls
+}
+
 func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hclsyntax.Block {
 	parsed := e.parseDir(ctx, dir, "")
 	return append(slices.Clone(parsed.resources), collectDataBlocks(parsed.bodies)...)
@@ -741,6 +768,9 @@ func (e *Evaluator) finalizeChainEvaluation(
 	outputs := make(map[string]cty.Value, len(parsed.outputs))
 	for name, expr := range parsed.outputs {
 		outputs[name] = e.evalExpr(expr, evalCtx)
+	}
+	if addr == "" && len(parsed.modules) > 0 {
+		e.rootModuleCalls = e.evalRootModuleCalls(ctx, cacheKey.dir, "", parsed.modules, scope, evalCtx)
 	}
 
 	// A canceled or timed-out scan may have stopped mid-expansion. Do not
@@ -1497,10 +1527,13 @@ func buildInstanceCtyVal(keys []string, attrsSlice []map[string]cty.Value, isCou
 
 // resolveVariables binds inputs to variables, falling back to the default then
 // unknown, and conforms the value to the variable's type. A null input to a
-// non-nullable variable takes the default, as in Terraform.
+// non-nullable variable takes the default, as in Terraform. Undeclared inputs
+// are preserved only when allowUndeclared is true (root .tfvars compatibility);
+// child module calls bind strictly to declared variables.
 func (e *Evaluator) resolveVariables(
 	varDecls map[string]variableDecl,
 	inputs map[string]cty.Value,
+	allowUndeclared bool,
 ) map[string]cty.Value {
 	out := make(map[string]cty.Value, len(varDecls))
 	for name, decl := range varDecls {
@@ -1522,7 +1555,123 @@ func (e *Evaluator) resolveVariables(
 		}
 		out[name] = decl.conform(v)
 	}
+	if allowUndeclared {
+		for name, v := range inputs {
+			if _, declared := out[name]; !declared {
+				out[name] = v
+			}
+		}
+	}
 	return out
+}
+
+func (e *Evaluator) evalRootModuleCalls(
+	ctx context.Context,
+	callerDir, packageRoot string,
+	moduleBlocks []*hclsyntax.Block,
+	scope *ModuleScope,
+	evalCtx *hcl.EvalContext,
+) []ResolvedModuleCall {
+	out := make([]ResolvedModuleCall, 0, len(moduleBlocks))
+	for _, block := range moduleBlocks {
+		if len(block.Labels) != 1 || block.Body == nil {
+			continue
+		}
+		views := e.fileViews(ctx, evalCtx, block.Body, scope.fileInputs)
+		blockCtx := views.context(evalCtx, block.Body.SrcRange.Filename)
+		if plan := moduleInstances(ctx, block, blockCtx); plan.Len() == 0 {
+			out = append(out, ResolvedModuleCall{
+				Name:      block.Labels[0],
+				DefinedIn: block.TypeRange.Filename,
+				Body:      block.Body,
+				Disabled:  true,
+			})
+			continue
+		}
+		if e.isResolvedModuleCall(ctx, callerDir, packageRoot, block, blockCtx, scope.fsys) {
+			continue
+		}
+		attrs := make(map[string]cty.Value, len(block.Body.Attributes))
+		for name, attr := range block.Body.Attributes {
+			if isModuleMetaAttr(name) || len(attr.Expr.Variables()) == 0 {
+				continue
+			}
+			v := e.evalExpr(attr.Expr, blockCtx)
+			if v != cty.NilVal {
+				attrs[name] = v
+			}
+		}
+		if len(attrs) == 0 {
+			continue
+		}
+		state := &bodyState{}
+		state.setFileInputs(views)
+		r := &ResolvedResource{
+			Attributes:    attrs,
+			Body:          block.Body,
+			Scope:         scope,
+			documentScope: state.document,
+			DefinedIn:     block.TypeRange.Filename,
+		}
+		doc := AttributesToDocumentWithContext(ctx, r)
+		if len(doc) == 0 {
+			continue
+		}
+		out = append(out, ResolvedModuleCall{
+			Name:      block.Labels[0],
+			DefinedIn: block.TypeRange.Filename,
+			Body:      block.Body,
+			Attrs:     doc,
+		})
+	}
+	return out
+}
+
+const (
+	metaArgSource    = "source"
+	metaArgVersion   = "version"
+	metaArgProviders = "providers"
+)
+
+func (e *Evaluator) isResolvedModuleCall(
+	ctx context.Context,
+	callerDir, packageRoot string,
+	block *hclsyntax.Block,
+	blockCtx *hcl.EvalContext,
+	fsys vfs.FS,
+) bool {
+	srcAttr := block.Body.Attributes[metaArgSource]
+	if srcAttr == nil {
+		return false
+	}
+	srcVal := e.evalExpr(srcAttr.Expr, blockCtx)
+	if !srcVal.IsKnown() || srcVal.IsNull() || srcVal.Type() != cty.String {
+		return false
+	}
+	srcStr := srcVal.AsString()
+	if tfmodules.LooksLikeLocalModuleSource(srcStr) {
+		return true
+	}
+	var version string
+	if vAttr := block.Body.Attributes[metaArgVersion]; vAttr != nil {
+		if vv := e.evalExpr(vAttr.Expr, blockCtx); vv.IsKnown() && !vv.IsNull() && vv.Type() == cty.String {
+			version = vv.AsString()
+		}
+	}
+	resolvedDir, _, ok := e.resolveModuleDir(
+		ctx, fsys, callerDir, packageRoot, srcStr, version,
+		block.TypeRange.Filename, block.Labels[0],
+	)
+	return ok && resolvedDir != ""
+}
+
+func isModuleMetaAttr(name string) bool {
+	switch name {
+	case metaArgSource, metaArgVersion, metaArgCount, metaArgForEach, metaArgDependsOn, metaArgProviders:
+		return true
+	default:
+		return false
+	}
 }
 
 // resolveLocalsIncremental resolves the module's locals into local.*, reusing

@@ -20,7 +20,7 @@ import (
 func (e *Evaluator) newModuleScope(
 	ctx context.Context, dir, rootDir string, parsed *dirParse, inputs map[string]cty.Value, fsys vfs.FS,
 ) *ModuleScope {
-	vars := objectOrEmpty(e.resolveVariables(parsed.varDecls, inputs))
+	vars := objectOrEmpty(e.resolveVariables(parsed.varDecls, inputs, dir == rootDir))
 	shared := e.moduleContext(dir, rootDir, fsys)
 	evalCtx := &hcl.EvalContext{Variables: map[string]cty.Value{"var": vars}, Functions: shared.functions}
 	for name, value := range shared.variables {
