@@ -938,6 +938,7 @@ func (e *Evaluator) evaluateChain(
 	visiting[identity] = true
 	defer delete(visiting, identity)
 	instancesBefore := len(e.instances)
+	defer e.pushSubtreeChildDecls()()
 
 	// The cache needs this subtree's complete footprint, including directories
 	// another sibling already visited. Keep the caller's coverage independent.
@@ -1165,10 +1166,7 @@ func (e *Evaluator) reuseCachedEvaluation(
 		e.rootFileProviders = entry.rootFileProviders
 	}
 	if len(entry.evaluatedChildDecls) > 0 {
-		if e.evaluatedChildDecls == nil {
-			e.evaluatedChildDecls = make(map[string][]DeclaredBlock, len(entry.evaluatedChildDecls))
-		}
-		maps.Copy(e.evaluatedChildDecls, entry.evaluatedChildDecls)
+		e.evaluatedChildDecls = mergeDeclaredBlocksMap(e.evaluatedChildDecls, entry.evaluatedChildDecls)
 	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 	return resources, outputs, true
@@ -1214,6 +1212,42 @@ func (e *Evaluator) preinjectResourceRefs(
 	}
 }
 
+func (e *Evaluator) pushSubtreeChildDecls() func() {
+	prev := e.evaluatedChildDecls
+	e.evaluatedChildDecls = nil
+	return func() {
+		e.evaluatedChildDecls = mergeDeclaredBlocksMap(prev, e.evaluatedChildDecls)
+	}
+}
+
+func mergeDeclaredBlocksMap(dst, src map[string][]DeclaredBlock) map[string][]DeclaredBlock {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string][]DeclaredBlock, len(src))
+	}
+	for dir, incoming := range src {
+		existing := dst[dir]
+		if len(existing) == 0 {
+			dst[dir] = slices.Clone(incoming)
+			continue
+		}
+		seen := make(map[DeclaredBlock]struct{}, len(existing))
+		for _, d := range existing {
+			seen[d] = struct{}{}
+		}
+		for _, d := range incoming {
+			if _, ok := seen[d]; !ok {
+				seen[d] = struct{}{}
+				existing = append(existing, d)
+			}
+		}
+		dst[dir] = existing
+	}
+	return dst
+}
+
 func (e *Evaluator) recordEvaluatedChildDecls(dir string, parsed *dirParse) {
 	var dataBlocks []*hclsyntax.Block
 	if parsed.locals != nil {
@@ -1223,10 +1257,7 @@ func (e *Evaluator) recordEvaluatedChildDecls(dir string, parsed *dirParse) {
 	if len(decls) == 0 {
 		return
 	}
-	if e.evaluatedChildDecls == nil {
-		e.evaluatedChildDecls = make(map[string][]DeclaredBlock)
-	}
-	e.evaluatedChildDecls[dir] = decls
+	e.evaluatedChildDecls = mergeDeclaredBlocksMap(e.evaluatedChildDecls, map[string][]DeclaredBlock{dir: decls})
 }
 
 // injectEmptyResourceRefs publishes Terraform's empty collection values
@@ -2058,7 +2089,7 @@ func (e *Evaluator) evalRootModuleCalls(
 		}
 		attrs := make(map[string]cty.Value, len(block.Body.Attributes))
 		for name, attr := range block.Body.Attributes {
-			if isModuleMetaAttr(name) || len(attr.Expr.Variables()) == 0 {
+			if isModuleMetaAttr(name) || (len(attr.Expr.Variables()) == 0 && attr.SrcRange.Filename == block.TypeRange.Filename) {
 				continue
 			}
 			v := e.evalExpr(attr.Expr, blockCtx)

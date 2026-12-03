@@ -14,6 +14,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -732,11 +733,7 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 	for d := range result.childDirs {
 		m.actualCalledDirs[d] = true
 	}
-	if m.evaluatedChildDecls != nil {
-		for d, decls := range result.evaluatedChildDecls {
-			m.evaluatedChildDecls[d] = decls
-		}
-	}
+	mergeEvaluatedChildDecls(m.evaluatedChildDecls, result.evaluatedChildDecls)
 	attributions := newModuleAttributionCache()
 	var rootCount int
 	if rootDeclarationsUnique {
@@ -753,6 +750,30 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 	*m.extra = append(*m.extra, docs...)
 	*m.syntheticFiles = append(*m.syntheticFiles, syn...)
 	*m.resourceCount += count + rootCount
+}
+
+func mergeEvaluatedChildDecls(dst, src map[string][]tfeval.DeclaredBlock) {
+	if dst == nil || len(src) == 0 {
+		return
+	}
+	for d, incoming := range src {
+		existing := dst[d]
+		if len(existing) == 0 {
+			dst[d] = slices.Clone(incoming)
+			continue
+		}
+		seen := make(map[tfeval.DeclaredBlock]struct{}, len(existing))
+		for _, b := range existing {
+			seen[b] = struct{}{}
+		}
+		for _, b := range incoming {
+			if _, ok := seen[b]; !ok {
+				seen[b] = struct{}{}
+				existing = append(existing, b)
+			}
+		}
+		dst[d] = existing
+	}
 }
 
 // rootResult is a root evaluated by a worker.
