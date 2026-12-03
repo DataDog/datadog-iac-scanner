@@ -417,6 +417,25 @@ func TestBuildSarifIssue_PlanDirFilesUseBaseName(t *testing.T) {
 	}
 }
 
+func TestBuildSarifIssue_PlanDirKeepsRoutedLocation(t *testing.T) {
+	issue := model.QueryResult{
+		QueryName: "rule",
+		QueryID:   "rule",
+		Severity:  model.SeverityHigh,
+		Platform:  "Terraform",
+		Files: []model.VulnerableFile{{
+			FileName:         "plans/tfplan.json",
+			ResourceType:     "aws_s3_bucket",
+			ResourceName:     "b",
+			ResourceLocation: model.ResourceLocation{Start: model.ResourceLine{Line: 1}, End: model.ResourceLine{Line: 1}},
+			ReportLocation:   &model.SourceLocation{Filename: "plans/stack/main.tf", LineStart: 3, LineEnd: 3},
+		}},
+	}
+	report := NewSarifReport().(*sarifReport)
+	require.NoError(t, report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{PlanDir: "plans"}))
+	require.Equal(t, "plans/stack/main.tf", report.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
+}
+
 func TestAddTags_TerraformPlanCount(t *testing.T) {
 	tests := []struct {
 		name           string

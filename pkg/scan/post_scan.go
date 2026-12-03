@@ -91,7 +91,15 @@ func repoRelativeDir(repoDir, dir string) string {
 	if dir == "" {
 		return ""
 	}
-	rel, err := filepath.Rel(repoDir, dir)
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return ""
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(absRepo, absDir)
 	if err != nil || !filepath.IsLocal(rel) {
 		return ""
 	}

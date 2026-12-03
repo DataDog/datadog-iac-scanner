@@ -428,7 +428,11 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 				resultProperties["module"] = modulePayload
 			}
 
-			primaryURI = planFileURI(filepath.ToSlash(primaryURI), sciInfo.PlanDir)
+			primaryURI = filepath.ToSlash(primaryURI)
+			// Only the finding's own file is renamed; a routed HCL location keeps its path.
+			if primaryURI == filepath.ToSlash(artifactPath) {
+				primaryURI = planFileURI(primaryURI, sciInfo.PlanDir)
+			}
 			if primaryURI != "" && !model.IsRepositoryFile(primaryURI) {
 				contextLogger.Error().Str("query_name", issue.QueryName).
 					Msg("Skipping finding with a non-repository artifact URI")
