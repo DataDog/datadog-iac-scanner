@@ -365,6 +365,9 @@ type FileMetadata struct {
 	// Archive is the chart archive the file was rendered from, if any (see
 	// ResolvedHelm.Archive).
 	Archive string
+	// TerragruntTranslation is the Terraform a Terragrunt unit means (nil for
+	// other files). The engine does not read it yet.
+	TerragruntTranslation *TerragruntTranslation
 	// ModuleCallChain: synthetic rows for instantiated local modules; used in SARIF fingerprint (Terraform only).
 	ModuleCallChain string
 	// RenderRoot is the repository-relative slash path of the kustomization
@@ -520,6 +523,8 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		TerraformInstances:  f.TerraformInstances,
 		TerraformOverrides:  f.TerraformOverrides,
 		Platform:            f.Platform,
+
+		TerragruntTranslation: f.TerragruntTranslation,
 	}
 }
 
@@ -1496,6 +1501,12 @@ type AnalyzedPaths struct {
 	FilePlatform map[string]string
 	Inventory    []string
 	ChartRoots   []string
+	// Ignored holds the files and directories discovery skipped by the
+	// .gitignore file, plus broken symlinks; Exc also lists unrouted files.
+	Ignored []string
+	// GitIgnored reports whether the repository .gitignore rules ignore an
+	// absolute path, walked or not; nil when .gitignore is not applied.
+	GitIgnored func(path string) bool
 	// KustomizeRoots are the slash directories holding a kustomization file,
 	// when collected.
 	KustomizeRoots []string
@@ -1529,6 +1540,8 @@ type ParseOutput struct {
 	// TerraformPlan is false for content that only looks like a plan and falls
 	// back to plain documents, though such content keeps the plan kind.
 	TerraformPlan bool
+	// TerragruntTranslation is set for a Terragrunt unit that has one.
+	TerragruntTranslation *TerragruntTranslation
 }
 
 type SarifResourceLocation struct {

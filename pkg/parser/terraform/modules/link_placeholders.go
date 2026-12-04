@@ -48,8 +48,9 @@ func WithLinkPlaceholderRoot(ctx context.Context, root string) context.Context {
 // a path separator or a Terraform suffix; a bare identifier, number, JSON string,
 // HCL assignment, comment or block is never a config link.
 // Directory links can name a single directory because a file cannot otherwise
-// serve as a module directory. No Git metadata is required or modified.
-func placeholderTarget(data []byte, directory bool) (string, bool) {
+// serve as a module directory. A Terragrunt file (hcl) may also name a bare .hcl
+// file. No Git metadata is required or modified.
+func placeholderTarget(data []byte, directory, hcl bool) (string, bool) {
 	if !placeholderCandidate(data) {
 		return "", false
 	}
@@ -66,7 +67,8 @@ func placeholderTarget(data []byte, directory bool) (string, bool) {
 		}
 	}
 	if !directory && !strings.ContainsRune(portable, '/') &&
-		!tfpath.IsConfig(target) && !strings.HasSuffix(target, ".tfvars") && !tfpath.IsTFVarsJSON(target) {
+		!tfpath.IsConfig(target) && !strings.HasSuffix(target, ".tfvars") && !tfpath.IsTFVarsJSON(target) &&
+		(!hcl || !strings.HasSuffix(target, ".hcl")) {
 		return "", false
 	}
 	return filepath.FromSlash(target), true
@@ -133,7 +135,7 @@ func pathWithinRoot(root, path string) (string, error) {
 // scan-scoped cache used for native symlink confinement. Every hop is confined
 // before reading it; the hop cap also bounds cycles mixing both link types.
 func resolvePlaceholderPath(
-	ctx context.Context, root, path string, directory bool, materialize func(context.Context, string) error,
+	ctx context.Context, root, path string, directory, hcl bool, materialize func(context.Context, string) error,
 ) (resolved string, linked bool, err error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -160,7 +162,7 @@ func resolvePlaceholderPath(
 			return "", linked, err
 		}
 		var followed bool
-		current, followed, err = walkPlaceholderPath(ctx, resolvedRoot, current, directory, materialize)
+		current, followed, err = walkPlaceholderPath(ctx, resolvedRoot, current, directory, hcl, materialize)
 		linked = linked || followed
 		if err != nil {
 			return "", linked, err
@@ -200,7 +202,7 @@ func aliasedPlaceholderRoot(ctx context.Context, resolvedRoot, path string) (ali
 // walkPlaceholderPath returns either the first placeholder's target (with the
 // remaining components appended), or the fully resolved path when none remain.
 func walkPlaceholderPath(
-	ctx context.Context, root, path string, directory bool, materialize func(context.Context, string) error,
+	ctx context.Context, root, path string, directory, hcl bool, materialize func(context.Context, string) error,
 ) (resolved string, followed bool, err error) {
 	rel, err := pathWithinRoot(root, path)
 	if err != nil {
@@ -234,7 +236,7 @@ func walkPlaceholderPath(
 		if readErr != nil {
 			return "", false, readErr
 		}
-		if target, ok := placeholderTarget(data, wantDir); ok {
+		if target, ok := placeholderTarget(data, wantDir, hcl); ok {
 			next := target
 			if !filepath.IsAbs(target) {
 				next = filepath.Join(filepath.Dir(current), target)
@@ -283,20 +285,27 @@ func skippedPlaceholder(ctx context.Context, path string, err error) error {
 // filename: relative Terraform references still belong to the linking module.
 // In-memory scans never read the host filesystem to resolve pushed content.
 func ResolveConfigContent(ctx context.Context, fsys vfs.FS, path, packageRoot string, data []byte) ([]byte, error) {
-	return resolveConfigContent(ctx, fsys, path, packageRoot, data, nil)
+	return resolveConfigContent(ctx, fsys, path, packageRoot, data, false, nil)
+}
+
+// ResolveTerragruntContent is ResolveConfigContent for a Terragrunt file, whose
+// placeholder may also name a bare .hcl file. It has the same confinement.
+func ResolveTerragruntContent(ctx context.Context, fsys vfs.FS, path, packageRoot string, data []byte) ([]byte, error) {
+	return resolveConfigContent(ctx, fsys, path, packageRoot, data, true, nil)
 }
 
 func resolveConfigContent(
-	ctx context.Context, fsys vfs.FS, path, packageRoot string, data []byte, materialize func(context.Context, string) error,
+	ctx context.Context, fsys vfs.FS, path, packageRoot string, data []byte, hcl bool,
+	materialize func(context.Context, string) error,
 ) ([]byte, error) {
 	if vfs.IsInMemory(fsys) {
 		return data, nil
 	}
-	if _, ok := placeholderTarget(data, false); !ok {
+	if _, ok := placeholderTarget(data, false, hcl); !ok {
 		return data, nil
 	}
 	root := placeholderRoot(ctx, fsys, filepath.Dir(path), packageRoot)
-	resolved, _, err := resolvePlaceholderPath(ctx, root, path, false, materialize)
+	resolved, _, err := resolvePlaceholderPath(ctx, root, path, false, hcl, materialize)
 	if err != nil {
 		return nil, skippedPlaceholder(ctx, path, err)
 	}
@@ -326,7 +335,17 @@ func ReadConfigFileWithMaterializer(
 	if err != nil {
 		return nil, err
 	}
-	return resolveConfigContent(ctx, fsys, path, packageRoot, data, materialize)
+	return resolveConfigContent(ctx, fsys, path, packageRoot, data, false, materialize)
+}
+
+// ReadTerragruntFile is ReadConfigFile for a Terragrunt file; see
+// ResolveTerragruntContent.
+func ReadTerragruntFile(ctx context.Context, fsys vfs.FS, path, packageRoot string) ([]byte, error) {
+	data, err := fsys.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	return ResolveTerragruntContent(ctx, fsys, path, packageRoot, data)
 }
 
 // ResolveModuleDir follows placeholder directories using the caller's repository
@@ -345,7 +364,7 @@ func ResolveModuleDirWithMaterializer(
 		return path, nil
 	}
 	root := placeholderRoot(ctx, fsys, callerDir, packageRoot)
-	resolved, linked, err := resolvePlaceholderPath(ctx, root, path, true, materialize)
+	resolved, linked, err := resolvePlaceholderPath(ctx, root, path, true, false, materialize)
 	if err != nil {
 		if linked {
 			return "", skippedPlaceholder(ctx, path, err)

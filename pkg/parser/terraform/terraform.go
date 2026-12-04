@@ -50,6 +50,9 @@ type Parser struct {
 	// fsys is the filesystem used for link-placeholder and certificate reads.
 	// Defaults to the real disk; the HTTP server injects an in-memory FS.
 	fsys vfs.FS
+
+	// terragrunt makes the parser accept terragrunt.hcl units.
+	terragrunt bool
 }
 
 // NewDefault initializes a parser with Parser default values
@@ -187,6 +190,9 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	ignoreLines []int,
 	resolvedFiles map[string]model.ResolvedFile,
 	err error) {
+	if out, handled, unitErr := p.ParseUnit(ctx, fileContent, path); handled {
+		return out.Resolved, out.Documents, out.IgnoreLines, nil, unitErr
+	}
 	contextLogger := logger.FromContext(ctx)
 	resolved, inputVariables, err := p.Resolve(ctx, fileContent, path, maxResolverDepth)
 	if errors.Is(err, tfmodules.ErrSkippedLinkPlaceholder) {
@@ -246,7 +252,11 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 
 // SupportedExtensions returns Terraform/OpenTofu extensions.
 func (p *Parser) SupportedExtensions() []string {
-	return []string{tfpath.ExtTF, tfpath.ExtTofu, tfpath.ExtTFJSON, tfpath.ExtTofuJSON, tfpath.ExtTFVars}
+	exts := []string{tfpath.ExtTF, tfpath.ExtTofu, tfpath.ExtTFJSON, tfpath.ExtTofuJSON, tfpath.ExtTFVars}
+	if p.terragrunt {
+		exts = append(exts, tfpath.TerragruntUnit)
+	}
+	return exts
 }
 
 // SupportedTypes returns types supported by this parser, which are terraform

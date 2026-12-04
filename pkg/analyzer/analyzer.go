@@ -25,6 +25,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/moby/buildkit/frontend/dockerfile/command"
@@ -146,6 +147,8 @@ type analyzerInfo struct {
 	// scanFiles is the analyzer's walked candidate set (slash paths); scopes
 	// the Docker Compose override guard to bases that are part of this scan.
 	scanFiles map[string]struct{}
+	// terragrunt: terragrunt.hcl units are scanned (--x-terragrunt).
+	terragrunt bool
 }
 
 // Analyzer keeps all the relevant info for the function Analyze
@@ -164,6 +167,8 @@ type Analyzer struct {
 	// CollectKustomizeRoots records the directories holding a kustomization
 	// file in AnalyzedPaths.KustomizeRoots.
 	CollectKustomizeRoots bool
+	// Terragrunt makes terragrunt.hcl units part of the inventory, as Terraform.
+	Terragrunt bool
 }
 
 // types is a map that contains the regex by type
@@ -451,7 +456,8 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 			}
 
 			ext := utils.ExtensionFromPath(path)
-			if !utils.IsSupportedFileType(ext) {
+			isUnit := a.Terragrunt && ext == tfpath.TerragruntUnit
+			if !isUnit && !utils.IsSupportedFileType(ext) {
 				return nil
 			}
 
@@ -525,6 +531,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 					contentCache:    &contentCache,
 					helmCache:       &helmCacheLocal,
 					scanFiles:       scanFiles,
+					terragrunt:      a.Terragrunt,
 				}
 				analyzerInfo.worker(ctx, results, unwanted, locCount)
 				return nil
@@ -545,6 +552,10 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 	unwantedPaths = append(unwantedPaths, projectConfigFiles...)
 	returnAnalyzedPaths.Types = availableTypes
 	returnAnalyzedPaths.Exc = unwantedPaths
+	returnAnalyzedPaths.Ignored = ignoreFiles
+	if hasGitIgnoreFile {
+		returnAnalyzedPaths.GitIgnored = gitIgnoredFunc(a.RepoPath, gitIgnore)
+	}
 	returnAnalyzedPaths.ExpectedLOC = loc
 
 	fp := make(map[string]string, len(files))
@@ -619,7 +630,15 @@ func (a *analyzerInfo) worker(ctx context.Context, results, unwanted chan<- stri
 		return
 	}
 
-	platform := classifyFile(ctx, vfs.DiskFS{}, a.filePath, content, a.typesFlag, a.helmCache, a.scanFiles)
+	var platform string
+	if ext == tfpath.TerragruntUnit {
+		if !a.terragrunt {
+			return
+		}
+		platform = terraform
+	} else {
+		platform = classifyFile(ctx, vfs.DiskFS{}, a.filePath, content, a.typesFlag, a.helmCache, a.scanFiles)
+	}
 	if platform == "" {
 		unwanted <- a.filePath
 		return
@@ -1243,6 +1262,26 @@ func isConfigFile(path string, suffixes []string) bool {
 		}
 	}
 	return false
+}
+
+// gitIgnoredFunc reports whether the repository .gitignore ignores an absolute
+// path, as discovery does: the path itself or a directory above it.
+func gitIgnoredFunc(repoPath string, m *gitIgnoreMatcher) func(string) bool {
+	repo, err := filepath.Abs(repoPath)
+	if err != nil {
+		return nil
+	}
+	return func(path string) bool {
+		abs, err := filepath.Abs(filepath.FromSlash(path))
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(repo, abs)
+		if err != nil || !filepath.IsLocal(rel) {
+			return false
+		}
+		return m.MatchesPath(rel) || m.MatchesParentDir(rel)
+	}
 }
 
 // shouldConsiderGitIgnoreFile verifies if the scan should exclude the files according to the .gitignore file

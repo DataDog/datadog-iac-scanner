@@ -313,3 +313,16 @@ func TestGetRepoDir(t *testing.T) {
 		})
 	}
 }
+
+func TestXTerragruntFlag(t *testing.T) {
+	var found *cli.BoolFlag
+	for _, flag := range scanAction.Flags {
+		if boolFlag, ok := flag.(*cli.BoolFlag); ok && boolFlag.Name == "x-terragrunt" {
+			found = boolFlag
+		}
+	}
+	require.NotNil(t, found, "x-terragrunt flag should be defined")
+	assert.True(t, found.Hidden)
+	assert.False(t, found.Value)
+	assert.Equal(t, "(experimental) scan Terragrunt units", found.Usage)
+}

@@ -64,6 +64,13 @@ type directoryDependentParser interface {
 	DirectoryDependent() bool
 }
 
+// unitParser is an optional parser capability to parse files that carry more
+// than documents (a Terragrunt unit and its translation). handled is false
+// when the file is not one of these, and the regular Parse applies.
+type unitParser interface {
+	ParseUnit(ctx context.Context, fileContent []byte, filename string) (out model.ParseOutput, handled bool, err error)
+}
+
 type kindParser interface {
 	GetKind() model.FileKind
 	GetCommentToken() string
@@ -202,6 +209,9 @@ type ParsedDocument struct {
 	// (see directoryDependentParser); the runner must not share them across
 	// files with identical content.
 	DirectoryDependent bool
+	// TerragruntTranslation is the Terraform a Terragrunt unit means; nil for
+	// other files.
+	TerragruntTranslation *model.TerragruntTranslation
 }
 
 // HasYAMLAliases reports whether this source document contained actual aliases.
@@ -235,35 +245,7 @@ func (c *Parser) CommentsCommandsFromString(ctx context.Context, filePath, fileC
 }
 
 func (c *Parser) commentsCommands(filePath, fileContent string) model.CommentsCommands {
-	commentsCommands := make(model.CommentsCommands)
-	commentToken := c.Parsers.GetCommentToken()
-	if commentToken != "" {
-		lines := strings.Split(fileContent, "\n")
-		for _, line := range lines {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			if strings.HasSuffix(filePath, ".yaml") && strings.HasPrefix(line, "---") {
-				continue
-			}
-
-			if !strings.HasPrefix(line, commentToken) {
-				break
-			}
-
-			fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, commentToken)))
-			if len(fields) > 1 && fields[0] == "dd-iac-scan" && fields[1] != "" {
-				commandParameters := strings.SplitN(fields[1], "=", 2)
-				if len(commandParameters) > 1 {
-					commentsCommands[commandParameters[0]] = commandParameters[1]
-				} else {
-					commentsCommands[commandParameters[0]] = ""
-				}
-			}
-		}
-	}
-	return commentsCommands
+	return model.FileCommands(c.Parsers.GetCommentToken(), filePath, fileContent)
 }
 
 // Parse executes a parser on the fileContent and returns the file content as a Document, the file kind and
@@ -362,6 +344,8 @@ func (c *Parser) parseContent(
 		IsMinified:         isMinified,
 		TerraformPlan:      out.TerraformPlan,
 		DirectoryDependent: directoryDependent,
+
+		TerragruntTranslation: out.TerragruntTranslation,
 	}, nil
 }
 
@@ -388,6 +372,11 @@ func (c *Parser) parseDocuments(
 			return model.ParseOutput{
 				Resolved: fileContent, Documents: docs, ResolvedFiles: map[string]model.ResolvedFile{}, TerraformPlan: true,
 			}, nil
+		}
+	}
+	if up, ok := c.Parsers.(unitParser); ok {
+		if out, handled, err := up.ParseUnit(ctx, fileContent, filePath); handled {
+			return out, err
 		}
 	}
 	if pp, ok := c.Parsers.(planParser); ok {

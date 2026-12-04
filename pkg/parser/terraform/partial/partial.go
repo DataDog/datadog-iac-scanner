@@ -799,12 +799,7 @@ func (r *Renderer) StringPart(part hclsyntax.Expression) string {
 // A reference to a computed attribute thus leaves the rest of the value known
 // rather than turning it unknown as a whole.
 func WithUnknownRefs(expr hcl.Expression, ctx *hcl.EvalContext) cty.Value {
-	o := newOverlay(ctx)
-	for _, traversal := range longestFirst(expr.Variables()) {
-		if _, diags := traversal.TraverseAbs(ctx); diags.HasErrors() {
-			o.set(traversal, cty.DynamicVal)
-		}
-	}
+	o := unknownRefsOverlay(expr, ctx, nil)
 	if o.empty() {
 		return cty.DynamicVal
 	}
@@ -813,6 +808,64 @@ func WithUnknownRefs(expr hcl.Expression, ctx *hcl.EvalContext) cty.Value {
 		return cty.DynamicVal
 	}
 	return v
+}
+
+// UnknownRefsContext returns ctx extended so every reference of expr that ctx
+// cannot resolve and mayBeUnknown accepts is unknown, so try() and can() cannot
+// recover from it. Other unresolved references stay lookup errors.
+func UnknownRefsContext(expr hcl.Expression, ctx *hcl.EvalContext, mayBeUnknown func(hcl.Traversal) bool) *hcl.EvalContext {
+	o := unknownRefsOverlay(expr, ctx, mayBeUnknown)
+	if o.empty() {
+		return ctx
+	}
+	return o.context()
+}
+
+// unknownRefsOverlay sets unknown every unresolved reference mayBeUnknown
+// accepts; a nil mayBeUnknown accepts all.
+func unknownRefsOverlay(expr hcl.Expression, ctx *hcl.EvalContext, mayBeUnknown func(hcl.Traversal) bool) *overlay {
+	o := newOverlay(ctx)
+	for _, traversal := range longestFirst(expr.Variables()) {
+		if mayBeUnknown != nil && !mayBeUnknown(traversal) {
+			continue
+		}
+		if _, diags := traversal.TraverseAbs(ctx); diags.HasErrors() {
+			if mayBeUnknown == nil {
+				o.set(traversal, cty.DynamicVal)
+			} else if prefix, ok := unresolvedPrefix(ctx, traversal); ok {
+				o.set(prefix, cty.DynamicVal)
+			}
+		}
+	}
+	return o
+}
+
+// unresolvedPrefix returns the first steps of traversal up to the first one ctx
+// cannot resolve, which stands wholly unknown, so any attribute or index read
+// from it is unknown whatever other references read from it. It is false when
+// the step fails on a collection ctx holds, such as an index past its end, which
+// stays an error as in Terraform.
+func unresolvedPrefix(ctx *hcl.EvalContext, traversal hcl.Traversal) (hcl.Traversal, bool) {
+	for i := 1; i <= len(traversal); i++ {
+		if _, diags := traversal[:i].TraverseAbs(ctx); !diags.HasErrors() {
+			continue
+		}
+		if i == 1 {
+			// A missing root: only its first attribute is unknown, so a
+			// reference this root is not accepted for keeps failing.
+			return traversal[:min(2, len(traversal))], true
+		}
+		parent, _ := traversal[:i-1].TraverseAbs(ctx)
+		parent, _ = parent.Unmark()
+		if !parent.IsKnown() || parent.IsNull() {
+			return traversal[:i], true
+		}
+		if t := parent.Type(); t.IsObjectType() || t.IsMapType() {
+			return traversal[:i], true
+		}
+		return nil, false
+	}
+	return nil, false
 }
 
 // longestFirst orders traversals so one reading a prefix of another is set
