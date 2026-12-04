@@ -73,8 +73,8 @@ func Translate(
 type Unit struct {
 	Translation *model.TerragruntTranslation
 	// Inputs is set for a unit that is not skipped, whose inputs are known as a
-	// whole and non-empty: Terraform runs on the unit directory's .tf files
-	// too and takes them as TF_VAR_*. Unknown parts stay cty unknowns, and an
+	// whole and non-empty: its directory's .tf files take them as TF_VAR_*
+	// when they are scanned on their own (no source, or a module not resolved). Unknown parts stay cty unknowns, and an
 	// unknown input is present, so a variable default does not apply.
 	Inputs map[string]cty.Value
 }
@@ -185,10 +185,15 @@ func (t *translator) evaluate(body *hclsyntax.Body) (Unit, error) {
 	}
 	source = t.normalizeSource(source)
 	address, version := registrySource(source)
-	for name, a := range t.varFileValues(source, address, version, sourceRange) {
+	filter := CopyFilter{Include: cfg.includeInCopy, Exclude: cfg.excludeFromCopy}
+	for name, a := range t.varFileValues(source, address, version, sourceRange, filter) {
 		args[name] = a
 	}
-	return Unit{Translation: render(address, version, sourceRange, args), Inputs: inputs}, nil
+	translation := render(address, version, sourceRange, args)
+	translation.ModuleFiles = t.copiedModuleFiles(filter)
+	translation.IncludeInCopy, translation.ExcludeFromCopy = filter.Include, filter.Exclude
+	translation.CopiesFiles = t.copiesAnything(filter)
+	return Unit{Translation: translation, Inputs: inputs}, nil
 }
 
 // directInputs returns the unit's inputs as TF_VAR_* values. Values
@@ -308,9 +313,18 @@ func neutralizeValue(v cty.Value) cty.Value {
 // varFileValues returns the values of the tfvars files Terraform would load in
 // the working copy Terragrunt builds: the local module's files overlaid by the
 // unit directory's, a file of the unit replacing the module's of the same name.
+// A unit file the copy filter leaves out is not in the working copy: Terraform
+// never loads it.
 // The files of a fetched module are reported at the unit's source attribute.
-func (t *translator) varFileValues(source, address, version string, sourceRange model.SourceLocation) map[string]argument {
-	unitNames := t.fileNames(t.unitDir)
+func (t *translator) varFileValues(
+	source, address, version string, sourceRange model.SourceLocation, filter CopyFilter,
+) map[string]argument {
+	var unitNames []string
+	for _, n := range t.fileNames(t.unitDir) {
+		if filter.Copies(n) {
+			unitNames = append(unitNames, n)
+		}
+	}
 	moduleDir := t.localModuleDir(source)
 	if !isLocalSource(source) && t.fetchedDirs != nil {
 		t.fetched = t.fetchedDirs(filepath.Dir(t.absUnit), address, version)

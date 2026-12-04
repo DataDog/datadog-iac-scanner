@@ -14,6 +14,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/terragrunt"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -51,6 +52,27 @@ func attachDeclarationBodies(resources []ResolvedResource, declarations map[*hcl
 // directory, including blocks that expand to zero instances.
 func (e *Evaluator) ResourceOverrides(ctx context.Context, dir string) []ResourceOverride {
 	return e.parseDir(ctx, dir, "").overrides
+}
+
+// UnitModuleDir returns the directory of the module a Terragrunt unit's
+// translated call reaches.
+func (e *Evaluator) UnitModuleDir(ctx context.Context, unitDir, source, version, callerFile string) (string, bool) {
+	dir, _, ok := e.resolveModuleDir(ctx, nil, unitDir, "", source, version, callerFile, terragrunt.ModuleName)
+	return dir, ok
+}
+
+// UnitResourceOverrides returns the overrides of the module a Terragrunt unit's
+// translated call reaches, as its view shows them. It is nil without a view.
+func (e *Evaluator) UnitResourceOverrides(ctx context.Context, unitDir, source, version, callerFile string) []ResourceOverride {
+	dir, packageRoot, ok := e.resolveModuleDir(ctx, nil, unitDir, "", source, version, callerFile, terragrunt.ModuleName)
+	if !ok {
+		return nil
+	}
+	view := e.moduleView(unitDir, "module."+terragrunt.ModuleName, dir)
+	if view == nil {
+		return nil
+	}
+	return e.parseDirIn(ctx, dir, packageRoot, view).overrides
 }
 
 // StandaloneOverrideScope prepares the block-level context of a module for

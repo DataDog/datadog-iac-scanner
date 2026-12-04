@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/terragrunt"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -43,6 +45,178 @@ func unitInputsByDir(files model.FileMetadatas, repoPath string) map[string]map[
 	return out
 }
 
+// unitModuleFiles maps each unit directory to the absolute paths of the
+// Terraform files its unit copies into its module; nil without any.
+func unitModuleFiles(files model.FileMetadatas, repoPath string) map[string][]string {
+	var out map[string][]string
+	for _, f := range files {
+		if f == nil || f.TerragruntTranslation == nil || !copiesFiles(f.TerragruntTranslation) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]string)
+		}
+		dir := filepath.Dir(absPath(f.FilePath, repoPath))
+		var paths []string
+		for _, p := range f.TerragruntTranslation.ModuleFiles {
+			paths = append(paths, filepath.Join(dir, filepath.Base(p)))
+		}
+		out[dir] = paths
+	}
+	return out
+}
+
+func copiesFiles(t *model.TerragruntTranslation) bool {
+	return len(t.ModuleFiles) > 0 || t.CopiesFiles
+}
+
+// unitCopy is a unit that copies files into the directory of the module it calls.
+type unitCopy struct {
+	dir, unit string
+	t         *model.TerragruntTranslation
+	// virtual is the file serving the unit's translation.
+	virtual string
+}
+
+// unitCopies lists the units that copy files, with their translation file.
+func unitCopies(files model.FileMetadatas, repoPath string, sites *unitSites) []unitCopy {
+	var out []unitCopy
+	for _, f := range files {
+		if f == nil || f.TerragruntTranslation == nil || !copiesFiles(f.TerragruntTranslation) || sites == nil {
+			continue
+		}
+		unit := absPath(f.FilePath, repoPath)
+		for virtual, site := range sites.byFile {
+			if site.unit == unit {
+				out = append(out, unitCopy{dir: filepath.Dir(unit), unit: unit, t: f.TerragruntTranslation, virtual: virtual})
+			}
+		}
+	}
+	return out
+}
+
+// copyFilter is Terragrunt's filter of a unit, without its translation: a file
+// Terragrunt never sees.
+type copyFilter struct {
+	terragrunt.CopyFilter
+	translation string
+}
+
+func (f copyFilter) Copies(rel string) bool { return rel != f.translation && f.CopyFilter.Copies(rel) }
+
+// unitViews are the working copies of the units that copy files.
+type unitViews map[string]unitView
+
+type unitView struct {
+	unit, module string
+	fsys         vfs.FS
+}
+
+// newUnitViews builds the working copy each unit reads its module through.
+func newUnitViews(ctx context.Context, evaluator *tfeval.Evaluator, fsys vfs.FS, copies []unitCopy) unitViews {
+	views := make(unitViews, len(copies))
+	for _, u := range copies {
+		module, ok := evaluator.UnitModuleDir(ctx, u.dir, u.t.Source, u.t.Version, u.virtual)
+		if !ok {
+			continue
+		}
+		filter := copyFilter{
+			CopyFilter:  terragrunt.CopyFilter{Include: u.t.IncludeInCopy, Exclude: u.t.ExcludeFromCopy},
+			translation: filepath.Base(u.virtual),
+		}
+		views[filepath.Clean(u.dir)] = unitView{
+			unit: filepath.Clean(u.dir), module: filepath.Clean(module),
+			fsys: vfs.NewWorkingCopy(fsys, module, u.dir, filter, u.dir),
+		}
+	}
+	return views
+}
+
+// resolvedUnitViews returns the views of the units whose module resolves.
+func resolvedUnitViews(ctx context.Context, fsys vfs.FS, resolver tfeval.RemoteResolver, copies []unitCopy) unitViews {
+	if len(copies) == 0 {
+		return nil
+	}
+	probe := tfeval.NewWithFS(fsys)
+	if resolver != nil {
+		probe.SetRemoteResolver(resolver)
+	}
+	return newUnitViews(ctx, probe, fsys, copies)
+}
+
+// servedUnitFiles keeps the files of the units whose module resolves: the
+// others are scanned as their directory's own files, with the unit's inputs.
+func servedUnitFiles(unitFiles map[string][]string, views unitViews) map[string][]string {
+	for dir := range unitFiles {
+		if _, ok := views[filepath.Clean(dir)]; !ok {
+			delete(unitFiles, dir)
+		}
+	}
+	return unitFiles
+}
+
+// unitModuleViews returns the working copy each unit reads its module through.
+// Only the module directory and what lies under it get it, as Terragrunt copies
+// the unit's files into the whole tree. A module elsewhere or a root does not.
+func unitModuleViews(
+	ctx context.Context, evaluator *tfeval.Evaluator, fsys vfs.FS, copies []unitCopy,
+) tfeval.ModuleViews {
+	return newUnitViews(ctx, evaluator, fsys, copies).moduleViews()
+}
+
+func (views unitViews) moduleViews() tfeval.ModuleViews {
+	if len(views) == 0 {
+		return nil
+	}
+	return func(rootDir, _, moduleDir string) vfs.FS {
+		if v, ok := views[filepath.Clean(rootDir)]; ok && within(v.module, moduleDir) {
+			return v.fsys
+		}
+		return nil
+	}
+}
+
+// serves tells whether a unit's working copy serves the real file path in its
+// module tree.
+func (views unitViews) serves(path string) bool {
+	path = filepath.Clean(path)
+	for _, v := range views {
+		if !within(v.unit, path) {
+			continue
+		}
+		rel, err := filepath.Rel(v.unit, path)
+		if err == nil && filepath.Clean(vfs.Source(v.fsys, filepath.Join(v.module, rel))) == path {
+			return true
+		}
+	}
+	return false
+}
+
+// within tells whether dir is root or lies under it.
+func within(root, dir string) bool {
+	rel, err := filepath.Rel(root, filepath.Clean(dir))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// unitOverrides returns the overrides the unit files copied into a module make
+// to its blocks, which the module's own directory does not show.
+func unitOverrides(ctx context.Context, evaluator *tfeval.Evaluator, copies []unitCopy, repoPath string) []unitOverride {
+	var out []unitOverride
+	for _, u := range copies {
+		if !slices.ContainsFunc(u.t.ModuleFiles, tfpath.IsOverrideFile) {
+			continue
+		}
+		rel, err := filepath.Rel(repoPath, u.unit)
+		if err != nil {
+			rel = u.unit
+		}
+		for _, config := range evaluator.UnitResourceOverrides(ctx, u.dir, u.t.Source, u.t.Version, u.virtual) {
+			out = append(out, unitOverride{chain: filepath.ToSlash(rel), config: config})
+		}
+	}
+	return out
+}
+
 // unitSite is a translation served as a virtual file, and the unit it stands for.
 type unitSite struct {
 	unit  string
@@ -54,6 +228,10 @@ type unitSite struct {
 type unitSites struct {
 	repoPath string
 	byFile   map[string]*unitSite
+	// served tells whether a unit's working copy serves a real file; nil if none.
+	served func(path string) bool
+	// servedFiles holds the IDs of served files whose resources a module instantiated.
+	servedFiles map[string]bool
 }
 
 // overlayTranslations serves each translation of files as a virtual file in
@@ -177,4 +355,39 @@ func (s *unitSites) attributeLocation(attr *hclsyntax.Attribute, filename string
 		ColumnStart: attr.SrcRange.Start.Column,
 		ColumnEnd:   attr.SrcRange.End.Column,
 	}
+}
+
+// markServing records which real files the unit working copies serve.
+func (s *unitSites) markServing(views unitViews) {
+	if s != nil && len(views) > 0 {
+		s.served = views.serves
+	}
+}
+
+// markInstantiated records the served files whose resources a module call
+// instantiated: like a local module's directory, they are no standalone root.
+func (s *unitSites) markInstantiated(resources []tfeval.ResolvedResource, byAbsPath map[string]*model.FileMetadata, repoPath string) {
+	if s == nil || s.served == nil {
+		return
+	}
+	for i := range resources {
+		r := &resources[i]
+		if r.ModuleAddress == "" || r.DefinedIn == "" {
+			continue
+		}
+		path := absPath(r.DefinedIn, repoPath)
+		if fm := byAbsPath[path]; fm != nil && s.served(path) {
+			if s.servedFiles == nil {
+				s.servedFiles = make(map[string]bool)
+			}
+			s.servedFiles[fm.ID] = true
+		}
+	}
+}
+
+func (s *unitSites) calledFiles() map[string]bool {
+	if s == nil {
+		return nil
+	}
+	return s.servedFiles
 }

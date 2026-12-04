@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,12 +42,20 @@ var reservedModuleAttrs = map[string]bool{
 	metaArgDependsOn: true,
 }
 
+// withoutNames drops the entries named in skip.
+func withoutNames(entries []fs.DirEntry, skip map[string]bool) []fs.DirEntry {
+	if len(skip) == 0 {
+		return entries
+	}
+	return slices.DeleteFunc(slices.Clone(entries), func(e fs.DirEntry) bool { return skip[e.Name()] })
+}
+
 // parseDir parses HCL and JSON config in dir (non-recursively) and returns
 // their bodies, with the source of each parsed file by the filename its ranges
 // carry (the real file behind it, see vfs.Source). Files that fail to parse are skipped. Reads go through fsys so
 // content-push scans only ever see pushed files.
 func parseDir(
-	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
+	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS, skip map[string]bool,
 ) ([]*hclsyntax.Body, map[string][]byte, error) {
 	if fsys == nil {
 		fsys = vfs.Default()
@@ -55,6 +64,7 @@ func parseDir(
 	if err != nil {
 		return nil, nil, err
 	}
+	entries = withoutNames(entries, skip)
 
 	selected := tfmodules.SelectConfigEntries(entries, dir, allow, "")
 	sort.Slice(selected, func(i, j int) bool { return selected[i].Name() < selected[j].Name() })
@@ -178,7 +188,7 @@ type rootFileSlot struct {
 }
 
 func readRootFileSlots(
-	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
+	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS, skip map[string]bool,
 ) (slots []rootFileSlot, deferredCount int, err error) {
 	if fsys == nil {
 		fsys = vfs.Default()
@@ -187,6 +197,7 @@ func readRootFileSlots(
 	if err != nil {
 		return nil, 0, err
 	}
+	entries = withoutNames(entries, skip)
 
 	selected := tfmodules.SelectConfigEntries(entries, dir, allow, "")
 	sort.Slice(selected, func(i, j int) bool { return selected[i].Name() < selected[j].Name() })
@@ -237,7 +248,7 @@ func assembleRootSlots(slots []rootFileSlot, parseDeferred bool) (bodies []*hcls
 // output / provider blocks are deferred and only parsed if any module, locals,
 // or data block may reference a managed resource.
 func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot string) dirParse {
-	slots, deferredCount, err := readRootFileSlots(ctx, dir, packageRoot, e.mergeAllow, e.fsys)
+	slots, deferredCount, err := readRootFileSlots(ctx, dir, packageRoot, e.mergeAllow, e.fsys, e.moduleOnlyFiles[filepath.Clean(dir)])
 	if err != nil {
 		return dirParse{err: err}
 	}

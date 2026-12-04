@@ -167,6 +167,9 @@ type Evaluator struct {
 	// unitInputs holds, per root directory, the inputs of its Terragrunt
 	// unit. Read-only and shared by forks.
 	unitInputs map[string]map[string]cty.Value
+	// moduleOnlyFiles holds, per directory, the names of the files its own
+	// root does not read: a Terragrunt unit's copies, read with its module.
+	moduleOnlyFiles map[string]map[string]bool
 	// cache memoizes completed module evaluations keyed by (dir, packageRoot,
 	// input digest). A single Evaluator is used for an entire scan, so entries
 	// with the same key represent the same module reached with the same resolved
@@ -358,7 +361,7 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 	}
 	e.parseMu.Unlock()
 
-	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
+	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys, e.moduleOnlyFiles[filepath.Clean(dir)])
 	dp := dirParse{bodies: bodies, sources: sources, err: err}
 	if err == nil {
 		dp.bodies, dp.overrides = resolveResourceOverrides(ctx, bodies, sources)
@@ -391,6 +394,7 @@ func (e *Evaluator) Fork() *Evaluator {
 		moduleViews:        e.moduleViews,
 		explicitRootVars:   e.explicitRootVars,
 		unitInputs:         e.unitInputs,
+		moduleOnlyFiles:    e.moduleOnlyFiles,
 		cache:              make(map[evalCacheKey]*evalCacheEntry),
 		remoteResolver:     e.remoteResolver,
 		notEvaluatedDirs:   make(map[string]bool),
@@ -421,6 +425,19 @@ func (e *Evaluator) SetExplicitRootVars(inputs map[string]cty.Value) {
 // unit. They are root inputs below the directory's variable definitions files. The map is read-only and shared by forks.
 func (e *Evaluator) SetUnitInputs(inputs map[string]map[string]cty.Value) {
 	e.unitInputs = inputs
+}
+
+// SetUnitModuleFiles names, per unit directory, the Terraform files its unit
+// copies into its module: the directory's own root does not read them.
+func (e *Evaluator) SetUnitModuleFiles(units map[string][]string) {
+	e.moduleOnlyFiles = make(map[string]map[string]bool, len(units))
+	for dir, paths := range units {
+		names := make(map[string]bool, len(paths))
+		for _, p := range paths {
+			names[filepath.Base(p)] = true
+		}
+		e.moduleOnlyFiles[filepath.Clean(dir)] = names
+	}
 }
 
 // SetSkipRootResources skips evaluating root-level resources and outputs when
@@ -788,12 +805,18 @@ func (e *Evaluator) SetModuleViews(views ModuleViews) { e.moduleViews = views }
 
 // moduleFS is the filesystem the module call at addr reads dir through.
 func (e *Evaluator) moduleFS(rootDir, addr, dir string) vfs.FS {
-	if e.moduleViews != nil && addr != "" {
-		if fsys := e.moduleViews(rootDir, addr, dir); fsys != nil {
-			return fsys
-		}
+	if fsys := e.moduleView(rootDir, addr, dir); fsys != nil {
+		return fsys
 	}
 	return e.fsys
+}
+
+// moduleView is the view of a module call, nil when it has none.
+func (e *Evaluator) moduleView(rootDir, addr, dir string) vfs.FS {
+	if e.moduleViews == nil || addr == "" {
+		return nil
+	}
+	return e.moduleViews(rootDir, addr, dir)
 }
 
 // viewScanFS returns the Terraform filesystem functions' FS for a view.

@@ -90,7 +90,11 @@ func ModuleAttributionForResource(
 	}
 	clone.Arguments = nil
 	if override := v.TerraformOverride; override != nil && override.SourceFileID != "" {
-		clone.ModuleCodeLocation.Filename = pathpkg.Join(pathpkg.Dir(clone.ModuleCodeLocation.Filename), filepath.Base(v.FileName))
+		if name, ok := clone.OverrideFiles[filepath.Clean(v.FileName)]; ok {
+			clone.ModuleCodeLocation.Filename = name
+		} else {
+			clone.ModuleCodeLocation.Filename = pathpkg.Join(pathpkg.Dir(clone.ModuleCodeLocation.Filename), filepath.Base(v.FileName))
+		}
 	}
 	NarrowCodeLocation(&clone.ModuleCodeLocation, v)
 	return clone

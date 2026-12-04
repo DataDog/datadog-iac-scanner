@@ -14,6 +14,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,8 @@ type moduleResolutionResult struct {
 	// moduleFiles holds, by file ID, the calls reaching each external module file.
 	moduleFiles map[string]*moduleFileCalls
 	overrides   *terraformOverrides
+	// calledFiles holds the IDs of files a unit's module instantiated: no root.
+	calledFiles map[string]bool
 	// fsys is the filesystem the evaluation read, with the virtual files of units.
 	fsys          vfs.FS
 	resourceCount int
@@ -116,7 +119,7 @@ func (o *Orchestrator) instantiateLocalModules(
 			// Other blocks (variable/output/locals) remain available to rules.
 			removeInstantiatedResources(f.Document, replaced)
 		}
-		if projection := res.rootResources[f.ID]; projection != nil {
+		if projection := res.rootResources[f.ID]; projection != nil && !res.calledFiles[f.ID] {
 			if !res.unresolvedModuleDirs[moduleFileDir(f.FilePath, res.evaluationBase)] {
 				overlayRootResources(f.Document, projection)
 				if len(projection.instances) > 0 {
@@ -748,6 +751,7 @@ func (m *rootMerge) merge(dir string, result *rootResult) {
 		m.ctx, result.resources, m.byAbsPath, m.repoPath, m.targets, m.seen, m.extras, m.instantiated, m.lookup,
 		attributions, occurrences, occurrenceDocuments)
 	m.moduleCalls.record(result.instances, m.repoPath, m.lookup, attributions)
+	m.sites.markInstantiated(result.resources, m.byAbsPath, m.repoPath)
 	*m.extra = append(*m.extra, docs...)
 	*m.syntheticFiles = append(*m.syntheticFiles, syn...)
 	*m.resourceCount += count + rootCount
@@ -1017,15 +1021,20 @@ func resolveModuleDocuments(
 		return moduleResolutionResult{}
 	}
 	repoPath = base
-	byAbsPath, filesByDir, dirsWithTf := indexTerraformFiles(ctx, files, repoPath)
+	// Units are served as virtual files, so every read below goes through fsys.
+	fsys, sites := overlayTranslations(ctx, files, repoPath, fsys)
+	copies := unitCopies(files, repoPath, sites)
+	views := resolvedUnitViews(ctx, fsys, resolver, copies)
+	unitFiles := servedUnitFiles(unitModuleFiles(files, repoPath), views)
+	byAbsPath, filesByDir, dirsWithTf := indexTerraformFiles(ctx, files, repoPath, unitFiles)
 	if len(dirsWithTf) == 0 {
 		return moduleResolutionResult{}
 	}
-	// Units are served as virtual files, so every read below goes through fsys.
-	fsys, sites := overlayTranslations(ctx, files, repoPath, fsys)
 	unitInputs := unitInputsByDir(files, repoPath)
 	if inv != nil {
 		inv.unitInputs = unitInputs
+		inv.unitFiles = unitFiles
+		inv.unitCopies = copies
 		inv.files = byAbsPath
 		inv.external = externalModuleFile
 		inv.sites = sites
@@ -1051,7 +1060,11 @@ func resolveModuleDocuments(
 
 	evaluator := newModuleEvaluator(fsys, mergeAllow, rootVars, inv, targets, moduleCalls != nil, resolver)
 	evaluator.SetUnitInputs(unitInputs)
-	overrides := scanTerraformOverrides(ctx, evaluator, byAbsPath, filesByDir, repoPath)
+	evaluator.SetUnitModuleFiles(unitFiles)
+	evaluator.SetModuleViews(views.moduleViews())
+	sites.markServing(views)
+	overrides := scanTerraformOverrides(
+		ctx, evaluator, byAbsPath, filesByDir, repoPath, unitOverrides(ctx, evaluator, copies, repoPath))
 
 	// staticCalledDirs is used only to classify root vs. child dirs before evaluation.
 	// Suppression and stripping are driven by actualCalledDirs (evaluation results).
@@ -1139,6 +1152,7 @@ func resolveModuleDocuments(
 		docs:                 extra,
 		syntheticFiles:       syntheticFiles,
 		suppressed:           instantiated,
+		calledFiles:          sites.calledFiles(),
 		calledDirs:           strippedDirs,
 		successfulRoots:      successfulRoots,
 		rootDirs:             roots,
@@ -1301,6 +1315,9 @@ type instantiatedResource struct {
 	defLine   int
 	attrs     map[string]interface{}
 	attrsHash uint64
+	// origin tells which files an override took the attributes from, as
+	// callers may override the same block from different files.
+	origin uint64
 }
 
 // docGroup collects every resource one module call resolved in one defining file.
@@ -1393,6 +1410,7 @@ func instantiatedDocs(
 			defLine:   r.DefLine,
 			attrs:     attrs,
 			attrsHash: hashAttributes(attrs),
+			origin:    overrideOrigin(r),
 		}
 
 		slot := cck + "\x00" + fm.ID + "\x00" + kind + "\x00" + base
@@ -1492,8 +1510,38 @@ func groupContentKey(g *docGroup) docContentKey {
 		h.str(e.baseName)
 		h.u64(uint64(e.defLine))
 		h.u64(e.attrsHash)
+		h.u64(e.origin)
 	}
 	return h.key()
+}
+
+// overrideOrigin hashes the files other than the declaring one that set an
+// overridden block's attributes and nested blocks; 0 without an override.
+func overrideOrigin(r *tfeval.ResolvedResource) uint64 {
+	if r.DeclarationBody == nil || r.Body == nil {
+		return 0
+	}
+	var files []string
+	walkBodySources(r.Body, "", func(path, file string) {
+		if file != r.DefinedIn {
+			files = append(files, path+"="+file)
+		}
+	})
+	sort.Strings(files)
+	return xxhash.Sum64String(strings.Join(files, "\x00"))
+}
+
+// walkBodySources calls fn with the path and the file of each attribute and
+// nested block of body, recursively.
+func walkBodySources(body *hclsyntax.Body, prefix string, fn func(path, file string)) {
+	for name, attr := range body.Attributes {
+		fn(prefix+name, attr.SrcRange.Filename)
+	}
+	for i, block := range body.Blocks {
+		path := prefix + block.Type + "[" + strconv.Itoa(i) + "]"
+		fn(path, block.TypeRange.Filename)
+		walkBodySources(block.Body, path+".", fn)
+	}
 }
 
 func sortInstantiated(entries []instantiatedResource) {
@@ -1757,8 +1805,11 @@ func resolveModuleTargetDir(
 	return dir, ok
 }
 
-// indexTerraformFiles builds lookup maps from a flat FileMetadatas slice.
-func indexTerraformFiles(ctx context.Context, files model.FileMetadatas, repoPath string) (
+// indexTerraformFiles builds lookup maps from a flat FileMetadatas slice. A
+// unit's files copied into its module are indexed by path only, not as a root.
+func indexTerraformFiles(
+	ctx context.Context, files model.FileMetadatas, repoPath string, unitFiles map[string][]string,
+) (
 	byAbsPath map[string]*model.FileMetadata,
 	filesByDir map[string][]*model.FileMetadata,
 	dirsWithTf map[string]bool,
@@ -1780,10 +1831,13 @@ func indexTerraformFiles(ctx context.Context, files model.FileMetadatas, repoPat
 			)
 		}
 		byAbsPath[abs] = f
+		if slices.Contains(unitFiles[dir], abs) {
+			continue
+		}
 		filesByDir[dir] = append(filesByDir[dir], f)
 		dirsWithTf[dir] = true
 	}
-	return
+	return byAbsPath, filesByDir, dirsWithTf
 }
 
 // docAsMap coerces v to a string-keyed map regardless of whether it is a

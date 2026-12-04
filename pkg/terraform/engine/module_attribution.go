@@ -229,12 +229,33 @@ func buildModuleAttribution(
 	leaf := attr.ModulePath[len(attr.ModulePath)-1]
 	attr.ModuleCodeOwned = leaf.SourceType == moduleSourceTypeLocal && pathWithinRoot(filepath.Dir(bodyPath), repoPath)
 	attr.Arguments = cache.resourceArguments(r, attr.ModulePath[0].CodeLocation.Filename)
+	attr.OverrideFiles = foreignOverrideFiles(r, bodyPath, repoPath)
 	if cache != nil && r.Body != nil {
 		// What reads no module input is set by the module; the arguments
 		// cover everything else.
 		attr.ArgumentControl = model.ArgumentControlModule
 	}
 	return attr
+}
+
+// foreignOverrideFiles names the files, other than the module's directory's,
+// that an override took attributes of r from: a Terragrunt unit's.
+func foreignOverrideFiles(r *tfeval.ResolvedResource, bodyPath, repoPath string) map[string]string {
+	if r.DeclarationBody == nil || r.Body == nil {
+		return nil
+	}
+	var out map[string]string
+	walkBodySources(r.Body, "", func(_, file string) {
+		abs := absPath(file, repoPath)
+		if filepath.Dir(abs) == filepath.Dir(bodyPath) {
+			return
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[abs] = repoRelativeFile(abs, repoPath)
+	})
+	return out
 }
 
 // callAttribution attributes path, a file or directory of the module the last

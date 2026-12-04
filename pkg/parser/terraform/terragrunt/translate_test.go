@@ -203,6 +203,47 @@ inputs = {
 	assert.Equal(t, filepath.Join(root, "modules", "bucket", "b.auto.tfvars"), extra.Real.Filename)
 }
 
+func TestTranslateTfvarsLeftOutOfTheCopyDoNotOverrideInputs(t *testing.T) {
+	files := func(extra string) map[string]string {
+		return map[string]string{
+			"live/terragrunt.hcl":             "terraform {\n  source = \"../modules/bucket\"\n" + extra + "}\ninputs = {\n  acl = \"public-read\"\n}",
+			"live/terraform.tfvars":           `acl = "private"`,
+			"modules/bucket/main.tf":          ``,
+			"modules/bucket/terraform.tfvars": `other = "module"`,
+		}
+	}
+	for name, extra := range map[string]string{
+		"excluded": "  exclude_from_copy = [\"*.tfvars\"]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := repo(t, files(extra))
+			tr := translate(t, root, "live")
+			require.NotNil(t, tr)
+			assert.Contains(t, tr.Text, `acl = "public-read"`)
+			assert.NotContains(t, tr.Text, `"private"`)
+			assert.Contains(t, tr.Text, `other = "module"`, "the module's file stays: the unit's of the same name was not copied")
+			acl, ok := tr.Lines.Argument("acl")
+			require.True(t, ok)
+			assert.Equal(t, filepath.Join(root, "live", "terragrunt.hcl"), acl.Real.Filename)
+		})
+	}
+
+	root := repo(t, files(""))
+	tr := translate(t, root, "live")
+	require.NotNil(t, tr)
+	assert.Contains(t, tr.Text, `acl = "private"`, "control: copied, it overrides")
+	assert.NotContains(t, tr.Text, "other")
+
+	root = repo(t, map[string]string{
+		"live/terragrunt.hcl":      "terraform {\n  source = \"../modules/bucket\"\n}\ninputs = {\n  acl = \"public-read\"\n}",
+		"live/.hidden.auto.tfvars": `acl = "private"`,
+		"modules/bucket/main.tf":   ``,
+	})
+	tr = translate(t, root, "live")
+	require.NotNil(t, tr)
+	assert.Contains(t, tr.Text, `acl = "public-read"`, "a hidden file is not copied")
+}
+
 func TestTranslateUnitFileReplacesModuleFileOfSameName(t *testing.T) {
 	root := repo(t, map[string]string{
 		"live/terragrunt.hcl":             `terraform { source = "../modules/bucket" }`,
