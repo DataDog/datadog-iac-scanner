@@ -20,9 +20,6 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/cli"
-	"helm.sh/helm/v3/pkg/cli/values"
-	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/release"
 )
 
@@ -52,8 +49,6 @@ const (
 )
 
 var (
-	settings = cli.New()
-
 	kubeVersionOnce   sync.Once
 	cachedKubeVersion *chartutil.KubeVersion
 )
@@ -113,12 +108,14 @@ func chartKubeVersionConstraint(ch *chart.Chart) string {
 }
 
 // runInstall renders the chart at chartPath. With attach false no dependency
-// is attached from outside charts/. The locator is returned with a render
+// is attached from outside charts/. With lenient the values a deployment would
+// supply and the chart does not are completed first (see withDeployTimeValues).
+// The locator is returned with a render
 // error too, which says whether any was.
 //
 // nolint:gocritic
 func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chartIndex, attach bool, client *action.Install,
-	valueOpts *values.Options, marks *invocationMarks) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
+	lenient bool, marks *invocationMarks) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
 	contextLogger := logger.FromContext(ctx)
 	defer logger.SilenceStdLog()()
 
@@ -127,12 +124,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	// The release name is fixed in newClient and the chart path is local, so
 	// LocateChart's disk stat and repository resolution is unnecessary.
 
-	p := getter.All(settings)
-	vals, err := valueOpts.MergeValues(p)
-	if err != nil {
-		return nil, nil, nil, []string{}, nil, err
-	}
-	contextLogger.Debug().Msgf("Merged helm values successfully, values count: %d", len(vals))
+	vals := map[string]interface{}{}
 
 	// Check chart dependencies to make sure all are present in /charts
 	contextLogger.Debug().Msgf("Loading chart from path: '%s'", chartPath)
@@ -172,6 +164,11 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	contextLogger.Debug().Msg("Chart installability check passed")
 
 	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, client.ReleaseName)
+	if lenient {
+		if vals, err = withDeployTimeValues(chartRequested, vals); err != nil {
+			return nil, nil, nil, []string{}, locator, failed(err)
+		}
+	}
 	helmRelease, err := client.Run(chartRequested, vals)
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, failed(err)

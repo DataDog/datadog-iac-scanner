@@ -303,6 +303,7 @@ func resolveChart(
 		}
 		return resolvedChart{}, false
 	}
+	unrendered.recordRendered(&resFiles)
 	return resolvedChart{path: chartPath, kind: kind, files: resFiles}, true
 }
 
@@ -331,6 +332,8 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 // leave out of the scan. A chart renders its dependencies with it, and those may
 // come from anywhere in the scan, so being in scope is decided per file, where
 // its findings are reported, rather than once for the chart.
+//
+// nolint:gocritic
 func withoutExcludedFiles(
 	ctx context.Context, filter provider.FileFilter, chartPath string, resFiles model.ResolvedFiles,
 ) model.ResolvedFiles {

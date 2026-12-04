@@ -1218,7 +1218,6 @@ core,helm.sh/helm/v3/pkg/chart,Apache-2.0,Copyright 2016 The Kubernetes Authors 
 core,helm.sh/helm/v3/pkg/chart/loader,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/chartutil,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/cli,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
-core,helm.sh/helm/v3/pkg/cli/values,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/downloader,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/engine,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/getter,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
@@ -1240,7 +1239,6 @@ core,helm.sh/helm/v3/pkg/releaseutil,Apache-2.0,Copyright 2016 The Kubernetes Au
 core,helm.sh/helm/v3/pkg/repo,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/storage,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/storage/driver,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
-core,helm.sh/helm/v3/pkg/strvals,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/time,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/time/ctime,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
 core,helm.sh/helm/v3/pkg/uploader,Apache-2.0,Copyright 2016 The Kubernetes Authors All Rights Reserved
