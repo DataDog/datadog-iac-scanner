@@ -8,6 +8,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,7 @@ func TestJSONParserRegistration(t *testing.T) {
 			platforms := []string{"terraform"}
 
 			// Call createService which contains the conditional JSON parser registration
+			reg := registry.New()
 			services, err := client.createService(
 				ctx,
 				nil, // inspector - not needed for this test
@@ -70,6 +72,7 @@ func TestJSONParserRegistration(t *testing.T) {
 				nil,
 
 				nil, // pathExtractionMap
+				reg,
 			)
 
 			require.NoError(t, err)
@@ -121,6 +124,7 @@ func TestJSONParserBuilder(t *testing.T) {
 
 	platforms := []string{"terraform", "kubernetes", "cloudformation"}
 
+	reg1 := registry.New()
 	servicesWithoutFlag, err := clientWithoutFlag.createService(
 		ctx,
 		nil,
@@ -133,6 +137,7 @@ func TestJSONParserBuilder(t *testing.T) {
 		nil,
 
 		nil, // pathExtractionMap
+		reg1,
 	)
 
 	require.NoError(t, err)
@@ -168,6 +173,7 @@ func TestJSONParserBuilder(t *testing.T) {
 		FlagEvaluator: featureflags.NewLocalEvaluator(),
 	}
 
+	reg2 := registry.New()
 	servicesWithFlag, err := clientWithFlag.createService(
 		ctx,
 		nil,
@@ -180,6 +186,7 @@ func TestJSONParserBuilder(t *testing.T) {
 		nil,
 
 		nil, // pathExtractionMap
+		reg2,
 	)
 
 	require.NoError(t, err)
@@ -224,6 +231,7 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			FlagEvaluator: featureflags.NewLocalEvaluator(),
 		}
 
+		reg := registry.New()
 		services, err := client.createService(
 			ctx,
 			nil,
@@ -236,6 +244,7 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			nil,
 
 			nil, // pathExtractionMap
+			reg,
 		)
 
 		require.NoError(t, err)
@@ -260,6 +269,7 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			FlagEvaluator: featureflags.NewLocalEvaluator(),
 		}
 
+		reg := registry.New()
 		services, err := client.createService(
 			ctx,
 			nil,
@@ -272,6 +282,7 @@ func TestCreateServiceWithTfPlanFlag(t *testing.T) {
 			nil,
 
 			nil, // pathExtractionMap
+			reg,
 		)
 
 		require.NoError(t, err)
@@ -315,6 +326,7 @@ func TestJSONParserNotDoubleRegistered(t *testing.T) {
 
 	// Call createService multiple times
 	for i := 0; i < 3; i++ {
+		reg := registry.New()
 		services, err := client.createService(
 			ctx,
 			nil,
@@ -327,6 +339,7 @@ func TestJSONParserNotDoubleRegistered(t *testing.T) {
 			nil,
 
 			nil, // pathExtractionMap
+			reg,
 		)
 
 		require.NoError(t, err)

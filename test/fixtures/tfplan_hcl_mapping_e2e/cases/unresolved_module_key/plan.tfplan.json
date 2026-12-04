@@ -1,0 +1,47 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {
+    "root_module": {
+      "child_modules": [
+        {"address": "module.store[\"a\"]", "resources": [
+          {"address": "module.store[\"a\"].aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+           "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+           "values": {"bucket": "a", "acl": "public-read"}}
+        ]},
+        {"address": "module.store[\"b\"]", "resources": [
+          {"address": "module.store[\"b\"].aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+           "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+           "values": {"bucket": "b", "acl": "public-read"}}
+        ]}
+      ]
+    }
+  },
+  "resource_changes": [
+    {"address": "module.store[\"a\"].aws_s3_bucket.this", "module_address": "module.store[\"a\"]", "mode": "managed",
+     "type": "aws_s3_bucket", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["no-op"], "before": {"bucket": "a", "acl": "public-read"}, "after": {"bucket": "a", "acl": "public-read"}}},
+    {"address": "module.store[\"b\"].aws_s3_bucket.this", "module_address": "module.store[\"b\"]", "mode": "managed",
+     "type": "aws_s3_bucket", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"bucket": "b", "acl": "public-read"}}}
+  ],
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "store": {
+          "source": "./modules/store",
+          "for_each_expression": {"references": ["var.buckets"]},
+          "expressions": {"name": {"references": ["each.key"]}},
+          "module": {
+            "resources": [
+              {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+               "expressions": {"bucket": {"references": ["var.name"]}, "acl": {"constant_value": "public-read"}}}
+            ],
+            "variables": {"name": {}}
+          }
+        }
+      },
+      "variables": {"buckets": {}}
+    }
+  }
+}

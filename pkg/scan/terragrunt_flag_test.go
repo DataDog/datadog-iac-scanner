@@ -30,7 +30,7 @@ func TestTerraformParserAcceptsTerragruntOnlyWithFlag(t *testing.T) {
 			FlagEvaluator: featureflags.NewLocalEvaluator(),
 		}
 		services, err := client.createService(context.Background(), nil, []string{params.Path[0]}, nil,
-			client.Tracker, client.Storage, []string{"terraform"}, client.FlagEvaluator, nil, nil)
+			client.Tracker, client.Storage, []string{"terraform"}, client.FlagEvaluator, nil, nil, nil)
 		require.NoError(t, err)
 
 		found := false

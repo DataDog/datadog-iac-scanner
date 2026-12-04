@@ -33,6 +33,13 @@
                 "var.name"
               ]
             }
+          },
+          "origin": {
+            "bucket": {
+              "moduleDir": "",
+              "origin": "call",
+              "variable": "name"
+            }
           }
         }
       },

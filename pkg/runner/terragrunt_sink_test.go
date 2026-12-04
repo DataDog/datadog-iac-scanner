@@ -45,7 +45,7 @@ func TestSinkTerragruntIdenticalUnitsAreIsolated(t *testing.T) {
 		require.NoError(t, os.WriteFile(full, []byte(content), 0o600))
 	}
 
-	tf := terraformParser.NewDefaultWithParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
+	tf := terraformParser.NewWithoutRegistryAndParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
 	tf.EnableTerragrunt()
 	parsers, err := parser.NewBuilder(ctx).WithFS(vfs.DiskFS{}).Add(tf).Build([]string{"terraform"})
 	require.NoError(t, err)

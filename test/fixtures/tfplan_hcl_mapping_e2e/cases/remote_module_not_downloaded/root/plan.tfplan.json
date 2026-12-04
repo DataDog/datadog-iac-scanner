@@ -1,0 +1,97 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {
+    "root_module": {
+      "resources": [],
+      "child_modules": [
+        {
+          "address": "module.s3",
+          "resources": [
+            {
+              "address": "module.s3.aws_s3_bucket.this[0]",
+              "mode": "managed",
+              "type": "aws_s3_bucket",
+              "name": "this",
+              "provider_name": "registry.terraform.io/hashicorp/aws",
+              "schema_version": 0,
+              "values": {
+                "bucket": "remote-bucket",
+                "acl": "public-read"
+              },
+              "index": 0
+            }
+          ],
+          "child_modules": []
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "module.s3.aws_s3_bucket.this[0]",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "this",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "bucket": "remote-bucket",
+          "acl": "public-read"
+        }
+      },
+      "module_address": "module.s3",
+      "index": 0
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "s3": {
+          "source": "terraform-aws-modules/s3-bucket/aws",
+          "version_constraint": "4.0.0",
+          "expressions": {
+            "bucket": {
+              "constant_value": "remote-bucket"
+            }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket.this",
+                "mode": "managed",
+                "type": "aws_s3_bucket",
+                "name": "this",
+                "count_expression": {
+                  "constant_value": 1
+                },
+                "expressions": {
+                  "bucket": {
+                    "references": [
+                      "var.bucket"
+                    ]
+                  },
+                  "acl": {
+                    "constant_value": "public-read"
+                  }
+                }
+              }
+            ],
+            "variables": {
+              "bucket": {
+                "default": null
+              },
+              "acl": {
+                "default": null
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

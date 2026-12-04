@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -132,7 +133,7 @@ func TestParser_SupportedExtensions(t *testing.T) {
 // Test_Parser tests the functions [Parser()] and all the methods called by them
 func Test_Parser(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, linesToIgnore, _, err := parser.Parse(ctx, []byte(have), "test.tf", 15)
 
 	require.Equal(t, []int{8, 9, 10, 11, 5, 4, 6}, linesToIgnore)
@@ -152,7 +153,7 @@ func Test_Parser(t *testing.T) {
 // Test_Count tests resources with count set to 0
 func Test_Count(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, _, _, err := parser.Parse(ctx, []byte(count), "count.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
@@ -164,7 +165,7 @@ func Test_Count(t *testing.T) {
 // Test_Parentheses_Expr tests if parentheses expr is well parsed
 func Test_Parentheses_Expr(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	// Call Resolve first to set up input variables
 	fullPath := filepath.FromSlash("../../../test/fixtures/test-tf-parentheses/parentheses.tf")
 	_, _, err := parser.Resolve(ctx, []byte(parentheses), fullPath, 0)
@@ -180,7 +181,7 @@ func Test_Parentheses_Expr(t *testing.T) {
 // Test_namelessResource tests the case of the nameless resource where the resource name is not specified and model.Document resource is a list
 func Test_namelessResource(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, document, _, _, err := parser.Parse(ctx, []byte(namelessResource), "namelessResource.tf", 15)
 	require.NoError(t, err)
 	require.Len(t, document, 1)
@@ -194,7 +195,7 @@ func Test_namelessResource(t *testing.T) {
 
 func Test_Parser_Tofu(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	require.Equal(t, model.KindTerraform, parser.GetKind())
 	require.Contains(t, parser.SupportedExtensions(), ".tofu")
 
@@ -207,7 +208,7 @@ func Test_Parser_Tofu(t *testing.T) {
 
 func Test_Resolve(t *testing.T) {
 	ctx := context.Background()
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 
 	resolved, _, err := parser.Resolve(ctx, []byte(have), "test.tf", 15)
 	require.NoError(t, err)
@@ -417,7 +418,7 @@ resource "aws_s3_bucket" "b%d" {
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 	}
 
-	p := NewDefault()
+	p := NewWithoutRegistry()
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
@@ -452,7 +453,7 @@ func TestParser_EvaluatesFileFunction(t *testing.T) {
 				fsys = vfs.NewMemFS(map[string][]byte{tf: src, filepath.Join(dir, "note.txt"): []byte("owned")})
 				want, absent = "owned", "caught"
 			}
-			parser := NewDefaultWithParams(fsys, model.SCIInfo{})
+			parser := NewWithoutRegistryAndParams(fsys, model.SCIInfo{})
 			_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 			require.NoError(t, err)
 			require.Len(t, docs, 1)
@@ -469,7 +470,7 @@ func TestParser_WrapsEscapingFileFunction(t *testing.T) {
 	dir := t.TempDir()
 	src := []byte(`resource "t" "x" { n = file("../secret") }`)
 	tf := filepath.Join(dir, "main.tf")
-	parser := NewDefault()
+	parser := NewWithoutRegistry()
 	_, docs, _, _, err := parser.Parse(context.Background(), src, tf, 0)
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
@@ -484,7 +485,7 @@ func TestParseUnavailableJSONLinkPlaceholder(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, placeholder, 0o644))
 	var logs bytes.Buffer
 	log := zerolog.New(&logs).Level(zerolog.DebugLevel)
-	_, docs, _, _, err := NewDefault().Parse(log.WithContext(t.Context()), placeholder, path, 0)
+	_, docs, _, _, err := NewWithoutRegistry().Parse(log.WithContext(t.Context()), placeholder, path, 0)
 	require.NoError(t, err)
 	require.Empty(t, docs)
 	require.Contains(t, logs.String(), `"level":"debug"`)
@@ -505,7 +506,7 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			require.NoError(t, os.WriteFile(cert, []byte("conflicting invalid host certificate"), 0600))
 			path := filepath.Join(dir, format.name)
 			source := []byte(format.source)
-			p := NewDefaultWithParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
+			p := NewWithoutRegistryAndParams(vfs.NewMemFS(map[string][]byte{path: source, cert: pem}), model.SCIInfo{})
 			for range 2 {
 				_, docs, _, _, err := p.Parse(t.Context(), source, path, 0)
 				require.NoError(t, err)
@@ -518,4 +519,67 @@ func TestParser_CertificateFilesystem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExtractAndRegisterAddresses_VariableBlocks verifies that variable blocks in .tf files
+// are registered under the "var.<name>" key so the tfplan detector can resolve module_default
+// findings to the variable's default line.
+func TestExtractAndRegisterAddresses_VariableBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	variablesTF := filepath.Join(tmpDir, "variables.tf")
+	content := `variable "publicly_accessible" {
+  description = "Whether publicly accessible."
+  type        = bool
+  default     = true
+}
+
+variable "storage_encrypted" {
+  type    = bool
+  default = false
+}
+`
+	err := os.WriteFile(variablesTF, []byte(content), 0644)
+	require.NoError(t, err)
+
+	reg := registry.New()
+	ctx := context.Background()
+	parser := New(reg)
+
+	_, _, _, _, parseErr := parser.Parse(ctx, []byte(content), variablesTF, 1)
+	require.NoError(t, parseErr)
+
+	// var.publicly_accessible should be registered at line 1
+	loc, found := reg.LookupWithScope("var.publicly_accessible", variablesTF)
+	require.True(t, found, "var.publicly_accessible should be in the registry")
+	require.Equal(t, variablesTF, loc.FilePath)
+	require.Equal(t, 1, loc.Line)
+
+	// var.storage_encrypted should be registered at line 7
+	loc2, found2 := reg.LookupWithScope("var.storage_encrypted", variablesTF)
+	require.True(t, found2, "var.storage_encrypted should be in the registry")
+	require.Equal(t, variablesTF, loc2.FilePath)
+	require.Equal(t, 7, loc2.Line)
+}
+
+// TestExtractAndRegisterAddresses_DataBlocks verifies that data blocks are registered under
+// "data.<type>.<name>", the address plans give them.
+func TestExtractAndRegisterAddresses_DataBlocks(t *testing.T) {
+	tmpDir := t.TempDir()
+	mainTF := filepath.Join(tmpDir, "main.tf")
+	content := `data "aws_iam_policy_document" "assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+  }
+}
+`
+	require.NoError(t, os.WriteFile(mainTF, []byte(content), 0644))
+
+	reg := registry.New()
+	_, _, _, _, err := New(reg).Parse(context.Background(), []byte(content), mainTF, 1)
+	require.NoError(t, err)
+
+	loc, found := reg.LookupWithScope("data.aws_iam_policy_document.assume", mainTF)
+	require.True(t, found)
+	require.Equal(t, mainTF, loc.FilePath)
+	require.Equal(t, 1, loc.Line)
 }

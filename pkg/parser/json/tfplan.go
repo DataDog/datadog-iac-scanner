@@ -16,8 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	hcl_plan "github.com/hashicorp/terraform-json"
 	"github.com/tidwall/gjson"
 )
@@ -306,34 +305,13 @@ func varReferenceName(ref string) (string, bool) {
 	return name, true
 }
 
-// canonicalConfigAddress strips "[...]" instance-key suffixes, e.g.
-// "module.staging[\"prod\"].aws_instance.web[2]" -> "module.staging.aws_instance.web".
-func canonicalConfigAddress(address string) string {
-	traversal, diags := hclsyntax.ParseTraversalAbs([]byte(address), "", hcl.Pos{Line: 1, Column: 1})
-	if diags.HasErrors() {
-		return address
-	}
-
-	canonical := ""
-	for _, step := range traversal {
-		switch t := step.(type) {
-		case hcl.TraverseRoot:
-			canonical = t.Name
-		case hcl.TraverseAttr:
-			canonical += "." + t.Name
-		case hcl.TraverseIndex:
-		}
-	}
-	return canonical
-}
-
 // resourceMetaFor returns the _dd_tfplan_meta entry of the resource at address.
 func resourceMetaFor(address string, c *resourceChangeCorrelation) map[string]interface{} {
 	meta := map[string]interface{}{planAddressKey: address}
 	if afterUnknown := c.afterUnknownByAddress[address]; afterUnknown != nil {
 		meta["after_unknown"] = afterUnknown
 	}
-	configAddress := canonicalConfigAddress(address)
+	configAddress := tfaddress.Config(address)
 	if expressions := c.expressionsByAddress[configAddress]; expressions != nil {
 		meta["configuration_expressions"] = expressions
 	}
@@ -352,6 +330,8 @@ type planView struct {
 	PlannedValues   *hcl_plan.StateValues `json:"planned_values"`
 	PriorState      *priorStateView       `json:"prior_state"`
 	ResourceChanges []resourceChangeView  `json:"-"`
+	// Config is the plan's configuration section, read for the origin of module values.
+	Config *hcl_plan.Config `json:"-"`
 }
 
 type priorStateView struct {
@@ -559,6 +539,12 @@ func readPlanJSON(states, changes []byte) (model.Document, error) {
 		return model.Document{}, err
 	}
 
+	if configuration != nil {
+		if err := decodeSectionInto(changes, "configuration", &plan.Config); err != nil {
+			return model.Document{}, err
+		}
+	}
+
 	correlation := buildResourceChangeCorrelation(resourceChanges, configuration)
 	parsedPlan := readPlan(plan, priorStateRoot, resourceChanges, configuration, lines, &correlation)
 	return parsedPlan, nil
@@ -597,8 +583,21 @@ var lineInfoSections = []string{"configuration"}
 
 // lazyLineInfoSections are the sections built only for the findings that need
 // them: resource_changes and prior-state data are searched by deep anchored
-// keys, while ordinary resource findings need neither.
-var lazyLineInfoSections = []string{"resource_changes", "data"}
+// keys, while ordinary resource findings need neither, and the plan's
+// resource metadata is read by plan-to-HCL mapping (see parseTFPlanMetaLineInfo).
+var lazyLineInfoSections = []string{"resource_changes", "data", TfplanMetaKey}
+
+// parseTFPlanMetaLineInfo returns the _dd_tfplan_meta section of a plan, the
+// one parseTFPlanContent gives the plan's documents: it is built from the
+// plan's changes and configuration, which the line-info document leaves out.
+func parseTFPlanMetaLineInfo(content []byte) (interface{}, bool) {
+	doc, ok := parseTFPlanContent(content)
+	if !ok {
+		return nil, false
+	}
+	meta, ok := doc[TfplanMetaKey].(map[string]interface{})
+	return meta, ok && len(meta) > 0
+}
 
 // parseTFPlanLineInfo builds the line-info document of a plan for line
 // detection: the "resource" section of the parseTFPlan document, read from
@@ -801,6 +800,15 @@ func readPlan(
 		d.readPriorStateData(priorStateRoot, "", lines.priorState, deletedAddresses(plan.ResourceChanges))
 	}
 
+	// Derive per-attribute origin hints from the plan's configuration section.
+	// This tells the detector whether a faulty attribute came from the call site,
+	// is hardcoded in the module definition, or uses an insecure variable default.
+	if plan.Config != nil && plan.Config.RootModule != nil {
+		origins := make(map[string]map[string]interface{})
+		annotateOriginsFromConfig(plan.Config.RootModule, "", origins)
+		d.attachOriginHints(origins)
+	}
+
 	doc := model.Document{planResourceKey: d.resource}
 	if len(d.data) > 0 {
 		doc["data"] = d.data
@@ -849,6 +857,181 @@ func childMap(parent map[string]interface{}, key string) map[string]interface{} 
 		parent[key] = child
 	}
 	return child
+}
+
+// annotateOriginsFromConfig recursively walks the plan's configuration module tree and builds
+// a map of normalizedResourceAddr -> attrName -> origin hint.
+// origins is keyed by index-free resource address.
+func annotateOriginsFromConfig(cfg *hcl_plan.ConfigModule, moduleAddr string, origins map[string]map[string]interface{}) {
+	if cfg == nil {
+		return
+	}
+
+	for callName, mc := range cfg.ModuleCalls {
+		if mc == nil {
+			continue
+		}
+
+		childAddr := tfaddress.Instance(moduleAddr, tfaddress.Block{Kind: tfaddress.KindModule, Name: callName}, "")
+		childDir := mc.Source
+
+		if mc.Module == nil {
+			continue
+		}
+
+		// Classify each attribute on each resource in this module
+		for _, r := range mc.Module.Resources {
+			if r == nil {
+				continue
+			}
+			resourceAddr := tfaddress.Instance(childAddr, configBlock(r), "")
+
+			classifyResourceExpressions(r.Expressions, mc, resourceAddr, childDir, "", origins)
+		}
+
+		// Recurse into nested modules
+		annotateOriginsFromConfig(mc.Module, childAddr, origins)
+	}
+}
+
+// classifyResourceExpressions classifies all attributes in a resource's Expressions map,
+// including recursing into NestedBlocks (e.g. metadata_options { http_endpoint = "enabled" }).
+// attrPrefix is the dotted prefix accumulated through recursion (e.g. "metadata_options").
+func classifyResourceExpressions(
+	expressions map[string]*hcl_plan.Expression,
+	mc *hcl_plan.ModuleCall,
+	resourceAddr string,
+	moduleDir string,
+	attrPrefix string,
+	origins map[string]map[string]interface{},
+) {
+	for attrName, expr := range expressions {
+		if expr == nil {
+			continue
+		}
+
+		// Build the full dotted attribute key for nested attributes
+		fullAttr := attrName
+		if attrPrefix != "" {
+			fullAttr = attrPrefix + "." + attrName
+		}
+
+		// Handle nested blocks: recurse into each block's sub-expressions
+		if len(expr.NestedBlocks) > 0 {
+			for _, block := range expr.NestedBlocks {
+				classifyResourceExpressions(block, mc, resourceAddr, moduleDir, fullAttr, origins)
+			}
+			continue
+		}
+
+		origin, varName := classifyExpression(expr, mc)
+		if origin == "" {
+			// A value the module computes (local.acl, another resource's attribute): recorded as such,
+			// so it is not taken for an argument the module leaves out.
+			origin = originUnknown
+		}
+
+		if origins[resourceAddr] == nil {
+			origins[resourceAddr] = make(map[string]interface{})
+		}
+		hint := map[string]interface{}{
+			"origin":    origin,
+			"moduleDir": moduleDir,
+		}
+		if varName != "" {
+			hint["variable"] = varName
+		}
+		if prev, _ := origins[resourceAddr][fullAttr].(map[string]interface{}); prev != nil {
+			// Repeated nested blocks (several ingress blocks, say) share the attribute's path: when
+			// they disagree on where its value comes from, no origin is chosen for it. A computed
+			// value neither replaces nor contradicts a known origin.
+			switch {
+			case origin == originUnknown:
+				hint = prev
+			case prev["origin"] == originUnknown:
+			case prev["origin"] != hint["origin"] || prev["variable"] != hint["variable"]:
+				hint = map[string]interface{}{"origin": "", "moduleDir": moduleDir}
+			}
+		}
+		origins[resourceAddr][fullAttr] = hint
+	}
+}
+
+// originUnknown is the origin hint of a value the module computes, which tells neither a module
+// input nor a constant (see classifyResourceExpressions).
+const originUnknown = "unknown"
+
+// classifyExpression determines the origin of an attribute expression:
+//   - "call" if the call site explicitly sets the variable
+//   - "module_default" if the attribute references a variable the call does not set
+//   - "module_hardcoded" if the attribute has a constant value with no variable reference
+//
+// Returns ("", "") if the expression cannot be classified (computed/unknown, or reading several
+// input variables).
+// NOTE: References must be checked before ConstantValue because when References is non-empty
+// the terraform-json library sets ConstantValue = UnknownConstantValue.
+func classifyExpression(expr *hcl_plan.Expression, mc *hcl_plan.ModuleCall) (origin, varName string) {
+	if expr == nil || expr.ExpressionData == nil {
+		return "", ""
+	}
+
+	if len(expr.References) > 0 {
+		// The attribute is driven by a module input variable when it reads one: the root of each
+		// var. reference (var.config.acl reads var.config). Several variables name none.
+		for _, ref := range expr.References {
+			if !strings.HasPrefix(ref, "var.") {
+				continue
+			}
+			v := strings.TrimPrefix(ref, "var.")
+			if end := strings.IndexAny(v, ".["); end >= 0 {
+				v = v[:end]
+			}
+			if varName != "" && varName != v {
+				return "", ""
+			}
+			varName = v
+		}
+		if varName == "" {
+			// References exist but none are var.*: computed/unknown, don't annotate
+			return "", ""
+		}
+		// The call site explicitly passes the variable, or the module's default applies.
+		if _, callSets := mc.Expressions[varName]; callSets {
+			return "call", varName
+		}
+		return "module_default", varName
+	}
+
+	// No references: value is a constant hardcoded in the module definition
+	if expr.ConstantValue != nil {
+		return "module_hardcoded", ""
+	}
+
+	return "", ""
+}
+
+// attachOriginHints records each resource's origin hints, built from plan.Config and keyed by
+// index-free address, in its _dd_tfplan_meta entry.
+func (d *planDocument) attachOriginHints(origins map[string]map[string]interface{}) {
+	for _, section := range d.meta {
+		entries, _ := section.(map[string]interface{})
+		for _, entry := range entries {
+			meta, _ := entry.(map[string]interface{})
+			address, _ := meta[planAddressKey].(string)
+			if hints, found := origins[tfaddress.Config(address)]; found {
+				meta["origin"] = hints
+			}
+		}
+	}
+}
+
+// configBlock is the block a resource of the plan's configuration section declares.
+func configBlock(r *hcl_plan.ConfigResource) tfaddress.Block {
+	kind := tfaddress.KindResource
+	if r.Mode == hcl_plan.DataResourceMode {
+		kind = tfaddress.KindData
+	}
+	return tfaddress.Block{Kind: kind, Type: r.Type, Name: r.Name}
 }
 
 // readModule recursively accumulates resources from every module into the

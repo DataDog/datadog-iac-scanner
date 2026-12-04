@@ -88,7 +88,7 @@ func createTestServices(types []string) (serviceSlice, *storage.MemoryStorage, e
 	combinedParser, err := parser.NewBuilder(ctx).
 		Add(&jsonParser.Parser{}).
 		Add(&yamlParser.Parser{}).
-		Add(terraformParser.NewDefault()).
+		Add(terraformParser.NewWithoutRegistry()).
 		Build(types)
 	if err != nil {
 		return nil, nil, err

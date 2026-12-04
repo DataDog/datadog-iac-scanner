@@ -1,0 +1,156 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "variables": {
+    "c": {
+      "value": "0.0.0.0/0"
+    }
+  },
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_security_group.sg",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "sg",
+          "provider_name": "registry.terraform.io/hashicorp/aws",
+          "schema_version": 0,
+          "values": {
+            "name": "x",
+            "ingress": [
+              {
+                "from_port": 22,
+                "to_port": 22,
+                "protocol": "tcp",
+                "cidr_blocks": [
+                  "0.0.0.0/0"
+                ]
+              },
+              {
+                "from_port": 8080,
+                "to_port": 8080,
+                "protocol": "tcp",
+                "cidr_blocks": [
+                  "10.1.0.0/16"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_security_group.sg",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "name": "sg",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": [
+          "update"
+        ],
+        "before": {
+          "name": "x",
+          "ingress": [
+            {
+              "from_port": 22,
+              "to_port": 22,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "0.0.0.0/0"
+              ]
+            },
+            {
+              "from_port": 8080,
+              "to_port": 8080,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "10.1.0.0/16"
+              ]
+            }
+          ]
+        },
+        "after": {
+          "name": "x",
+          "ingress": [
+            {
+              "from_port": 22,
+              "to_port": 22,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "0.0.0.0/0"
+              ]
+            },
+            {
+              "from_port": 8080,
+              "to_port": 8080,
+              "protocol": "tcp",
+              "cidr_blocks": [
+                "10.1.0.0/16"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_security_group.sg",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "sg",
+          "expressions": {
+            "name": {
+              "constant_value": "x"
+            },
+            "ingress": [
+              {
+                "from_port": {
+                  "constant_value": 8080
+                },
+                "to_port": {
+                  "constant_value": 8080
+                },
+                "protocol": {
+                  "constant_value": "tcp"
+                },
+                "cidr_blocks": {
+                  "constant_value": [
+                    "10.1.0.0/16"
+                  ]
+                }
+              },
+              {
+                "from_port": {
+                  "constant_value": 22
+                },
+                "to_port": {
+                  "constant_value": 22
+                },
+                "protocol": {
+                  "constant_value": "tcp"
+                },
+                "cidr_blocks": {
+                  "references": [
+                    "var.c"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "variables": {
+        "c": {
+          "default": "10.0.0.0/8"
+        }
+      }
+    }
+  }
+}

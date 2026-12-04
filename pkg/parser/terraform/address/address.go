@@ -5,11 +5,15 @@
  */
 
 // Package address formats Terraform block and instance addresses.
-package tfeval
+package address
 
 import (
+	"strings"
+
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -108,4 +112,53 @@ func isPlainQuotedLiteral(s string) bool {
 		}
 	}
 	return true
+}
+
+// Config strips the count/for_each instance keys of an address, giving the
+// address of the configuration block all its instances share, e.g.
+// `module.staging["prod"].aws_instance.web[2]` -> "module.staging.aws_instance.web".
+// An address that is not a valid traversal has its bracketed groups dropped.
+func Config(address string) string {
+	traversal, diags := hclsyntax.ParseTraversalAbs([]byte(address), "", hcl.Pos{Line: 1, Column: 1})
+	if diags.HasErrors() {
+		return stripIndexGroups(address)
+	}
+
+	canonical := ""
+	for _, step := range traversal {
+		switch t := step.(type) {
+		case hcl.TraverseRoot:
+			canonical = t.Name
+		case hcl.TraverseAttr:
+			canonical += "." + t.Name
+		case hcl.TraverseIndex:
+		}
+	}
+	return canonical
+}
+
+// stripIndexGroups drops the "[...]" groups of s outside quotes. Quote- and
+// escape-aware, since a string key can itself contain a literal "]".
+func stripIndexGroups(s string) string {
+	var out strings.Builder
+	depth := 0
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\\' && inQuotes:
+			i++
+		case c == '"':
+			inQuotes = !inQuotes
+		case c == '[' && !inQuotes:
+			depth++
+		case c == ']' && !inQuotes:
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0:
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
 }

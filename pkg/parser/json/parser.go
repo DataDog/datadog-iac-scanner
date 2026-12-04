@@ -120,6 +120,9 @@ func (p *Parser) ParseLineInfoSection(fileContent []byte, filePath, name string)
 		!looksLikeTerraformPlan(fileContent) || p.mayResolve(fileContent, filePath) {
 		return nil, false
 	}
+	if name == TfplanMetaKey {
+		return parseTFPlanMetaLineInfo(fileContent)
+	}
 	sections, ok := topLevelSections(fileContent)
 	if !ok {
 		return nil, false

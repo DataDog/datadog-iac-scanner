@@ -41,7 +41,7 @@ func writeUnit(t *testing.T, content string) (root, unit string) {
 }
 
 func unitParser(root string, enabled bool) *Parser {
-	p := NewDefaultWithParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
+	p := NewWithoutRegistryAndParams(vfs.DiskFS{}, model.SCIInfo{RepositoryDir: root})
 	if enabled {
 		p.EnableTerragrunt()
 	}

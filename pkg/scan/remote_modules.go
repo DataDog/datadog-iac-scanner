@@ -22,6 +22,7 @@ import (
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
 	tfresolver "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 )
 
@@ -398,4 +399,16 @@ func platformsIncludeTerraform(platforms []string) bool {
 		}
 	}
 	return false
+}
+
+// registerRemoteModules tells the address registry, when plan findings are mapped to HCL, where
+// the scan downloaded remote modules, so plan module calls with remote sources resolve to them.
+func registerRemoteModules(reg *registry.AddressRegistry, modules *terraformModuleSetup) {
+	if reg == nil || len(modules.remoteModules) == 0 {
+		return
+	}
+	reg.SetRemoteModules(func(callerDir, source, version, name string) (string, bool) {
+		module, ok := tfengine.LookupRemoteModule(modules.remoteModules, callerDir, source, version, name)
+		return module.ModuleRoot, ok
+	}, modules.packageRoots)
 }

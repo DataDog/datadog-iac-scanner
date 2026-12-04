@@ -1,0 +1,18 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_instance.web", "mode": "managed", "type": "aws_instance", "name": "web",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+     "values": {"ami": "ami-1", "monitoring": false}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_instance.web", "mode": "managed", "type": "aws_instance", "name": "web",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"ami": "ami-1", "monitoring": false}}}
+  ],
+  "configuration": {"root_module": {"resources": [
+    {"address": "aws_instance.web", "mode": "managed", "type": "aws_instance", "name": "web",
+     "expressions": {"ami": {"constant_value": "ami-1"}, "monitoring": {"constant_value": false}}}
+  ]}}
+}

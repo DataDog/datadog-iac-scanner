@@ -362,6 +362,10 @@ type QueryContext struct {
 	// does not rebuild it per finding.
 	cachedFrameworks []model.Framework
 	frameworksCached bool
+	// fsys reads the scanned files, for line detection outside the rule's documents.
+	fsys vfs.FS
+	// repoPath is the scanned repository root.
+	repoPath string
 }
 
 var (
@@ -553,6 +557,8 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 		findings:                newFindingSet(c.compactFindingsAtDecode, routing),
 		occurrences:             occurrences,
+		fsys:                    c.fsys,
+		repoPath:                c.repoPath,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -1700,6 +1706,15 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		contextLogger.Debug().Msgf("Dropping finding in ignored file %s", vulnerability.FileName)
 		return nil, false
 	}
+	if reported := vulnerability.ReportedComments; reported != nil {
+		// A finding reported in another file than the scanned one (a plan finding mapped to HCL)
+		// is subject to that file's comments.
+		commands, ignoreLines = reported.Commands, reported.IgnoreLines
+		if _, ignored := commands["ignore"]; ignored {
+			contextLogger.Debug().Msgf("Suppressing vulnerability reported in ignored file %s", vulnerability.FileName)
+			MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+		}
+	}
 	if ShouldSkipVulnerability(commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
 		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
 			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
@@ -1713,11 +1728,8 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, true
 	}
 
-	if CheckComment(vulnerability.Line, ignoreLines) {
-		contextLogger.Debug().
-			Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
-		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
-	}
+	suppressByIgnoreLines(ctx, vulnerability, ignoreLines)
+	suppressAtMappedModuleCall(vulnerability)
 
 	// Must follow the ignore-line checks, which use the detected file's lines.
 	file.Reported.Apply(vulnerability)
@@ -1754,6 +1766,12 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 				file.Reported.PathOr(file.FilePath), v.QueryID)
 			return true
 		}
+		// A plan finding mapped into a local module's own files is filtered at its caller too.
+		if call := v.MappedModuleCall; call != nil && RulePathExcluded(call.Filename, rc.IgnorePaths, rc.OnlyPaths) {
+			contextLogger.Debug().Msgf("Dropping finding mapped into a module called from %s for rule %s (rule path filter)",
+				call.Filename, v.QueryID)
+			return true
+		}
 	}
 	if c.reportedFileExcluded(file, v) {
 		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
@@ -1773,8 +1791,13 @@ func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vuln
 }
 
 // findingPaths lists the paths a rule's path filters match a finding against: the
-// file's, plus the file a Terragrunt unit reports the finding on when it differs.
+// file's, plus the file a Terragrunt unit reports the finding on when it differs. A plan finding
+// mapped to HCL is reported in, and filtered by, the HCL file it was mapped to rather than the
+// plan file; one left in the plan keeps the plan's paths.
 func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
+	if v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath {
+		return []string{v.FileName}
+	}
 	paths := file.KnownPaths()
 	if file.TerragruntTranslation != nil && v.FileName != "" && !slices.Contains(paths, v.FileName) {
 		paths = append(paths, v.FileName)
@@ -2583,5 +2606,32 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 			result := call.Val.(sharedQueryCacheResult)
 			return result.queries, result.cacheHit || call.Shared, nil
 		}
+	}
+}
+
+// suppressByIgnoreLines suppresses a finding on an ignored line. A finding reported in another
+// file than the scanned one is also suppressed when the line it is shown at is ignored.
+func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerability, ignoreLines []int) {
+	if CheckComment(vulnerability.Line, ignoreLines) || vulnerability.ReportedComments != nil &&
+		CheckComment(vulnerability.RemediationLocation.Start.Line, ignoreLines) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+	}
+}
+
+// suppressAtMappedModuleCall honors, for a plan finding mapped into a local module's own files, the
+// caller file's disable directive and an ignore comment on the module call's header, as the HCL
+// scan does for its module findings.
+func suppressAtMappedModuleCall(vulnerability *model.Vulnerability) {
+	call, comments := vulnerability.MappedModuleCall, vulnerability.MappedModuleCallComments
+	if call == nil || comments == nil {
+		return
+	}
+	if ShouldSkipVulnerability(comments.Commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
+		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
+	}
+	if CheckComment(call.LineStart, comments.IgnoreLines) {
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 	}
 }

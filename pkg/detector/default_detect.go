@@ -23,6 +23,8 @@ const (
 	// injected into the remapped plan document (see pkg/parser/json/tfplan.go),
 	// so a bare resource-level searchKey can resolve structurally too.
 	tfPlanMinAttributePathLen = 3
+	// resourceKeyword is the top-level "resource" key tfplan documents are remapped under.
+	resourceKeyword = "resource"
 )
 
 type defaultDetectLine struct {
@@ -266,11 +268,11 @@ func encodedAttributePath(path []string, doc map[string]interface{}) ([]string, 
 // expandSearchKeyPath for the expansion rules.
 func terraformPlanPath(searchKey string) ([]string, bool) {
 	comps := expandSearchKeyPath(searchKey)
-	explicitResourcePath := len(comps) > 0 && comps[0] == "resource"
+	explicitResourcePath := len(comps) > 0 && comps[0] == resourceKeyword
 	if explicitResourcePath {
 		comps = comps[1:]
 	}
-	return append([]string{"resource"}, comps...), explicitResourcePath
+	return append([]string{resourceKeyword}, comps...), explicitResourcePath
 }
 
 // handleArrayIndex handles paths that contain numeric segments. It first attempts a

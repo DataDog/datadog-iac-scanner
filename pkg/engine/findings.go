@@ -40,7 +40,7 @@ type findingSet struct {
 	routing FindingRouter
 	// kept maps the identities of the findings in out to their index. Nil
 	// when the set is not reducing by identity, so every finding is appended.
-	kept   map[[sha256.Size]byte]int
+	kept   map[keptKey]int
 	keyBuf []byte
 	// recordDuplicates merges occurrence references by finding identity.
 	// The union is assigned once, after the reporting winner is known.
@@ -54,7 +54,7 @@ type findingSet struct {
 func newFindingSet(compact bool, routing FindingRouter) *findingSet {
 	s := &findingSet{routing: routing}
 	if compact {
-		s.kept = make(map[[sha256.Size]byte]int)
+		s.kept = make(map[keptKey]int)
 	}
 	return s
 }
@@ -89,9 +89,12 @@ func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulne
 }
 
 // keep records v, unless the set already keeps a finding of identity digest
-// that comes first in model.CompareFindings order.
+// from the same Terraform source: the two then give the finding
+// model.MergeDuplicates reports. HCL and plan findings of one identity are all
+// kept, for storage to merge them at once.
 func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
-	if i, ok := s.kept[digest]; ok {
+	key := keptKey{identity: digest, terraformSource: v.TerraformSource}
+	if i, ok := s.kept[key]; ok {
 		if s.recordDuplicates && (len(v.ResourceOccurrences) > 0 || len(s.out[i].ResourceOccurrences) > 0) {
 			if s.occurrences == nil {
 				s.occurrences = make(map[int]model.OccurrenceSet)
@@ -104,13 +107,18 @@ func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
 			}
 			p.Add(v)
 		}
-		if model.CompareFindings(v, &s.out[i]) < 0 {
-			s.out[i] = *v
-		}
+		s.out[i] = model.MergeDuplicates(&s.out[i], v)
 		return
 	}
-	s.kept[digest] = len(s.out)
+	s.kept[key] = len(s.out)
 	s.out = append(s.out, *v)
+}
+
+// keptKey is what the set keeps one finding for: an identity, per Terraform
+// source.
+type keptKey struct {
+	identity        [sha256.Size]byte
+	terraformSource string
 }
 
 // findings returns what the set kept and empties the set.
