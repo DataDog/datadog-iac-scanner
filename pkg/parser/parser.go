@@ -17,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // contentKindParser is an optional parser capability to refine the file kind
@@ -212,6 +213,8 @@ type ParsedDocument struct {
 	// TerragruntTranslation is the Terraform a Terragrunt unit means; nil for
 	// other files.
 	TerragruntTranslation *model.TerragruntTranslation
+	// TerragruntInputs is set for a unit with known inputs.
+	TerragruntInputs map[string]cty.Value
 }
 
 // HasYAMLAliases reports whether this source document contained actual aliases.
@@ -346,6 +349,7 @@ func (c *Parser) parseContent(
 		DirectoryDependent: directoryDependent,
 
 		TerragruntTranslation: out.TerragruntTranslation,
+		TerragruntInputs:      out.TerragruntInputs,
 	}, nil
 }
 

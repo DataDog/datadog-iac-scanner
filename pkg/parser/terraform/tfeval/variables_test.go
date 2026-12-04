@@ -238,3 +238,23 @@ func TestLoadRootVarsKeepsJSONStringsLiteral(t *testing.T) {
 	require.True(t, vars["native_escaped"].RawEquals(cty.StringVal("${literal}")), "native escapes apply")
 	require.True(t, vars["native_directive"].RawEquals(cty.StringVal("on")), "native directives apply")
 }
+
+func TestLoadRootVarsExplicitBeatsUnitInputs(t *testing.T) {
+	root := t.TempDir()
+	unit := writeModule(t, root, "unit", map[string]string{"main.tf": `variable "acl" {}`})
+	plain := writeModule(t, root, "plain", map[string]string{"main.tf": `variable "acl" {}`})
+	public, private := cty.StringVal("public-read"), cty.StringVal("private")
+	inputs := map[string]map[string]cty.Value{unit: {"acl": public}, plain: {"acl": public}}
+
+	e := New()
+	e.SetUnitInputs(inputs)
+	require.True(t, e.LoadRootVars(unit)["acl"].RawEquals(public), "without explicit variables")
+
+	e = New()
+	e.SetUnitInputs(inputs)
+	e.SetExplicitRootVars(map[string]cty.Value{"acl": private})
+	require.True(t, e.LoadRootVars(unit)["acl"].RawEquals(private), "explicit variables win in a unit dir")
+
+	other := writeModule(t, root, "other", map[string]string{"main.tf": `variable "acl" {}`})
+	require.True(t, e.LoadRootVars(other)["acl"].RawEquals(private), "explicit variables apply in every dir")
+}
