@@ -912,6 +912,7 @@ func TestKustomizeLegacyFallbackSuppressionBoundaries(t *testing.T) {
 	const fileID, queryID = "kustomize-source", "kustomize-rule"
 	base := "# dd-iac-scan ignore-line\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: first\nspec:\n  privileged: true\n" +
 		"---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: second\nspec:\n  # dd-iac-scan ignore-line\n  privileged: true\n"
+	selfIgnored := strings.Replace(base, "  privileged: true\n---", "  # dd-iac-scan ignore-line\n  privileged: true\n---", 1)
 	metadata := model.QueryMetadata{Query: "kustomize-source-query", Platform: "Kubernetes", Metadata: map[string]interface{}{
 		"id": queryID, "platform": "Kubernetes", "severity": "HIGH", "queryName": "Kustomize source test",
 	}}
@@ -921,6 +922,7 @@ func TestKustomizeLegacyFallbackSuppressionBoundaries(t *testing.T) {
 		sourceIndex                  int
 		commands                     model.CommentsCommands
 		path                         []interface{}
+		writers                      model.KustomizeWriters
 		wantLine                     int
 		wantSuppressed               bool
 		wantSuppressionJustification string
@@ -931,8 +933,9 @@ func TestKustomizeLegacyFallbackSuppressionBoundaries(t *testing.T) {
 		require.NoError(t, err)
 		file := &model.FileMetadata{ID: fileID, FilePath: "deployments.yaml", Kind: model.KindKUSTOMIZE,
 			SourceDocumentIndex: tc.sourceIndex, Document: docs[0], LineInfoDocument: docs[0], OriginalData: tc.source,
-			Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "first", RenderedName: "prod-first"},
+			Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "first", RenderedName: "prod-first", Writers: tc.writers},
 			Commands:  tc.commands}
+		file.SetLazyLines()
 		file.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
 			t.Fatal("Kustomize locations must not reparse legacy line-info trees")
 			return nil, nil
@@ -950,10 +953,21 @@ func TestKustomizeLegacyFallbackSuppressionBoundaries(t *testing.T) {
 	}
 
 	cases := []sourceFindingCase{
-		{name: "legacy path uses source-free fallback", source: base, sourceIndex: 0,
-			searchKey: "metadata.name={{prod-first}}.spec.privileged", wantLine: 1, wantEmptySourceText: true},
+		{name: "a proven search key is located at its field", source: base, sourceIndex: 0,
+			searchKey: "metadata.name={{prod-first}}.spec.privileged", wantLine: 7},
+		{name: "a proven search key honors its own ignore line", source: selfIgnored, sourceIndex: 0,
+			searchKey: "metadata.name={{prod-first}}.spec.privileged", wantLine: 8, wantSuppressed: true,
+			wantSuppressionJustification: model.SuppressionJustificationIgnoreComment},
+		{name: "a field a transformer could have written is reported at its document and inherits no suppression", source: base,
+			sourceIndex: 0, searchKey: "metadata.name={{prod-first}}.spec.privileged", writers: model.KustomizeWriters{Any: true},
+			wantLine: 2, wantEmptySourceText: true},
+		{name: "known structured missing leaf cannot inherit fallback suppression", source: base, sourceIndex: 0,
+			path: []interface{}{"spec", "renderedOnly"}, wantLine: 2, wantEmptySourceText: true},
 		{name: "unknown structured document cannot inherit first-line suppression", source: base, sourceIndex: -1,
 			path: []interface{}{"spec", "privileged"}, wantLine: 1, wantEmptySourceText: true},
+		{name: "proven structured source still honors its own ignore line", source: selfIgnored, sourceIndex: 0,
+			path: []interface{}{"spec", "privileged"}, wantLine: 8, wantSuppressed: true,
+			wantSuppressionJustification: model.SuppressionJustificationIgnoreComment},
 		{name: "file disable command still applies to fallback", source: base, sourceIndex: -1,
 			searchKey: "metadata.name={{prod-first}}.spec.privileged", commands: model.CommentsCommands{"disable": queryID},
 			wantLine: 1, wantSuppressed: true, wantSuppressionJustification: model.SuppressionJustificationDisableInFile},

@@ -235,3 +235,27 @@ func keys(parts ...string) SourcePath {
 	return path
 }
 
+func TestKustomizeWritersMayWrite(t *testing.T) {
+	privileged := append(keys("spec", "template", "spec", "containers"),
+		PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "securityContext"}, PathSegment{Key: "privileged"})
+	image := append(keys("spec", "template", "spec", "containers"),
+		PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "image"})
+
+	require.False(t, KustomizeWriters{}.MayWrite(privileged), "no transformer above the document")
+	require.True(t, KustomizeWriters{Any: true}.MayWrite(privileged), "a patch may write any field")
+	require.True(t, KustomizeWriters{Any: true}.MayWrite(nil))
+
+	require.True(t, KustomizeWriters{Images: true}.MayWrite(image))
+	require.False(t, KustomizeWriters{Images: true}.MayWrite(privileged))
+	require.True(t, KustomizeWriters{Replicas: true}.MayWrite(keys("spec", "replicas")))
+	require.False(t, KustomizeWriters{Replicas: true}.MayWrite(privileged))
+	require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("metadata", "name")))
+	require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("spec", "template", "spec", "volumes", "configMap", "name")),
+		"name references are rewritten wherever they appear")
+	require.False(t, KustomizeWriters{Names: true}.MayWrite(privileged))
+	require.True(t, KustomizeWriters{Namespaces: true}.MayWrite(keys("metadata", "namespace")))
+	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("metadata", "labels", "app")))
+	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("spec", "selector", "matchLabels", "app")))
+	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("spec", "template", "metadata", "annotations", "a")))
+	require.False(t, KustomizeWriters{Metadata: true}.MayWrite(privileged))
+}
