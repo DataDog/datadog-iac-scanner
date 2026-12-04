@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"path/filepath"
@@ -35,16 +36,19 @@ type sourceDoc struct {
 // never the patch file or the fields changed. A field an overlay patch adds or
 // changes is therefore attributed to the source document, where it may be
 // absent.
-// It fails with a timeout past a deadline, and with a render error when a
-// resource cannot be serialized: the whole root then falls back to the raw
-// scan rather than losing that resource.
-func (r *Renderer) mapResources(res *Result, m resmap.ResMap, rootKust string, rootDeadline time.Time) error {
-	expired := func() bool { return time.Now().After(rootDeadline) || time.Now().After(r.deadline) }
+// It fails with a timeout past a deadline or once the scan is canceled, and
+// with a render error when a resource cannot be serialized: the whole root
+// then falls back to the raw scan rather than losing that resource.
+func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMap, rootKust string,
+	closure map[string]Affixes, rootDeadline time.Time) error {
+	expired := func() bool {
+		return ctx.Err() != nil || time.Now().After(rootDeadline) || time.Now().After(r.deadline)
+	}
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
 	}
 	mode := r.renameMode(res.Reads)
-	g := r.loadGraph(res.Root, rootKust)
+	g := r.loadGraph(res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
 	for _, rs := range m.Resources() {
@@ -248,6 +252,25 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if mode == renameAffix && attr.Kind == namespaceKind {
 		mode = renameAny
 	}
+
+	r.attributeSource(res, origin, attr, &doc, g, mode)
+	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
+		res.MappingFailures++
+	}
+	chain := g.record(attr, doc.FileName)
+	if attr.Generator == nil {
+		attr.Writers = r.fieldWriters(chain, g.count(doc.FileName) == 1)
+	}
+	doc.OriginalData, _ = r.Source(doc.FileName)
+	return doc, true
+}
+
+// attributeSource maps a rendered resource to the file a developer edits: the
+// generating kustomization entry, its source document, or the root
+// kustomization when the origin is unusable.
+func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *model.KustomizeAttribution,
+	doc *model.ResolvedHelm, g *loadGraph, mode renameMode) {
+	rootKust := g.rootKust
 	switch {
 	case origin != nil && origin.ConfiguredIn != "":
 		configuredPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.ConfiguredIn)))
@@ -267,24 +290,21 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 		doc.FileName = r.canonical(originPath)
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
-		doc.SourceDocumentIndex = idx
-		if idx >= 0 {
+		if idx < 0 && mode == renameAny && g.count(doc.FileName) == 1 {
+			// A transformer may have renamed the object, so no name proves its
+			// document. The origin still names the file, reached by a single
+			// chain, and when that file holds a single document of the kind it
+			// can only be that one. The written names stay unknown.
+			idx = onlyDocumentOfKind(r.sourceDocuments(doc.FileName), attr.Kind)
+		} else if idx >= 0 {
 			attr.SourceName, attr.SourceNamespace = src.name, src.namespace
 		}
+		doc.SourceDocumentIndex = idx
 	default:
 		res.MappingFailures++
 		doc.FileName = rootKust
 		attr.SourcePaths = []string{rootKust}
 	}
-	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
-		res.MappingFailures++
-	}
-	chain := g.record(attr, doc.FileName)
-	if attr.Generator == nil {
-		attr.Writers = r.fieldWriters(chain, g.count(doc.FileName) == 1)
-	}
-	doc.OriginalData, _ = r.Source(doc.FileName)
-	return doc, true
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
@@ -329,7 +349,7 @@ func writesMetadata(k *types.Kustomization) bool {
 // matchGenerator returns the generator entry of genKind in file attr renders.
 func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph, file, genKind string,
 	mode renameMode) *types.GeneratorArgs {
-	prefix, suffix, ok := r.affixes(g.record(attr, file), mode, g.count(file))
+	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
 	if !ok {
 		return nil
 	}
@@ -339,7 +359,7 @@ func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph
 // matchDocument returns the document of file attr renders: by exact identity
 // when renaming is absent, by affixes alone when only they rename.
 func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph, file string, mode renameMode) (int, sourceDoc) {
-	prefix, suffix, ok := r.affixes(g.record(attr, file), mode, g.count(file))
+	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
 	switch {
 	case mode == renameNone:
 		return exactDocument(r.sourceDocuments(file), attr.Kind, attr.RenderedName, attr.RenderedNamespace)
@@ -349,25 +369,33 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 	return -1, sourceDoc{}
 }
 
+// planClosure plans root alone, for a render that was not planned with its
+// siblings: the affixes then come from the same walk as in a scan.
+func (r *Renderer) planClosure(root string) map[string]Affixes {
+	for _, planned := range Plan([]string{root}, nil, r.BoundedRead(), r.Canonical) {
+		return planned.Closure
+	}
+	return nil
+}
+
 // affixes returns the name prefix and suffix the kustomizations of chain add,
 // outermost first, and whether they alone explain a rendered name under mode.
 // With affixes, file must be reached by a single chain: two overlays sharing a
 // base apply different transformations, and one chain explains neither.
-func (r *Renderer) affixes(chain []string, mode renameMode, paths int) (prefix, suffix string, ok bool) {
+func (r *Renderer) affixes(g *loadGraph, chain []string, mode renameMode, paths int) (prefix, suffix string, ok bool) {
 	switch {
 	case mode == renameNone:
 		return "", "", true
 	case mode == renameAny || chain == nil || paths != 1:
 		return "", "", false
 	}
-	for _, p := range chain {
-		k, found := r.Kustomization(p)
-		if !found {
-			return "", "", false
-		}
-		prefix, suffix = prefix+k.NamePrefix, k.NameSuffix+suffix
+	// The plan accumulated these along its walk of the same graph. A
+	// directory it did not verify, or reached through several chains, has no
+	// single value: the attribution fails closed.
+	if a, planned := g.closure[filepath.Dir(chain[len(chain)-1])]; planned && !a.MultiChain {
+		return a.Prefix, a.Suffix, true
 	}
-	return prefix, suffix, true
+	return "", "", false
 }
 
 // entries returns what k loads: resources, components and legacy bases.
@@ -379,6 +407,8 @@ func entries(k *types.Kustomization) []string {
 // its root kustomization: every file's first chain and its paths count.
 type loadGraph struct {
 	rootKust string
+	// closure is the plan's verified affixes per kustomization directory.
+	closure map[string]Affixes
 	// chains are the kustomizations from the root down to the one listing a
 	// file as a resource, or to the file itself when it is a kustomization
 	// (a generator's), first found through the resources and components
@@ -407,8 +437,11 @@ type loadGraph struct {
 // loadGraph walks the kustomizations rootKust loads once, depth first in
 // entry order, then counts paths in topological order. Remote entries never
 // match a local file, and missing ones load nothing.
-func (r *Renderer) loadGraph(root, rootKust string) *loadGraph {
-	g := &loadGraph{rootKust: rootKust, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
+func (r *Renderer) loadGraph(root, rootKust string, closure map[string]Affixes) *loadGraph {
+	if closure == nil {
+		closure = r.planClosure(root)
+	}
+	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
 		kusts: map[string]bool{}, past: map[string]bool{}}
 	children, listed := g.children, map[string][]string{}
@@ -658,6 +691,22 @@ func affixDocument(docs []sourceDoc, kind, name, prefix, suffix string) (int, so
 		return -1, sourceDoc{}
 	}
 	return found, docs[found]
+}
+
+// onlyDocumentOfKind returns the index of the only document of kind in docs,
+// or -1 when there is none or several.
+func onlyDocumentOfKind(docs []sourceDoc, kind string) int {
+	found := -1
+	for i, d := range docs {
+		if d.kind != kind {
+			continue
+		}
+		if found >= 0 {
+			return -1
+		}
+		found = i
+	}
+	return found
 }
 
 // exactDocument returns the document of kind named name, the one in namespace
