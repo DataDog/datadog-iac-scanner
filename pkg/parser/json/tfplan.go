@@ -64,6 +64,7 @@ type resourceChangeCorrelation struct {
 	afterUnknownByAddress map[string]any
 	expressionsByAddress  map[string]any
 	provisionersByAddress map[string]any
+	planActionByAddress   map[string]string
 }
 
 // buildResourceChangeCorrelation uses the sections already decoded for the
@@ -75,6 +76,7 @@ func buildResourceChangeCorrelation(resourceChanges, configuration any) resource
 		afterUnknownByAddress: make(map[string]any),
 		expressionsByAddress:  make(map[string]any),
 		provisionersByAddress: make(map[string]any),
+		planActionByAddress:   make(map[string]string),
 	}
 
 	changes, _ := resourceChanges.([]any)
@@ -87,6 +89,9 @@ func buildResourceChangeCorrelation(resourceChanges, configuration any) resource
 		change, _ := resource["change"].(map[string]any)
 		if afterUnknown, ok := change["after_unknown"]; ok {
 			c.afterUnknownByAddress[address] = afterUnknown
+		}
+		if action := ResourceChangeAction(resource); action != "" {
+			c.planActionByAddress[address] = action
 		}
 	}
 
@@ -308,6 +313,9 @@ func varReferenceName(ref string) (string, bool) {
 // resourceMetaFor returns the _dd_tfplan_meta entry of the resource at address.
 func resourceMetaFor(address string, c *resourceChangeCorrelation) map[string]interface{} {
 	meta := map[string]interface{}{planAddressKey: address}
+	if action := c.planActionByAddress[address]; action != "" {
+		meta["plan_action"] = action
+	}
 	if afterUnknown := c.afterUnknownByAddress[address]; afterUnknown != nil {
 		meta["after_unknown"] = afterUnknown
 	}
@@ -1180,4 +1188,50 @@ func formatResourceKeyWithIndex(baseName string, index any) string {
 	default:
 		return baseName
 	}
+}
+
+// Normalized plan change actions of a resource (see planAction). Single actions keep the name
+// Terraform gives them.
+const (
+	planActionCreate  = "create"
+	planActionUpdate  = "update"
+	planActionReplace = "replace"
+	planActionDelete  = "delete"
+	planActionRead    = "read"
+	planActionNoOp    = "no_op"
+)
+
+// ResourceChangeAction returns the normalized action of a resource_changes entry (see planAction),
+// "" for the change of a deposed object (left by an interrupted replacement): it shares the address
+// of the live resource, whose action it is not.
+func ResourceChangeAction(resource map[string]any) string {
+	if resource["deposed"] != nil {
+		return ""
+	}
+	change, _ := resource["change"].(map[string]any)
+	actions, _ := change["actions"].([]any)
+	return planAction(actions)
+}
+
+// planAction normalizes a resource_changes[].change.actions list into one action: create, update,
+// replace (delete then create, or create then delete), delete, read or no_op. "" when the list is
+// missing or not one Terraform plans.
+func planAction(actions []any) string {
+	switch len(actions) {
+	case 1:
+		action, _ := actions[0].(string)
+		switch action {
+		case planActionCreate, planActionUpdate, planActionDelete, planActionRead:
+			return action
+		case "no-op":
+			return planActionNoOp
+		}
+	case 2:
+		first, _ := actions[0].(string)
+		second, _ := actions[1].(string)
+		if first == planActionDelete && second == planActionCreate || first == planActionCreate && second == planActionDelete {
+			return planActionReplace
+		}
+	}
+	return ""
 }

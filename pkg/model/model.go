@@ -137,6 +137,8 @@ type TFPlanResource struct {
 	ModuleCallLine int
 	// ModuleCallComments are the dd-iac-scan comments of ModuleCallFile.
 	ModuleCallComments *FileComments
+	// PlanAction is the plan's normalized change action for the resource, empty when unknown.
+	PlanAction string
 }
 
 // CommentCommand represents a command given from a comment
@@ -1201,6 +1203,9 @@ type Vulnerability struct {
 	// dedup (FirstFindingPerIdentity), the surviving record is marked
 	// TerraformSourceTFPlanHCL.
 	TerraformSource string `db:"terraform_source" json:"terraformSource,omitempty"`
+	// ChangeAction is, for a finding a plan produced, the plan's normalized change action for its
+	// resource (create, update, replace, delete, read, no_op). Empty when unknown.
+	ChangeAction string `json:"changeAction,omitempty"`
 	// ReportedComments, when set, are the dd-iac-scan comments of the file the finding is reported
 	// in, that file not being the scanned one (a plan finding mapped to HCL).
 	ReportedComments *FileComments `json:"-" db:"-"`

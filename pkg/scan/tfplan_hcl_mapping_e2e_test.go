@@ -46,8 +46,9 @@ func loadTFPlanMappingRules(t *testing.T) []model.QueryMetadata {
 }
 
 // scanTFPlanMappingCase scans a fixture case with plan scanning and plan-to-HCL mapping on and
-// describes each finding as "<rule> <file>:<line> <Terraform source> <module instance>", with
-// " suppressed" appended for a suppressed finding.
+// describes each finding as "<rule> <file>:<line> <Terraform source> <module instance> <detection
+// sources> <change action>", the last two as reported in properties.iac_resource, with " suppressed"
+// appended for a suppressed finding.
 func scanTFPlanMappingCase(t *testing.T, name string) []string {
 	t.Helper()
 	return scanTFPlanMappingCaseWithConfig(t, name, &config.IacConfig{})
@@ -93,7 +94,14 @@ func scanTFPlanMappingCaseWithConfig(t *testing.T, name string, cfg *config.IacC
 		if _, instance, found := strings.Cut(v.ModuleCallChain, "|"); found {
 			chain = instance
 		}
-		line := fmt.Sprintf("%s %s:%d %s %s", v.QueryName, filepath.ToSlash(file), v.Line, source, chain)
+		sources, action := "-", "-"
+		if resource := model.IaCResourceForSARIF(v.ChangeAction, v.TerraformSource); resource != nil {
+			sources = fmt.Sprint(resource.DetectionSources)
+			if resource.Change != nil {
+				action = resource.Change.Action
+			}
+		}
+		line := fmt.Sprintf("%s %s:%d %s %s %s %s", v.QueryName, filepath.ToSlash(file), v.Line, source, chain, sources, action)
 		if v.IsSuppressed {
 			line += " suppressed"
 		}
@@ -108,129 +116,132 @@ func scanTFPlanMappingCaseWithConfig(t *testing.T, name string, cfg *config.IacC
 // for_each modules and the origin of their values, counted resources, data sources, plans
 // without configuration, a remote module the scan did not download, ignore comments, and real
 // plans written by terraform for the local provider, a module for_each the HCL scan cannot
-// resolve, and repeated nested blocks.
+// resolve, repeated nested blocks, and the change action each finding reports.
 func TestTFPlanHCLMapping_Cases(t *testing.T) {
 	tests := map[string][]string{
 		// The remote module was not downloaded: its findings go to the module call, not to the
 		// unrelated local directory declaring the same blocks.
 		"remote_module_not_downloaded": {
-			"Review s3_custom_dotted root/main.tf:1 TFPLAN -",
-			"Review s3_custom_text root/main.tf:1 TFPLAN -",
-			"Review s3_public_acl root/main.tf:1 TFPLAN -",
+			"Review s3_custom_dotted root/main.tf:1 TFPLAN - [plan] create",
+			"Review s3_custom_text root/main.tf:1 TFPLAN - [plan] create",
+			"Review s3_public_acl root/main.tf:1 TFPLAN - [plan] create",
 		},
 		// A disable directive at the top of the HCL file suppresses the mapped findings of its rules.
 		"disable_comment": {
-			"Review data_ami main.tf:9 TFPLAN_HCL -",
-			"Review instance_monitoring main.tf:12 TFPLAN_HCL -",
-			"Review s3_custom_dotted main.tf:6 TFPLAN -",
-			"Review s3_custom_text main.tf:3 TFPLAN - suppressed",
-			"Review s3_public_acl main.tf:6 TFPLAN - suppressed",
+			"Review data_ami main.tf:9 TFPLAN_HCL - [hcl plan] -",
+			"Review instance_monitoring main.tf:12 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_dotted main.tf:6 TFPLAN - [plan] create",
+			"Review s3_custom_text main.tf:3 TFPLAN - [plan] create suppressed",
+			"Review s3_public_acl main.tf:6 TFPLAN - [plan] create suppressed",
 		},
 		// A whole-file ignore directive suppresses every finding mapped into the file.
 		"ignore_file": {
-			"Review data_ami main.tf:9 TFPLAN - suppressed",
-			"Review instance_monitoring main.tf:12 TFPLAN - suppressed",
-			"Review s3_custom_dotted main.tf:6 TFPLAN - suppressed",
-			"Review s3_custom_text main.tf:3 TFPLAN - suppressed",
-			"Review s3_public_acl main.tf:6 TFPLAN - suppressed",
+			"Review data_ami main.tf:9 TFPLAN - [plan] - suppressed",
+			"Review instance_monitoring main.tf:12 TFPLAN - [plan] create suppressed",
+			"Review s3_custom_dotted main.tf:6 TFPLAN - [plan] create suppressed",
+			"Review s3_custom_text main.tf:3 TFPLAN - [plan] create suppressed",
+			"Review s3_public_acl main.tf:6 TFPLAN - [plan] create suppressed",
 		},
 		// An ignore comment in the HCL suppresses the plan findings mapped to its line, or shown there.
 		"ignore_comment": {
-			"Review data_ami main.tf:9 TFPLAN_HCL -",
-			"Review instance_monitoring main.tf:12 TFPLAN_HCL -",
-			"Review s3_custom_dotted main.tf:6 TFPLAN - suppressed",
-			"Review s3_custom_text main.tf:2 TFPLAN - suppressed",
-			"Review s3_public_acl main.tf:6 TFPLAN - suppressed",
+			"Review data_ami main.tf:9 TFPLAN_HCL - [hcl plan] -",
+			"Review instance_monitoring main.tf:12 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_dotted main.tf:6 TFPLAN - [plan] create suppressed",
+			"Review s3_custom_text main.tf:2 TFPLAN - [plan] create suppressed",
+			"Review s3_public_acl main.tf:6 TFPLAN - [plan] create suppressed",
 		},
-		// Plans written by terraform: alpha (in plans/) and beta next to its root, both calling the
-		// same module with other values, so each plan maps its own finding into the module.
+		// Plans written by terraform: alpha (in plans/) with a replace, delete, no-op, create and
+		// update mix, beta next to its root, both calling the same module with other values, so each
+		// plan maps its own finding into the module, with its own action.
 		"local_provider_plans": {
-			"Local file is world writable modules/bundle/main.tf:13 TFPLAN_HCL module.bundle",
-			"Local file is world writable modules/bundle/main.tf:19 TFPLAN_HCL module.bundle",
-			"Local file is world writable modules/bundle/main.tf:19 TFPLAN_HCL module.bundle",
-			"Local file is world writable modules/bundle/main.tf:25 TFPLAN_HCL module.bundle",
-			"Local file is world writable modules/bundle/main.tf:25 TFPLAN_HCL module.bundle",
-			"Local file is world writable modules/bundle/nested/main.tf:8 TFPLAN_HCL module.bundle.module.nested",
-			"Local file is world writable roots/alpha/main.tf:12 TFPLAN_HCL -",
-			"Local file is world writable roots/alpha/main.tf:19 TFPLAN_HCL -",
-			"Local file is world writable roots/beta/main.tf:12 TFPLAN_HCL -",
-			"Terraform data input is insecure roots/alpha/main.tf:23 TFPLAN_HCL -",
+			"Local file is world writable modules/bundle/main.tf:13 TFPLAN_HCL module.bundle [hcl plan] no_op",
+			"Local file is world writable modules/bundle/main.tf:19 TFPLAN_HCL module.bundle [hcl plan] create",
+			"Local file is world writable modules/bundle/main.tf:19 TFPLAN_HCL module.bundle [hcl plan] no_op",
+			"Local file is world writable modules/bundle/main.tf:25 TFPLAN_HCL module.bundle [hcl plan] create",
+			"Local file is world writable modules/bundle/main.tf:25 TFPLAN_HCL module.bundle [hcl plan] no_op",
+			"Local file is world writable modules/bundle/nested/main.tf:8 TFPLAN_HCL module.bundle.module.nested [hcl plan] no_op",
+			"Local file is world writable roots/alpha/main.tf:12 TFPLAN_HCL - [hcl plan] replace",
+			"Local file is world writable roots/alpha/main.tf:19 TFPLAN_HCL - [hcl plan] create",
+			"Local file is world writable roots/beta/main.tf:12 TFPLAN_HCL - [hcl plan] create",
+			"Terraform data input is insecure roots/alpha/main.tf:23 TFPLAN_HCL - [hcl plan] update",
 		},
 		// Both plans sit in a shared directory, next to neither root; the count instances of web
-		// merge into one finding.
+		// merge into one finding, which keeps the change action of the instance that matters most
+		// (web[0] is unchanged, web[1] created).
 		"aws_shared_plans": {
-			"Review instance_monitoring env/prod/main.tf:6 TFPLAN_HCL -",
-			"Review s3_custom_dotted env/prod/main.tf:3 TFPLAN_HCL -",
-			"Review s3_custom_dotted env/staging/main.tf:3 TFPLAN_HCL -",
-			"Review s3_custom_text env/prod/main.tf:2 TFPLAN_HCL -",
-			"Review s3_custom_text env/staging/main.tf:2 TFPLAN_HCL -",
-			"Review s3_public_acl env/prod/main.tf:3 TFPLAN_HCL -",
-			"Review s3_public_acl env/staging/main.tf:3 TFPLAN_HCL -",
+			"Review instance_monitoring env/prod/main.tf:6 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_dotted env/prod/main.tf:3 TFPLAN_HCL - [hcl plan] update",
+			"Review s3_custom_dotted env/staging/main.tf:3 TFPLAN_HCL - [hcl plan] no_op",
+			"Review s3_custom_text env/prod/main.tf:2 TFPLAN_HCL - [hcl plan] update",
+			"Review s3_custom_text env/staging/main.tf:2 TFPLAN_HCL - [hcl plan] no_op",
+			"Review s3_public_acl env/prod/main.tf:3 TFPLAN_HCL - [hcl plan] update",
+			"Review s3_public_acl env/staging/main.tf:3 TFPLAN_HCL - [hcl plan] no_op",
 			// The open ingress comes from the module variable's default; the port finding names
 			// from_port, which the module hardcodes.
-			"Security group ingress open to the internet modules/network/main.tf:7 TFPLAN module.network",
-			"Security group ingress port open to the internet modules/network/main.tf:19 TFPLAN module.network",
+			"Security group ingress open to the internet modules/network/main.tf:7 TFPLAN module.network [plan] replace",
+			"Security group ingress port open to the internet modules/network/main.tf:19 TFPLAN module.network [plan] replace",
 		},
 		// Two copies of one root, with their plans in a shared directory, declare the same addresses:
 		// each plan maps to the root whose literals it agrees with.
 		"copied_roots": {
-			"Review s3_custom_dotted env/prod/main.tf:3 TFPLAN_HCL -",
-			"Review s3_custom_dotted env/staging/main.tf:3 TFPLAN_HCL -",
-			"Review s3_custom_text env/prod/main.tf:2 TFPLAN_HCL -",
-			"Review s3_custom_text env/staging/main.tf:2 TFPLAN_HCL -",
-			"Review s3_public_acl env/prod/main.tf:3 TFPLAN_HCL -",
-			"Review s3_public_acl env/staging/main.tf:3 TFPLAN_HCL -",
+			"Review s3_custom_dotted env/prod/main.tf:3 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_dotted env/staging/main.tf:3 TFPLAN_HCL - [hcl plan] no_op",
+			"Review s3_custom_text env/prod/main.tf:2 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_text env/staging/main.tf:2 TFPLAN_HCL - [hcl plan] no_op",
+			"Review s3_public_acl env/prod/main.tf:3 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_public_acl env/staging/main.tf:3 TFPLAN_HCL - [hcl plan] no_op",
 		},
 		// Each plan maps to its own root, not to the other root declaring the same bucket.
 		"plans_apart_from_roots": {
-			"Review s3_custom_dotted envs/a/main.tf:4 TFPLAN -",
-			"Review s3_custom_dotted envs/b/main.tf:8 TFPLAN -",
-			"Review s3_custom_text envs/a/main.tf:2 TFPLAN -",
-			"Review s3_custom_text envs/b/main.tf:6 TFPLAN -",
-			"Review s3_public_acl envs/a/main.tf:4 TFPLAN -",
-			"Review s3_public_acl envs/b/main.tf:8 TFPLAN -",
+			"Review s3_custom_dotted envs/a/main.tf:4 TFPLAN - [plan] create",
+			"Review s3_custom_dotted envs/b/main.tf:8 TFPLAN - [plan] create",
+			"Review s3_custom_text envs/a/main.tf:2 TFPLAN - [plan] create",
+			"Review s3_custom_text envs/b/main.tf:6 TFPLAN - [plan] create",
+			"Review s3_public_acl envs/a/main.tf:4 TFPLAN - [plan] create",
+			"Review s3_public_acl envs/b/main.tf:8 TFPLAN - [plan] create",
 		},
 		// Values set by the module call, the module itself, a variable default, through for_each
 		// instances and nested modules; the plan has no instance of module.fe["y"].module.inner.
 		"module_origins": {
-			"Review s3_custom_dotted modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted",
-			"Review s3_custom_dotted modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner",
-			"Review s3_custom_dotted modules/inner/main.tf:3 TFPLAN_HCL module.fe[\"x\"].module.inner",
-			"Review s3_custom_dotted modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner",
-			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"]",
-			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"]",
-			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.storage",
-			"Review s3_custom_text modules/defaulted/main.tf:2 TFPLAN_HCL module.defaulted",
-			"Review s3_custom_text modules/inner/main.tf:2 HCL module.fe[\"y\"].module.inner",
-			"Review s3_custom_text modules/inner/main.tf:2 TFPLAN_HCL module.fe[\"x\"].module.inner",
-			"Review s3_custom_text modules/inner/main.tf:2 TFPLAN_HCL module.storage.module.inner",
-			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"x\"]",
-			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"y\"]",
-			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.storage",
-			"Review s3_public_acl modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted",
-			"Review s3_public_acl modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner",
-			"Review s3_public_acl modules/inner/main.tf:3 TFPLAN_HCL module.fe[\"x\"].module.inner",
-			"Review s3_public_acl modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner",
-			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"]",
-			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"]",
-			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.storage",
+			"Review s3_custom_dotted modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted [hcl plan] create",
+			"Review s3_custom_dotted modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner [hcl] -",
+			"Review s3_custom_dotted modules/inner/main.tf:3 TFPLAN_HCL module.fe[\"x\"].module.inner [hcl plan] create",
+			"Review s3_custom_dotted modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+			"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.storage [hcl plan] create",
+			"Review s3_custom_text modules/defaulted/main.tf:2 TFPLAN_HCL module.defaulted [hcl plan] create",
+			"Review s3_custom_text modules/inner/main.tf:2 HCL module.fe[\"y\"].module.inner [hcl] -",
+			"Review s3_custom_text modules/inner/main.tf:2 TFPLAN_HCL module.fe[\"x\"].module.inner [hcl plan] create",
+			"Review s3_custom_text modules/inner/main.tf:2 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+			"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.storage [hcl plan] create",
+			"Review s3_public_acl modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted [hcl plan] create",
+			"Review s3_public_acl modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner [hcl] -",
+			"Review s3_public_acl modules/inner/main.tf:3 TFPLAN_HCL module.fe[\"x\"].module.inner [hcl plan] create",
+			"Review s3_public_acl modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+			"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.storage [hcl plan] create",
 		},
 		// The HCL scan cannot resolve the module's for_each and evaluates it once, unkeyed: both
-		// plan instances merge with that finding. That evaluation leaves the bucket name unknown,
-		// so the rule naming the bucket only finds the plan instances.
+		// plan instances merge with that finding, which keeps the action that matters most. That
+		// evaluation leaves the bucket name unknown, so the rule naming the bucket only finds the
+		// plan instances, each reported with its own action.
 		"unresolved_module_key": {
-			"Review s3_custom_dotted modules/store/main.tf:4 TFPLAN_HCL module.store",
-			"Review s3_custom_text modules/store/main.tf:2 TFPLAN module.store[\"a\"]",
-			"Review s3_custom_text modules/store/main.tf:2 TFPLAN module.store[\"b\"]",
-			"Review s3_public_acl modules/store/main.tf:4 TFPLAN_HCL module.store",
+			"Review s3_custom_dotted modules/store/main.tf:4 TFPLAN_HCL module.store [hcl plan] create",
+			"Review s3_custom_text modules/store/main.tf:2 TFPLAN module.store[\"a\"] [plan] no_op",
+			"Review s3_custom_text modules/store/main.tf:2 TFPLAN module.store[\"b\"] [plan] create",
+			"Review s3_public_acl modules/store/main.tf:4 TFPLAN_HCL module.store [hcl plan] create",
 		},
 		// The plan lists the open ingress first, as Terraform orders a set by value; its constant
 		// arguments match it to the second block, where the port finding goes, not to the first
 		// block and its ignore comment. A finding naming only the ingress list stays on the first
 		// block, as the HCL scan reports it.
 		"repeated_blocks": {
-			"Security group ingress open to the internet main.tf:6 TFPLAN - suppressed",
-			"Security group ingress port open to the internet main.tf:14 TFPLAN -",
+			"Security group ingress open to the internet main.tf:6 TFPLAN - [plan] update suppressed",
+			"Security group ingress port open to the internet main.tf:14 TFPLAN - [plan] update",
 		},
 		// Both ingress blocks have the same constant arguments: the open one cannot be told apart,
 		// so the port finding goes to the resource's own line, which the first block's ignore
@@ -238,47 +249,47 @@ func TestTFPlanHCLMapping_Cases(t *testing.T) {
 		// The attribute is set in override.tf, which replaces main.tf's value: the plan finding goes
 		// there, merges with the HCL finding, and main.tf's disable directive does not apply.
 		"override_files": {
-			"Review db_encryption override.tf:2 TFPLAN_HCL -",
+			"Review db_encryption override.tf:2 TFPLAN_HCL - [hcl plan] create",
 		},
 		// A Terraform JSON configuration is registered too: the plan finding maps to it and merges
 		// with the HCL finding.
 		"tf_json": {
-			"Review instance_monitoring main.tf.json:4 TFPLAN_HCL -",
-			"Review instance_monitoring_disabled main.tf.json:6 TFPLAN_HCL -",
+			"Review instance_monitoring main.tf.json:4 TFPLAN_HCL - [hcl plan] create",
+			"Review instance_monitoring_disabled main.tf.json:6 TFPLAN_HCL - [hcl plan] create",
 		},
 		// A local module's override file sets the flagged attribute: the plan finding is reported
 		// there and merges with the HCL finding of the module.
 		"module_override_files": {
-			"Review db_encryption modules/db/override.tf:2 TFPLAN_HCL module.db",
+			"Review db_encryption modules/db/override.tf:2 TFPLAN_HCL module.db [hcl plan] create",
 		},
 		// monitoring is set from a variable in override.tf, replacing main.tf's true: the attribute
 		// finding is reported at override.tf, which main.tf's disable directive does not cover. The
 		// resource-level finding stays on the primary block.
 		"override_monitoring": {
-			"Review instance_monitoring main.tf:2 TFPLAN_HCL -",
-			"Review instance_monitoring_disabled override.tf:2 TFPLAN_HCL -",
+			"Review instance_monitoring main.tf:2 TFPLAN_HCL - [hcl plan] create",
+			"Review instance_monitoring_disabled override.tf:2 TFPLAN_HCL - [hcl plan] create",
 		},
 		// Plan-only findings mapped into a local module's own file: the caller's ignore comment on
 		// the module call's header suppresses the one it reaches, not the other call's.
 		"module_call_suppression": {
-			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db suppressed",
-			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db2",
+			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db [plan] create suppressed",
+			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db2 [plan] create",
 		},
 		// The caller file's disable directive suppresses it too.
 		"module_call_disable": {
-			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db suppressed",
+			"Review db_encryption modules/db/main.tf:3 TFPLAN module.db [plan] create suppressed",
 		},
 		"repeated_blocks_unmatched": {
-			"Security group ingress open to the internet main.tf:9 TFPLAN - suppressed",
-			"Security group ingress port open to the internet main.tf:7 TFPLAN -",
+			"Security group ingress open to the internet main.tf:9 TFPLAN - [plan] update suppressed",
+			"Security group ingress port open to the internet main.tf:7 TFPLAN - [plan] update",
 		},
 		// Count instances collapse with their HCL finding; data sources map too.
 		"count_and_data": {
-			"Review data_ami main.tf:8 TFPLAN_HCL -",
-			"Review instance_monitoring main.tf:11 TFPLAN_HCL -",
-			"Review s3_custom_dotted main.tf:5 TFPLAN -",
-			"Review s3_custom_text main.tf:2 TFPLAN -",
-			"Review s3_public_acl main.tf:5 TFPLAN -",
+			"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -",
+			"Review instance_monitoring main.tf:11 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_custom_dotted main.tf:5 TFPLAN - [plan] create",
+			"Review s3_custom_text main.tf:2 TFPLAN - [plan] create",
+			"Review s3_public_acl main.tf:5 TFPLAN - [plan] create",
 		},
 		// The plan declares no more than a bucket both roots declare, and sits as close to both: it is
 		// not mapped rather than mapped to a guessed root.
@@ -289,30 +300,43 @@ func TestTFPlanHCLMapping_Cases(t *testing.T) {
 		// same source: the call's constant arguments map the plan to its root whatever the parse
 		// order.
 		"duplicate_module_calls": {
-			"Review s3_custom_dotted A/aws.tf:4 TFPLAN module.m",
-			"Review s3_custom_dotted mods/x/main.tf:11 HCL module.m",
-			"Review s3_custom_text A/aws.tf:4 TFPLAN module.m",
-			"Review s3_public_acl A/aws.tf:4 TFPLAN module.m",
-			"Review s3_public_acl mods/x/main.tf:11 HCL module.m",
+			"Review s3_custom_dotted A/aws.tf:4 TFPLAN module.m [plan] create",
+			"Review s3_custom_dotted mods/x/main.tf:11 HCL module.m [hcl] -",
+			"Review s3_custom_text A/aws.tf:4 TFPLAN module.m [plan] create",
+			"Review s3_public_acl A/aws.tf:4 TFPLAN module.m [plan] create",
+			"Review s3_public_acl mods/x/main.tf:11 HCL module.m [hcl] -",
 		},
 		// Two roots made only of the same module call: the plan's variable default maps it to its
 		// root.
 		"module_only_roots": {
-			"Review s3_custom_dotted mods/collector/main.tf:11 HCL module.collector",
-			"Review s3_custom_dotted mods/collector/main.tf:11 TFPLAN_HCL module.collector",
-			"Review s3_custom_text roots/otel-a/main.tf:8 TFPLAN module.collector",
-			"Review s3_public_acl mods/collector/main.tf:11 HCL module.collector",
-			"Review s3_public_acl mods/collector/main.tf:11 TFPLAN_HCL module.collector",
+			"Review s3_custom_dotted mods/collector/main.tf:11 HCL module.collector [hcl] -",
+			"Review s3_custom_dotted mods/collector/main.tf:11 TFPLAN_HCL module.collector [hcl plan] create",
+			"Review s3_custom_text roots/otel-a/main.tf:8 TFPLAN module.collector [plan] create",
+			"Review s3_public_acl mods/collector/main.tf:11 HCL module.collector [hcl] -",
+			"Review s3_public_acl mods/collector/main.tf:11 TFPLAN_HCL module.collector [hcl plan] create",
 		},
 		"multicloud_root": {
-			"Review s3_custom_dotted own/aws.tf:4 TFPLAN -",
-			"Review s3_custom_text own/aws.tf:2 TFPLAN -",
-			"Review s3_public_acl own/aws.tf:4 TFPLAN -",
+			"Review s3_custom_dotted own/aws.tf:4 TFPLAN - [plan] create",
+			"Review s3_custom_text own/aws.tf:2 TFPLAN - [plan] create",
+			"Review s3_public_acl own/aws.tf:4 TFPLAN - [plan] create",
 		},
 		"ambiguous_root": {
-			"Review s3_custom_dotted plans/b-emptyconfig.tfplan.json:16 TFPLAN -",
-			"Review s3_custom_text plans/b-emptyconfig.tfplan.json:15 TFPLAN -",
-			"Review s3_public_acl plans/b-emptyconfig.tfplan.json:16 TFPLAN -",
+			"Review s3_custom_dotted plans/b-emptyconfig.tfplan.json:16 TFPLAN - [plan] create",
+			"Review s3_custom_text plans/b-emptyconfig.tfplan.json:15 TFPLAN - [plan] create",
+			"Review s3_public_acl plans/b-emptyconfig.tfplan.json:16 TFPLAN - [plan] create",
+		},
+		// Each change action of a plan, a replace planned in either order, and count instances whose
+		// actions differ, in either order: the merged finding keeps the action that matters most. The
+		// deleted resource is in no document scanned and has no finding.
+		"plan_actions": {
+			"Review instance_monitoring main.tf:1 TFPLAN_HCL - [hcl plan] create",
+			"Review instance_monitoring main.tf:13 TFPLAN_HCL - [hcl plan] replace",
+			"Review instance_monitoring main.tf:20 TFPLAN_HCL - [hcl plan] no_op",
+			"Review instance_monitoring main.tf:24 TFPLAN_HCL - [hcl plan] update",
+			"Review instance_monitoring main.tf:29 TFPLAN_HCL - [hcl plan] update",
+			"Review instance_monitoring main.tf:34 TFPLAN_HCL - [hcl plan] replace",
+			"Review instance_monitoring main.tf:5 TFPLAN_HCL - [hcl plan] update",
+			"Review instance_monitoring main.tf:9 TFPLAN_HCL - [hcl plan] replace",
 		},
 	}
 	for name, want := range tests {
@@ -340,38 +364,38 @@ func TestTFPlanHCLMapping_RulePathFilters(t *testing.T) {
 		want []string
 	}{
 		"no filter": {cfg: &config.IacConfig{}, want: []string{
-			"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN -",
-			"Review s3_custom_text infra/app/main.tf:2 TFPLAN -",
-			"Review s3_public_acl infra/app/main.tf:4 TFPLAN -",
+			"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+			"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
+			"Review s3_public_acl infra/app/main.tf:4 TFPLAN - [plan] create",
 		}},
 		"ignore-paths matching the mapped HCL file": {
 			cfg: ruleConfig(config.IacRuleConfig{IgnorePaths: []string{"**/rule_path_filters/infra/**"}}),
 			want: []string{
-				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN -",
-				"Review s3_custom_text infra/app/main.tf:2 TFPLAN -",
+				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+				"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
 			},
 		},
 		"ignore-paths matching only the plan file": {
 			cfg: ruleConfig(config.IacRuleConfig{IgnorePaths: []string{"**/rule_path_filters/plans/**"}}),
 			want: []string{
-				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN -",
-				"Review s3_custom_text infra/app/main.tf:2 TFPLAN -",
-				"Review s3_public_acl infra/app/main.tf:4 TFPLAN -",
+				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+				"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
+				"Review s3_public_acl infra/app/main.tf:4 TFPLAN - [plan] create",
 			},
 		},
 		"only-paths matching the mapped HCL file": {
 			cfg: ruleConfig(config.IacRuleConfig{OnlyPaths: []string{"**/rule_path_filters/infra/**"}}),
 			want: []string{
-				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN -",
-				"Review s3_custom_text infra/app/main.tf:2 TFPLAN -",
-				"Review s3_public_acl infra/app/main.tf:4 TFPLAN -",
+				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+				"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
+				"Review s3_public_acl infra/app/main.tf:4 TFPLAN - [plan] create",
 			},
 		},
 		"only-paths matching only the plan file": {
 			cfg: ruleConfig(config.IacRuleConfig{OnlyPaths: []string{"**/rule_path_filters/plans/**"}}),
 			want: []string{
-				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN -",
-				"Review s3_custom_text infra/app/main.tf:2 TFPLAN -",
+				"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+				"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
 			},
 		},
 	}

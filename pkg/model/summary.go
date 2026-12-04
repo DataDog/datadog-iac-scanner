@@ -51,6 +51,8 @@ type VulnerableFile struct {
 	ModuleCallChain string `json:"module_call_chain,omitempty"`
 	// TerraformSource mirrors Vulnerability.TerraformSource.
 	TerraformSource string `json:"terraform_source,omitempty"`
+	// ChangeAction mirrors Vulnerability.ChangeAction.
+	ChangeAction string `json:"-"`
 	// ModuleAttribution: declaration and body locations for instantiated module findings.
 	ModuleAttribution *ModuleAttribution `json:"-"`
 	// ReportLocation is the resolved location, copied from finding routing.
@@ -418,6 +420,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			SuppressionJustification: item.SuppressionJustification,
 			ModuleCallChain:          item.ModuleCallChain,
 			TerraformSource:          item.TerraformSource,
+			ChangeAction:             item.ChangeAction,
 			ModuleAttribution:        cloneModuleAttributionSummary(item.ModuleAttribution),
 			ReportLocation:           reportLocation,
 			FileID:                   item.FileID,

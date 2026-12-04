@@ -16,7 +16,8 @@
             "bucket": {
               "constant_value": "logs-planned"
             }
-          }
+          },
+          "plan_action": "update"
         },
         "module.app.logs[\"eu\"]": {
           "address": "module.app.aws_s3_bucket.logs[\"eu\"]",
