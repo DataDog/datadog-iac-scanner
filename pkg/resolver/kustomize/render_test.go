@@ -1916,7 +1916,7 @@ func planTree(t *testing.T, files map[string]string, charts ...string) (string, 
 	for _, c := range charts {
 		chartDirs = append(chartDirs, filepath.Join(dir, c))
 	}
-	return dir, Plan(dirs, chartDirs, r.BoundedRead(), r.Canonical)
+	return dir, Plan(dirs, chartDirs, nil, r.BoundedRead(), r.Canonical)
 }
 
 func TestPlan(t *testing.T) {
@@ -2036,7 +2036,7 @@ func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
 				}
 				return r.Canonical(path)
 			}
-			roots := Plan(dirs, nil, read, canonical)
+			roots := Plan(dirs, nil, nil, read, canonical)
 			if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "root") || roots[0].Skip != ReasonPlanSkip {
 				t.Fatalf("roots %+v", roots)
 			}
@@ -2062,7 +2062,7 @@ func TestPlanUnknownDependencySubsetSkipsOnlyThatRoot(t *testing.T) {
 	}
 	dir := writeTree(t, files)
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "root"), filepath.Join(dir, "base")}, nil,
+	roots := Plan([]string{filepath.Join(dir, "root"), filepath.Join(dir, "base")}, nil, nil,
 		r.BoundedRead(), r.Canonical)
 	require.Len(t, roots, 2)
 	require.Equal(t, filepath.Join(dir, "base"), roots[0].Dir)
@@ -2079,7 +2079,7 @@ func TestPlanFollowsConfinedDependenciesOutsideCandidateSet(t *testing.T) {
 		"base/deployment.yaml":       "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
 	})
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}, nil,
+	roots := Plan([]string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}, nil, nil,
 		r.BoundedRead(), r.Canonical)
 	require.Len(t, roots, 1, "only discovered candidate directories can become roots")
 	require.Equal(t, filepath.Join(dir, "overlay"), roots[0].Dir)
@@ -2114,7 +2114,7 @@ func TestPlanPreservesEdgesFromMultipleKustomizationFiles(t *testing.T) {
 			roots := Plan([]string{
 				filepath.Join(dir, "overlay"), filepath.Join(dir, "base-a"), filepath.Join(dir, "base-legacy"),
 				filepath.Join(dir, "base-b"), filepath.Join(dir, "component"),
-			}, nil, r.BoundedRead(), r.Canonical)
+			}, nil, nil, r.BoundedRead(), r.Canonical)
 			require.Len(t, roots, 1, "every referenced base must stay out of standalone root selection")
 			require.Equal(t, filepath.Join(dir, "overlay"), roots[0].Dir)
 			require.Equal(t, ReasonPlanSkip, roots[0].Skip, "multiple kustomization files are refused for rendering")
@@ -2174,7 +2174,7 @@ func TestPlanReadFailuresSkipTheUnreadableRoot(t *testing.T) {
 			r := NewRenderer(fsys, dir, 5<<20)
 			roots := Plan([]string{
 				filepath.Join(dir, "overlay"), filepath.Join(dir, "base"),
-			}, nil, r.BoundedRead(), r.Canonical)
+			}, nil, nil, r.BoundedRead(), r.Canonical)
 			require.Len(t, roots, 2, "the base is not known to be referenced, so it stays a root")
 			require.Equal(t, filepath.Join(dir, "overlay"), roots[1].Dir)
 			require.Equal(t, ReasonPlanSkip, roots[1].Skip, "an unreadable kustomization skips its root")
@@ -2206,7 +2206,7 @@ func TestPlanDiamond(t *testing.T) {
 		dirs = append(dirs, filepath.Join(dir, filepath.Dir(d)))
 	}
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan(dirs, nil, r.BoundedRead(), r.Canonical)
+	roots := Plan(dirs, nil, nil, r.BoundedRead(), r.Canonical)
 	if len(roots) != 1 || roots[0].Skip != "" {
 		t.Fatalf("roots %+v", roots)
 	}
@@ -2248,7 +2248,7 @@ func TestPlanSymlinkedBase(t *testing.T) {
 		t.Skip(err)
 	}
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "base"), filepath.Join(dir, "o")}, nil,
+	roots := Plan([]string{filepath.Join(dir, "base"), filepath.Join(dir, "o")}, nil, nil,
 		r.BoundedRead(), r.Canonical)
 	if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "o") || roots[0].Skip != "" {
 		t.Fatalf("roots %+v", roots)
@@ -2290,7 +2290,7 @@ func TestPlanSymlinkConfined(t *testing.T) {
 	r := NewRenderer(nil, dir, 5<<20)
 	bounded := r.BoundedRead()
 	var attempted, read []string
-	roots := Plan([]string{filepath.Join(dir, "o"), filepath.Join(dir, "b")}, nil,
+	roots := Plan([]string{filepath.Join(dir, "o"), filepath.Join(dir, "b")}, nil, nil,
 		func(p string) ([]byte, error) {
 			attempted = append(attempted, p)
 			b, err := bounded(p)
@@ -2352,7 +2352,7 @@ func BenchmarkPlan(b *testing.B) {
 	canonical := func(p string) (string, bool) { return filepath.Clean(p), true }
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		Plan(abs, nil, content, canonical)
+		Plan(abs, nil, nil, content, canonical)
 	}
 }
 
@@ -2698,6 +2698,139 @@ func TestRenderIdentityDistinctRenderedObjects(t *testing.T) {
 	require.NotEqual(t, ids[0], ids[1], "namespace is part of the rendered Kubernetes identity")
 }
 
+func TestDeployedDirs(t *testing.T) {
+	const app = "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n"
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n"
+	gitRepo := func(ns, url string) string {
+		return "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\n  namespace: " + ns + "\nspec:\n  url: " + url + "\n"
+	}
+	const ref = "  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	cases := []struct {
+		name string
+		docs []string
+		want []string
+	}{
+		{"argo source, revision ignored", []string{app + "  source:\n    repoURL: https://github.com/acme/repo.git\n    targetRevision: other-branch\n    path: a1\n"}, []string{"a1"}},
+		{"argo other repo", []string{app + "  source:\n    repoURL: https://github.com/other/repo.git\n    path: a2\n"}, nil},
+		{"argo sources override source", []string{app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: a3\n  sources:\n    - repoURL: https://github.com/acme/repo\n      path: a4\n    - repoURL: https://github.com/other/repo\n      path: a5\n"}, []string{"a4"}},
+		{"application of another group", []string{"apiVersion: example.com/v1\nkind: Application\nmetadata:\n  name: x\nspec:\n  source:\n    repoURL: https://github.com/acme/repo\n    path: a6\n", app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: a7\n"}, []string{"a7"}},
+		{"path leaving the repo", []string{app + "  source:\n    repoURL: https://github.com/acme/repo\n    path: ../outside\n"}, nil},
+		{"flux kustomization before its source", []string{fk + "  path: ./f1\n" + ref, gitRepo("flux-system", "ssh://git@github.com/acme/repo")}, []string{"f1"}},
+		{"flux omitted path is the repo root", []string{fk + ref, gitRepo("flux-system", "https://github.com/acme/repo")}, []string{"."}},
+		{"flux same name other namespace only", []string{fk + "  path: ./f2\n" + ref, gitRepo("other", "https://github.com/acme/repo")}, nil},
+		{"flux explicit cross-namespace ref", []string{fk + "  path: ./f3\n" + ref + "    namespace: other\n", gitRepo("other", "https://github.com/acme/repo"), gitRepo("flux-system", "https://github.com/evil/repo")}, []string{"f3"}},
+		{"flux source of another repo", []string{fk + "  path: ./f4\n" + ref, gitRepo("flux-system", "https://github.com/evil/repo")}, nil},
+		{"flux OCIRepository ref", []string{fk + "  path: ./f5\n  sourceRef:\n    kind: OCIRepository\n    name: repo\n", "apiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: repo\n  namespace: flux-system\nspec:\n  url: oci://registry/acme/repo\n"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			var candidates []string
+			for i, d := range tc.docs {
+				files[fmt.Sprintf("deploy/%d.yaml", i)] = d
+			}
+			dir := writeTree(t, files)
+			for i := range tc.docs {
+				candidates = append(candidates, filepath.Join(dir, fmt.Sprintf("deploy/%d.yaml", i)))
+			}
+			got := DeployedDirs(dir, candidates, "git@github.com:acme/repo.git", os.ReadFile)
+			var want []string
+			for _, w := range tc.want {
+				want = append(want, filepath.Join(dir, w))
+			}
+			if !reflect.DeepEqual(got, want) && (len(got) != 0 || len(want) != 0) {
+				t.Fatalf("want %v, got %v", want, got)
+			}
+			if got := DeployedDirs(dir, candidates, "", os.ReadFile); got != nil {
+				t.Fatalf("empty repo URL must disable the feature, got %v", got)
+			}
+		})
+	}
+}
+
+func TestDeployedDirsBoundLinear(t *testing.T) {
+	const n = 50
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: missing\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/other.git\n"
+	docs := make([]string, 0, 2*n)
+	for i := 0; i < n; i++ {
+		docs = append(docs, fk, gitRepo)
+	}
+	files := map[string]string{"deploy.yaml": strings.Join(docs, "---\n")}
+	dir := writeTree(t, files)
+	deployed := DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile)
+	if len(deployed.Dirs) != 0 {
+		t.Fatalf("deployed %v", deployed.Dirs)
+	}
+	// One probe per lookup at most: the index misses without scanning.
+	if deployed.Probes > n {
+		t.Fatalf("deployed resolution probed %d times, want at most %d", deployed.Probes, n)
+	}
+}
+
+func TestDeployedDirsConcurrent(t *testing.T) {
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/repo.git\n"
+	dir := writeTree(t, map[string]string{"deploy.yaml": fk + "---\n" + gitRepo})
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+				"https://github.com/acme/repo.git", os.ReadFile)
+		}()
+	}
+	wg.Wait()
+}
+
+func TestDeployedDirsSameIdentityBucket(t *testing.T) {
+	const n = 50
+	const fk = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\n  namespace: flux-system\nspec:\n  path: p\n  sourceRef:\n    kind: GitRepository\n    name: repo\n"
+	const gitRepo = "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/other.git\n"
+	docs := make([]string, 0, 2*n)
+	for i := 0; i < n; i++ {
+		docs = append(docs, fk, gitRepo)
+	}
+	dir := writeTree(t, map[string]string{"deploy.yaml": strings.Join(docs, "---\n")})
+	deployed := DeployedDirsWithProbes(dir, []string{filepath.Join(dir, "deploy.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile)
+	if len(deployed.Dirs) != 0 {
+		t.Fatalf("deployed %v", deployed.Dirs)
+	}
+	if deployed.Probes > n {
+		t.Fatalf("same-identity resolution probed %d times, want at most %d", deployed.Probes, n)
+	}
+}
+
+func TestPlanRendersDeployedReferencedRoots(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"kustomization.yaml":              "resources:\n  - deployment.yaml\n",
+		"deployment.yaml":                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n",
+		"overlays/dev/kustomization.yaml": "resources:\n  - ../..\n",
+		"flux/ks.yaml":                    "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: fk\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: repo\n",
+		"flux/repo.yaml":                  "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: repo\nspec:\n  url: https://github.com/acme/repo\n",
+	})
+	dirs := []string{dir, filepath.Join(dir, "overlays/dev")}
+	deployed := DeployedDirs(dir, []string{filepath.Join(dir, "flux/ks.yaml"), filepath.Join(dir, "flux/repo.yaml")},
+		"https://github.com/acme/repo.git", os.ReadFile)
+	rootPlanned := func(deployed []string) bool {
+		for _, r := range Plan(dirs, nil, deployed, os.ReadFile, func(p string) (string, bool) { return p, true }) {
+			if r.Dir == dir && r.Skip == "" {
+				return true
+			}
+		}
+		return false
+	}
+	if !rootPlanned(deployed) {
+		t.Fatalf("the deployed repo-root kustomization must be a root, deployed=%v", deployed)
+	}
+	if rootPlanned(nil) {
+		t.Fatal("a referenced kustomization must not be a root unless deployed")
+	}
+}
+
 // plannedRoot plans the kustomizations under dir and returns the one at root.
 func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	t.Helper()
@@ -2707,7 +2840,7 @@ func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	for _, f := range files {
 		dirs = append(dirs, filepath.Dir(f))
 	}
-	for _, p := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+	for _, p := range Plan(dirs, nil, nil, r.BoundedRead(), r.Canonical) {
 		if p.Dir == filepath.Join(dir, root) {
 			return p
 		}
@@ -2823,6 +2956,55 @@ func TestRenderAttributesByKindWhenNamesProveNothing(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func argoAppFor(path string) string {
+	return "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: a\nspec:\n  source:\n" +
+		"    repoURL: https://github.com/acme/repo\n    path: " + path + "\n"
+}
+
+// TestDeployedDirsSkipsDocumentsKustomizeSkips: a scalar, null or empty
+// document in a candidate file must not hide the deploy objects after it.
+func TestDeployedDirsSkipsDocumentsKustomizeSkips(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app.yaml": "just text\n---\n---\n{}\n---\n[]\n---\n" + argoAppFor("base"),
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	got := DeployedDirs(dir, []string{filepath.Join(dir, "app.yaml")}, "https://github.com/acme/repo", r.BoundedRead())
+	require.Equal(t, []string{filepath.Join(dir, "base")}, got)
+}
+
+// TestPlanDeployedPathsResolveThroughTheConfinedReader: a deployed path is
+// joined lexically and the planner canonicalizes it through the renderer, so
+// a symlink inside the repository selects its target and one that leaves the
+// repository selects nothing.
+func TestPlanDeployedPathsResolveThroughTheConfinedReader(t *testing.T) {
+	outside := writeTree(t, map[string]string{"kustomization.yaml": "resources: []\n"})
+	dir := writeTree(t, map[string]string{
+		"real/kustomization.yaml": "resources: []\n",
+		"top/kustomization.yaml":  "resources: [../real]\n",
+		"in.yaml":                 argoAppFor("link"),
+		"out.yaml":                argoAppFor("escape"),
+	})
+	if err := os.Symlink("real", filepath.Join(dir, "link")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "escape")))
+
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	defer r.Release()
+	dirs := []string{filepath.Join(dir, "real"), filepath.Join(dir, "top")}
+	roots := func(candidates ...string) []string {
+		deployed := DeployedDirs(dir, candidates, "https://github.com/acme/repo", r.BoundedRead())
+		var out []string
+		for _, p := range Plan(dirs, nil, deployed, r.BoundedRead(), r.Canonical) {
+			out = append(out, filepath.Base(p.Dir))
+		}
+		return out
+	}
+	require.Equal(t, []string{"top"}, roots(), "the referenced base is no root unless deployed")
+	require.Equal(t, []string{"real", "top"}, roots(filepath.Join(dir, "in.yaml")))
+	require.Equal(t, []string{"top"}, roots(filepath.Join(dir, "out.yaml")), "a link out of the repository deploys nothing")
 }
 
 const identityDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
@@ -3177,7 +3359,7 @@ func planDirs(t *testing.T, files map[string]string, names ...string) (roots map
 		dirs = append(dirs, filepath.Join(dir, n))
 	}
 	roots = map[string]PlannedRoot{}
-	for _, root := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+	for _, root := range Plan(dirs, nil, nil, r.BoundedRead(), r.Canonical) {
 		rel, err := filepath.Rel(dir, root.Dir)
 		require.NoError(t, err)
 		roots[rel] = root

@@ -46,7 +46,9 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	// The planner reads through the renderer's confined, regular-file-only,
 	// bounded reader and canonicalizes every path through it: no repository
 	// read bypasses the render's bounds and nothing outside is matched.
-	plan := kustomize.Plan(dirs, charts, renderer.BoundedRead(), renderer.Canonical)
+	planRead := renderer.BoundedRead()
+	deployed := kustomize.DeployedDirs(repo, settings.DeployedCandidates, settings.RepoURL, planRead)
+	plan := kustomize.Plan(dirs, charts, deployed, planRead, renderer.Canonical)
 
 	consumed := newConsumption()
 	reasons := map[string]int{}

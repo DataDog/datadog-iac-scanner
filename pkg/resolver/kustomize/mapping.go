@@ -372,7 +372,7 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 // planClosure plans root alone, for a render that was not planned with its
 // siblings: the affixes then come from the same walk as in a scan.
 func (r *Renderer) planClosure(root string) map[string]Affixes {
-	for _, planned := range Plan([]string{root}, nil, r.BoundedRead(), r.Canonical) {
+	for _, planned := range Plan([]string{root}, nil, nil, r.BoundedRead(), r.Canonical) {
 		return planned.Closure
 	}
 	return nil
