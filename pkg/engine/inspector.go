@@ -29,7 +29,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/docker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/terraform"
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
@@ -277,9 +276,7 @@ type Inspector struct {
 	// vulnerability-build error)
 	failedQueriesMu sync.Mutex
 	ruleConfigs     map[string]config.IacRuleConfig
-	// pathFilter holds the scan's global ignore-paths and only-paths; nil means none.
-	pathFilter provider.FileFilter
-	detector   *detector.DetectLine
+	detector        *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -311,12 +308,6 @@ type Inspector struct {
 	// findings are decoded (see findingSet) instead of returning every decoded
 	// finding (see InspectorOptions.CompactFindingsAtDecode).
 	compactFindingsAtDecode bool
-}
-
-// SetPathFilter supplies the scan's global path filters, which also apply to the
-// file a Terragrunt unit's finding is reported on.
-func (c *Inspector) SetPathFilter(f provider.FileFilter) {
-	c.pathFilter = f
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -1691,16 +1682,19 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	}
 	file = qCtx.findingSourceFile(file, vulnerability.TerraformOverride)
 
-	if c.droppedByPathFilters(ctx, file, vulnerability) {
-		return nil, false
+	if rc, found := LookupRuleConfig(c.ruleConfigs, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs); found {
+		if rc.Severity != nil {
+			vulnerability.Severity = model.Severity(strings.ToUpper(*rc.Severity))
+		}
+		reportedPath := file.Reported.PathOr(file.FilePath)
+		if c.rulePathsExcluded(file.KnownPaths(), rc.IgnorePaths, rc.OnlyPaths) {
+			contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (rule path filter)",
+				reportedPath, vulnerability.QueryID)
+			return nil, false
+		}
 	}
 
-	commands, ignoreLines, ignoredFile := suppressionData(file, vulnerability)
-	if ignoredFile {
-		contextLogger.Debug().Msgf("Dropping finding in ignored file %s", vulnerability.FileName)
-		return nil, false
-	}
-	if ShouldSkipVulnerability(commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
+	if ShouldSkipVulnerability(file.Commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
 		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
 			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
 		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
@@ -1713,7 +1707,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, true
 	}
 
-	if CheckComment(vulnerability.Line, ignoreLines) {
+	if CheckComment(vulnerability.Line, file.LinesIgnore) {
 		contextLogger.Debug().
 			Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
 		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
@@ -1723,63 +1717,6 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	file.Reported.Apply(vulnerability)
 
 	return vulnerability, false
-}
-
-// suppressionData returns the commands and ignore lines that apply to a finding
-// of file. A finding a Terragrunt unit reports on a file it reads (such as
-// terraform.tfvars) is subject to that file's comments, not the unit's.
-// ignoredFile reports that the finding is on such a file and a whole-file ignore
-// opens it, which drops the finding as it drops a regular file.
-func suppressionData(file *model.FileMetadata, v *model.Vulnerability) (
-	commands model.CommentsCommands, ignoreLines []int, ignoredFile bool) {
-	if tr := file.TerragruntTranslation; tr != nil && v.FileName != file.FilePath {
-		if inc, ok := tr.Included[v.FileName]; ok {
-			_, ignored := inc.Commands["ignore"]
-			return inc.Commands, inc.LinesIgnore, ignored
-		}
-	}
-	return file.Commands, file.LinesIgnore, false
-}
-
-// droppedByPathFilters applies the rule's severity override and path filters, and
-// the scan's global path filters, to a finding. It reports that the finding is dropped.
-func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) bool {
-	contextLogger := logger.FromContext(ctx)
-	if rc, found := LookupRuleConfig(c.ruleConfigs, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs); found {
-		if rc.Severity != nil {
-			v.Severity = model.Severity(strings.ToUpper(*rc.Severity))
-		}
-		if c.rulePathsExcluded(findingPaths(file, v), rc.IgnorePaths, rc.OnlyPaths) {
-			contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (rule path filter)",
-				file.Reported.PathOr(file.FilePath), v.QueryID)
-			return true
-		}
-	}
-	if c.reportedFileExcluded(file, v) {
-		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
-		return true
-	}
-	return false
-}
-
-// reportedFileExcluded reports that a Terragrunt unit's finding sits on a file
-// the global path filters exclude. Terraform still reads that file, so its values
-// are evaluated, but the scan does not report on it.
-func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vulnerability) bool {
-	if c.pathFilter == nil || file.TerragruntTranslation == nil || v.FileName == "" || v.FileName == file.FilePath {
-		return false
-	}
-	return c.pathFilter.ExcludesAny(v.FileName)
-}
-
-// findingPaths lists the paths a rule's path filters match a finding against: the
-// file's, plus the file a Terragrunt unit reports the finding on when it differs.
-func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
-	paths := file.KnownPaths()
-	if file.TerragruntTranslation != nil && v.FileName != "" && !slices.Contains(paths, v.FileName) {
-		paths = append(paths, v.FileName)
-	}
-	return paths
 }
 
 // LookupRuleConfig returns the rule config matching the queryID, legacyQueryID or one of the legacyQueryIDs.

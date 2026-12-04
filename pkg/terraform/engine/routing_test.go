@@ -21,7 +21,7 @@ func TestNewFindingRouting_IndexesRootCallersOnly(t *testing.T) {
 		{FilePath: filepath.Join(repo, "modules", "app", "main.tf"), ModuleCallChain: "stack/main.tf|module.app"},
 		nil,
 	}
-	routing := newFindingRouting(nil, nil, files, repo, nil)
+	routing := newFindingRouting(nil, nil, files, repo, nil, nil)
 	require.Len(t, routing.callers, 1)
 	require.Contains(t, routing.callers, "stack/main.tf")
 }
@@ -40,7 +40,7 @@ func TestFindingRouting_ResolvesOnlyScannedRepositoryCallSites(t *testing.T) {
 		{FilePath: filepath.Join(outside, "main.tf")},
 	}
 	for _, predicate := range []func(string) bool{nil, external} {
-		routing := newFindingRouting(nil, nil, files, repo, predicate)
+		routing := newFindingRouting(nil, nil, files, repo, predicate, nil)
 		for _, tc := range []struct {
 			name string
 			file string
@@ -74,7 +74,7 @@ func TestFindingRouting_ResolvesOnlyScannedRepositoryCallSites(t *testing.T) {
 		}
 	}
 	// A cache inside the checkout still cannot act as a scanned caller.
-	routing := newFindingRouting(nil, nil, files, repo, external)
+	routing := newFindingRouting(nil, nil, files, repo, external, nil)
 	v := model.Vulnerability{ModuleAttribution: &model.ModuleAttribution{
 		CallSite: model.SourceLocation{Filename: ".cache/modules/main.tf"},
 	}}

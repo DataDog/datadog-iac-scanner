@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
+	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog/log"
 )
@@ -145,7 +146,9 @@ type Client struct {
 	// reportFilter is chartFilter plus the files discovery skipped by .gitignore;
 	// it drops findings reported on such files.
 	reportFilter *provider.PathFilter
-	contentCache map[string][]byte
+	// terraformHook is the scan's Terraform platform hook, set with the inspector.
+	terraformHook *tfengine.Orchestrator
+	contentCache  map[string][]byte
 	// inventory is set while a scan that asked for an inventory runs.
 	inventory *inventoryRun
 }
