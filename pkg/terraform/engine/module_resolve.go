@@ -966,6 +966,28 @@ func terraformRootDirs(dirsWithTf, called map[string]bool, external func(string)
 	return roots
 }
 
+func newModuleEvaluator(
+	fsys vfs.FS,
+	mergeAllow map[string]struct{},
+	rootVars map[string]cty.Value,
+	inv *terraformInventory,
+	targets *engine.RuleTargets,
+	trackInstances bool,
+	resolver tfeval.RemoteResolver,
+) *tfeval.Evaluator {
+	evaluator := tfeval.NewWithFS(fsys)
+	evaluator.SetMergeAllow(mergeAllow)
+	evaluator.SetExplicitRootVars(rootVars)
+	if inv == nil && targets != nil {
+		evaluator.SetRootResourceFilter(targets.Matches)
+	}
+	evaluator.SetTrackModuleInstances(trackInstances)
+	if resolver != nil {
+		evaluator.SetRemoteResolver(resolver)
+	}
+	return evaluator
+}
+
 // resolveModuleDocuments resolves the scan's local modules, as described above
 // evaluateRootModules. When inv is not nil, every evaluated resource is also
 // reported to it.
@@ -1017,13 +1039,7 @@ func resolveModuleDocuments(
 	// to external module directories, so the others are not evaluated.
 	onlyExternalCalls := moduleCalls != nil && !declaresResource
 
-	evaluator := tfeval.NewWithFS(fsys)
-	evaluator.SetMergeAllow(mergeAllow)
-	evaluator.SetExplicitRootVars(rootVars)
-	evaluator.SetTrackModuleInstances(moduleCalls != nil)
-	if resolver != nil {
-		evaluator.SetRemoteResolver(resolver)
-	}
+	evaluator := newModuleEvaluator(fsys, mergeAllow, rootVars, inv, targets, moduleCalls != nil, resolver)
 	overrides := scanTerraformOverrides(ctx, evaluator, byAbsPath, filesByDir, repoPath)
 
 	// staticCalledDirs is used only to classify root vs. child dirs before evaluation.

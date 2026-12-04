@@ -222,11 +222,23 @@ type Evaluator struct {
 	// skipRootResources avoids evaluating root-level resources and outputs when
 	// the caller only consumes child-module resources (non-inventory scans).
 	skipRootResources bool
-	rootModuleCalls   []ResolvedModuleCall
+	// rootResourceFilter, when set, restricts root-level block evaluation to
+	// resource/data types matching the filter and their transitive dependencies.
+	rootResourceFilter func(string) bool
+	rootModuleCalls    []ResolvedModuleCall
 	// rootFileProviders holds per-file evaluated root provider blocks (without
 	// cross-file override merging) for legacy document projection so each file
 	// retains both evaluated attributes and written-file attribution.
 	rootFileProviders []*ProviderConfig
+}
+
+// SetRootResourceFilter limits root-level resource and data block evaluation
+// to blocks matching fn and their transitive dependencies. Changing the filter
+// invalidates cached root evaluations so subsequent calls do not reuse stale
+// filtered results.
+func (e *Evaluator) SetRootResourceFilter(fn func(string) bool) {
+	e.rootResourceFilter = fn
+	e.ReleaseEvalCache()
 }
 
 // RootFileProviders returns the per-file evaluated provider blocks of the most
@@ -371,20 +383,21 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 // and skipped directories are its own.
 func (e *Evaluator) Fork() *Evaluator {
 	return &Evaluator{
-		funcs:             e.funcs,
-		fsys:              e.fsys,
-		moduleViews:       e.moduleViews,
-		explicitRootVars:  e.explicitRootVars,
-		cache:             make(map[evalCacheKey]*evalCacheEntry),
-		remoteResolver:    e.remoteResolver,
-		notEvaluatedDirs:  make(map[string]bool),
-		parseMu:           e.parseMu,
-		dirCache:          e.dirCache,
-		funcFS:            e.funcFS,
-		viewFuncFS:        e.viewFuncFS,
-		mergeAllow:        e.mergeAllow,
-		trackInstances:    e.trackInstances,
-		skipRootResources: e.skipRootResources,
+		funcs:              e.funcs,
+		fsys:               e.fsys,
+		moduleViews:        e.moduleViews,
+		explicitRootVars:   e.explicitRootVars,
+		cache:              make(map[evalCacheKey]*evalCacheEntry),
+		remoteResolver:     e.remoteResolver,
+		notEvaluatedDirs:   make(map[string]bool),
+		parseMu:            e.parseMu,
+		dirCache:           e.dirCache,
+		funcFS:             e.funcFS,
+		viewFuncFS:         e.viewFuncFS,
+		mergeAllow:         e.mergeAllow,
+		trackInstances:     e.trackInstances,
+		skipRootResources:  e.skipRootResources,
+		rootResourceFilter: e.rootResourceFilter,
 	}
 }
 
@@ -557,6 +570,10 @@ func (e *Evaluator) EvaluateDirRootShallow(
 	scope := e.newModuleScope(ctx, dir, dir, &parsed, inputs, e.fsys)
 	e.loadRootFileInputs(ctx, &parsed, inputs, scope)
 	evalCtx := scope.evalCtx
+	if shallowBlocksReadData(&parsed) {
+		data := newModuleData(e, &parsed, "", nil, scope.fileInputs)
+		data.refresh(ctx, evalCtx)
+	}
 	if hasProviderBlocks(parsed.bodies) {
 		providers = e.evalRawFileProviderBlocks(ctx, parsed.bodies, evalCtx, scope)
 	}
@@ -564,6 +581,42 @@ func (e *Evaluator) EvaluateDirRootShallow(
 		calls = e.evalRootModuleCalls(ctx, parsed.modules, scope, evalCtx)
 	}
 	return providers, calls
+}
+
+// shallowBlocksReadData reports whether any root provider or module block in
+// parsed reads a `data.*` block directly or through a transitive data-reading
+// local, reusing parsed.locals.dataLocals computed once per directory parse.
+func shallowBlocksReadData(parsed *dirParse) bool {
+	if parsed == nil || parsed.locals == nil || len(parsed.locals.dataBlocks) == 0 {
+		return false
+	}
+	for _, mb := range parsed.modules {
+		if bodyReadsData(mb.Body, parsed.locals.dataLocals) {
+			return true
+		}
+	}
+	for _, body := range parsed.bodies {
+		for _, blk := range body.Blocks {
+			if blk.Type == KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func bodyReadsData(body *hclsyntax.Body, dataLocals map[string]bool) bool {
+	for _, trav := range terraform.BodyTraversals(body) {
+		switch trav.RootName() {
+		case blockTypeData:
+			return true
+		case KindLocal:
+			if name, ok := terraform.LocalTraversalName(trav); ok && dataLocals[name] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *Evaluator) evaluateFallbackFile(
@@ -598,7 +651,7 @@ func (e *Evaluator) evaluateFallbackFile(
 	data := newModuleData(e, &dp, "", nil, scope.fileInputs)
 	data.refresh(ctx, evalCtx)
 
-	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil)
+	resources := e.scheduleResources(ctx, pf.resources, scope, evalCtx, data, "", nil, nil)
 	scope.Local = evalCtx.Variables["local"]
 	for j := range resources {
 		resources[j].Scope = scope
@@ -879,6 +932,7 @@ func (e *Evaluator) evaluateChain(
 		view:        vfs.ViewID(fsys),
 		inputs:      inputsKey,
 		canSkipRoot: canSkipRoot,
+		filtered:    addr == "" && e.rootResourceFilter != nil,
 	}
 	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, &cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
 		return resources, outputs, nil
@@ -982,8 +1036,9 @@ func (e *Evaluator) finalizeChainEvaluation(
 ) (*resourceTree, map[string]cty.Value, error) {
 	e.applyModuleOutputs(ctx, evalCtx, scope, data, moduleOutputs)
 
+	pruning := newRootPruning(parsed, scope, addr, e.rootResourceFilter)
 	rootResources := e.scheduleResources(
-		ctx, resourceBlocks, scope, evalCtx, data, addr, chain,
+		ctx, resourceBlocks, scope, evalCtx, data, addr, chain, pruning,
 	)
 
 	scope.Local = evalCtx.Variables["local"]

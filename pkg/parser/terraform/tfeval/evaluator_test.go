@@ -3597,3 +3597,121 @@ resource "aws_s3_bucket" "known" {
 		}
 	}
 }
+
+func TestSetRootResourceFilter_PrunesUntargetedLeavesAndRetainsDeps(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(`
+resource "null_resource" "unused_leaf" {
+  triggers = { a = "b" }
+}
+resource "random_id" "dep" {
+  byte_length = 4
+}
+resource "aws_s3_bucket" "target" {
+  bucket = "b-${random_id.dep.byte_length}"
+}
+data "aws_iam_policy_document" "base" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["*"]
+  }
+}
+data "aws_iam_policy_document" "combined" {
+  source_policy_documents = [data.aws_iam_policy_document.base.json]
+}
+`), 0o600))
+
+	eval := New()
+	eval.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+	resources, _, _, err := eval.EvaluateModule(context.Background(), dir, nil)
+	require.NoError(t, err)
+
+	has := func(typ, name string, data bool) bool {
+		for i := range resources {
+			if resources[i].Type == typ && resources[i].Name == name && resources[i].Data == data {
+				return true
+			}
+		}
+		return false
+	}
+	require.True(t, has("aws_s3_bucket", "target", false), "targeted resource must be evaluated")
+	require.True(t, has("random_id", "dep", false), "transitive dependency of targeted resource must be retained")
+	require.True(t, has("aws_iam_policy_document", "combined", true), "data-to-data reader must be retained")
+	require.False(t, has("null_resource", "unused_leaf", false), "untargeted leaf resource must be pruned")
+
+	// Changing the filter invalidates cached root evaluation.
+	eval.SetRootResourceFilter(func(typ string) bool { return typ == "null_resource" })
+	resources2, _, _, err := eval.EvaluateModule(context.Background(), dir, nil)
+	require.NoError(t, err)
+	foundLeaf := false
+	for i := range resources2 {
+		if resources2[i].Type == "null_resource" && resources2[i].Name == "unused_leaf" {
+			foundLeaf = true
+		}
+	}
+	require.True(t, foundLeaf, "changing root resource filter must invalidate cached root evaluation")
+
+	t.Run("retains provider, output, module, file-input, local-indirected, and overridden roots", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(root, "custom.tfvars"), []byte(`file_tag = "selected"`+"\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "selected.tf"), []byte(`
+// kics_terraform_vars: custom.tfvars
+resource "null_resource" "for_file_input" { triggers = { t = var.file_tag } }
+`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "main.tf"), []byte(`
+variable "file_tag" { default = "default" }
+resource "random_id" "for_provider" { byte_length = 2 }
+resource "random_id" "for_output" { byte_length = 3 }
+resource "random_id" "for_module" { byte_length = 4 }
+resource "null_resource" "unused_leaf" { triggers = { a = "b" } }
+locals {
+  mod_len = random_id.for_module.byte_length
+}
+provider "aws" {
+  region = "us-east-${random_id.for_provider.byte_length}"
+}
+module "remote_stub" {
+  source = "terraform-aws-modules/s3-bucket/aws"
+  len    = local.mod_len
+}
+output "out_len" {
+  value = random_id.for_output.byte_length
+}
+`), 0o600))
+
+		ev := New()
+		ev.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+		res, outs, _, evalErr := ev.EvaluateModule(context.Background(), root, nil)
+		require.NoError(t, evalErr)
+		hasSeed := func(typ, name string) bool {
+			for i := range res {
+				if res[i].Type == typ && res[i].Name == name {
+					return true
+				}
+			}
+			return false
+		}
+		require.True(t, hasSeed("random_id", "for_provider"), "provider dependency must be retained")
+		require.True(t, hasSeed("random_id", "for_output"), "output dependency must be retained")
+		require.True(t, hasSeed("random_id", "for_module"), "local-indirected module argument dependency must be retained")
+		require.True(t, hasSeed("null_resource", "for_file_input"), "file-input resource must be retained")
+		require.False(t, hasSeed("null_resource", "unused_leaf"), "untargeted leaf must still be pruned")
+		require.True(t, outs["out_len"].Equals(cty.NumberIntVal(3)).True())
+
+		// Adding an override file disables root pruning so overridden blocks stay live.
+		require.NoError(t, os.WriteFile(filepath.Join(root, "override.tf"), []byte(`
+resource "null_resource" "unused_leaf" { triggers = { a = "overridden" } }
+`), 0o600))
+		evOverride := New()
+		evOverride.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+		resOverride, _, _, errOverride := evOverride.EvaluateModule(context.Background(), root, nil)
+		require.NoError(t, errOverride)
+		foundOverridden := false
+		for i := range resOverride {
+			if resOverride[i].Type == "null_resource" && resOverride[i].Name == "unused_leaf" {
+				foundOverridden = true
+			}
+		}
+		require.True(t, foundOverridden, "roots with override files must disable leaf pruning")
+	})
+}

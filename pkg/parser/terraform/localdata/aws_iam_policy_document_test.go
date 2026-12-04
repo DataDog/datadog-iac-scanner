@@ -66,8 +66,8 @@ statement {
     values   = ["false"]
   }
 }`,
-			want: `{"Statement":[{"Actions":["s3:GetObject"],"Condition":{"Bool":{"aws:SecureTransport":["false"]},` +
-				`"StringEquals":{"aws:SourceAccount":["1"]}},"Effect":"Allow","Principals":{"AWS":["*"],"Service":["lambda.amazonaws.com"]}}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"s3:GetObject","Condition":{"Bool":{"aws:SecureTransport":"false"},` +
+				`"StringEquals":{"aws:SourceAccount":"1"}},"Effect":"Allow","Principal":{"AWS":"*","Service":"lambda.amazonaws.com"}}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "effect defaults to Allow",
@@ -76,7 +76,7 @@ statement {
   actions   = ["s3:*"]
   resources = ["*"]
 }`,
-			want: `{"Statement":[{"Actions":["s3:*"],"Effect":"Allow","Resources":["*"]}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"s3:*","Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "null effect defaults to Allow",
@@ -86,7 +86,7 @@ statement {
   actions   = ["s3:*"]
   resources = ["*"]
 }`,
-			want: `{"Statement":[{"Actions":["s3:*"],"Effect":"Allow","Resources":["*"]}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"s3:*","Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "dynamic blocks expand to statements, principals and conditions",
@@ -118,11 +118,11 @@ statement {
   actions = ["x:y"]
 }`,
 			want: `{"Statement":[` +
-				`{"Actions":["s3:Get*"],"Condition":{"StringEquals":{"aws:SourceAccount":["1"]}},"Effect":"Allow",` +
-				`"Principals":{"Service":["lambda.amazonaws.com"]},"Sid":"a"},` +
-				`{"Actions":["s3:Put*"],"Condition":{"StringEquals":{"aws:SourceAccount":["1"]}},"Effect":"Allow",` +
-				`"Principals":{"Service":["lambda.amazonaws.com"]},"Sid":"b"},` +
-				`{"Actions":["x:y"],"Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
+				`{"Action":"s3:Get*","Condition":{"StringEquals":{"aws:SourceAccount":"1"}},"Effect":"Allow",` +
+				`"Principal":{"Service":"lambda.amazonaws.com"},"Sid":"a"},` +
+				`{"Action":"s3:Put*","Condition":{"StringEquals":{"aws:SourceAccount":"1"}},"Effect":"Allow",` +
+				`"Principal":{"Service":"lambda.amazonaws.com"},"Sid":"b"},` +
+				`{"Action":"x:y","Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "sensitive for_each still expands",
@@ -138,7 +138,7 @@ dynamic "statement" {
 					"names": cty.TupleVal([]cty.Value{cty.StringVal("s3:*")}).Mark("sensitive"),
 				}),
 			},
-			want: `{"Statement":[{"Actions":["s3:*"],"Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"s3:*","Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "unresolvable field leaves the rest",
@@ -149,7 +149,7 @@ statement {
   actions   = ["*"]
   resources = [var.missing]
 }`,
-			want: `{"Id":"p","Statement":[{"Actions":["*"],"Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Id":"p","Statement":[{"Action":"*","Effect":"Allow"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "source and override documents merge by sid",
@@ -168,7 +168,7 @@ statement {
 					"override": cty.StringVal(`{"Statement":[{"Sid":"Keep","Effect":"Deny","Actions":["sqs:*"]}],"Version":"2012-10-17"}`),
 				}),
 			},
-			want: `{"Statement":[{"Actions":["sqs:*"],"Effect":"Deny","Sid":"Keep"},{"Actions":["s3:ListBucket"],"Effect":"Allow","Sid":"Own"}],` +
+			want: `{"Statement":[{"Action":"sqs:*","Effect":"Deny","Sid":"Keep"},{"Action":"s3:ListBucket","Effect":"Allow","Sid":"Own"}],` +
 				`"Version":"2012-10-17"}` + "\n",
 		},
 		{
@@ -180,8 +180,8 @@ statement {
 						`"Condition":{"Bool":{"aws:SecureTransport":false},"NumericLessThan":{"s3:TlsVersion":1.2}}}]}`),
 				}),
 			},
-			want: `{"Statement":[{"Actions":["s3:*"],"Condition":{"Bool":{"aws:SecureTransport":["false"]},` +
-				`"NumericLessThan":{"s3:TlsVersion":["1.2"]}},"Effect":"Deny","Sid":"DenyHTTP"}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"s3:*","Condition":{"Bool":{"aws:SecureTransport":"false"},` +
+				`"NumericLessThan":{"s3:TlsVersion":"1.2"}},"Effect":"Deny","Sid":"DenyHTTP"}],"Version":"2012-10-17"}` + "\n",
 		},
 		{
 			name: "deprecated source_json and override_json merge by sid",
@@ -198,7 +198,7 @@ statement {
 					"override": cty.StringVal(`{"Statement":[{"Sid":"Own","Effect":"Allow","Action":"*","Resource":"*"}],"Version":"2012-10-17"}`),
 				}),
 			},
-			want: `{"Statement":[{"Actions":["sqs:*"],"Effect":"Allow","Sid":"Keep"},{"Actions":["*"],"Effect":"Allow","Resources":["*"],"Sid":"Own"}],"Version":"2012-10-17"}` + "\n",
+			want: `{"Statement":[{"Action":"sqs:*","Effect":"Allow","Sid":"Keep"},{"Action":"*","Effect":"Allow","Resource":"*","Sid":"Own"}],"Version":"2012-10-17"}` + "\n",
 		},
 	}
 	for _, tt := range tests {
@@ -239,7 +239,7 @@ dynamic "statement" {
     resources = ["arn:${statement.value}:${var.y}"]
   }
 }`)
-	require.Equal(t, `{"Statement":[{"Actions":["a","${var.x}"],"Effect":"Allow","Resources":["arn:a:${var.y}"]}],`+
+	require.Equal(t, `{"Statement":[{"Action":["a","${var.x}"],"Effect":"Allow","Resource":"arn:a:${var.y}"}],`+
 		`"Version":"2012-10-17"}`+"\n", got["json"])
 }
 
@@ -401,9 +401,9 @@ statement {
     values   = ["o"]
   }
 }`)["json"]
-	require.Contains(t, got, `"Principals":{"AWS":["a","b"]}`)
-	require.Contains(t, got, `"Not_principals":{"Service":["x","y"]}`)
-	require.Contains(t, got, `"StringEquals":{"aws:PrincipalOrgID":["o"],"aws:SourceAccount":["1","2"]}`)
+	require.Contains(t, got, `"Principal":{"AWS":["b","a"]}`)
+	require.Contains(t, got, `"NotPrincipal":{"Service":["y","x"]}`)
+	require.Contains(t, got, `"StringEquals":{"aws:PrincipalOrgID":"o","aws:SourceAccount":["1","2"]}`)
 }
 
 func TestUnreadableSourceDocumentsStayUnresolved(t *testing.T) {
@@ -505,9 +505,9 @@ source_policy_documents = [jsonencode({
 })]
 `)
 	require.NotNil(t, got)
-	require.Contains(t, got["json"], `"Bool":{"aws:SecureTransport":["false"]}`)
-	require.Contains(t, got["json"], `"NumericLessThan":{"s3:TlsVersion":["1.2"]}`)
-	require.Contains(t, got["json"], `"Not_resources":["arn:aws:s3:::b"]`)
+	require.Contains(t, got["json"], `"Bool":{"aws:SecureTransport":"false"}`)
+	require.Contains(t, got["json"], `"NumericLessThan":{"s3:TlsVersion":"1.2"}`)
+	require.Contains(t, got["json"], `"NotResource":"arn:aws:s3:::b"`)
 }
 
 func TestParsePolicyJSONFailsClosedOnUnreadableFields(t *testing.T) {
@@ -592,8 +592,8 @@ source_policy_documents = [jsonencode({
 })]
 `)
 	require.NotNil(t, got)
-	require.Contains(t, got["json"], `"aws:SourceVpce":["${var.vpce}"]`)
-	require.Contains(t, got["json"], `"aws:SecureTransport":["false"]`)
+	require.Contains(t, got["json"], `"aws:SourceVpce":"${var.vpce}"`)
+	require.Contains(t, got["json"], `"aws:SecureTransport":"false"`)
 }
 
 func TestEmptyConditionValuesAreNotEmitted(t *testing.T) {
@@ -620,7 +620,7 @@ statement {
     identifiers = []
   }
 }`)
-	require.NotContains(t, got["json"], `"Principals"`)
+	require.NotContains(t, got["json"], `"Principal"`)
 }
 
 func TestParsePolicyJSONFailsClosedOnNullAndUnresolvedTemplates(t *testing.T) {
@@ -666,9 +666,9 @@ statement {
 }
 `)
 	require.NotNil(t, got)
-	require.Contains(t, got["json"], `"Resources":["${aws_s3_bucket.b.arn}/*"]`)
+	require.Contains(t, got["json"], `"Resource":"${aws_s3_bucket.b.arn}/*"`)
 	require.Contains(t, got["json"], `"arn:aws:iam::*:user/${aws:username}"`)
-	require.Contains(t, got["json"], `"aws:SourceVpce":["${var.vpce}"]`)
+	require.Contains(t, got["json"], `"aws:SourceVpce":"${var.vpce}"`)
 }
 
 func TestOverrideJSONWinsOverOverridePolicyDocuments(t *testing.T) {
@@ -677,7 +677,7 @@ override_policy_documents = ["{\"Statement\":[{\"Sid\":\"S\",\"Effect\":\"Allow\
 override_json             = "{\"Statement\":[{\"Sid\":\"S\",\"Effect\":\"Deny\",\"Action\":\"s3:*\"}]}"
 `)
 	require.Contains(t, got["json"], `"Effect":"Deny"`)
-	require.Contains(t, got["json"], `"Actions":["s3:*"]`)
+	require.Contains(t, got["json"], `"Action":"s3:*"`)
 	require.NotContains(t, got["json"], `"s3:ListBucket"`)
 }
 
@@ -713,5 +713,5 @@ source_json               = "{\"Statement\":[{\"Sid\":\"S\",\"Effect\":\"Allow\"
 source_policy_documents   = ["{\"Statement\":[{\"Sid\":\"S\",\"Effect\":\"Deny\",\"Action\":\"s3:*\"}]}"]
 `)
 	require.Contains(t, got["json"], `"Effect":"Deny"`)
-	require.Contains(t, got["json"], `"Actions":["s3:*"]`)
+	require.Contains(t, got["json"], `"Action":"s3:*"`)
 }

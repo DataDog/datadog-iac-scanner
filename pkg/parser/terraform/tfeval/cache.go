@@ -37,6 +37,7 @@ type evalCacheKey struct {
 	view        string
 	inputs      inputsDigest
 	canSkipRoot bool
+	filtered    bool
 }
 
 // evalCacheEntry holds a module evaluation and its native effects. Entries with
