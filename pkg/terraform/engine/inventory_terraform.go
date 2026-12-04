@@ -31,6 +31,10 @@ type terraformInventory struct {
 	rootVars map[string]cty.Value
 	// unitInputs are the inputs of Terragrunt units, by directory.
 	unitInputs map[string]map[string]cty.Value
+	// unitFiles are the Terraform files each Terragrunt unit copies into its
+	// module, by directory; unitCopies are the units that copy files.
+	unitFiles  map[string][]string
+	unitCopies []unitCopy
 	files      map[string]*model.FileMetadata
 	documents  engine.DocumentOccurrenceIndex
 	// external reports a fetched module, which is not a root of the
@@ -111,9 +115,11 @@ func (inv *terraformInventory) withEvaluator(
 	evaluator.SetMergeAllow(mergeAllow)
 	evaluator.SetExplicitRootVars(inv.rootVars)
 	evaluator.SetUnitInputs(inv.unitInputs)
+	evaluator.SetUnitModuleFiles(inv.unitFiles)
 	if resolver != nil {
 		evaluator.SetRemoteResolver(resolver)
 	}
+	evaluator.SetModuleViews(unitModuleViews(ctx, evaluator, fsys, inv.unitCopies))
 	defer evaluator.ReleaseCaches()
 	fn(evaluator)
 }
