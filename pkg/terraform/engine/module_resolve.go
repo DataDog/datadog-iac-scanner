@@ -1023,7 +1023,9 @@ func resolveModuleDocuments(
 	}
 	// Units are served as virtual files, so every read below goes through fsys.
 	fsys, sites := overlayTranslations(ctx, files, repoPath, fsys)
+	unitInputs := unitInputsByDir(files, repoPath)
 	if inv != nil {
+		inv.unitInputs = unitInputs
 		inv.files = byAbsPath
 		inv.external = externalModuleFile
 		inv.sites = sites
@@ -1048,6 +1050,7 @@ func resolveModuleDocuments(
 	onlyExternalCalls := moduleCalls != nil && !declaresResource
 
 	evaluator := newModuleEvaluator(fsys, mergeAllow, rootVars, inv, targets, moduleCalls != nil, resolver)
+	evaluator.SetUnitInputs(unitInputs)
 	overrides := scanTerraformOverrides(ctx, evaluator, byAbsPath, filesByDir, repoPath)
 
 	// staticCalledDirs is used only to classify root vs. child dirs before evaluation.

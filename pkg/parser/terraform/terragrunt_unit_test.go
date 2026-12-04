@@ -265,3 +265,12 @@ func TestParseUnitIncludedHCLLinkPlaceholder(t *testing.T) {
 	assert.Equal(t, target, included.Content)
 	assert.Contains(t, included.LinesIgnore, 6)
 }
+
+func TestParseUnitCarriesInputsWithoutSource(t *testing.T) {
+	root, unit := writeUnit(t, "inputs = {\n  acl = \"public-read\"\n}\n")
+	out, handled, err := unitParser(root, true).ParseUnit(context.Background(), []byte("inputs = {\n  acl = \"public-read\"\n}\n"), unit)
+	require.NoError(t, err)
+	require.True(t, handled)
+	assert.Nil(t, out.TerragruntTranslation)
+	assert.Equal(t, "public-read", out.TerragruntInputs["acl"].AsString())
+}

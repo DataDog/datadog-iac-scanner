@@ -464,7 +464,8 @@ func resolveLocalDir(callerDir, source string) string {
 // from dir (see tfpath.AutoloadedVarFiles) and returns a variable map for use as
 // root-module inputs, reading through the evaluator's filesystem. Later files
 // override earlier ones. Explicitly selected scan inputs take precedence.
-// Files that fail to read or parse are silently skipped.
+// Files that fail to read or parse are silently skipped. The inputs of a
+// Terragrunt unit (SetUnitInputs) sit below these files.
 // Only files listed in dir are read: MemFS records ReadFile misses as
 // escalation signals, so absent files must not be probed.
 func (e *Evaluator) LoadRootVars(dir string) map[string]cty.Value {
@@ -483,6 +484,7 @@ func (e *Evaluator) LoadRootVarsWithContext(ctx context.Context, dir string) map
 	}
 
 	out := map[string]cty.Value{}
+	maps.Copy(out, e.unitInputs[filepath.Clean(dir)])
 	for _, name := range tfpath.AutoloadedVarFiles(names) {
 		p := filepath.Clean(filepath.Join(dir, name))
 		src, err := tfmodules.ReadConfigFile(ctx, fsys, p, "")

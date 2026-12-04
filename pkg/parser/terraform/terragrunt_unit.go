@@ -51,15 +51,17 @@ func (p *Parser) ParseUnit(ctx context.Context, fileContent []byte, path string)
 		return model.ParseOutput{}, true, err
 	}
 
-	translation, err := terragrunt.Translate(ctx, p.fsys, p.sciInfo.RepositoryDir, path, resolved, p.fetchedModules)
+	unit, err := terragrunt.Evaluate(ctx, p.fsys, p.sciInfo.RepositoryDir, path, resolved, p.fetchedModules)
 	if err != nil {
 		return model.ParseOutput{}, true, errors.Wrap(err, "failed terragrunt parse")
 	}
+	translation := unit.Translation
 
 	out := model.ParseOutput{
 		Resolved:              resolved,
 		Documents:             []model.Document{{}},
 		TerragruntTranslation: translation,
+		TerragruntInputs:      unit.Inputs,
 	}
 	if !model.IsLineInfoOnly(ctx) {
 		out.IgnoreLines = fileIgnoreLines(ctx, resolved, path)
