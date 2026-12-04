@@ -89,7 +89,7 @@ func (o *Orchestrator) buildModuleProvenanceLookup() moduleProvenanceLookup {
 		if len(o.remoteModules) == 0 {
 			return RemoteModuleProvenance{}, false
 		}
-		prov, ok := lookupRemoteModule(o.remoteModules, callerRoot, source, version, moduleName)
+		prov, ok := LookupRemoteModule(o.remoteModules, callerRoot, source, version, moduleName)
 		if !ok {
 			return RemoteModuleProvenance{}, false
 		}
@@ -110,7 +110,7 @@ func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolve
 	modules := o.remoteModules
 	return func(source, version, callerFile, moduleName string) (string, string, bool) {
 		root := remoteModuleRoot(callerFile, repoPath)
-		resolved, ok := lookupRemoteModule(modules, root, source, version, moduleName)
+		resolved, ok := LookupRemoteModule(modules, root, source, version, moduleName)
 		return resolved.ModuleRoot, resolved.PackageRoot, ok
 	}
 }

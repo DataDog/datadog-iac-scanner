@@ -18,6 +18,7 @@ import (
 	protoParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/grpc"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/terragrunt"
 	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	dockerComposeParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose"
@@ -32,6 +33,8 @@ type ParserOptions struct {
 	Types       []string
 	// Terragrunt makes the Terraform parser accept terragrunt.hcl units.
 	Terragrunt bool
+	// FetchedModules locates the remote modules fetched for Terragrunt units.
+	FetchedModules terragrunt.ModuleDirs
 }
 
 // BuildDefaultParsers registers all scanner parsers in canonical order and
@@ -40,6 +43,7 @@ func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Pa
 	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.SCIInfo)
 	if opts.Terragrunt {
 		tfParser.EnableTerragrunt()
+		tfParser.SetFetchedModules(opts.FetchedModules)
 	}
 
 	b := parser.NewBuilder(ctx).

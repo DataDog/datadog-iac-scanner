@@ -123,6 +123,8 @@ type Client struct {
 	FlagEvaluator featureflags.FlagEvaluator
 	// documentRoot overrides the ID root for a custom scan's temporary input.
 	documentRoot string
+	// terragruntModules are the remote modules the pre-scan fetched.
+	terragruntModules map[string]tfengine.RemoteModuleProvenance
 	// querySourceFactory overrides createQuerySource; set in tests and custom scans.
 	querySourceFactory func(ctx context.Context, platforms []string) (source.QueriesSource, error)
 	// analyzerOverride skips the file-extension analyzer and returns a pre-known platform list.

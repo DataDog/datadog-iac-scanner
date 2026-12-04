@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/terragrunt"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	masterUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -53,6 +54,8 @@ type Parser struct {
 
 	// terragrunt makes the parser accept terragrunt.hcl units.
 	terragrunt bool
+	// fetchedModules finds the fetched copy of a unit's remote module.
+	fetchedModules terragrunt.ModuleDirs
 }
 
 // NewDefault initializes a parser with Parser default values
