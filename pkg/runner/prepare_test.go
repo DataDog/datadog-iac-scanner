@@ -22,13 +22,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
-	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
-	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
-	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/rs/zerolog"
-	"github.com/stretchr/testify/require"
-
 	ansibleConfigParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/config"
 	ansibleHostsParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/ansible/ini/hosts"
 	bicepParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/bicep"
@@ -39,6 +32,13 @@ import (
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/kustomize"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
 )
 
 func buildDiskServices(t *testing.T, ctx context.Context, paths []string) ([]*Service, *storage.MemoryStorage) {
@@ -47,6 +47,74 @@ func buildDiskServices(t *testing.T, ctx context.Context, paths []string) ([]*Se
 	fsp, err := provider.NewFileSystemSourceProvider(ctx, paths, nil, nil)
 	require.NoError(t, err)
 	return buildServices(t, ctx, vfs.DiskFS{}, fsp)
+}
+
+func kustomizeTestServices(t *testing.T, root string, paths ...string) []*Service {
+	t.Helper()
+	services, _ := buildDiskServices(t, t.Context(), []string{root})
+	for _, candidate := range services {
+		if candidate.Parser.Parsers.GetKind() == model.KindYAML {
+			candidate.Parser.Platform = []string{"kubernetes"}
+			candidate.Platforms = []string{"kubernetes"}
+			candidate.ScanRoot = root
+			candidate.FilePlatform = map[string]string{}
+			for _, p := range paths {
+				candidate.FilePlatform[filepath.ToSlash(p)] = "kubernetes"
+			}
+			return []*Service{candidate}
+		}
+	}
+	t.Fatal("no Kubernetes YAML service")
+	return nil
+}
+
+func TestRootFileListChecksSourceAndListedPathBeforeRewrite(t *testing.T) {
+	sourcePath := filepath.Join(string(filepath.Separator), "repo", "canonical", "manifest")
+	originPath := filepath.Join(string(filepath.Separator), "repo", "alias", "manifest")
+	reportPath := filepath.Join(string(filepath.Separator), "repo", "listed", "manifest")
+	result := &kustomize.Result{Documents: []model.ResolvedHelm{{
+		FileName: sourcePath, Kustomize: &model.KustomizeAttribution{SourcePaths: []string{originPath, sourcePath}},
+	}}}
+
+	tests := []struct {
+		name         string
+		ignoredPath  string
+		wantCount    int
+		wantFileName string
+	}{
+		{name: "canonical source ignored", ignoredPath: sourcePath},
+		{name: "lexical origin ignored", ignoredPath: originPath},
+		{name: "listed report path ignored", ignoredPath: reportPath},
+		{name: "both paths in scope", ignoredPath: filepath.Join(string(filepath.Separator), "repo", "other"), wantCount: 1, wantFileName: reportPath},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scope := provider.NewPathFilter([]string{tt.ignoredPath}, nil)
+			got := rootFileList(result, "app", map[string]string{sourcePath: reportPath}, scope)
+			require.Len(t, got.File, tt.wantCount)
+			if tt.wantCount > 0 {
+				require.Equal(t, tt.wantFileName, got.File[0].FileName)
+			}
+		})
+	}
+}
+
+func TestRenderKustomizeUnknownFieldParentKeepsBaseRaw(t *testing.T) {
+	root := t.TempDir()
+	parentKust := filepath.Join(root, "app", "kustomization.yaml")
+	baseKust := filepath.Join(root, "base", "kustomization.yaml")
+	manifest := filepath.Join(root, "base", "deployment.yaml")
+	writeFile(t, parentKust, "resources: [../base]\nunknownField: retained-by-render-rejection\n")
+	writeFile(t, baseKust, "resources: [deployment.yaml]\n")
+	writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+	services := kustomizeTestServices(t, root, parentKust, baseKust, manifest)
+	files := []provider.InventoryFile{
+		{Path: parentKust, Ext: ".yaml"}, {Path: baseKust, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"},
+	}
+	got := renderKustomizeRoots(t.Context(), &provider.KustomizeSettings{
+		Roots: []string{filepath.Join(root, "app"), filepath.Join(root, "base")}, RepoPath: root, MaxFileBytes: 5 << 20,
+	}, nil, services, files, "unknown-field", 15)
+	require.Equal(t, files, got, "the rejected parent and its referenced base must be left for the raw scan")
 }
 
 func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {
@@ -786,4 +854,413 @@ func TestWithoutExcludedFiles_PackagedDependencyArchivePath(t *testing.T) {
 	got = withoutExcludedFiles(context.Background(), excludesPath(archive), "app",
 		model.ResolvedFiles{File: []model.ResolvedHelm{withoutArchive}})
 	require.Len(t, got.File, 1, "a file without an archive is not dropped for the archive's path")
+}
+
+const kustomizeDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
+
+// kustomizeRun is the outcome of one renderKustomizeRoots call over files.
+type kustomizeRun struct {
+	root   string
+	stored model.FileMetadatas
+	kept   []provider.InventoryFile
+}
+
+func (r kustomizeRun) keptPaths() []string {
+	var out []string
+	for _, f := range r.kept {
+		rel, _ := filepath.Rel(r.root, f.Path)
+		out = append(out, filepath.ToSlash(rel))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r kustomizeRun) storedRendered() model.FileMetadatas {
+	var out model.FileMetadatas
+	for _, f := range r.stored {
+		if f.Kind == model.KindKUSTOMIZE {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// kustomizeOptions adjusts a runKustomize call.
+type kustomizeOptions struct {
+	// Settings edits the Kustomize settings, given the repository root.
+	Settings func(root string, s *provider.KustomizeSettings)
+	// Inventory narrows the files listed for the scan, given the repository root.
+	Inventory func(root string, all []provider.InventoryFile) []provider.InventoryFile
+}
+
+func without(root string, names ...string) func(string, []provider.InventoryFile) []provider.InventoryFile {
+	return func(root string, all []provider.InventoryFile) []provider.InventoryFile {
+		drop := map[string]bool{}
+		for _, n := range names {
+			drop[filepath.Join(root, filepath.FromSlash(n))] = true
+		}
+		var kept []provider.InventoryFile
+		for _, f := range all {
+			if !drop[f.Path] {
+				kept = append(kept, f)
+			}
+		}
+		return kept
+	}
+}
+
+// runKustomize writes files under a temp repo (a value starting with
+// "symlink:" is written as a symlink to the rest of it), lists every YAML file
+// in the inventory and renders the given root directories.
+func runKustomize(t *testing.T, files map[string]string, roots []string, opts kustomizeOptions) kustomizeRun {
+	t.Helper()
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	var inventory []provider.InventoryFile
+	var paths []string
+	for name, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if target, ok := strings.CutPrefix(content, "symlink:"); ok {
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			if err := os.Symlink(filepath.FromSlash(target), path); err != nil {
+				t.Skipf("symlinks unsupported: %v", err)
+			}
+		} else {
+			writeFile(t, path, content)
+		}
+		if ext := filepath.Ext(name); ext == ".yaml" || ext == ".yml" {
+			inventory = append(inventory, provider.InventoryFile{Path: path, Ext: ext})
+			paths = append(paths, path)
+		}
+	}
+	sort.Slice(inventory, func(i, j int) bool { return inventory[i].Path < inventory[j].Path })
+	services, store := buildDiskServices(t, t.Context(), []string{root})
+	for _, candidate := range services {
+		if candidate.Parser.Parsers.GetKind() == model.KindYAML {
+			candidate.Parser.Platform = []string{"kubernetes"}
+			candidate.Platforms = []string{"kubernetes"}
+			candidate.ScanRoot = root
+			candidate.FilePlatform = map[string]string{}
+			for _, p := range paths {
+				candidate.FilePlatform[filepath.ToSlash(p)] = "kubernetes"
+			}
+			services = []*Service{candidate}
+			break
+		}
+	}
+	settings := &provider.KustomizeSettings{RepoPath: root, MaxFileBytes: 5 << 20}
+	for _, r := range roots {
+		settings.Roots = append(settings.Roots, filepath.Join(root, filepath.FromSlash(r)))
+	}
+	if opts.Settings != nil {
+		opts.Settings(root, settings)
+	}
+	// A scan applies the same path filters to the services' rendered files.
+	if settings.Scope != nil {
+		for _, s := range services {
+			s.RenderedFileFilter = settings.Scope
+		}
+	}
+	if opts.Inventory != nil {
+		inventory = opts.Inventory(root, inventory)
+	}
+	kept := renderKustomizeRoots(t.Context(), settings, nil, services, inventory, "kustomize", 15)
+	stored, err := store.GetFiles(t.Context(), "kustomize")
+	require.NoError(t, err)
+	return kustomizeRun{root: root, stored: stored, kept: kept}
+}
+
+// TestKustomizeRenderedContentIsNotReferenceResolved: scalars in
+// rendered output that name a YAML file are values, never references to read.
+func TestKustomizeRenderedContentIsNotReferenceResolved(t *testing.T) {
+	deployment := kustomizeDeployment +
+		"        env:\n        - name: FROM_PARENT\n          value: ../outside.yml\n" +
+		"        volumeMounts:\n        - name: cfg\n          mountPath: /etc/app\n          subPath: app.yaml\n"
+	run := runKustomize(t, map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: cfg\n  files: [app.yaml]\n",
+		"app/deploy.yaml":        deployment,
+		"app/app.yaml":           "greeting: sibling-marker\n",
+		"outside.yml":            "secret: outside-marker\n",
+	}, []string{"app"}, kustomizeOptions{})
+
+	rendered := run.storedRendered()
+	require.NotEmpty(t, rendered)
+	var deployed *model.FileMetadata
+	for _, f := range rendered {
+		text := fmt.Sprint(f.Document)
+		require.NotContains(t, text, "outside-marker", "a file outside the render was read through a scalar")
+		if f.Kustomize != nil && f.Kustomize.Kind == "Deployment" {
+			deployed = f
+		}
+	}
+	require.NotNil(t, deployed, "the Deployment must be stored")
+	text := fmt.Sprint(deployed.Document)
+	require.NotContains(t, text, "sibling-marker", "subPath must stay the scalar app.yaml")
+	require.Contains(t, text, "subPath:app.yaml")
+	require.Contains(t, text, "value:../outside.yml")
+	require.True(t, strings.Contains(deployed.OriginalData, "subPath"))
+}
+
+// TestKustomizeSymlinkScopeKeepsRawCoverage: when one side of a symlinked source
+// is out of scope, the render drops its copy and the raw scan keeps the side
+// that is in scope.
+func TestKustomizeSymlinkScopeKeepsRawCoverage(t *testing.T) {
+	for name, tc := range map[string]struct{ excluded, kept string }{
+		"ignored symlink, in-scope target": {excluded: "app/link.yaml", kept: "real/deploy.yaml"},
+		"ignored target, in-scope symlink": {excluded: "real/deploy.yaml", kept: "app/link.yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runKustomize(t, map[string]string{
+				"app/kustomization.yaml": "resources: [link.yaml]\n",
+				"app/link.yaml":          "symlink:../real/deploy.yaml",
+				"real/deploy.yaml":       kustomizeDeployment,
+			}, []string{"app"}, kustomizeOptions{
+				Settings: func(root string, s *provider.KustomizeSettings) {
+					s.Scope = provider.NewPathFilter([]string{filepath.Join(root, filepath.FromSlash(tc.excluded))}, nil)
+				},
+				Inventory: without("", tc.excluded),
+			})
+			require.Empty(t, run.storedRendered(), "the only rendered document is reached through the excluded path")
+			require.Contains(t, run.keptPaths(), tc.kept, "the raw scan keeps the in-scope side")
+		})
+	}
+}
+
+// TestKustomizeBaseConsumedWhenRenderRemovesItsObjects documents the decision taken as the
+// default: a source file the render read is consumed even when the overlay
+// deletes its objects or removes the fields a rule would flag. Scanning the
+// base raw as well would report objects and settings that no longer exist in
+// what is deployed.
+func TestKustomizeBaseConsumedWhenRenderRemovesItsObjects(t *testing.T) {
+	privileged := kustomizeDeployment + "        securityContext:\n          privileged: true\n"
+	for name, overlay := range map[string]map[string]string{
+		"patch delete": {
+			"overlay/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    $patch: delete\n    apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: web\n",
+		},
+		"json6902 remove": {
+			"overlay/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/securityContext\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+				"base/deploy.yaml":        privileged,
+			}
+			for k, v := range overlay {
+				files[k] = v
+			}
+			run := runKustomize(t, files, []string{"overlay"}, kustomizeOptions{})
+			for _, f := range run.storedRendered() {
+				require.NotContains(t, fmt.Sprint(f.Document), "privileged:true", "the render removed the setting")
+			}
+			require.NotContains(t, run.keptPaths(), "base/deploy.yaml", "the base must not be scanned raw once the render consumed it")
+		})
+	}
+}
+
+// TestKustomizeOnlyPathsKeepsDocumentsOfAnInScopeRoot is the scope rule: a
+// rendered document is kept when its render root or its source is in scope, and
+// dropped when any path it is known by is excluded.
+func TestKustomizeOnlyPathsKeepsDocumentsOfAnInScopeRoot(t *testing.T) {
+	files := map[string]string{
+		"base/kustomization.yaml":    "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":           kustomizeDeployment,
+		"overlay/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\n",
+	}
+	for name, tc := range map[string]struct {
+		ignore, only []string
+		inventory    []string
+		// targets are the files the scan was pointed at; tree replaces files.
+		targets      []string
+		tree         map[string]string
+		wantRendered bool
+	}{
+		"a target kustomization that is a symlink": {
+			targets: []string{"overlay/kustomization.yaml"}, wantRendered: true,
+			tree: map[string]string{
+				"base/kustomization.yaml":    "resources: [deploy.yaml]\n",
+				"base/deploy.yaml":           kustomizeDeployment,
+				"overlay/real.yaml":          "resources: [../base]\nnamePrefix: dev-\n",
+				"overlay/kustomization.yaml": "symlink:real.yaml",
+			},
+		},
+		"a target source next to a kustomization": {targets: []string{"base/deploy.yaml"}, wantRendered: true},
+		"only the overlay: root in scope, source outside": {
+			only: []string{"overlay"}, inventory: []string{"base/kustomization.yaml", "base/deploy.yaml"}, wantRendered: true,
+		},
+		"only the base: source in scope, root outside": {
+			only: []string{"base"}, inventory: []string{"overlay/kustomization.yaml"}, wantRendered: true,
+		},
+		"only an unrelated directory": {
+			only: []string{"elsewhere"}, inventory: []string{"base/kustomization.yaml", "base/deploy.yaml", "overlay/kustomization.yaml"}, wantRendered: false,
+		},
+		"root in scope but the source ignored": {
+			only: []string{"overlay"}, ignore: []string{"base/deploy.yaml"}, inventory: []string{"base/kustomization.yaml"}, wantRendered: false,
+		},
+		"nothing restricted": {wantRendered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tree := files
+			if tc.tree != nil {
+				tree = tc.tree
+			}
+			run := runKustomize(t, tree, []string{"overlay"}, kustomizeOptions{
+				Settings: func(root string, s *provider.KustomizeSettings) {
+					abs := func(names []string) []string {
+						var out []string
+						for _, n := range names {
+							out = append(out, filepath.Join(root, filepath.FromSlash(n)))
+						}
+						return out
+					}
+					var only []string
+					if tc.only != nil {
+						only = abs(tc.only)
+					}
+					s.Scope = provider.NewPathFilter(abs(tc.ignore), only)
+					if tc.targets != nil {
+						s.Scope = s.Scope.WithTargets(abs(tc.targets))
+					}
+				},
+			})
+			if tc.wantRendered {
+				require.NotEmpty(t, run.storedRendered())
+			} else {
+				require.Empty(t, run.storedRendered())
+			}
+		})
+	}
+}
+
+// TestKustomizeListSourceFallsBackToFileLevel: Kustomize inlines the items of a
+// kind: List source, so one source document renders several objects. They cannot
+// be told apart in the source: each is stored without a source document and the
+// scan neither fails nor crashes.
+func TestKustomizeListSourceFallsBackToFileLevel(t *testing.T) {
+	list := "apiVersion: v1\nkind: List\nitems:\n" +
+		"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: one\n" +
+		"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: two\n"
+	run := runKustomize(t, map[string]string{
+		"app/kustomization.yaml": "resources: [list.yaml]\n",
+		"app/list.yaml":          list,
+	}, []string{"app"}, kustomizeOptions{})
+	rendered := run.storedRendered()
+	require.Len(t, rendered, 2)
+	for _, f := range rendered {
+		require.Negative(t, f.SourceDocumentIndex, "an object of a List has no source document of its own")
+	}
+	require.Empty(t, run.keptPaths(), "the List source and its kustomization are consumed")
+}
+
+// TestKustomizeBadKustomizationDoesNotStopOtherRoots end to end.
+func TestKustomizeBadKustomizationDoesNotStopOtherRoots(t *testing.T) {
+	run := runKustomize(t, map[string]string{
+		"bad/kustomization.yaml":  "resources: not-a-list\nunknownField: refused\n",
+		"bad/deploy.yaml":         kustomizeDeployment,
+		"good/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"good/deploy.yaml":        kustomizeDeployment,
+	}, []string{"bad", "good"}, kustomizeOptions{})
+	rendered := run.storedRendered()
+	require.NotEmpty(t, rendered, "the good root still renders")
+	for _, f := range rendered {
+		require.Equal(t, "good", f.RenderRoot)
+	}
+	require.Equal(t, []string{"bad/deploy.yaml", "bad/kustomization.yaml"}, run.keptPaths(),
+		"the bad root's files are scanned as written")
+}
+
+// TestKustomizeConsumesOnlyWhatTheRenderDelivered: a file is dropped from the raw
+// scan only when a successful render delivered what it holds. A file shared with
+// a root that did not render is scanned as written, and a manifest the render
+// only embeds through a generator is no document of the render.
+func TestKustomizeConsumesOnlyWhatTheRenderDelivered(t *testing.T) {
+	privilegedPod := "apiVersion: v1\nkind: Pod\nmetadata:\n  name: job\nspec:\n  containers:\n  - name: c\n    image: busybox\n    securityContext:\n      privileged: true\n"
+	for name, tc := range map[string]struct {
+		files      map[string]string
+		roots      []string
+		wantKept   []string
+		wantAbsent []string
+	}{
+		"a base shared with a root that failed": {
+			files: map[string]string{
+				"base/kustomization.yaml":          "resources: [deploy.yaml]\n",
+				"base/deploy.yaml":                 kustomizeDeployment,
+				"overlays/dev/kustomization.yaml":  "resources: [../../base]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    $patch: delete\n    apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: web\n",
+				"overlays/prod/kustomization.yaml": "resources: [../../base, missing.yaml]\n",
+			},
+			roots:    []string{"overlays/dev", "overlays/prod"},
+			wantKept: []string{"base/deploy.yaml", "overlays/prod/kustomization.yaml"},
+		},
+		"a manifest shared with a failed root that lists it directly": {
+			files: map[string]string{
+				"shared/deploy.yaml":      kustomizeDeployment,
+				"good/kustomization.yaml": "resources: [../shared/deploy.yaml]\npatches:\n- target: {kind: Deployment, name: web}\n  patch: |-\n    $patch: delete\n    apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: web\n",
+				"bad/kustomization.yaml":  "resources: [../shared/deploy.yaml, missing.yaml]\n",
+			},
+			roots:    []string{"good", "bad"},
+			wantKept: []string{"shared/deploy.yaml"},
+		},
+		"a manifest in a plain directory shared with a failed root": {
+			files: map[string]string{
+				"base/kustomization.yaml": "resources: [sub/cm.yaml]\n",
+				"base/sub/cm.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+				"dev/kustomization.yaml":  "resources: [../base]\npatches:\n- target: {kind: ConfigMap, name: cm}\n  patch: |-\n    $patch: delete\n    apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: cm\n",
+				"prod/kustomization.yaml": "resources: [../base, missing.yaml]\n",
+			},
+			roots:    []string{"dev", "prod"},
+			wantKept: []string{"base/sub/cm.yaml"},
+		},
+		"a generator input of a symlinked kustomization": {
+			files: map[string]string{
+				"app/kustomization.yaml":         "symlink:../shared/real-kustomization.yaml",
+				"shared/real-kustomization.yaml": "configMapGenerator:\n- name: templates\n  files: [job-template.yaml]\n",
+				"app/job-template.yaml":          privilegedPod,
+			},
+			roots:    []string{"app"},
+			wantKept: []string{"app/job-template.yaml"},
+		},
+		"a manifest read only as generator input": {
+			files: map[string]string{
+				"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: templates\n  files: [job-template.yaml]\n",
+				"app/deploy.yaml":        kustomizeDeployment,
+				"app/job-template.yaml":  privilegedPod,
+			},
+			roots:      []string{"app"},
+			wantKept:   []string{"app/job-template.yaml"},
+			wantAbsent: []string{"app/deploy.yaml", "app/kustomization.yaml"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := runKustomize(t, tc.files, tc.roots, kustomizeOptions{})
+			kept := run.keptPaths()
+			for _, p := range tc.wantKept {
+				require.Contains(t, kept, p)
+			}
+			for _, p := range tc.wantAbsent {
+				require.NotContains(t, kept, p)
+			}
+		})
+	}
+}
+
+// TestKustomizePatchInExcludedDirectoryStillRenders: a patch file the scan scope
+// excludes is still read by the render, and is not itself scanned.
+func TestKustomizePatchInExcludedDirectoryStillRenders(t *testing.T) {
+	run := runKustomize(t, map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\npatches:\n- path: patches/fix.yaml\n",
+		"app/deploy.yaml":        kustomizeDeployment,
+		"app/patches/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n" +
+			"      - name: c\n        securityContext:\n          privileged: true\n",
+	}, []string{"app"}, kustomizeOptions{
+		Settings: func(root string, s *provider.KustomizeSettings) {
+			s.Scope = provider.NewPathFilter([]string{filepath.Join(root, "app", "patches")}, nil)
+		},
+		Inventory: without("", "app/patches/fix.yaml"),
+	})
+	rendered := run.storedRendered()
+	require.NotEmpty(t, rendered)
+	require.Contains(t, fmt.Sprint(rendered[0].Document), "privileged:true", "the excluded patch still applied")
+	require.Empty(t, run.keptPaths())
 }

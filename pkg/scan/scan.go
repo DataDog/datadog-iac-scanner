@@ -14,6 +14,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
+	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
+	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
@@ -34,11 +36,17 @@ type Results struct {
 	Files                model.FileMetadatas
 	FailedQueries        map[string]error
 	DuplicateDocumentIDs int
+	kustomizeSafetyNet   bool
 }
 
 // Incomplete reports a loss of coverage from rejected document IDs.
 func (r *Results) Incomplete() bool {
 	return r.DuplicateDocumentIDs > 0
+}
+
+func withKustomizeSafetyNet(results *Results, state *scanstate.State) *Results {
+	results.kustomizeSafetyNet = state.KustomizeSafetyNet()
+	return results
 }
 
 type executeScanParameters struct {
@@ -217,6 +225,7 @@ func (c *Client) createQuerySource(ctx context.Context, paramsPlatforms []string
 
 func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = pathutil.WithResolvedPathCache(ctx)
+	ctx, scanState := scanstate.WithState(ctx)
 	ctx = c.withTerraformContext(ctx)
 	ctx = utils.WithSizeExemption(ctx, utils.NewSizeExemption(c.ScanParams.PlanDir))
 	contextLogger := logger.FromContext(ctx)
@@ -264,13 +273,13 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 		return nil, err
 	}
 
-	scanResults := &Results{
+	scanResults := withKustomizeSafetyNet(&Results{
 		Results:              results,
 		ExtractedPaths:       executeScanParameters.extractedPaths,
 		Files:                files,
 		FailedQueries:        failedQueries,
 		DuplicateDocumentIDs: c.Storage.DuplicateDocumentIDs(),
-	}
+	}, scanState)
 	if scanResults.Incomplete() {
 		contextLogger.Warn().Int("duplicate_document_ids", scanResults.DuplicateDocumentIDs).
 			Msg("Scan incomplete: rejected documents with duplicate IDs")
@@ -350,6 +359,10 @@ func (c *Client) createService(
 		if c.chartFilter != nil {
 			fsSource.SetChartFilter(c.chartFilter)
 		}
+		if err := c.configureKustomizeSource(fsSource, paths); err != nil {
+			return nil, err
+		}
+
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
 		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
 	}
@@ -424,4 +437,35 @@ func (c *Client) getFileSystemSourceProvider(
 		return nil, err
 	}
 	return filesSource, nil
+}
+
+func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourceProvider, paths []string) error {
+	if len(c.kustomizeRoots) == 0 {
+		return nil
+	}
+
+	repo := c.ScanParams.RepoPath
+	if repo == "" && len(paths) > 0 {
+		repo = paths[0]
+	}
+	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
+	// Built after the walk's excludes are known: Config.IgnorePaths
+	// carries the gitignore and exclude paths by now.
+	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, c.ScanParams.Config.OnlyPaths)
+	if scopeErr != nil {
+		return scopeErr
+	}
+	// A scan may start below the repository root, so the walk's excludes do
+	// not cover a gitignored sibling a root reads: apply the repository's
+	// gitignore to every source path as well.
+	scope = scope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
+	// Pointed at files, the scan reports those files and what they sit in,
+	// not whatever a sibling kustomization also lists.
+	if c.kustomizeFileTargets {
+		scope = scope.WithTargets(paths)
+	}
+	fsSource.SetKustomize(&provider.KustomizeSettings{
+		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: scope,
+	})
+	return nil
 }
