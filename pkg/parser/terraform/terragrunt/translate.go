@@ -5,9 +5,10 @@
  */
 
 // Package terragrunt translates a Terragrunt unit (terragrunt.hcl) into the
-// Terraform it means: a module call with the unit's source and values. Nothing
-// is executed and no environment is read: values are evaluated statically and
-// whatever cannot be known becomes partial.UnknownPlaceholder.
+// Terraform it means: a module call with the unit's source and values. The
+// unit is evaluated like Terragrunt does (includes, locals, functions), but
+// statically: nothing is executed and no environment is read, and whatever
+// cannot be known becomes partial.UnknownPlaceholder.
 package terragrunt
 
 import (
@@ -17,7 +18,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
@@ -30,7 +30,6 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 	ctyconvert "github.com/zclconf/go-cty/cty/convert"
-	"github.com/zclconf/go-cty/cty/function"
 )
 
 const (
@@ -43,7 +42,7 @@ const (
 
 // reservedArguments cannot be input names: Terraform uses them as meta-arguments.
 var reservedArguments = map[string]bool{
-	"source": true, "version": true, "count": true, "for_each": true,
+	keySource: true, "version": true, "count": true, "for_each": true,
 	"providers": true, "depends_on": true, "lifecycle": true, "locals": true,
 }
 
@@ -85,15 +84,16 @@ type translator struct {
 	fsys     vfs.FS
 	path     string
 	unitDir  string
+	absUnit  string
 	root     string
-	evalCtx  *hcl.EvalContext
+	reads    map[string]cty.Value
 	skipping func(format string, args ...any)
 }
 
 func newTranslator(ctx context.Context, fsys vfs.FS, repoRoot, path string) *translator {
 	unitDir := filepath.Dir(path)
-	absUnit := vfs.AbsOrClean(fsys, unitDir)
-	root := absUnit
+	absUnit := vfs.AbsOrClean(fsys, path)
+	root := filepath.Dir(absUnit)
 	if repoRoot != "" {
 		root = vfs.AbsOrClean(fsys, repoRoot)
 	}
@@ -103,48 +103,13 @@ func newTranslator(ctx context.Context, fsys vfs.FS, repoRoot, path string) *tra
 		fsys:    fsys,
 		path:    path,
 		unitDir: unitDir,
+		absUnit: absUnit,
 		root:    root,
-		evalCtx: &hcl.EvalContext{Functions: evalFunctions(absUnit, root, fsys)},
+		reads:   map[string]cty.Value{},
 		skipping: func(format string, args ...any) {
 			log.Info().Msgf("terragrunt: "+format, args...)
 		},
 	}
-}
-
-// unknownFunctions are the functions whose value this step cannot know:
-// Terragrunt's own, which are not evaluated yet, and the one Terraform
-// function that reads the scanning host. try() and can() must not recover from
-// them.
-var unknownFunctions = []string{
-	"get_env", "run_cmd", "sops_decrypt_file", "get_platform", "get_working_dir",
-	"get_aws_account_id", "get_aws_account_alias", "get_aws_caller_identity_arn", "get_aws_caller_identity_user_id",
-	"find_in_parent_folders", "read_terragrunt_config", "read_tfvars_file",
-	"get_terragrunt_dir", "get_original_terragrunt_dir", "get_parent_terragrunt_dir",
-	"get_repo_root", "get_path_from_repo_root", "get_path_to_repo_root",
-	"path_relative_to_include", "path_relative_from_include",
-	"get_terraform_command", "get_terraform_cli_args", "get_default_retryable_errors",
-	"get_terraform_commands_that_need_vars", "get_terraform_commands_that_need_locking",
-	"get_terraform_commands_that_need_input", "get_terraform_commands_that_need_parallelism",
-	"mark_as_read", "mark_glob_as_read", "get_terragrunt_source_cli_flag",
-	"constraint_check", "base64gzip_compat", "deep_merge",
-	"pathexpand",
-}
-
-var unknownFunc = function.New(&function.Spec{
-	VarParam: &function.Parameter{
-		Name: "args", Type: cty.DynamicPseudoType,
-		AllowNull: true, AllowUnknown: true, AllowDynamicType: true, AllowMarked: true,
-	},
-	Type: function.StaticReturnType(cty.DynamicPseudoType),
-	Impl: func([]cty.Value, cty.Type) (cty.Value, error) { return cty.DynamicVal, nil },
-})
-
-func evalFunctions(baseDir, root string, fsys vfs.FS) map[string]function.Function {
-	funcs := functions.EvalFuncsWithRoot(baseDir, root, fsys)
-	for _, name := range unknownFunctions {
-		funcs[name] = unknownFunc
-	}
-	return funcs
 }
 
 // argument is one module argument and the item that sets it.
@@ -154,89 +119,74 @@ type argument struct {
 }
 
 func (t *translator) translate(body *hclsyntax.Body) (*model.TerragruntTranslation, error) {
-	source, sourceRange, ok := t.source(body)
+	s := &scope{configPath: t.absUnit, originalPath: t.absUnit, reading: map[string]bool{t.absUnit: true}}
+	cfg, err := t.evalFile(t.path, body, s, true)
+	if err != nil {
+		t.skipping("%s: %v, unit skipped", t.path, err)
+		return nil, nil
+	}
+	if cfg.skipped() {
+		t.skipping("%s: skip or exclude covers plan and apply, unit skipped", t.path)
+		return nil, nil
+	}
+	source, sourceRange, ok := t.source(cfg)
 	if !ok {
 		return nil, nil
 	}
-	args, ok := t.inputs(body)
-	if !ok {
+	if cfg.inputsUnknown {
+		t.skipping("%s: inputs is not known, unit skipped", t.path)
 		return nil, nil
 	}
+	args := make(map[string]argument, len(cfg.inputs))
+	for name, in := range cfg.inputs {
+		args[name] = argument{value: neutralize(in.value), real: in.rng}
+	}
+	source = t.normalizeSource(source)
 	for name, a := range t.varFileValues(source) {
 		args[name] = a
 	}
 	return render(source, sourceRange, args), nil
 }
 
-// mayBeUnknown accepts the roots this step does not evaluate; any other
-// unresolved reference (var.*) is an error that try() recovers from.
-func mayBeUnknown(t hcl.Traversal) bool {
-	switch t.RootName() {
-	case "local", "include", "dependency", "feature":
-		return true
+// source reads the evaluated terraform.source.
+func (t *translator) source(cfg *config) (string, model.SourceLocation, bool) {
+	if cfg.source == nil {
+		t.skipping("%s: no terraform.source, unit skipped", t.path)
+		return "", model.SourceLocation{}, false
 	}
-	return false
+	source, ok := knownString(cfg.source.value)
+	if !ok || source == "" {
+		t.skipping("%s: terraform.source is not known, unit skipped", t.path)
+		return "", model.SourceLocation{}, false
+	}
+	return source, cfg.source.rng, true
 }
 
-// source evaluates terraform.source.
-func (t *translator) source(body *hclsyntax.Body) (string, model.SourceLocation, bool) {
-	for _, block := range body.Blocks {
-		if block.Type != "terraform" {
-			continue
-		}
-		attr, has := block.Body.Attributes["source"]
-		if !has {
-			continue
-		}
-		val, diags := attr.Expr.Value(partial.UnknownRefsContext(attr.Expr, t.evalCtx, mayBeUnknown))
-		val, _ = val.UnmarkDeep()
-		if diags.HasErrors() || !val.IsWhollyKnown() || val.IsNull() || val.Type() != cty.String || val.AsString() == "" {
-			t.skipping("%s: terraform.source is not known, unit skipped", t.path)
-			return "", model.SourceLocation{}, false
-		}
-		return val.AsString(), toRange(attr.SrcRange), true
+// normalizeSource rewrites a local source (relative or absolute, with or
+// without Terragrunt's "//" subdirectory marker) as a path relative to the
+// unit's directory, which is what a Terraform module call accepts. Anything
+// else, or a path leaving the repository, is returned as written.
+func (t *translator) normalizeSource(source string) string {
+	if !isLocalSource(source) || strings.Contains(source, "://") || strings.Contains(source, "::") {
+		return source
 	}
-	t.skipping("%s: no terraform.source, unit skipped", t.path)
-	return "", model.SourceLocation{}, false
-}
-
-// inputs evaluates the inputs attribute into per-name arguments.
-func (t *translator) inputs(body *hclsyntax.Body) (map[string]argument, bool) {
-	args := map[string]argument{}
-	attr, has := body.Attributes["inputs"]
-	if !has {
-		return args, true
+	p := filepath.FromSlash(source)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(t.absUnit, "..", p)
 	}
-	if obj, isObj := hclexpr.Unwrap(attr.Expr).(*hclsyntax.ObjectConsExpr); isObj {
-		for _, item := range obj.Items {
-			name, ok := t.keyName(item.KeyExpr)
-			if !ok {
-				t.skipping("%s: an input name is not known, unit skipped", t.path)
-				return nil, false
-			}
-			args[name] = argument{
-				value: evalPartial(item.ValueExpr, t.evalCtx),
-				real:  toRange(hcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range())),
-			}
-		}
-		return args, true
+	p = filepath.Clean(p)
+	if !t.confined(p) {
+		return source
 	}
-	val, diags := attr.Expr.Value(partial.UnknownRefsContext(attr.Expr, t.evalCtx, mayBeUnknown))
-	val, _ = val.UnmarkDeep()
-	isMap := val.Type().IsObjectType() || val.Type().IsMapType()
-	if diags.HasErrors() || !val.IsKnown() || val.IsNull() || !isMap {
-		t.skipping("%s: inputs is not known, unit skipped", t.path)
-		return nil, false
+	rel, err := filepath.Rel(filepath.Dir(t.absUnit), p)
+	if err != nil {
+		return source
 	}
-	for name, v := range val.AsValueMap() {
-		args[name] = argument{value: neutralize(v), real: toRange(attr.SrcRange)}
+	rel = filepath.ToSlash(rel)
+	if rel != "." && rel != parentDir && !strings.HasPrefix(rel, parentDir+"/") {
+		rel = "./" + rel
 	}
-	return args, true
-}
-
-func (t *translator) keyName(expr hclsyntax.Expression) (string, bool) {
-	k, diags := expr.Value(partial.UnknownRefsContext(expr, t.evalCtx, mayBeUnknown))
-	return stringKey(k, diags)
+	return rel
 }
 
 func stringKey(k cty.Value, diags hcl.Diagnostics) (string, bool) {
@@ -259,41 +209,6 @@ func toRange(r hcl.Range) model.SourceLocation {
 		LineEnd:     r.End.Line,
 		ColumnEnd:   r.End.Column,
 	}
-}
-
-// evalPartial evaluates expr. What cannot be evaluated becomes the
-// placeholder, down to the item of an object or tuple constructor.
-func evalPartial(expr hcl.Expression, ctx *hcl.EvalContext) cty.Value {
-	return evalItems(expr, partial.UnknownRefsContext(expr, ctx, mayBeUnknown))
-}
-
-func evalItems(expr hcl.Expression, ctx *hcl.EvalContext) cty.Value {
-	val, diags := expr.Value(ctx)
-	if !diags.HasErrors() {
-		return neutralize(val)
-	}
-	switch e := expr.(type) {
-	case *hclsyntax.ParenthesesExpr:
-		return evalItems(e.Expression, ctx)
-	case *hclsyntax.ObjectConsExpr:
-		attrs := make(map[string]cty.Value, len(e.Items))
-		for _, item := range e.Items {
-			k, kd := item.KeyExpr.Value(ctx)
-			name, ok := stringKey(k, kd)
-			if !ok {
-				return unknownValue() // an unknown key makes the whole object unknown
-			}
-			attrs[name] = evalItems(item.ValueExpr, ctx)
-		}
-		return cty.ObjectVal(attrs)
-	case *hclsyntax.TupleConsExpr:
-		elems := make([]cty.Value, 0, len(e.Exprs))
-		for _, sub := range e.Exprs {
-			elems = append(elems, evalItems(sub, ctx))
-		}
-		return cty.TupleVal(elems)
-	}
-	return unknownValue()
 }
 
 func unknownValue() cty.Value { return cty.StringVal(partial.UnknownPlaceholder) }
@@ -425,9 +340,13 @@ func (t *translator) readVarFile(path string) map[string]argument {
 		return nil
 	}
 	attrs := tfmodules.ParseVarsFile(src, path)
+	if attrs == nil && len(src) > 0 {
+		t.skipping("%s: %s is not valid, ignored", t.path, path)
+		return nil
+	}
 	values := make(map[string]argument, len(attrs))
 	for name, attr := range attrs {
-		values[name] = argument{value: evalVarValue(path, attr.Expr), real: toRange(attr.Range)}
+		values[name] = argument{value: t.evalVarValue(path, attr.Expr), real: toRange(attr.Range)}
 	}
 	return values
 }
@@ -435,15 +354,15 @@ func (t *translator) readVarFile(path string) map[string]argument {
 // evalVarValue evaluates a value of a variable definitions file. In a JSON file
 // strings are literal, as Terraform reads them; in a native file they are
 // templates.
-func evalVarValue(path string, expr hcl.Expression) cty.Value {
+func (t *translator) evalVarValue(path string, expr hcl.Expression) cty.Value {
 	if !tfpath.IsTFVarsJSON(path) {
-		return evalPartial(expr, &hcl.EvalContext{})
+		return t.evalExpr(expr, &hcl.EvalContext{})
 	}
 	val, diags := expr.Value(nil)
 	if diags.HasErrors() {
-		return unknownValue()
+		return cty.DynamicVal
 	}
-	return neutralize(val)
+	return val
 }
 
 // render writes the module block and its line table.

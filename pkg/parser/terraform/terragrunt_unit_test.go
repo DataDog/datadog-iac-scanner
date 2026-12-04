@@ -243,3 +243,25 @@ func TestParseUnitHCLLinkPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+// An included file that is a link placeholder naming an .hcl file is translated
+// and recorded with the content and ignore comments of its target.
+func TestParseUnitIncludedHCLLinkPlaceholder(t *testing.T) {
+	unitText := "include \"root\" {\n  path = find_in_parent_folders(\"root.hcl\")\n}\n"
+	root, unit := writeUnit(t, unitText)
+	const target = "terraform {\n  source = \"../modules/bucket\"\n}\ninputs = {\n  # dd-iac-scan ignore-line\n  acl = \"public-read\"\n}\n"
+	rootHCL := filepath.Join(root, "root.hcl")
+	require.NoError(t, os.WriteFile(rootHCL, []byte("base.hcl"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "base.hcl"), []byte(target), 0o600))
+
+	ctx := tfmodules.WithLinkPlaceholderRoot(context.Background(), root)
+	out, handled, err := unitParser(root, true).ParseUnit(ctx, []byte(unitText), unit)
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.NotNil(t, out.TerragruntTranslation)
+	require.Len(t, out.Documents, 1)
+	assert.Equal(t, "public-read", moduleBlock(t, out.Documents[0])["acl"])
+	included := out.TerragruntTranslation.Included[rootHCL]
+	assert.Equal(t, target, included.Content)
+	assert.Contains(t, included.LinesIgnore, 6)
+}

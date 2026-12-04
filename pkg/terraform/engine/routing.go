@@ -63,11 +63,11 @@ func newFindingRouting(
 	}
 }
 
-// addIncludedCallers makes the files a Terragrunt unit reads (such as its
-// terraform.tfvars) callers too, so findings anchored there are kept and
-// their comments and commands apply. A file a whole-file ignore opens is no
-// caller, so findings anchored there are dropped as for a regular ignored file;
-// nor is a file the scan's global path filters exclude, which Terraform still reads.
+// addIncludedCallers makes the files a Terragrunt unit reads (such as an
+// included root.hcl) callers too, so their comments and commands apply.
+// A file a whole-file ignore opens is no caller, so findings anchored there are
+// dropped as for a regular ignored file; nor is a file the scan's global path
+// filters exclude, which Terraform still reads.
 func addIncludedCallers(
 	callers map[string]*model.FileMetadata, files model.FileMetadatas, repoPath string, filter provider.FileFilter,
 ) {
