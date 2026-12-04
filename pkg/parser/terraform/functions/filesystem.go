@@ -28,14 +28,27 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 )
 
+// errOutsideConfig marks a read the scanner refuses: Terraform would read the
+// file, so the result is unknown rather than an error that try() would catch.
+var errOutsideConfig = errors.New("outside the configuration directory")
+
+// fileResult turns a refused read into an unknown of type ty.
+func fileResult(err error, ty cty.Type) (cty.Value, error) {
+	if errors.Is(err, errOutsideConfig) {
+		return cty.UnknownVal(ty), nil
+	}
+	return cty.NilVal, function.NewArgError(0, err)
+}
+
 func makeFileFunc(baseDir, rootDir string, fsys vfs.FS, encBase64 bool) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{{Name: "path", Type: cty.String}},
-		Type:   function.StaticReturnType(cty.String),
+		Params:       []function.Parameter{{Name: "path", Type: cty.String}},
+		Type:         function.StaticReturnType(cty.String),
+		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
 			src, err := readConfinedFile(baseDir, rootDir, fsys, args[0].AsString())
 			if err != nil {
-				return cty.NilVal, function.NewArgError(0, err)
+				return fileResult(err, cty.String)
 			}
 			if encBase64 {
 				return cty.StringVal(base64.StdEncoding.EncodeToString(src)), nil
@@ -50,12 +63,13 @@ func makeFileFunc(baseDir, rootDir string, fsys vfs.FS, encBase64 bool) function
 
 func makeFileExistsFunc(baseDir, rootDir string, fsys vfs.FS) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{{Name: "path", Type: cty.String}},
-		Type:   function.StaticReturnType(cty.Bool),
+		Params:       []function.Parameter{{Name: "path", Type: cty.String}},
+		Type:         function.StaticReturnType(cty.Bool),
+		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
 			full, err := confinePath(baseDir, rootDir, fsys, args[0].AsString())
 			if err != nil {
-				return cty.NilVal, function.NewArgError(0, err)
+				return fileResult(err, cty.Bool)
 			}
 			info, err := fsys.Stat(full)
 			if err != nil {
@@ -78,11 +92,12 @@ func makeFileSetFunc(baseDir, rootDir string, fsys vfs.FS) function.Function {
 			{Name: "path", Type: cty.String},
 			{Name: "pattern", Type: cty.String},
 		},
-		Type: function.StaticReturnType(cty.Set(cty.String)),
+		Type:         function.StaticReturnType(cty.Set(cty.String)),
+		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
 			root, err := confinePath(baseDir, rootDir, fsys, args[0].AsString())
 			if err != nil {
-				return cty.NilVal, function.NewArgError(0, err)
+				return fileResult(err, cty.Set(cty.String))
 			}
 			pattern := args[1].AsString()
 			files, err := walkRegularFiles(fsys, root)
@@ -121,12 +136,13 @@ func makeFileSetFunc(baseDir, rootDir string, fsys vfs.FS) function.Function {
 
 func makeFileHashFunc(baseDir, rootDir string, fsys vfs.FS, newHash func() hash.Hash, asBase64 bool) function.Function {
 	return function.New(&function.Spec{
-		Params: []function.Parameter{{Name: "path", Type: cty.String}},
-		Type:   function.StaticReturnType(cty.String),
+		Params:       []function.Parameter{{Name: "path", Type: cty.String}},
+		Type:         function.StaticReturnType(cty.String),
+		RefineResult: refineNotNull,
 		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
 			src, err := readConfinedFile(baseDir, rootDir, fsys, args[0].AsString())
 			if err != nil {
-				return cty.NilVal, function.NewArgError(0, err)
+				return fileResult(err, cty.String)
 			}
 			h := newHash()
 			_, _ = h.Write(src)
@@ -164,7 +180,7 @@ func confinePath(baseDir, rootDir string, fsys vfs.FS, rel string) (string, erro
 			return joined, nil
 		}
 	}
-	return "", fmt.Errorf("path %q is outside the configuration directory", rel)
+	return "", fmt.Errorf("path %q is %w", rel, errOutsideConfig)
 }
 
 func joinUnderRoots(base, root, rel string) string {

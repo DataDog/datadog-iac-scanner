@@ -3715,3 +3715,36 @@ resource "null_resource" "unused_leaf" { triggers = { a = "overridden" } }
 		require.True(t, foundOverridden, "roots with override files must disable leaf pruning")
 	})
 }
+
+func TestEvaluateModule_RefusedFileReadsStayUnknown(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "outside.txt"), []byte("public-read"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeModule(t, base, "m", map[string]string{"main.tf": `
+resource "aws_s3_bucket" "refused" {
+  tried = try(file("../outside.txt"), "private")
+  can   = can(file("../outside.txt")) ? "public-read" : "private"
+}
+
+resource "aws_s3_bucket" "missing" {
+  acl = try(file("nope.txt"), "public-read")
+}
+`})
+	resources, _, _, err := New().EvaluateModule(context.Background(), dir, nil)
+	if err != nil {
+		t.Fatalf("EvaluateModule: %v", err)
+	}
+	// Terraform reads the file, so the scanner must not pick the fallback.
+	refused := findResource(t, resources, "aws_s3_bucket", "refused")
+	for _, name := range []string{"tried", "can"} {
+		if v, ok := refused.Attributes[name]; !ok || v.IsWhollyKnown() {
+			t.Fatalf("attribute %s = %#v, want unknown", name, v)
+		}
+	}
+	// A missing file is an error in Terraform too, so try() falls back.
+	missing := findResource(t, resources, "aws_s3_bucket", "missing")
+	if v := missing.Attributes["acl"]; !v.RawEquals(cty.StringVal("public-read")) {
+		t.Fatalf("acl = %#v, want the fallback", v)
+	}
+}

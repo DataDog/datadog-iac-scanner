@@ -12,6 +12,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
 )
 
 func TestFileFunctionsConfined(t *testing.T) {
@@ -55,12 +56,8 @@ func TestFileFunctionsConfined(t *testing.T) {
 		t.Fatalf("fileexists missing = %#v", got)
 	}
 
-	if _, err = funcs["file"].Call([]cty.Value{cty.StringVal("../outside/secret")}); err == nil {
-		t.Fatal("file escape: expected error")
-	}
-	if _, err = funcs["fileexists"].Call([]cty.Value{cty.StringVal("../outside/secret")}); err == nil {
-		t.Fatal("fileexists escape: expected error")
-	}
+	requireRefused(t, funcs["file"], cty.StringVal("../outside/secret"))
+	requireRefused(t, funcs["fileexists"], cty.StringVal("../outside/secret"))
 
 	if _, err = funcs["file"].Call([]cty.Value{cty.StringVal("bin.dat")}); err == nil {
 		t.Fatal("file non-utf8: expected error")
@@ -178,11 +175,52 @@ func TestFileRejectsSymlinkEscape(t *testing.T) {
 		t.Skipf("symlink: %v", err)
 	}
 	funcs := EvalFuncs(root, vfs.DiskFS{})
-	if _, err := funcs["file"].Call([]cty.Value{cty.StringVal("link.txt")}); err == nil {
-		t.Fatal("file symlink escape: expected error")
+	requireRefused(t, funcs["file"], cty.StringVal("link.txt"))
+	requireRefused(t, funcs["fileexists"], cty.StringVal("link.txt"))
+}
+
+// requireRefused checks a refused read is unknown, as Terraform would read the file.
+func requireRefused(t *testing.T, fn function.Function, args ...cty.Value) {
+	t.Helper()
+	got, err := fn.Call(args)
+	if err != nil {
+		t.Fatalf("refused read: %v, want an unknown result", err)
 	}
-	if _, err := funcs["fileexists"].Call([]cty.Value{cty.StringVal("link.txt")}); err == nil {
-		t.Fatal("fileexists symlink escape: expected error")
+	if got.IsKnown() {
+		t.Fatalf("refused read = %#v, want unknown", got)
+	}
+	if got.Type() == cty.DynamicPseudoType {
+		return
+	}
+	// The file functions never return null in Terraform.
+	if isNull := got.Equals(cty.NullVal(got.Type())); !isNull.IsKnown() || isNull.True() {
+		t.Fatalf("refused read: comparison with null = %#v, want a known false", isNull)
+	}
+}
+
+func TestRefusedReadsAreUnknownAndMissingFilesErrors(t *testing.T) {
+	t.Parallel()
+
+	fsys := vfs.NewMemFS(map[string][]byte{
+		"mod/note.txt":   []byte("hello"),
+		"outside/secret": []byte("nope"),
+	})
+	funcs := EvalFuncs("mod", fsys)
+	vars := cty.EmptyObjectVal
+	for _, name := range []string{
+		"file", "filebase64", "filemd5", "filesha1", "filesha256", "filesha512", "filebase64sha256", "filebase64sha512",
+	} {
+		requireRefused(t, funcs[name], cty.StringVal("../outside/secret"))
+		requireRefused(t, funcs[name], cty.StringVal(filepath.Join(os.TempDir(), "passwd")))
+		if _, err := funcs[name].Call([]cty.Value{cty.StringVal("missing.txt")}); err == nil {
+			t.Fatalf("%s of a missing file: want an error, as in Terraform", name)
+		}
+	}
+	requireRefused(t, funcs["fileexists"], cty.StringVal("../outside/secret"))
+	requireRefused(t, funcs["fileset"], cty.StringVal("../outside"), cty.StringVal("*"))
+	requireRefused(t, funcs["templatefile"], cty.StringVal("../outside/secret"), vars)
+	if _, err := funcs["templatefile"].Call([]cty.Value{cty.StringVal("missing.tftpl"), vars}); err == nil {
+		t.Fatal("templatefile of a missing file: want an error, as in Terraform")
 	}
 }
 
