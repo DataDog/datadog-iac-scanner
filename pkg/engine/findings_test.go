@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -284,6 +285,186 @@ func TestInspect_TwoViolationsOnOneResource_CompactedScanPathKeepsOne(t *testing
 	require.Equal(t, 6, vulns[0].Line, "the first violation in model.CompareFindings order (port 22) is the one kept")
 }
 
+// Two Kubernetes documents of different render roots raising the same rule:
+// each scope decodes with its own finding set, so the compacting scan path
+// keeps one finding per root instead of panicking on the emptied set.
+func TestInspect_ScopedRunsReinitializeCompaction(t *testing.T) {
+	podRule := []model.QueryMetadata{{
+		Query: "pod_rule",
+		Content: `package datadog
+
+DatadogPolicy contains result if {
+	some i
+	pod := input.document[i]
+	pod.kind == "Pod"
+
+	result := {
+		"documentId": pod.id,
+		"resourceType": "Pod",
+		"resourceName": pod.metadata.name,
+		"searchKey": sprintf("metadata.name={{%s}}", [pod.metadata.name]),
+	}
+}
+`,
+		InputData: "{}",
+		Platform:  "k8s",
+		Metadata:  map[string]interface{}{"id": "test-kubernetes-pod", "platform": "Kubernetes"},
+	}}
+	root := t.TempDir()
+	files := model.FileMetadatas{}
+	// Two single-document scopes, then a LATER scope holding two documents of
+	// the same file and root: one duplicate identity inside that scope. A
+	// scope decodes with its own set, so the later scope's compaction keeps
+	// one of its two; a set emptied by an earlier scope would append both.
+	for i, renderRoot := range []string{"overlays/a", "overlays/b", "overlays/c", "overlays/c"} {
+		id := fmt.Sprintf("pod-%d", i)
+		files = append(files, &model.FileMetadata{
+			ID: id, ScanID: "test", Kind: model.KindKUSTOMIZE, Platform: "kubernetes",
+			FilePath:     filepath.Join(root, "base/deployment.yaml"),
+			OriginalData: "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n",
+			RenderRoot:   renderRoot,
+			Kustomize:    &model.KustomizeAttribution{RenderRoot: filepath.Join(root, renderRoot), ResourceID: "core/Pod||web", Kind: "Pod", RenderedName: "web"},
+			Document:     model.Document{"id": id, "kind": "Pod", "metadata": map[string]interface{}{"name": "web"}},
+		})
+	}
+	ins := newTestInspector(t, inspectorOpts{
+		queries:                 podRule,
+		repoPath:                root,
+		vb:                      DefaultVulnerabilityBuilder,
+		flagEvaluator:           featureflags.NewLocalEvaluator(),
+		compactFindingsAtDecode: true,
+	})
+
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"kubernetes"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	require.Len(t, vulns, 3, "one finding per scope, the last scope compacting its two duplicates to one")
+}
+
+// A rule relating documents must see one render root at a time on the batched
+// path as well: with several partial-set Kubernetes rules the engine evaluates
+// them together against one payload, which would let a NetworkPolicy of one
+// root cover a Deployment of another.
+func TestInspect_ScopedRunsApplyToBatchedRules(t *testing.T) {
+	rule := func(name, body string) model.QueryMetadata {
+		return model.QueryMetadata{
+			Query:     name,
+			Content:   "package datadog\n\n" + body,
+			InputData: "{}",
+			Platform:  "k8s",
+			Metadata:  map[string]interface{}{"id": name, "platform": "Kubernetes"},
+		}
+	}
+	result := `	result := {
+		"documentId": doc.id,
+		"resourceType": doc.kind,
+		"resourceName": doc.metadata.name,
+		"searchKey": sprintf("metadata.name={{%s}}", [doc.metadata.name]),
+	}
+}
+`
+	queries := []model.QueryMetadata{
+		rule("deployment_without_netpol", `DatadogPolicy contains result if {
+	doc := input.document[_]
+	doc.kind == "Deployment"
+	not has_netpol
+`+result+`
+has_netpol if {
+	input.document[_].kind == "NetworkPolicy"
+}
+`),
+		rule("any_deployment", `DatadogPolicy contains result if {
+	doc := input.document[_]
+	doc.kind == "Service"
+`+result),
+	}
+	root := t.TempDir()
+	files := model.FileMetadatas{}
+	add := func(id, renderRoot, kind string) {
+		files = append(files, &model.FileMetadata{
+			ID: id, ScanID: "test", Kind: model.KindKUSTOMIZE, Platform: "kubernetes",
+			FilePath:     filepath.Join(root, id+".yaml"),
+			OriginalData: "kind: " + kind + "\n",
+			RenderRoot:   renderRoot,
+			Kustomize:    &model.KustomizeAttribution{RenderRoot: filepath.Join(root, renderRoot), ResourceID: "x/" + kind + "||" + id, Kind: kind, RenderedName: id},
+			Document:     model.Document{"id": id, "kind": kind, "metadata": map[string]interface{}{"name": id}},
+		})
+	}
+	add("web-dev", "overlays/dev", "Deployment")
+	add("web-prod", "overlays/prod", "Deployment")
+	add("deny-prod", "overlays/prod", "NetworkPolicy")
+	add("svc-dev", "overlays/dev", "Service")
+	add("svc-prod", "overlays/prod", "Service")
+
+	ins := newTestInspector(t, inspectorOpts{
+		queries: queries, repoPath: root, vb: DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"kubernetes"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+
+	var got []string
+	for i := range vulns {
+		if vulns[i].QueryID == "deployment_without_netpol" {
+			got = append(got, vulns[i].ResourceName)
+		}
+	}
+	require.Equal(t, []string{"web-dev"}, got, "only the Deployment of the root without a NetworkPolicy is reported")
+}
+
+// A scope that fails fails the rule, as an unscoped run would: the rule is
+// reported in FailedQueries and none of its scopes' findings are emitted, so a
+// partial result is never presented as complete.
+func TestInspect_ScopedRunFailureFailsTheRule(t *testing.T) {
+	podRule := []model.QueryMetadata{{
+		Query: "pod_rule",
+		Content: `package datadog
+
+DatadogPolicy contains result if {
+	pod := input.document[_]
+	pod.kind == "Pod"
+	result := {
+		"documentId": pod.id,
+		"resourceType": "Pod",
+		"resourceName": pod.metadata.name,
+		"searchKey": sprintf("metadata.name={{%s}}", [pod.metadata.name]),
+	}
+}
+`,
+		InputData: "{}",
+		Platform:  "k8s",
+		Metadata:  map[string]interface{}{"id": "pod_rule", "platform": "Kubernetes"},
+	}}
+	root := t.TempDir()
+	files := model.FileMetadatas{}
+	for _, renderRoot := range []string{"overlays/a", "overlays/b"} {
+		id := "pod-" + filepath.Base(renderRoot)
+		files = append(files, &model.FileMetadata{
+			ID: id, ScanID: "test", Kind: model.KindKUSTOMIZE, Platform: "kubernetes",
+			FilePath:     filepath.Join(root, id+".yaml"),
+			OriginalData: "kind: Pod\n",
+			RenderRoot:   renderRoot,
+			Kustomize:    &model.KustomizeAttribution{RenderRoot: filepath.Join(root, renderRoot), ResourceID: "core/Pod||" + id, Kind: "Pod", RenderedName: id},
+			Document:     model.Document{"id": id, "kind": "Pod", "metadata": map[string]interface{}{"name": id}},
+		})
+	}
+	failOnB := func(ctx context.Context, qCtx *QueryContext, tr Tracker, v interface{},
+		detector *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error) {
+		if m, _ := v.(map[string]interface{}); m != nil && m["resourceName"] == "pod-b" {
+			panic("scope b fails")
+		}
+		return DefaultVulnerabilityBuilder(ctx, qCtx, tr, v, detector, queryDuration)
+	}
+	ins := newTestInspector(t, inspectorOpts{
+		queries: podRule, repoPath: root, vb: failOnB, flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"kubernetes"})
+	require.NoError(t, err)
+	require.Contains(t, ins.GetFailedQueries(), "pod_rule", "the failed scope is reported, not swallowed")
+	require.Empty(t, vulns, "the earlier scope's findings are not emitted for a rule that failed")
+}
 func TestFindingSet_KeepsOccurrencesOfDroppedDuplicates(t *testing.T) {
 	raised := instanceFindings(3, 10)
 	raised[2].FileID = "other"
