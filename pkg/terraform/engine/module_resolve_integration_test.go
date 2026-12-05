@@ -1915,3 +1915,669 @@ DatadogPolicy contains result if {
 		})
 	}
 }
+
+func TestInspect_RootProviderDefaultTagsResolvedFromVariables(t *testing.T) {
+	root := t.TempDir()
+	providersPath := writeCallerFixture(t, root, "providers.tf", `
+provider "aws" {
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      Team = var.team_name
+    }
+  }
+}
+`)
+	mainPath := writeCallerFixture(t, root, "main.tf", `
+variable "team_name" {
+  default = "security"
+}
+resource "aws_s3_bucket" "this" {
+  bucket = "app-logs"
+}
+`)
+
+	rule := `package datadog
+
+DatadogPolicy contains result if {
+	some doc in input.document
+	doc.provider.aws.default_tags.tags.Team == "security"
+	some doc2 in input.document
+	some name, _ in doc2.resource.aws_s3_bucket
+	result := {
+		"documentId": doc2.id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s]", [name]),
+	}
+}
+`
+	var files model.FileMetadatas
+	files = append(files, parseTerraform(t, providersPath)...)
+	files = append(files, parseTerraform(t, mainPath)...)
+
+	ins := newTestInspector(t, inspectorOpts{
+		queries: []model.QueryMetadata{{
+			Query:       "provider_tag_rule",
+			Content:     rule,
+			InputData:   "{}",
+			Platform:    "terraform",
+			Metadata:    map[string]interface{}{"id": "provider-tag-rule"},
+			Aggregation: 1,
+		}},
+		repoPath:      root,
+		vb:            DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	require.Len(t, vulns, 1, "provider default_tags referencing var.team_name must resolve through tfeval")
+}
+
+func TestScopedContractEndToEnd(t *testing.T) {
+	const versioningScopedRule = `package datadog
+
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+
+results contains result if {
+	some bucket in input.resources.aws_s3_bucket
+	refs := dd.referrers(bucket, "aws_s3_bucket_versioning", "bucket")
+	not refs.open
+	count(refs.possible) == 0
+	not has_enabled_versioning(refs.confirmed)
+
+	result := dd_output.format(bucket, [], null)
+}
+
+has_enabled_versioning(ids) if {
+	some id in ids
+	ver := input.resources.aws_s3_bucket_versioning[id]
+	some cfg in dd.blocks(ver, ["versioning_configuration"])
+	cfg.status == "Enabled"
+}
+`
+
+	const partialPolicyScopedRule = `package datadog
+
+import data.datadog.output as dd_output
+
+results contains result if {
+	some role in input.resources.aws_iam_role
+	some stmt in role.computed.assume_role_policy_doc.Statement
+	stmt.Effect == "Allow"
+	"sts:AssumeRole" in stmt.Action
+
+	result := dd_output.format(role, ["assume_role_policy"], null)
+}
+`
+
+	t.Run("cross-resource join, cross-root isolation, coexistence, and inline suppression", func(t *testing.T) {
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "mod"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "prod"), 0o755))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "dev"), 0o755))
+
+		modPath := filepath.Join(root, "mod", "main.tf")
+		require.NoError(t, os.WriteFile(modPath, []byte(`
+resource "aws_s3_bucket" "child_bucket" {
+  bucket = "child-bucket"
+}
+output "id" {
+  value = aws_s3_bucket.child_bucket.id
+}
+`), 0o600))
+
+		// prod: child bucket IS versioned via module output; local_bad is NOT versioned;
+		// ignored_bad has an inline suppression; role has partial jsonencode policy.
+		prodPath := filepath.Join(root, "env", "prod", "main.tf")
+		require.NoError(t, os.WriteFile(prodPath, []byte(`
+variable "unknown_arn" {}
+
+module "m" {
+  source = "../../mod"
+}
+
+resource "aws_s3_bucket_versioning" "child_ver" {
+  bucket = module.m.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket" "local_bad" {
+  bucket = "prod-unversioned"
+  acl    = "public-read"
+}
+
+# dd-iac-scan ignore-block
+resource "aws_s3_bucket" "ignored_bad" {
+  bucket = "prod-ignored"
+}
+
+resource "aws_iam_role" "app" {
+  name = "app"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { AWS = var.unknown_arn }
+    }]
+  })
+}
+`), 0o600))
+
+		// dev: has its own aws_s3_bucket named "same_name" AND a sibling broken file
+		// making scope_complete=false, so dev's absence check must fail closed.
+		devPath := filepath.Join(root, "env", "dev", "main.tf")
+		require.NoError(t, os.WriteFile(devPath, []byte(`
+resource "aws_s3_bucket" "dev_bucket" {
+  bucket = "dev-bucket"
+}
+`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "env", "dev", "broken.tf"), []byte(`resource "aws_s3_bucket" "x" {`), 0o600))
+
+		var files model.FileMetadatas
+		files = append(files, parseTerraform(t, modPath)...)
+		files = append(files, parseTerraform(t, prodPath)...)
+		files = append(files, parseTerraform(t, devPath)...)
+
+		ins := newTestInspector(t, inspectorOpts{
+			queries: []model.QueryMetadata{
+				{
+					Query:       "scoped_s3_versioning",
+					Content:     versioningScopedRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "scoped-s3-versioning"},
+					Aggregation: 1,
+				},
+				{
+					Query:       "scoped_partial_policy",
+					Content:     partialPolicyScopedRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "scoped-partial-policy"},
+					Aggregation: 1,
+				},
+				{
+					Query:       "legacy_acl_rule",
+					Content:     aclRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "legacy-acl"},
+					Aggregation: 1,
+				},
+			},
+			repoPath:      root,
+			vb:            DefaultVulnerabilityBuilder,
+			flagEvaluator: featureflags.NewLocalEvaluator(),
+		})
+
+		vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+		require.NoError(t, err)
+		require.Empty(t, ins.GetFailedQueries())
+
+		byQuery := make(map[string][]model.Vulnerability)
+		for _, v := range vulns {
+			byQuery[v.QueryID] = append(byQuery[v.QueryID], v)
+		}
+
+		// Scoped versioning rule: prod's local_bad fires unsuppressed; ignored_bad is marked
+		// IsSuppressed via `# dd-iac-scan ignore-block`; child_bucket is versioned via module ref;
+		// dev_bucket fails closed on scope_complete=false.
+		require.Len(t, byQuery["scoped-s3-versioning"], 2)
+		byRes := make(map[string]model.Vulnerability, 2)
+		for _, v := range byQuery["scoped-s3-versioning"] {
+			byRes[v.ResourceName] = v
+		}
+		v := byRes["local_bad"]
+		require.Equal(t, "aws_s3_bucket", v.ResourceType)
+		require.Equal(t, prodPath, v.FileName)
+		require.Greater(t, v.Line, 1)
+		require.False(t, v.IsSuppressed)
+
+		sup := byRes["ignored_bad"]
+		require.True(t, sup.IsSuppressed)
+		require.Equal(t, model.SuppressionJustificationIgnoreComment, sup.SuppressionJustification)
+
+		// Partial jsonencode rule fires on app role with assume_role_policy path.
+		require.Len(t, byQuery["scoped-partial-policy"], 1)
+		require.Equal(t, "aws_iam_role", byQuery["scoped-partial-policy"][0].ResourceType)
+		require.Equal(t, "app", byQuery["scoped-partial-policy"][0].ResourceName)
+
+		// Legacy input.document rule still executes cleanly alongside scoped rules!
+		require.Len(t, byQuery["legacy-acl"], 1)
+		require.Equal(t, "local_bad", byQuery["legacy-acl"][0].ResourceName)
+	})
+
+	t.Run("identical scoped rule evaluates Terraform Plan JSON", func(t *testing.T) {
+		root := t.TempDir()
+		planPath := filepath.Join(root, "plan.json")
+		planJSON := `{
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.good",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "good",
+          "values": { "bucket": "good-bucket" }
+        },
+        {
+          "address": "aws_s3_bucket_versioning.good_ver",
+          "mode": "managed",
+          "type": "aws_s3_bucket_versioning",
+          "name": "good_ver",
+          "values": {
+            "bucket": "good-bucket",
+            "versioning_configuration": [{ "status": "Enabled" }]
+          }
+        },
+        {
+          "address": "aws_s3_bucket.bad",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "bad",
+          "values": { "bucket": "bad-bucket" }
+        },
+        {
+          "address": "aws_s3_bucket.deleted",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "deleted",
+          "values": { "bucket": "deleted-bucket" }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.deleted",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "deleted",
+      "change": { "actions": ["delete"] }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket_versioning.good_ver",
+          "mode": "managed",
+          "type": "aws_s3_bucket_versioning",
+          "name": "good_ver",
+          "expressions": {
+            "bucket": { "references": ["aws_s3_bucket.good.id", "aws_s3_bucket.good"] }
+          }
+        }
+      ]
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
+		planFile := &model.FileMetadata{
+			ID:           uuid.NewString(),
+			ScanID:       "test",
+			Document:     model.Document{},
+			OriginalData: planJSON,
+			Kind:         model.KindTerraformPlan,
+			FilePath:     planPath,
+			LinesOriginalData: func() *[]string {
+				lines := strings.Split(planJSON, "\n")
+				return &lines
+			}(),
+		}
+
+		ins := newTestInspector(t, inspectorOpts{
+			queries: []model.QueryMetadata{{
+				Query:       "scoped_s3_versioning",
+				Content:     versioningScopedRule,
+				InputData:   "{}",
+				Platform:    "terraform",
+				Metadata:    map[string]interface{}{"id": "scoped-s3-versioning"},
+				Aggregation: 1,
+			}},
+			repoPath:      root,
+			vb:            DefaultVulnerabilityBuilder,
+			flagEvaluator: featureflags.NewLocalEvaluator(),
+		})
+
+		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
+		require.NoError(t, err)
+		require.Empty(t, ins.GetFailedQueries())
+		require.Len(t, vulns, 1, "only unversioned active bucket 'bad' must fire (good is versioned, deleted is skipped)")
+		require.Equal(t, "aws_s3_bucket", vulns[0].ResourceType)
+		require.Equal(t, "bad", vulns[0].ResourceName)
+	})
+
+	t.Run("data-source-only rule with import input.resources, deposed plan delete, partial list unknown, and multi-module plan identity", func(t *testing.T) {
+		const dataImportRule = `package datadog
+import data.datadog.output as dd_output
+import input.resources as res
+
+results contains result if {
+	some ami in res["data.aws_ami"]
+	ami.attrs.most_recent == true
+	result := dd_output.format(ami, ["most_recent"], null)
+}
+`
+		const sgRule = `package datadog
+import data.datadog.output as dd_output
+
+results contains result if {
+	some sg in input.resources.aws_security_group
+	some ing in sg.attrs.ingress
+	"0.0.0.0/0" in ing.cidr_blocks
+	result := dd_output.format(sg, ["ingress"], null)
+}
+`
+		root := t.TempDir()
+		planPath := filepath.Join(root, "plan.json")
+		planJSON := `{
+  "format_version": "1.2",
+  "complete": true,
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "data.aws_ami.ubuntu",
+          "mode": "data",
+          "type": "aws_ami",
+          "name": "ubuntu",
+          "values": { "most_recent": true }
+        },
+        {
+          "address": "aws_security_group.web",
+          "mode": "managed",
+          "type": "aws_security_group",
+          "name": "web",
+          "values": {
+            "ingress": [{ "cidr_blocks": ["0.0.0.0/0"], "description": null }]
+          }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.a",
+          "resources": [
+            {
+              "address": "module.a.aws_security_group.this",
+              "mode": "managed",
+              "type": "aws_security_group",
+              "name": "this",
+              "values": { "ingress": [{ "cidr_blocks": ["0.0.0.0/0"] }] }
+            }
+          ]
+        },
+        {
+          "address": "module.b",
+          "resources": [
+            {
+              "address": "module.b.aws_security_group.this",
+              "mode": "managed",
+              "type": "aws_security_group",
+              "name": "this",
+              "values": { "ingress": [{ "cidr_blocks": ["0.0.0.0/0"] }] }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_security_group.web",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "name": "web",
+      "deposed": "deadbeef",
+      "change": { "actions": ["delete"] }
+    },
+    {
+      "address": "aws_security_group.web",
+      "mode": "managed",
+      "type": "aws_security_group",
+      "name": "web",
+      "change": {
+        "actions": ["create"],
+        "after_unknown": { "ingress": [{ "description": true }] }
+      }
+    }
+  ]
+}`
+		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
+		planFile := &model.FileMetadata{
+			ID:           uuid.NewString(),
+			ScanID:       "test",
+			Document:     model.Document{},
+			OriginalData: planJSON,
+			Kind:         model.KindTerraformPlan,
+			FilePath:     planPath,
+			LinesOriginalData: func() *[]string {
+				lines := strings.Split(planJSON, "\n")
+				return &lines
+			}(),
+		}
+
+		ins := newTestInspector(t, inspectorOpts{
+			queries: []model.QueryMetadata{
+				{
+					Query:       "data_import_rule",
+					Content:     dataImportRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "data-import-rule"},
+					Aggregation: 1,
+				},
+				{
+					Query:       "sg_rule",
+					Content:     sgRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "sg-rule", "defaultRuleId": "default-sg-rule"},
+					Aggregation: 1,
+				},
+			},
+			repoPath:      root,
+			vb:            DefaultVulnerabilityBuilder,
+			flagEvaluator: featureflags.NewLocalEvaluator(),
+		})
+
+		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
+		require.NoError(t, err)
+		require.Empty(t, ins.GetFailedQueries())
+
+		var dataFindings, sgFindings []model.Vulnerability
+		for _, v := range vulns {
+			switch v.QueryID {
+			case "data-import-rule":
+				dataFindings = append(dataFindings, v)
+			case "sg-rule":
+				sgFindings = append(sgFindings, v)
+			}
+		}
+		require.Len(t, dataFindings, 1, "data-source-only scoped rule with import input.resources must fire")
+		require.Len(t, sgFindings, 3, "active web SG (despite deposed delete + partial list unknown) and both module.a & module.b SGs must fire distinctly")
+		require.Equal(t, "default-sg-rule", sgFindings[0].DefaultRuleID, "defaultRuleId metadata must be preserved on scoped findings")
+		for _, f := range sgFindings {
+			require.Greater(t, f.VulnerabilityLocation.Start.Line, 0, "plan findings must always carry a valid non-zero SARIF region")
+		}
+	})
+
+	t.Run("plan cross-module refs, dotted instance keys, and deferred data source known fields", func(t *testing.T) {
+		const deferredDataRule = `package datadog
+import data.datadog.output as dd_output
+
+results contains result if {
+	some ami in input.resources["data.aws_ami"]
+	ami.attrs.most_recent == true
+	result := dd_output.format(ami, ["most_recent"], null)
+}
+`
+		root := t.TempDir()
+		planPath := filepath.Join(root, "plan.json")
+		planJSON := `{
+  "format_version": "1.2",
+  "complete": true,
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.logs[\"prod.eu\"]",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "logs",
+          "index": "prod.eu",
+          "values": { "bucket": null }
+        },
+        {
+          "address": "aws_s3_bucket.unversioned",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "unversioned",
+          "values": { "bucket": "unv", "versioning": [] }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.ver",
+          "resources": [
+            {
+              "address": "module.ver.aws_s3_bucket_versioning.this",
+              "mode": "managed",
+              "type": "aws_s3_bucket_versioning",
+              "name": "this",
+              "values": {
+                "bucket": null,
+                "versioning_configuration": [{ "status": "Enabled" }]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.unversioned",
+      "mode": "managed",
+      "type": "aws_s3_bucket",
+      "name": "unversioned",
+      "change": {
+        "actions": ["create"],
+        "after_unknown": { "versioning": true }
+      }
+    },
+    {
+      "address": "module.data_only.data.aws_ami.late",
+      "module_address": "module.data_only",
+      "mode": "data",
+      "type": "aws_ami",
+      "name": "late",
+      "change": {
+        "actions": ["read"],
+        "after": { "most_recent": true, "id": null },
+        "after_unknown": { "id": true }
+      }
+    }
+  ],
+  "configuration": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_s3_bucket.unversioned",
+          "mode": "managed",
+          "type": "aws_s3_bucket",
+          "name": "unversioned",
+          "expressions": {
+            "bucket": { "constant_value": "unv" }
+          }
+        }
+      ],
+      "module_calls": {
+        "ver": {
+          "expressions": {
+            "bucket_id": { "references": ["aws_s3_bucket.logs[\"prod.eu\"].id"] }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "aws_s3_bucket_versioning.this",
+                "mode": "managed",
+                "type": "aws_s3_bucket_versioning",
+                "name": "this",
+                "expressions": {
+                  "bucket": { "references": ["var.bucket_id"] }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
+		planFile := &model.FileMetadata{
+			ID:           uuid.NewString(),
+			ScanID:       "test",
+			Document:     model.Document{},
+			OriginalData: planJSON,
+			Kind:         model.KindTerraformPlan,
+			FilePath:     planPath,
+			LinesOriginalData: func() *[]string {
+				lines := strings.Split(planJSON, "\n")
+				return &lines
+			}(),
+		}
+
+		ins := newTestInspector(t, inspectorOpts{
+			queries: []model.QueryMetadata{
+				{
+					Query:       "scoped_s3_versioning",
+					Content:     versioningScopedRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "scoped-s3-versioning", "platform": "terraform"},
+					Aggregation: 1,
+				},
+				{
+					Query:       "deferred_data_rule",
+					Content:     deferredDataRule,
+					InputData:   "{}",
+					Platform:    "terraform",
+					Metadata:    map[string]interface{}{"id": "deferred-data-rule", "platform": "terraform"},
+					Aggregation: 1,
+				},
+			},
+			repoPath:      root,
+			vb:            DefaultVulnerabilityBuilder,
+			flagEvaluator: featureflags.NewLocalEvaluator(),
+		})
+
+		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
+		require.NoError(t, err)
+		require.Empty(t, ins.GetFailedQueries())
+
+		var verFindings, dataFindings []model.Vulnerability
+		for _, v := range vulns {
+			switch v.QueryID {
+			case "scoped-s3-versioning":
+				verFindings = append(verFindings, v)
+			case "deferred-data-rule":
+				dataFindings = append(dataFindings, v)
+			}
+		}
+		require.Len(t, verFindings, 1, "cross-module var.bucket_id -> aws_s3_bucket.logs[\"prod.eu\"] must protect logs and flag only unversioned")
+		require.Equal(t, "unversioned", verFindings[0].ResourceName)
+		require.Equal(t, "Terraform", verFindings[0].Platform, "platform casing must normalize to canonical Terraform")
+		require.Len(t, dataFindings, 1, "deferred data source must preserve known after fields")
+	})
+}
