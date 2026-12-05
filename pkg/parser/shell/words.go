@@ -37,6 +37,13 @@ func Literal(raw string) Value {
 
 func wordValue(word *syntax.Word, raw string) Value {
 	result := Value{Raw: raw}
+	vars := collectWordVars(word)
+	if len(vars) > 0 {
+		result.Vars = vars
+	}
+	if exact := exactWordVar(word); exact != "" {
+		result.ExactVar = exact
+	}
 	var text strings.Builder
 	pattern := false
 	for _, part := range word.Parts {
@@ -106,6 +113,120 @@ func appendStaticParts(out *strings.Builder, parts []syntax.WordPart, raw string
 			}
 		}
 	}
+}
+
+func collectWordVars(word *syntax.Word) []string {
+	if word == nil {
+		return nil
+	}
+	var vars []string
+	seen := make(map[string]struct{})
+	addVar := func(name string) {
+		if name == "" {
+			return
+		}
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		vars = append(vars, name)
+	}
+	syntax.Walk(word, func(node syntax.Node) bool {
+		if p, ok := node.(*syntax.ParamExp); ok && p.Param != nil {
+			addVar(p.Param.Value)
+		}
+		return true
+	})
+	return vars
+}
+
+// exactWordVar returns the variable name when word is strictly a single
+// parameter expansion (e.g. $VAR, ${VAR}, "$VAR", "${VAR}") with no extra
+// literal prefix/suffix or expansion operators.
+func exactWordVar(word *syntax.Word) string {
+	if word == nil || len(word.Parts) != 1 {
+		return ""
+	}
+	part := word.Parts[0]
+	if dq, ok := part.(*syntax.DblQuoted); ok {
+		if dq.Dollar || len(dq.Parts) != 1 {
+			return ""
+		}
+		part = dq.Parts[0]
+	}
+	p, ok := part.(*syntax.ParamExp)
+	if !ok || p.Param == nil || p.Length || p.Width || p.Excl || p.Index != nil || p.Slice != nil || p.Repl != nil || p.Exp != nil {
+		return ""
+	}
+	return p.Param.Value
+}
+
+// hdocValue extracts a heredoc body value without applying unquoted-word
+// globbing, tilde expansion, or unquoted backslash removal.
+func hdocValue(word *syntax.Word, raw string, quoted bool) Value {
+	result := Value{Raw: raw}
+	if !quoted {
+		if vars := collectWordVars(word); len(vars) > 0 {
+			result.Vars = vars
+		}
+	}
+	var text strings.Builder
+	for _, part := range word.Parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok {
+			return result
+		}
+		if quoted {
+			text.WriteString(lit.Value)
+		} else if !appendHdocLit(&text, lit.Value) {
+			return result
+		}
+	}
+	result.Text = text.String()
+	if result.Raw == result.Text {
+		result.Raw = ""
+	}
+	result.Known = true
+	return result
+}
+
+func appendHdocLit(text *strings.Builder, value string) bool {
+	escaped := false
+	for _, r := range value {
+		if escaped {
+			if !strings.ContainsRune("$`\\\n", r) {
+				text.WriteByte('\\')
+			}
+			if r != '\n' {
+				text.WriteRune(r)
+			}
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		text.WriteRune(r)
+	}
+	return !escaped
+}
+
+func wordHasQuotesOrEscapes(word *syntax.Word) bool {
+	if word == nil {
+		return false
+	}
+	for _, part := range word.Parts {
+		switch p := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.Lit:
+			if strings.ContainsRune(p.Value, '\\') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func appendDoubleQuoted(text *strings.Builder, parts []syntax.WordPart) bool {
