@@ -18,6 +18,10 @@ const (
 	sourceCommand   = "source"
 	shellSetCommand = "set"
 	evalCommand     = "eval"
+	opDupOut        = ">&"
+	opDupIn         = "<&"
+	opAppendAll     = "&>>"
+	opAppend        = ">>"
 
 	maxShellDepth  = 16
 	maxFactNodes   = 50000
@@ -39,12 +43,18 @@ type stmtOutcome struct {
 
 var noOutcome = stmtOutcome{successCall: -1, failureCall: -1}
 
+type pipelineStage struct {
+	stmt    *syntax.Stmt
+	pipeAll bool
+}
+
 type factBuilder struct {
 	result    *Facts
 	nodes     int
 	bytes     int
 	options   map[int]shellOptions
 	functions map[int]map[string]bool
+	envFD     map[string]Redirect
 	// nested is the span of the argument holding the nested script being walked.
 	nested *Span
 }
@@ -185,6 +195,9 @@ func (b *factBuilder) script(script, shellName string, scope int, deferred, cond
 			return false
 		}
 	}
+	if depth == 0 {
+		b.result.Parsed = true
+	}
 	b.walkStmts(file.Stmts, script, scope, deferred, conditional, depth, 0)
 	return true
 }
@@ -215,11 +228,175 @@ func (b *factBuilder) walkStmt(stmt *syntax.Stmt, source string, scope int, defe
 	for _, redir := range stmt.Redirs {
 		b.walkSubstitutions(redir, source, stmtScope, deferred, conditional, depth, nesting+1)
 	}
+	if len(stmt.Redirs) > 0 {
+		prevFD := b.envFD
+		nextFD := cloneFDMap(prevFD, len(stmt.Redirs))
+		applyRedirectList(nextFD, extractRedirects(stmt.Redirs, source))
+		b.envFD = nextFD
+		defer func() { b.envFD = prevFD }()
+	}
 	last := b.walkCmd(stmt.Cmd, source, stmtScope, deferred, conditional, depth, nesting+1)
 	if stmt.Background || stmt.Coprocess || stmt.Negated {
 		return noOutcome
 	}
 	return last
+}
+
+func cloneFDMap(src map[string]Redirect, extra int) map[string]Redirect {
+	dst := make(map[string]Redirect, len(src)+extra)
+	for k := range src {
+		dst[k] = src[k]
+	}
+	return dst
+}
+
+func extractRedirects(redirs []*syntax.Redirect, source string) []Redirect {
+	out := make([]Redirect, 0, len(redirs))
+	for _, r := range redirs {
+		if r == nil {
+			continue
+		}
+		op := r.Op.String()
+		fd := defaultRedirectFD(op)
+		explicitFD := false
+		if r.N != nil && r.N.Value != "" {
+			fd = canonicalFD(r.N.Value)
+			explicitFD = true
+		}
+		redir := Redirect{
+			Operator:   op,
+			FD:         fd,
+			ExplicitFD: explicitFD,
+		}
+		if r.Word != nil {
+			redir.Target = wordValue(r.Word, sliceSpan(source, rawSpan(r.Word)))
+			redir.TargetVar = redir.Target.ExactVar
+		}
+		if r.Hdoc != nil {
+			quoted := wordHasQuotesOrEscapes(r.Word)
+			hv := hdocValue(r.Hdoc, sliceSpan(source, rawSpan(r.Hdoc)), quoted)
+			redir.Hdoc = &hv
+		}
+		out = append(out, redir)
+	}
+	return out
+}
+
+func sliceSpan(source string, span Span) string {
+	if span.Start >= 0 && span.End <= len(source) && span.Start <= span.End {
+		return source[span.Start:span.End]
+	}
+	return ""
+}
+
+func defaultRedirectFD(op string) string {
+	if strings.HasPrefix(op, "<") {
+		return "0"
+	}
+	return "1"
+}
+
+func canonicalFD(val string) string {
+	trimmed := strings.TrimLeft(val, "0")
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func applyRedirectList(byFD map[string]Redirect, list []Redirect) {
+	for i := range list {
+		r := list[i]
+		if isBothOutErrRedirect(&r) {
+			singleOp := ">"
+			if r.Operator == opAppendAll {
+				singleOp = opAppend
+			}
+			r1 := r
+			r1.FD = "1"
+			r1.Operator = singleOp
+			r1.ExplicitFD = true
+			r2 := r
+			r2.FD = "2"
+			r2.Operator = singleOp
+			r2.ExplicitFD = true
+			byFD["1"] = r1
+			byFD["2"] = r2
+			continue
+		}
+		fd := r.FD
+		if fd == "" {
+			fd = defaultRedirectFD(r.Operator)
+		}
+		if _, exists := byFD[fd]; exists && isNoopRedirect(fd, &r) {
+			continue
+		}
+		if (r.Operator == opDupOut || r.Operator == opDupIn) && r.Target.Known && isASCIIUint(r.Target.Text) {
+			if src, ok := byFD[canonicalFD(r.Target.Text)]; ok {
+				dup := src
+				dup.FD = fd
+				byFD[fd] = dup
+				continue
+			}
+		}
+		r.FD = fd
+		byFD[fd] = r
+	}
+}
+
+func isBothOutErrRedirect(r *Redirect) bool {
+	if strings.HasPrefix(r.Operator, "&") {
+		return true
+	}
+	// Bash `>&file` (without explicit FD and non-numeric/non-`-` target) redirects stdout+stderr.
+	if r.Operator != opDupOut || r.ExplicitFD {
+		return false
+	}
+	return !r.Target.Known || (!isASCIIUint(r.Target.Text) && r.Target.Text != "-")
+}
+
+func isNoopRedirect(fd string, r *Redirect) bool {
+	if !r.Target.Known {
+		return false
+	}
+	if (r.Operator == opDupOut || r.Operator == opDupIn) && isASCIIUint(r.Target.Text) && canonicalFD(r.Target.Text) == fd {
+		return true
+	}
+	return fd == "1" && (r.Target.Text == "/dev/stdout" || r.Target.Text == "/dev/fd/1")
+}
+
+func orderedRedirectsByFD(byFD map[string]Redirect) []Redirect {
+	if len(byFD) == 0 {
+		return nil
+	}
+	order := []string{"1", "0", "2"}
+	var extra []string
+	for fd := range byFD {
+		if fd != "1" && fd != "0" && fd != "2" {
+			extra = append(extra, fd)
+		}
+	}
+	slices.Sort(extra)
+	order = append(order, extra...)
+	out := make([]Redirect, 0, len(byFD))
+	for _, fd := range order {
+		if r, ok := byFD[fd]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func (b *factBuilder) walkCmd(cmd syntax.Command, source string, scope int, deferred, conditional bool, depth, nesting int) stmtOutcome {
@@ -246,7 +423,10 @@ func (b *factBuilder) walkCmd(cmd syntax.Command, source string, scope int, defe
 	case *syntax.FuncDecl:
 		b.defineFunction(node, scope, conditional)
 		fnScope := b.scope(scope, ScopeFunction)
+		prevFD := b.envFD
+		b.envFD = nil
 		b.walkStmt(node.Body, source, fnScope, true, conditional, depth, nesting+1)
+		b.envFD = prevFD
 		return noOutcome
 	case *syntax.CallExpr:
 		return b.walkCallExpr(node, source, scope, deferred, conditional, depth, nesting)
@@ -279,10 +459,24 @@ func (b *factBuilder) walkBinaryCmd(
 			Scope: pipeScope, Shell: options.shell, Pipefail: options.pipefail,
 			Known: options.known, Deferred: deferred, Span: b.nodeSpan(node),
 		})
-		for _, stage := range collectPipelineStages(node) {
+		stages := collectPipelineStages(node)
+		prevFD := b.envFD
+		for idx, st := range stages {
 			stageScope := b.scope(pipeScope, ScopePipelineStage)
-			b.walkStmt(stage, source, stageScope, deferred, conditional, depth, nesting+1)
+			stageFD := cloneFDMap(prevFD, 0)
+			if idx > 0 {
+				delete(stageFD, "0")
+			}
+			if idx < len(stages)-1 {
+				delete(stageFD, "1")
+				if st.pipeAll {
+					delete(stageFD, "2")
+				}
+			}
+			b.envFD = stageFD
+			b.walkStmt(st.stmt, source, stageScope, deferred, conditional, depth, nesting+1)
 		}
+		b.envFD = prevFD
 		return noOutcome
 	}
 	left := b.walkStmt(node.X, source, scope, deferred, conditional, depth, nesting+1)
@@ -309,15 +503,17 @@ func (b *factBuilder) walkBinaryCmd(
 	return stmtOutcome{successCall: successCall, failureCall: -1}
 }
 
-func collectPipelineStages(node *syntax.BinaryCmd) []*syntax.Stmt {
-	var stages []*syntax.Stmt
+func collectPipelineStages(node *syntax.BinaryCmd) []pipelineStage {
+	var stages []pipelineStage
+	stages = append(stages, pipelineStage{stmt: node.Y, pipeAll: false})
 	for {
-		stages = append(stages, node.Y)
+		pipeAll := node.Op == syntax.PipeAll
 		left, ok := node.X.Cmd.(*syntax.BinaryCmd)
 		if !ok || (left.Op != syntax.Pipe && left.Op != syntax.PipeAll) {
-			stages = append(stages, node.X)
+			stages = append(stages, pipelineStage{stmt: node.X, pipeAll: pipeAll})
 			break
 		}
+		stages = append(stages, pipelineStage{stmt: left.Y, pipeAll: pipeAll})
 		node = left
 	}
 	slices.Reverse(stages)
@@ -473,11 +669,17 @@ func (b *factBuilder) inspectSubNode(
 	switch sub := node.(type) {
 	case *syntax.CmdSubst:
 		subScope := b.scope(scope, ScopeCommandSubstitution)
+		prevFD := b.envFD
+		b.envFD = nil
 		b.walkStmts(sub.Stmts, source, subScope, deferred, conditional, depth, walkNesting+1)
+		b.envFD = prevFD
 		return true
 	case *syntax.ProcSubst:
 		subScope := b.scope(scope, ScopeProcessSubstitution)
+		prevFD := b.envFD
+		b.envFD = nil
 		b.walkStmts(sub.Stmts, source, subScope, deferred, conditional, depth, walkNesting+1)
+		b.envFD = prevFD
 		return true
 	case *syntax.ParamExp:
 		if sub.Exp != nil && (sub.Exp.Op == syntax.AssignUnset || sub.Exp.Op == syntax.AssignUnsetOrNull) {
@@ -520,9 +722,10 @@ func (b *factBuilder) call(values []Value, spans []Span, span Span, scope int, d
 			b.recordWrapperAssignments(values[:len(values)-len(words)], scope)
 		}
 	}
+	redirs := orderedRedirectsByFD(b.envFD)
 	if !ok {
 		b.result.Calls = append(b.result.Calls, Invocation{
-			Name: path.Base(values[0].Text), Executable: values[0], Arguments: values[1:], Scope: scope,
+			Name: path.Base(values[0].Text), Executable: values[0], Arguments: values[1:], Redirects: redirs, Scope: scope,
 			Deferred: deferred, Conditional: conditional, Order: len(b.result.Calls), DynamicArguments: true,
 			Span: span, ArgumentSpans: argumentSpans(spans, len(values)-1),
 		})
@@ -530,7 +733,7 @@ func (b *factBuilder) call(values []Value, spans []Span, span Span, scope int, d
 		return
 	}
 	call := Invocation{
-		Executable: words[0], Arguments: words[1:], Wrappers: chain, Scope: scope,
+		Executable: words[0], Arguments: words[1:], Redirects: redirs, Wrappers: chain, Scope: scope,
 		Order: len(b.result.Calls), Deferred: deferred, Conditional: conditional, Function: function,
 		Span: span, ArgumentSpans: argumentSpans(spans, len(words)-1),
 	}

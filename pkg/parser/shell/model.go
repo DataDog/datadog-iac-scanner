@@ -33,12 +33,24 @@ const (
 // Value distinguishes a statically known word from an expansion. Raw preserves
 // the source spelling; Text is useful only when Known is true.
 type Value struct {
-	Raw           string `json:"raw,omitempty"`
-	Pattern       string `json:"pattern,omitempty"`
-	Text          string `json:"value"`
-	Known         bool   `json:"known"`
-	StaticText    string `json:"-"` // unquoted literal text with active CmdSubst/ProcSubst omitted
-	HasStaticText bool   `json:"-"`
+	Raw           string   `json:"raw,omitempty"`
+	Pattern       string   `json:"pattern,omitempty"`
+	Text          string   `json:"value"`
+	Known         bool     `json:"known"`
+	StaticText    string   `json:"-"` // unquoted literal text with active CmdSubst/ProcSubst omitted
+	HasStaticText bool     `json:"-"`
+	Vars          []string `json:"vars,omitempty"`
+	ExactVar      string   `json:"exact_var,omitempty"`
+}
+
+// Redirect records a syntactic I/O redirection attached to a shell call.
+type Redirect struct {
+	Operator   string `json:"operator"`
+	FD         string `json:"fd,omitempty"`
+	ExplicitFD bool   `json:"-"`
+	Target     Value  `json:"target"`
+	TargetVar  string `json:"target_var,omitempty"`
+	Hdoc       *Value `json:"hdoc,omitempty"`
 }
 
 // Scope represents a lexical or execution scope within a parsed shell script.
@@ -63,21 +75,22 @@ type Span struct {
 // Invocation is syntactic, not proof that a branch executes.
 // Function bodies are deferred; scopes preserve isolation and conditionality.
 type Invocation struct {
-	Guards           []Guard  `json:"guards,omitempty"`
-	Name             string   `json:"name"`
-	Executable       Value    `json:"executable"`
-	Arguments        []Value  `json:"arguments"`
-	ExpandedArgs     []int    `json:"expanded_args,omitempty"`
-	CDPath           *Value   `json:"cd_path,omitempty"`
-	DynamicArguments bool     `json:"dynamic_arguments,omitempty"`
-	Wrappers         []string `json:"wrappers,omitempty"`
-	Scope            int      `json:"scope"`
-	Order            int      `json:"order"`
-	Function         bool     `json:"function"`
-	Deferred         bool     `json:"deferred"`
-	Conditional      bool     `json:"conditional"`
-	Span             Span     `json:"-"`
-	ArgumentSpans    []Span   `json:"-"`
+	Guards           []Guard    `json:"guards,omitempty"`
+	Name             string     `json:"name"`
+	Executable       Value      `json:"executable"`
+	Arguments        []Value    `json:"arguments"`
+	Redirects        []Redirect `json:"redirects,omitempty"`
+	ExpandedArgs     []int      `json:"expanded_args,omitempty"`
+	CDPath           *Value     `json:"cd_path,omitempty"`
+	DynamicArguments bool       `json:"dynamic_arguments,omitempty"`
+	Wrappers         []string   `json:"wrappers,omitempty"`
+	Scope            int        `json:"scope"`
+	Order            int        `json:"order"`
+	Function         bool       `json:"function"`
+	Deferred         bool       `json:"deferred"`
+	Conditional      bool       `json:"conditional"`
+	Span             Span       `json:"-"`
+	ArgumentSpans    []Span     `json:"-"`
 }
 
 // Pipeline records a shell pipeline and the pipefail option state in its scope.
@@ -110,6 +123,7 @@ type Facts struct {
 	Assignments          []Assignment     `json:"assignments,omitempty"`
 	PackageCommands      []PackageCommand `json:"package_commands"`
 	Scopes               []Scope          `json:"scopes"`
+	Parsed               bool             `json:"parsed,omitempty"`
 	Complete             bool             `json:"complete"`
 	Diagnostics          []string         `json:"diagnostics,omitempty"`
 }

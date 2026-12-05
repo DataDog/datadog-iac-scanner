@@ -96,6 +96,16 @@ func enhanceGitHubCondition(ctx context.Context, declaration map[string]interfac
 	declaration[parsedExpressionsKeyPrefix+"if"] = []ParsedExpression{*parseExpression(ctx, expr)}
 }
 
+// GitHubDefaultShell returns the declared defaults.run.shell value if present.
+func GitHubDefaultShell(declaration map[string]interface{}) (string, bool) {
+	return githubDefaultShell(declaration)
+}
+
+// GitHubRunnerShell infers the default shell from a GitHub Actions runs-on value.
+func GitHubRunnerShell(runner interface{}) string {
+	return githubRunnerShell(runner)
+}
+
 // Defaults are selected once per declaration group. An explicitly empty or
 // invalid default remains empty rather than silently choosing another shell.
 func githubDefaultShell(declaration map[string]interface{}) (string, bool) {
@@ -124,7 +134,9 @@ func githubRunnerShell(runner interface{}) string {
 		}
 		candidate := ""
 		switch {
-		case name == "windows", name == "windows-latest", name == "windows-2022", name == "windows-2025":
+		case strings.EqualFold(name, "windows"),
+			name == "windows-latest", name == "windows-2019", name == "windows-2022", name == "windows-2025",
+			name == "windows-11-arm", strings.HasPrefix(name, "windows-latest-"):
 			candidate = pwsh
 		case name == "linux", name == "macOS", strings.HasPrefix(name, "ubuntu-"), strings.HasPrefix(name, "macos-"):
 			candidate = bash_shell
