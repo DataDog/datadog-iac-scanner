@@ -722,6 +722,9 @@ func canonicalScopedPlatform(metaPlatform, unitPlatform string) string {
 	if strings.EqualFold(p, "Terraform") {
 		return "Terraform"
 	}
+	if strings.EqualFold(p, "Dockerfile") {
+		return "Dockerfile"
+	}
 	return p
 }
 
