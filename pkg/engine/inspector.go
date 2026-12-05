@@ -59,8 +59,9 @@ const (
 	DefaultQueryURI             = utils.DefaultQueryURI
 	unresolvedPlaceholder       = utils.UnresolvedPlaceholder
 
-	regoQuery      = utils.RegoQuery
-	moduleCallRoot = "module"
+	regoQuery       = utils.RegoQuery
+	scopedRegoQuery = "result = data.datadog.results"
+	moduleCallRoot  = "module"
 )
 
 // slowQueryWarnThreshold is how long a single query (rego eval + result decode)
@@ -110,10 +111,12 @@ var preparedQueryCache sync.Map // map[uint64]*rego.PreparedEvalQuery
 // cache is sufficient for the long-lived server's normal workload (the latest
 // backend rules and libraries) and bounds retained memory when rules, library
 // data, or Terraform module data changes between requests.
+const maxSharedQueryCacheEntries = 2
+
 var sharedPreparedQueryCache struct {
 	sync.Mutex
-	key     uint64
-	queries map[int]*rego.PreparedEvalQuery
+	entries map[uint64]map[int]*rego.PreparedEvalQuery
+	order   []uint64
 	flight  singleflight.Group
 }
 
@@ -125,8 +128,8 @@ type sharedQueryCacheResult struct {
 // ResetCompiledQueryCachesForTest clears process-global compiled-query caches.
 func ResetCompiledQueryCachesForTest() {
 	sharedPreparedQueryCache.Lock()
-	sharedPreparedQueryCache.key = 0
-	sharedPreparedQueryCache.queries = nil
+	sharedPreparedQueryCache.entries = nil
+	sharedPreparedQueryCache.order = nil
 	sharedPreparedQueryCache.Unlock()
 	preparedQueryCache.Range(func(k, _ any) bool {
 		preparedQueryCache.Delete(k)
@@ -157,9 +160,11 @@ func hashFields(fields ...string) uint64 {
 //
 // The two precomputed uint64 bases are mixed in as raw 8-byte words rather than
 // formatted to strings, so this allocates nothing beyond the digest itself.
-func preparedCacheKey(query *model.QueryMetadata, libBase, baseDataHash uint64) uint64 {
+func preparedCacheKey(query *model.QueryMetadata, regoExpr string, libBase, baseDataHash uint64) uint64 {
 	var h xxhash.Digest
 	h.Reset()
+	_, _ = h.WriteString(regoExpr)
+	_, _ = h.WriteString("\x00")
 	_, _ = h.WriteString(query.Platform)
 	_, _ = h.WriteString("\x00")
 	_, _ = h.WriteString(query.Query)
@@ -581,6 +586,16 @@ func (c *Inspector) Inspect(
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
 
+	var parsedQueries []*ast.Module
+	if len(queries) > 0 {
+		parsedQueries = c.QueryLoader.parseQueryModules(ctx, queries, c.numWorkers)
+	}
+	legacyIndices, scopedIndices := partitionQueriesByFormat(queries, parsedQueries)
+	legacyQueries := make([]model.QueryMetadata, len(legacyIndices))
+	for i, origIdx := range legacyIndices {
+		legacyQueries[i] = queries[origIdx]
+	}
+
 	var evalPlan *PlatformEvalPlan
 	if c.platformHook != nil {
 		var err error
@@ -588,6 +603,9 @@ func (c *Inspector) Inspect(
 			Files:         files,
 			Platforms:     platforms,
 			Queries:       queries,
+			LegacyQueries: legacyQueries,
+			NeedsLegacy:   len(legacyIndices) > 0,
+			NeedsScoped:   len(scopedIndices) > 0,
 			RepoPath:      c.repoPath,
 			FS:            c.fsys,
 			Inventory:     c.inventory,
@@ -599,13 +617,12 @@ func (c *Inspector) Inspect(
 		}
 	}
 
-	// Must run after platform hook mutations (e.g. suppressing module bodies in place).
-	combinedFiles := files.Combine(ctx, false)
-
 	var extraDocs []model.Document
+	var produceScopedUnits ScopedUnitProducer
 	var routing FindingRouter
 	if evalPlan != nil {
 		extraDocs = evalPlan.ExtraDocs
+		produceScopedUnits = evalPlan.ProduceScopedUnits
 		routing = evalPlan.Router
 		// Synthetic files stand in for module instantiations of a file that has
 		// already been read; they are only joined once findings need to be
@@ -617,28 +634,6 @@ func (c *Inspector) Inspect(
 	// payload partitioning.
 	filesMap := files.ToMap()
 
-	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, extraDocs, queries)
-	if err != nil {
-		return nil, err
-	}
-
-	// Collect the trees released during conversion and recompute the heap goal
-	// from the smaller live set before eval.
-	if c.releaseDocumentsAfterPayload {
-		runtime.GC()
-	}
-
-	// The payload is a self-contained ast.Value copy; only the line-info release
-	// flag still needs configuring.
-	if c.releaseDocumentsAfterPayload {
-		for _, f := range filesMap {
-			// Never release OriginalData at line-info load time: when line-info
-			// trees are discarded during decode they are rebuilt by reparsing
-			// OriginalData, so it must stay live until releasePostEvalFileData.
-			f.SetReleaseOriginalDataAfterLineInfo(false)
-		}
-	}
-
 	// Pre-build one inmem.Store per platform so LoadQuery does not re-parse the
 	// same payload for every PrepareForEval call. The per-platform data hash is
 	// folded into each compiled-query cache key so a compiled query is only
@@ -647,52 +642,128 @@ func (c *Inspector) Inspect(
 	baseStores := precomputeBaseStores(baseInputData)
 	baseDataHashes := hashBaseInputData(baseInputData)
 
-	// Plan static rule prefiltering and parse rules in parallel once so
-	// loadSharedQueries can reuse the parsed ASTs and skip compiling rules
-	// provably unmatchable against this scan's documents (when not caching
-	// or recording coverage).
-	var rulePlans []ruleExecPlan
-	if !c.enableCoverageReport {
-		rulePlans = c.QueryLoader.planQueries(ctx, queries, payloads.index, c.numWorkers)
+	var vulnerabilities []model.Vulnerability
+
+	// Phase 1: Legacy `input.document` queries (only when at least one legacy rule is loaded).
+	if len(legacyIndices) > 0 {
+		legacyVulns, err := c.runLegacyEvalPhase(
+			ctx, scanID, files, filesMap, extraDocs, queries, parsedQueries,
+			legacyIndices, len(scopedIndices) > 0, baseStores, baseDataHashes, routing, occurrences,
+		)
+		if err != nil {
+			return nil, err
+		}
+		vulnerabilities = append(vulnerabilities, legacyVulns...)
+
+		// Sequential two-phase eval: collect legacy OPA payload memory before
+		// constructing scoped payloads so Peak RSS stays max(legacy, scoped).
+		if len(scopedIndices) > 0 {
+			runtime.GC()
+		}
 	}
 
-	// Co-compile all rules + libraries once per platform into a shared compiler
-	// (rules rewritten to unique packages) so the library AST is retained a single
-	// time. Rules missing from the returned map (parse/compile failures) fall back
-	// to isolated LoadQuery in the worker, so correctness is preserved even if
-	// shared compilation partially fails.
+	// Phase 2: Scoped `input.resources` queries (only when at least one scoped rule is loaded).
+	// Units are streamed one at a time AFTER legacy evaluation has released its
+	// input.document payload so Peak RSS stays bounded by max(legacy, 1 unit).
+	if len(scopedIndices) > 0 && produceScopedUnits != nil {
+		if len(legacyIndices) == 0 && c.releaseDocumentsAfterPayload {
+			for _, f := range filesMap {
+				f.Document = nil
+				f.SetReleaseOriginalDataAfterLineInfo(false)
+			}
+			runtime.GC()
+		}
+		scopedVulns, err := c.executeScopedQueriesStreaming(
+			ctx, scanID, filesMap, queries, parsedQueries, scopedIndices,
+			produceScopedUnits, baseStores, baseDataHashes, routing, occurrences,
+		)
+		if err != nil {
+			return nil, err
+		}
+		vulnerabilities = append(vulnerabilities, scopedVulns...)
+	}
+
+	c.releasePostEvalFileData(filesMap)
+	return vulnerabilities, nil
+}
+
+func (c *Inspector) runLegacyEvalPhase(
+	ctx context.Context,
+	scanID string,
+	files model.FileMetadatas,
+	filesMap map[string]*model.FileMetadata,
+	extraDocs []model.Document,
+	queries []model.QueryMetadata,
+	parsedQueries []*ast.Module,
+	legacyIndices []int,
+	hasScoped bool,
+	baseStores map[string]storage.Store,
+	baseDataHashes map[string]uint64,
+	routing FindingRouter,
+	occurrences DocumentOccurrenceIndex,
+) ([]model.Vulnerability, error) {
+	contextLogger := logger.FromContext(ctx)
+	legacyQueries := queries
+	legacyParsed := parsedQueries
+	if hasScoped {
+		legacyQueries = make([]model.QueryMetadata, len(legacyIndices))
+		legacyParsed = make([]*ast.Module, len(legacyIndices))
+		for i, qi := range legacyIndices {
+			legacyQueries[i] = queries[qi]
+			if qi < len(parsedQueries) {
+				legacyParsed[i] = parsedQueries[qi]
+			}
+		}
+	}
+
+	// Must run after platform hook mutations (e.g. suppressing module bodies in place).
+	combinedFiles := files.Combine(ctx, false)
+	payloads, err := c.buildPlatformPayloads(ctx, filesMap, combinedFiles.Documents, extraDocs, legacyQueries)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.releaseDocumentsAfterPayload {
+		runtime.GC()
+		for _, f := range filesMap {
+			// Never release OriginalData at line-info load time: when line-info
+			// trees are discarded during decode they are rebuilt by reparsing
+			// OriginalData, so it must stay live until releasePostEvalFileData.
+			f.SetReleaseOriginalDataAfterLineInfo(false)
+		}
+	}
+
+	var rulePlans []ruleExecPlan
+	if !c.enableCoverageReport {
+		rulePlans = c.QueryLoader.planQueries(ctx, legacyQueries, legacyParsed, payloads.index, c.numWorkers)
+	}
+
 	var sharedQueries map[int]*rego.PreparedEvalQuery
 	var batches []queryBatch
 	if c.useRulesCache {
 		var cacheHit bool
 		sharedQueries, cacheHit, err = c.QueryLoader.loadSharedQueriesCached(
-			ctx, queries, baseStores, baseDataHashes)
+			ctx, legacyQueries, baseStores, baseDataHashes)
 		if err != nil {
 			return nil, err
 		}
 		contextLogger.Info().Msgf("Shared compiler cache hit: %t", cacheHit)
 	} else {
 		canBatch := func(i int) bool {
-			return !c.hasRuleArguments(ctx, &queries[i])
+			return !c.hasRuleArguments(ctx, &legacyQueries[i])
 		}
 		sharedQueries, batches = c.QueryLoader.loadSharedQueriesWithBatches(
-			ctx, queries, baseStores, rulePlans, payloads, canBatch, c.QueryConcurrency())
+			ctx, legacyQueries, baseStores, rulePlans, payloads, canBatch, c.QueryConcurrency())
 	}
 	batchedCount := 0
 	for _, b := range batches {
 		batchedCount += len(b.queryIDs)
 	}
 	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
-		len(sharedQueries)+batchedCount, len(queries))
+		len(sharedQueries)+batchedCount, len(legacyQueries))
 
-	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
+	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, legacyQueries,
 		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches)
-	if err != nil {
-		return nil, err
-	}
-
-	c.releasePostEvalFileData(filesMap)
-	return vulnerabilities, nil
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -1670,7 +1741,6 @@ func resultItems(results rego.ResultSet) ([]interface{}, error) {
 
 func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Inspector,
 	queryResultItem interface{}, queryDuration time.Duration) (*model.Vulnerability, bool) {
-	contextLogger := logger.FromContext(ctx)
 	vulnerability, err := c.vb(ctx, qCtx, c.tracker, queryResultItem, c.detector, queryDuration)
 	if err != nil && err.Error() == ErrNoResult.Error() {
 		// Ignoring bad results
@@ -1690,7 +1760,20 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, false
 	}
 	file = qCtx.findingSourceFile(file, vulnerability.TerraformOverride)
+	v, keep := c.applyFindingFiltersAndSuppressions(ctx, file, vulnerability)
+	if !keep {
+		return nil, vulnerability.Line == UndetectedVulnerabilityLine && !vulnerability.IsSuppressed
+	}
+	return v, false
+}
 
+// applyFindingFiltersAndSuppressions applies rule-level severity overrides,
+// path filters, disable commands, and inline ignore comments to a decoded
+// finding, returning (finding, true) when reportable.
+func (c *Inspector) applyFindingFiltersAndSuppressions(
+	ctx context.Context, file *model.FileMetadata, vulnerability *model.Vulnerability,
+) (*model.Vulnerability, bool) {
+	contextLogger := logger.FromContext(ctx)
 	if c.droppedByPathFilters(ctx, file, vulnerability) {
 		return nil, false
 	}
@@ -1710,7 +1793,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	// a suppression decision has already been taken; the SARIF entry is
 	// still useful even without an exact line.
 	if vulnerability.Line == UndetectedVulnerabilityLine && !vulnerability.IsSuppressed {
-		return nil, true
+		return nil, false
 	}
 
 	if CheckComment(vulnerability.Line, ignoreLines) {
@@ -1722,7 +1805,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	// Must follow the ignore-line checks, which use the detected file's lines.
 	file.Reported.Apply(vulnerability)
 
-	return vulnerability, false
+	return vulnerability, true
 }
 
 // suppressionData returns the commands and ignore lines that apply to a finding
@@ -2224,6 +2307,12 @@ func precomputeBaseStores(baseInputData map[string]string) map[string]storage.St
 func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
 	cacheEnabled bool) (*rego.PreparedEvalQuery, error) {
+	return q.loadQueryWithExpr(ctx, query, regoQuery, baseStores, baseDataHashes, cacheEnabled)
+}
+
+func (q *QueryLoader) loadQueryWithExpr(ctx context.Context, query *model.QueryMetadata,
+	regoExpr string, baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
+	cacheEnabled bool) (*rego.PreparedEvalQuery, error) {
 	platformGeneralQuery, ok := q.platformLibraries[query.Platform]
 	if !ok {
 		return nil, errors.New("failed to get platform library")
@@ -2245,7 +2334,7 @@ func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 		useCache := cacheEnabled && hasBaseStore && !hasCustomInput
 		var cacheKey uint64
 		if useCache {
-			cacheKey = preparedCacheKey(query, q.platformKeyBases[query.Platform], baseDataHashes[query.Platform])
+			cacheKey = preparedCacheKey(query, regoExpr, q.platformKeyBases[query.Platform], baseDataHashes[query.Platform])
 			if cached, ok := preparedQueryCache.Load(cacheKey); ok {
 				return cached.(*rego.PreparedEvalQuery), nil
 			}
@@ -2268,10 +2357,13 @@ func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 		// PrepareForEval still compiles its own fresh module set, so there is
 		// no shared mutable compiler state and no concurrency hazard.
 		opts := []func(*rego.Rego){
-			rego.Query(regoQuery),
+			rego.Query(regoExpr),
 			rego.SetRegoVersion(ast.RegoV1),
 			rego.Store(store),
 			rego.UnsafeBuiltins(unsafeRegoFunctions),
+		}
+		for _, mod := range BuiltinScopedModules() {
+			opts = append(opts, rego.ParsedModule(mod))
 		}
 		if q.parsedCommon != nil {
 			opts = append(opts, rego.ParsedModule(q.parsedCommon))
@@ -2327,26 +2419,54 @@ type ruleExecPlan struct {
 	skip          bool
 }
 
-// planQueries parses every query module in parallel once, analyzes its static
-// document requirements against docIdx, and resolves whether the query can be
-// skipped or evaluated against a provably equivalent document subset.
-func (q *QueryLoader) planQueries(
+// parseQueryModules parses every query into a renamed OPA AST module in
+// parallel once so PrepareEval, rule prefiltering, and shared compilation
+// reuse the same parsed ASTs.
+func (q *QueryLoader) parseQueryModules(
 	ctx context.Context,
 	queries []model.QueryMetadata,
-	docIdx *docIndex,
 	numWorkers int,
-) []ruleExecPlan {
+) []*ast.Module {
 	if len(queries) == 0 {
 		return nil
 	}
-	plans := make([]ruleExecPlan, len(queries))
+	parsed := make([]*ast.Module, len(queries))
 	_ = utils.ForEach(ctx, queries, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
 		func(_ context.Context, _ model.QueryMetadata, i int) error {
 			query := &queries[i]
 			renamed := pkgDatadogDecl.ReplaceAllString(query.Content, fmt.Sprintf("${1}package datadog.q%d", i))
 			mod, parseErr := ast.ParseModuleWithOpts(query.Query, renamed,
 				ast.ParserOptions{RegoVersion: ast.RegoV1})
-			if parseErr != nil {
+			if parseErr == nil {
+				parsed[i] = mod
+			}
+			return nil
+		})
+	return parsed
+}
+
+// planQueries analyzes each parsed query module's static document requirements
+// against docIdx and resolves whether the query can be skipped or evaluated
+// against a provably equivalent document subset.
+func (q *QueryLoader) planQueries(
+	ctx context.Context,
+	queries []model.QueryMetadata,
+	parsedQueries []*ast.Module,
+	docIdx *docIndex,
+	numWorkers int,
+) []ruleExecPlan {
+	if len(queries) == 0 {
+		return nil
+	}
+	if len(parsedQueries) != len(queries) {
+		parsedQueries = q.parseQueryModules(ctx, queries, numWorkers)
+	}
+	plans := make([]ruleExecPlan, len(queries))
+	_ = utils.ForEach(ctx, queries, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
+		func(_ context.Context, _ model.QueryMetadata, i int) error {
+			query := &queries[i]
+			mod := parsedQueries[i]
+			if mod == nil {
 				plans[i].parseFailed = true
 				return nil
 			}
@@ -2381,6 +2501,9 @@ func (q *QueryLoader) buildSharedPlatformModules(
 		"Common":  q.parsedCommon,
 		"Generic": q.parsedGeneric[platform],
 	}
+	for name, mod := range BuiltinScopedModules() {
+		modules[name] = mod
+	}
 	if modules["Common"] == nil {
 		modules["Common"], _ = ast.ParseModuleWithOpts("Common", q.commonLibrary.LibraryCode,
 			ast.ParserOptions{RegoVersion: ast.RegoV1})
@@ -2400,7 +2523,11 @@ func (q *QueryLoader) buildSharedPlatformModules(
 			continue
 		}
 		modules[fmt.Sprintf("rule%d", i)] = mod
-		queryPath[i] = fmt.Sprintf("data.datadog.q%d.DatadogPolicy", i)
+		head := policyRuleName
+		if RuleInputFormat(mod) == InputFormatResources {
+			head = scopedRuleHead
+		}
+		queryPath[i] = mod.Package.Path.String() + "." + head
 	}
 	return modules, queryPath
 }
@@ -2525,6 +2652,23 @@ func prepareUnbatchedSharedQueries(
 // loadSharedQueriesCached returns the latest matching co-compiled ruleset.
 // Identical cold misses are coalesced by key, while different rulesets compile
 // concurrently. The mutex protects only the bounded single-entry cache.
+func storeSharedPreparedQueries(key uint64, prepared map[int]*rego.PreparedEvalQuery) {
+	sharedPreparedQueryCache.Lock()
+	defer sharedPreparedQueryCache.Unlock()
+	if sharedPreparedQueryCache.entries == nil {
+		sharedPreparedQueryCache.entries = make(map[uint64]map[int]*rego.PreparedEvalQuery, maxSharedQueryCacheEntries)
+	}
+	if _, exists := sharedPreparedQueryCache.entries[key]; !exists {
+		if len(sharedPreparedQueryCache.order) >= maxSharedQueryCacheEntries {
+			evict := sharedPreparedQueryCache.order[0]
+			sharedPreparedQueryCache.order = sharedPreparedQueryCache.order[1:]
+			delete(sharedPreparedQueryCache.entries, evict)
+		}
+		sharedPreparedQueryCache.order = append(sharedPreparedQueryCache.order, key)
+	}
+	sharedPreparedQueryCache.entries[key] = prepared
+}
+
 func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []model.QueryMetadata,
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
 ) (preparedQueries map[int]*rego.PreparedEvalQuery, cacheHit bool, err error) {
@@ -2536,8 +2680,7 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 		}
 
 		sharedPreparedQueryCache.Lock()
-		if sharedPreparedQueryCache.queries != nil && sharedPreparedQueryCache.key == key {
-			cached := sharedPreparedQueryCache.queries
+		if cached, ok := sharedPreparedQueryCache.entries[key]; ok {
 			sharedPreparedQueryCache.Unlock()
 			return cached, true, nil
 		}
@@ -2547,8 +2690,7 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 			// Another caller may have populated the cache between the initial check
 			// and this keyed singleflight call.
 			sharedPreparedQueryCache.Lock()
-			if sharedPreparedQueryCache.queries != nil && sharedPreparedQueryCache.key == key {
-				cached := sharedPreparedQueryCache.queries
+			if cached, ok := sharedPreparedQueryCache.entries[key]; ok {
 				sharedPreparedQueryCache.Unlock()
 				return sharedQueryCacheResult{queries: cached, cacheHit: true}, nil
 			}
@@ -2558,10 +2700,7 @@ func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []mod
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			sharedPreparedQueryCache.Lock()
-			sharedPreparedQueryCache.key = key
-			sharedPreparedQueryCache.queries = prepared
-			sharedPreparedQueryCache.Unlock()
+			storeSharedPreparedQueries(key, prepared)
 			return sharedQueryCacheResult{queries: prepared}, nil
 		})
 

@@ -104,13 +104,41 @@ func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
 			}
 			p.Add(v)
 		}
+		fixConflict := !sarifFixesEqual(s.out[i].SarifFix, v.SarifFix)
 		if model.CompareFindings(v, &s.out[i]) < 0 {
 			s.out[i] = *v
+		}
+		if fixConflict {
+			s.out[i].SarifFix = nil
 		}
 		return
 	}
 	s.kept[digest] = len(s.out)
 	s.out = append(s.out, *v)
+}
+
+func sarifFixesEqual(a, b *model.SarifFix) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Description != b.Description || len(a.ArtifactChanges) != len(b.ArtifactChanges) {
+		return false
+	}
+	for i := range a.ArtifactChanges {
+		ca, cb := a.ArtifactChanges[i], b.ArtifactChanges[i]
+		if ca.ArtifactLocation != cb.ArtifactLocation || len(ca.Replacements) != len(cb.Replacements) {
+			return false
+		}
+		for j := range ca.Replacements {
+			if ca.Replacements[j] != cb.Replacements[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // findings returns what the set kept and empties the set.

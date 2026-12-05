@@ -43,7 +43,7 @@ func isPartialSetPolicy(mod *ast.Module) bool {
 	}
 	found := false
 	for _, r := range mod.Rules {
-		if r.Head != nil && r.Head.Name == policyRuleName {
+		if r.Head != nil && (r.Head.Name == policyRuleName || r.Head.Name == scopedRuleHead) {
 			if r.Head.Key == nil || r.Else != nil {
 				return false
 			}

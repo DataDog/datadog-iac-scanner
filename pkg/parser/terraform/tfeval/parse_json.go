@@ -34,8 +34,8 @@ func parseJSONAsHCLBody(src []byte, filename string) (*hclsyntax.Body, bool) {
 	if diags.HasErrors() {
 		return nil, false
 	}
-	content, _, _ := file.Body.PartialContent(jsonConfigSchema)
-	if content == nil {
+	content, _, contentDiags := file.Body.PartialContent(jsonConfigSchema)
+	if content == nil || contentDiags.HasErrors() {
 		return nil, false
 	}
 	body := &hclsyntax.Body{

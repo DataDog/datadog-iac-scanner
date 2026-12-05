@@ -164,6 +164,10 @@ func (inv *terraformInventory) addRoot(
 		switch {
 		case r.ModuleAddress == "":
 			inv.associateWrittenOccurrence(r, occurrence)
+			if instances == nil {
+				instances = make(map[*tfeval.ResolvedResource]*model.ResourceOccurrence)
+			}
+			instances[r] = occurrence
 		case !associateModuleDocuments:
 			continue
 		case targets.Matches(r.Type):

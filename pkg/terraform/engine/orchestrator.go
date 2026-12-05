@@ -113,20 +113,41 @@ func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolve
 	}
 }
 
+const platformTerraform = "terraform"
+
+func filterTerraformQueries(queries []model.QueryMetadata) []model.QueryMetadata {
+	var out []model.QueryMetadata
+	for i := range queries {
+		plat := strings.ToLower(strings.TrimSpace(queries[i].Platform))
+		if plat != "" && plat != platformTerraform && plat != "common" {
+			continue
+		}
+		out = append(out, queries[i])
+	}
+	return out
+}
+
 // PrepareEval implements engine.PlatformHook.
 func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	var moduleDocs []model.Document
 	var moduleExtras map[string][]extraCallerInfo
 	var moduleFiles map[string]*moduleFileCalls
 	var syntheticFiles []*model.FileMetadata
-	if shouldInstantiateLocalModules(req.Platforms, req.Files) {
-		var libs []string
-		if req.RuleLibraries != nil {
-			libs = req.RuleLibraries("terraform")
-		}
-		targets := engine.RuleTargetedResourceTypes(req.Queries, libs...)
+
+	var libs []string
+	if req.RuleLibraries != nil {
+		libs = req.RuleLibraries(platformTerraform)
+	}
+	legacyQueries := req.LegacyQueries
+	if legacyQueries == nil && req.NeedsLegacy && !req.NeedsScoped {
+		legacyQueries = req.Queries
+	}
+	legacyTargets := engine.RuleTargetedResourceTypes(filterTerraformQueries(legacyQueries), libs...)
+
+	hasHCL := shouldInstantiateLocalModules(req.Platforms, req.Files)
+	if req.NeedsLegacy && hasHCL {
 		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
-			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, targets, req.Occurrences,
+			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences,
 		)
 		// A canceled scan must not scan the modules that were evaluated only in
 		// part; instantiateLocalModules mutates nothing in that case.
@@ -136,14 +157,38 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 		memwatch.Sample(ctx, memwatch.PhaseModuleEval)
 	}
 
+	var stats *engine.ScopedUncertaintyStats
+	var produceScoped engine.ScopedUnitProducer
+	if req.NeedsScoped {
+		stats = &engine.ScopedUncertaintyStats{}
+		produceScoped = o.newScopedUnitProducer(req, hasHCL, stats)
+	}
+
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
 
 	return &engine.PlatformEvalPlan{
-		ExtraDocs:      moduleDocs,
-		SyntheticFiles: syntheticFiles,
-		Router:         routing,
+		ExtraDocs:          moduleDocs,
+		SyntheticFiles:     syntheticFiles,
+		ProduceScopedUnits: produceScoped,
+		ScopedStats:        stats,
+		Router:             routing,
 	}, nil
+}
+
+func (o *Orchestrator) newScopedUnitProducer(
+	req *engine.PlatformEvalRequest,
+	hasHCL bool,
+	stats *engine.ScopedUncertaintyStats,
+) engine.ScopedUnitProducer {
+	return func(ctx context.Context, emit func(*engine.ScopedUnit) error) error {
+		if hasHCL {
+			if err := o.streamHCLScopedUnits(ctx, req, stats, emit); err != nil {
+				return err
+			}
+		}
+		return streamPlanScopedUnits(ctx, req.Files, req.RepoPath, stats, emit)
+	}
 }
 
 func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas) bool {
