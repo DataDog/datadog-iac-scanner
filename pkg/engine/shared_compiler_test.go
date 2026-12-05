@@ -238,10 +238,7 @@ func TestLoadSharedQueries_ExcludesCustomInput(t *testing.T) {
 }
 
 func clearSharedPreparedQueryCache() {
-	sharedPreparedQueryCache.Lock()
-	sharedPreparedQueryCache.key = 0
-	sharedPreparedQueryCache.queries = nil
-	sharedPreparedQueryCache.Unlock()
+	ResetCompiledQueryCachesForTest()
 }
 
 type observedDoneContext struct {

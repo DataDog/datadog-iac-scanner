@@ -11,7 +11,47 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/open-policy-agent/opa/v1/ast"
 )
+
+// QueryInputFormat identifies which input contract a parsed Rego rule reads.
+type QueryInputFormat int
+
+const (
+	// InputFormatDocument is the legacy per-file input.document[] contract
+	// (entrypoint `DatadogPolicy`).
+	InputFormatDocument QueryInputFormat = iota
+	// InputFormatResources is the scoped per-unit input.resources.<type> contract
+	// (entrypoint `results`).
+	InputFormatResources
+)
+
+const scopedRuleHead = "results"
+
+// RuleInputFormat reports whether mod uses the scoped `results` contract or the
+// legacy `DatadogPolicy` contract. Legacy rules defining `DatadogPolicy` always
+// stay on InputFormatDocument even if they also declare a helper named `results`.
+func RuleInputFormat(mod *ast.Module) QueryInputFormat {
+	if mod == nil {
+		return InputFormatDocument
+	}
+	hasScoped := false
+	for _, r := range mod.Rules {
+		if r.Head == nil || len(r.Head.Args) > 0 {
+			continue
+		}
+		if r.Head.Name == policyRuleName {
+			return InputFormatDocument
+		}
+		if r.Head.Name == scopedRuleHead {
+			hasScoped = true
+		}
+	}
+	if hasScoped {
+		return InputFormatResources
+	}
+	return InputFormatDocument
+}
 
 // A rule names the resource and data types it can match, either by reading
 // them off a document (`input.document[i].resource.aws_s3_bucket[name]`,
