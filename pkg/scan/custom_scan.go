@@ -16,6 +16,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -155,7 +156,7 @@ func ValidateCustomRegoQuery(
 		), nil
 	}
 
-	return validateParsedModule(ctx, regoContent, module, libs)
+	return validateParsedModule(ctx, platform, regoContent, module, libs)
 }
 
 // ValidateRegoStructure parses regoContent and runs the Datadog contract checks without
@@ -176,12 +177,13 @@ func ValidateRegoStructure(regoContent string) []RegoValidationError {
 }
 
 func validateParsedModule(
-	ctx context.Context, regoContent string, module *ast.Module, libs regoLibraries,
+	ctx context.Context, platform, regoContent string, module *ast.Module, libs regoLibraries,
 ) ([]RegoValidationError, error) {
 	contractErrs, err := lintWithRegal(ctx, regoContent)
 	if err != nil {
 		return nil, err
 	}
+	contractErrs = append(contractErrs, validateScopedContract(platform, module)...)
 
 	compileErrs := compileAgainstLibraries(ctx, regoContent, libs)
 	if len(compileErrs) > 0 {
@@ -190,6 +192,39 @@ func validateParsedModule(
 	}
 
 	return finalizeDiagnostics(append(contractErrs, compileErrs...)), nil
+}
+
+func validateScopedContract(platform string, module *ast.Module) []RegoValidationError {
+	if module == nil || engine.RuleInputFormat(module) != engine.InputFormatResources {
+		return nil
+	}
+	var errs []RegoValidationError
+	if platform != "" && !strings.EqualFold(platform, "terraform") {
+		errs = append(errs, RegoValidationError{
+			Code:      "unsupported_scoped_platform",
+			Message:   fmt.Sprintf("scoped 'results' rules are currently supported for Terraform only, got platform %q", platform),
+			StartLine: 1,
+			EndLine:   1,
+		})
+	}
+	for _, r := range module.Rules {
+		if r.Head == nil || len(r.Head.Args) > 0 || r.Head.Name != "results" {
+			continue
+		}
+		if r.Head.Key == nil || r.Head.Value != nil {
+			line := 1
+			if r.Location != nil && r.Location.Row > 0 {
+				line = r.Location.Row
+			}
+			errs = append(errs, RegoValidationError{
+				Code:      "invalid_results_rule",
+				Message:   "'results' must be a partial set rule (`results contains result if { ... }`)",
+				StartLine: line,
+				EndLine:   line,
+			})
+		}
+	}
+	return errs
 }
 
 // recoverFromMissingPackage re-runs validation on a synthetically packaged copy so the
@@ -218,7 +253,7 @@ func recoverFromMissingPackage(
 		return append(parseErrs, recovered...)
 	}
 
-	recovered, err := validateParsedModule(ctx, recoveredContent, recoveredModule, libs)
+	recovered, err := validateParsedModule(ctx, "", recoveredContent, recoveredModule, libs)
 	if err != nil {
 		return parseErrs
 	}
@@ -272,8 +307,15 @@ func loadLibraries(
 // compileAgainstLibraries compiles regoContent together with the platform libraries
 // using the same OPA setup as a real scan.
 func compileAgainstLibraries(ctx context.Context, regoContent string, libs regoLibraries) []RegoValidationError {
-	_, compileErr := rego.New(
-		rego.Query(utils.RegoQuery),
+	queryExpr := utils.RegoQuery
+	if parsed, err := ast.ParseModuleWithOpts(customRuleFileName, regoContent, ast.ParserOptions{
+		ProcessAnnotation: false,
+		RegoVersion:       ast.RegoV1,
+	}); err == nil && engine.RuleInputFormat(parsed) == engine.InputFormatResources {
+		queryExpr = "data.datadog.results"
+	}
+	opts := []func(*rego.Rego){
+		rego.Query(queryExpr),
 		rego.SetRegoVersion(ast.RegoV1),
 		rego.Module("Common", libs.common),
 		rego.Module("Generic", libs.platform),
@@ -282,7 +324,11 @@ func compileAgainstLibraries(ctx context.Context, regoContent string, libs regoL
 			"http.send":   {},
 			"opa.runtime": {},
 		}),
-	).PrepareForEval(ctx)
+	}
+	for name, code := range engine.BuiltinScopedLibrarySources() {
+		opts = append(opts, rego.Module(name, code))
+	}
+	_, compileErr := rego.New(opts...).PrepareForEval(ctx)
 
 	if compileErr == nil {
 		return nil

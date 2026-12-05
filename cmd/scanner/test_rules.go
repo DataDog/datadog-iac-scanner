@@ -18,11 +18,13 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/open-policy-agent/opa/v1/ast"
 	cli "github.com/urfave/cli/v3"
 )
 
@@ -196,22 +198,12 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	}
 	defer os.RemoveAll(tmpDir) // nolint:errcheck
 
-	var positiveFiles, negativeFiles []string
-	for _, tf := range rule.Tests.Files {
-		dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
-		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(dest, tf.Content, fixtureFilePerm); err != nil {
-			return nil, err
-		}
-		base := filepath.Base(tf.FileName)
-		switch {
-		case strings.HasPrefix(base, "positive"):
-			positiveFiles = append(positiveFiles, dest)
-		case strings.HasPrefix(base, "negative"):
-			negativeFiles = append(negativeFiles, dest)
-		}
+	query := source.ConvertRule(rule)
+	includeSupportTF := isScopedTerraformRule(&query)
+
+	posDir, negDir, positiveFiles, negativeFiles, err := stageRuleFixtures(tmpDir, rule.Tests.Files, includeSupportTF)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(positiveFiles) == 0 && len(negativeFiles) == 0 {
@@ -228,15 +220,13 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		}
 	}
 
-	query := source.ConvertRule(rule)
-
 	var mismatches []string
 
-	positiveGot, positiveShape, err := runFiles(ctx, tmpDir, rule.ID, &query, positiveFiles, libSource)
+	positiveGot, positiveShape, err := runFiles(ctx, posDir, rule.ID, &query, positiveFiles, libSource)
 	if err != nil {
 		return nil, err
 	}
-	negativeGot, negativeShape, err := runFiles(ctx, tmpDir, rule.ID, &query, negativeFiles, libSource)
+	negativeGot, negativeShape, err := runFiles(ctx, negDir, rule.ID, &query, negativeFiles, libSource)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +237,86 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
 	return mismatches, nil
+}
+
+func isScopedTerraformRule(q *model.QueryMetadata) bool {
+	if q == nil || !strings.EqualFold(q.Platform, platforms.Terraform) {
+		return false
+	}
+	mod, err := ast.ParseModuleWithOpts(q.Query, q.Content, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err != nil {
+		return false
+	}
+	return engine.RuleInputFormat(mod) == engine.InputFormatResources
+}
+
+// stageRuleFixtures writes positive and negative fixtures into isolated temp
+// directories so directory-scoped evaluators never read opposite-polarity
+// sibling files from disk, copying shared support files into both directories.
+func stageRuleFixtures(
+	tmpDir string,
+	files []datadog.TestFile,
+	includeSupportTF bool,
+) (posDir, negDir string, positiveFiles, negativeFiles []string, err error) {
+	posDir = filepath.Join(tmpDir, "positive")
+	negDir = filepath.Join(tmpDir, "negative")
+	if mkErr := os.MkdirAll(posDir, fixtureDirPerm); mkErr != nil {
+		return "", "", nil, nil, mkErr
+	}
+	if mkErr := os.MkdirAll(negDir, fixtureDirPerm); mkErr != nil {
+		return "", "", nil, nil, mkErr
+	}
+	for _, tf := range files {
+		base := filepath.Base(tf.FileName)
+		switch {
+		case strings.HasPrefix(base, "positive"):
+			dest, wErr := writeFixtureFile(posDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			positiveFiles = append(positiveFiles, dest)
+		case strings.HasPrefix(base, "negative"):
+			dest, wErr := writeFixtureFile(negDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			negativeFiles = append(negativeFiles, dest)
+		default:
+			posDest, wErr := writeFixtureFile(posDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			negDest, wErr := writeFixtureFile(negDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			// Include shared Terraform config support files in parsed file
+			// metadata for scoped Terraform rules only, preserving legacy
+			// DatadogPolicy test behavior while keeping scoped units complete.
+			if includeSupportTF && isTerraformSupportConfig(tf.FileName) {
+				positiveFiles = append(positiveFiles, posDest)
+				negativeFiles = append(negativeFiles, negDest)
+			}
+		}
+	}
+	return posDir, negDir, positiveFiles, negativeFiles, nil
+}
+
+func isTerraformSupportConfig(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".tf") || strings.HasSuffix(lower, ".tofu") ||
+		strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json")
+}
+
+func writeFixtureFile(root, rel string, content []byte) (string, error) {
+	dest := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dest, content, fixtureFilePerm); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 // runFiles evaluates the rule against the given files and returns findings

@@ -761,3 +761,19 @@ func TestValidate_ConcurrentUseIsSafe(t *testing.T) {
 		assert.Equal(t, results[i%len(inputs)], results[i], "result %d diverged for the same input", i)
 	}
 }
+
+func TestValidate_ScopedResultsRuleWithDDOutput(t *testing.T) {
+	scopedRego := `package datadog
+
+import data.datadog.output as dd_output
+
+results contains result if {
+	some bucket in input.resources.aws_s3_bucket
+	bucket.attrs.acl == "public-read"
+	result := dd_output.format(bucket, ["acl"], null)
+}
+`
+	errs, err := ValidateCustomRegoQuery(context.Background(), "terraform", scopedRego, testLibSource())
+	require.NoError(t, err)
+	assert.Empty(t, errs)
+}
