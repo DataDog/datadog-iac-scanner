@@ -80,8 +80,8 @@ func searchLinePaths(pathItems []string) (objPath, arrPath []string, target stri
 	if len(pathItems) > 1 {
 		inner = pathItems[1 : len(pathItems)-1]
 	}
-	objPath = make([]string, 0, len(inner)+1)
-	arrPath = make([]string, 0, len(inner)+3)
+	objPath = make([]string, 0, len(pathItems))
+	arrPath = make([]string, 0, len(pathItems))
 
 	root := pathItems[0]
 	objPath = append(objPath, root)

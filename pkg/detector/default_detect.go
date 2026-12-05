@@ -186,16 +186,20 @@ func LineInfoSections(kind model.FileKind, searchKey string) []string {
 	// Classify the anchored syntax before expanding an explicit path:
 	// expandSearchKeyPath drops the value anchor, so its key alone can look
 	// like a section name even when the selected object lives elsewhere.
+	const (
+		planSectionData            = "data"
+		planSectionResourceChanges = "resource_changes"
+	)
 	segments, extracted := splitSearchKeySegments(searchKey)
 	if _, rest, anchored := parseAnchoredPrefix(segments, extracted); anchored {
 		if hasNumericIndex(expandKeyPath(rest, extracted)) {
-			return []string{"data", "resource_changes"}
+			return []string{planSectionData, planSectionResourceChanges}
 		}
 		return nil
 	}
 	if comps := expandSearchKeyPath(searchKey); len(comps) > 0 {
 		switch comps[0] {
-		case "resource_changes", "data":
+		case planSectionResourceChanges, planSectionData:
 			return []string{comps[0]}
 		}
 	}
@@ -262,15 +266,15 @@ func encodedAttributePath(path []string, doc map[string]interface{}) ([]string, 
 }
 
 // terraformPlanPath turns a plan searchKey into structural path components for
-// GetLineBySearchLine, rooted at the plan's top-level "resource" key; see
-// expandSearchKeyPath for the expansion rules.
+// GetLineBySearchLine, preserving an explicit "resource" or "data" root key and
+// defaulting bare keys under "resource"; see expandSearchKeyPath for expansion.
 func terraformPlanPath(searchKey string) ([]string, bool) {
+	const planSectionResource = "resource"
 	comps := expandSearchKeyPath(searchKey)
-	explicitResourcePath := len(comps) > 0 && comps[0] == "resource"
-	if explicitResourcePath {
-		comps = comps[1:]
+	if len(comps) > 0 && (comps[0] == planSectionResource || comps[0] == "data") {
+		return comps, true
 	}
-	return append([]string{"resource"}, comps...), explicitResourcePath
+	return append([]string{planSectionResource}, comps...), false
 }
 
 // handleArrayIndex handles paths that contain numeric segments. It first attempts a
