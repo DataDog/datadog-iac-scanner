@@ -43,18 +43,22 @@ func wordValue(word *syntax.Word, raw string) Value {
 		switch p := part.(type) {
 		case *syntax.SglQuoted:
 			if p.Dollar {
+				result.StaticText, result.HasStaticText = staticWordText(word, raw)
 				return result
 			}
 			text.WriteString(p.Value)
 		case *syntax.DblQuoted:
 			if p.Dollar || !appendDoubleQuoted(&text, p.Parts) {
+				result.StaticText, result.HasStaticText = staticWordText(word, raw)
 				return result
 			}
 		case *syntax.Lit:
 			if !appendUnquotedLit(&text, p.Value, &pattern) {
+				result.StaticText, result.HasStaticText = staticWordText(word, raw)
 				return result
 			}
 		default:
+			result.StaticText, result.HasStaticText = staticWordText(word, raw)
 			return result
 		}
 	}
@@ -68,6 +72,40 @@ func wordValue(word *syntax.Word, raw string) Value {
 	}
 	result.Known = true
 	return result
+}
+
+// staticWordText returns the unquoted text of a word with active command and
+// process substitution bodies omitted (since those are analyzed as their own
+// Calls), while preserving literal text and parameter expansions.
+func staticWordText(word *syntax.Word, raw string) (string, bool) {
+	if word == nil {
+		return "", false
+	}
+	base := int(word.Pos().Offset())
+	var out strings.Builder
+	appendStaticParts(&out, word.Parts, raw, base)
+	return out.String(), true
+}
+
+func appendStaticParts(out *strings.Builder, parts []syntax.WordPart, raw string, base int) {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			// Already walked into Facts.Calls; omit raw body.
+		case *syntax.SglQuoted:
+			out.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			appendStaticParts(out, p.Parts, raw, base)
+		case *syntax.Lit:
+			out.WriteString(p.Value)
+		default:
+			start := int(part.Pos().Offset()) - base
+			end := int(part.End().Offset()) - base
+			if start >= 0 && end <= len(raw) && start <= end {
+				out.WriteString(raw[start:end])
+			}
+		}
+	}
 }
 
 func appendDoubleQuoted(text *strings.Builder, parts []syntax.WordPart) bool {

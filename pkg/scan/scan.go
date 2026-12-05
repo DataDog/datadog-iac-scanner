@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	dockerengine "github.com/DataDog/datadog-iac-scanner/pkg/docker/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
@@ -133,8 +134,11 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		FlagEvaluator: c.ScanParams.FlagEvaluator,
 		FS:            c.fsys,
 		UseRulesCache: c.ScanParams.UseRulesCache,
-		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
-		Inventory:     c.inventory.sink(),
+		PlatformHook: engine.CombinePlatformHooks(
+			c.buildTerraformHook(ctx, tfModules),
+			dockerengine.NewOrchestrator(),
+		),
+		Inventory: c.inventory.sink(),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.
