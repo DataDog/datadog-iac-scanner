@@ -541,3 +541,65 @@ func TestAnalyzePackageCleanupChainsAreOrdered(t *testing.T) {
 		})
 	}
 }
+
+func TestBusyboxWrapperAndExpandedArgs(t *testing.T) {
+	t.Run("busybox unwraps to inner command", func(t *testing.T) {
+		facts := Analyze("env LC_ALL=C /bin/busybox sed -i 's/a/b/g' /etc/hosts", "sh")
+		require.True(t, facts.Complete, facts.Diagnostics)
+		require.Len(t, facts.Calls, 1)
+		require.Equal(t, "sed", facts.Calls[0].Name)
+		require.Equal(t, []string{"env", "busybox"}, facts.Calls[0].Wrappers)
+	})
+
+	t.Run("sh -c marks script argument as expanded", func(t *testing.T) {
+		facts := Analyze("sh -c 'echo hello'", "sh")
+		require.True(t, facts.Complete, facts.Diagnostics)
+		require.Len(t, facts.Calls, 2)
+		require.Equal(t, "sh", facts.Calls[0].Name)
+		require.Equal(t, []int{1}, facts.Calls[0].ExpandedArgs)
+		require.Equal(t, "echo", facts.Calls[1].Name)
+	})
+
+	t.Run("find -exec expands child command and skips value flag operands", func(t *testing.T) {
+		facts := Analyze(`find /etc -name '-exec' -exec sed -i 's/a/b/g' {} \;`, "sh")
+		require.True(t, facts.Complete, facts.Diagnostics)
+		require.Len(t, facts.Calls, 2)
+		require.Equal(t, "find", facts.Calls[0].Name)
+		require.Equal(t, []int{4, 5, 6, 7}, facts.Calls[0].ExpandedArgs)
+		require.Equal(t, "sed", facts.Calls[1].Name)
+	})
+
+	t.Run("POSIX sh falls back to bash parser on bashisms while keeping complete=false", func(t *testing.T) {
+		facts := Analyze(`&>log curl http://example.invalid/file`, "sh")
+		require.False(t, facts.Complete)
+		require.Len(t, facts.Calls, 1)
+		require.Equal(t, "curl", facts.Calls[0].Name)
+		require.Equal(t, "http://example.invalid/file", facts.Calls[0].Arguments[0].Text)
+	})
+
+	t.Run("busybox flags and bare busybox stay complete", func(t *testing.T) {
+		for _, script := range []string{"busybox", "busybox --install -s /bin", "busybox --list"} {
+			facts := Analyze(script, "sh")
+			require.True(t, facts.Complete, script, facts.Diagnostics)
+			require.Len(t, facts.Calls, 1)
+			require.Equal(t, "busybox", facts.Calls[0].Name)
+		}
+	})
+
+	t.Run("find -exec child calls are conditional and require {} before +", func(t *testing.T) {
+		facts := Analyze(`apt-get install -y curl; find /tmp -name '*.missing' -exec apt-get clean \;`, "sh")
+		require.True(t, facts.Complete, facts.Diagnostics)
+		require.False(t, facts.Precedes(0, 2))
+
+		factsPlus := Analyze(`find /app -exec expr 1 + 2 \;`, "sh")
+		require.True(t, factsPlus.Complete, factsPlus.Diagnostics)
+		require.Len(t, factsPlus.Calls, 2)
+		require.Equal(t, "expr", factsPlus.Calls[1].Name)
+		require.Len(t, factsPlus.Calls[1].Arguments, 3)
+	})
+
+	t.Run("Precedes propagates && guards across pipelines inside && chains", func(t *testing.T) {
+		factsPipe := Analyze(`apt-get install -y curl && echo ok | cat && rm -rf /var/lib/apt/lists/*`, "sh")
+		require.True(t, factsPipe.Precedes(0, 3))
+	})
+}

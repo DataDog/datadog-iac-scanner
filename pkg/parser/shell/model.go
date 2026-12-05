@@ -33,10 +33,12 @@ const (
 // Value distinguishes a statically known word from an expansion. Raw preserves
 // the source spelling; Text is useful only when Known is true.
 type Value struct {
-	Raw     string `json:"raw,omitempty"`
-	Pattern string `json:"pattern,omitempty"`
-	Text    string `json:"value"`
-	Known   bool   `json:"known"`
+	Raw           string `json:"raw,omitempty"`
+	Pattern       string `json:"pattern,omitempty"`
+	Text          string `json:"value"`
+	Known         bool   `json:"known"`
+	StaticText    string `json:"-"` // unquoted literal text with active CmdSubst/ProcSubst omitted
+	HasStaticText bool   `json:"-"`
 }
 
 // Scope represents a lexical or execution scope within a parsed shell script.
@@ -65,6 +67,7 @@ type Invocation struct {
 	Name             string   `json:"name"`
 	Executable       Value    `json:"executable"`
 	Arguments        []Value  `json:"arguments"`
+	ExpandedArgs     []int    `json:"expanded_args,omitempty"`
 	CDPath           *Value   `json:"cd_path,omitempty"`
 	DynamicArguments bool     `json:"dynamic_arguments,omitempty"`
 	Wrappers         []string `json:"wrappers,omitempty"`
@@ -87,6 +90,14 @@ type Pipeline struct {
 	Span     Span   `json:"-"`
 }
 
+// Assignment records a shell variable assignment (e.g. `URL=http://...`,
+// `export URL=...`, or `env KEY=VAL cmd`).
+type Assignment struct {
+	Name  string `json:"name"`
+	Value Value  `json:"value"`
+	Scope int    `json:"scope"`
+}
+
 // Facts holds structured command, pipeline, scope, and package-manager facts
 // extracted from a shell script or exec-form argv.
 type Facts struct {
@@ -96,6 +107,7 @@ type Facts struct {
 	EnvironmentMayChange bool             `json:"environment_may_change,omitempty"`
 	Pipelines            []Pipeline       `json:"pipelines,omitempty"`
 	Calls                []Invocation     `json:"calls"`
+	Assignments          []Assignment     `json:"assignments,omitempty"`
 	PackageCommands      []PackageCommand `json:"package_commands"`
 	Scopes               []Scope          `json:"scopes"`
 	Complete             bool             `json:"complete"`

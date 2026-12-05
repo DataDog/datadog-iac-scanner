@@ -68,13 +68,17 @@ func AnalyzeShell(script string, argv []string) *Facts {
 		return AnalyzeShell(script, []string{sh})
 	}
 	builder := newFactBuilder()
-	initial := shellOptions{shell: normalizeShell(argv[0]), known: true}
 	values := make([]Value, len(argv))
 	for i, arg := range argv {
 		values[i] = Value{Text: arg, Known: true}
 	}
+	if unwrapped, _, ok := unwrap(values, false); ok && len(unwrapped) > 0 {
+		values = unwrapped
+	}
+	shellArg := values[0].Text
+	initial := shellOptions{shell: normalizeShell(shellArg), known: true}
 	builder.options[0] = parseShellArgv(initial, values).options
-	builder.script(script, argv[0], 0, false, false, 0)
+	builder.script(script, shellArg, 0, false, false, 0)
 	return builder.finish()
 }
 
@@ -153,23 +157,36 @@ func (b *factBuilder) scope(parent int, kind ScopeKind) int {
 	return id
 }
 
-func (b *factBuilder) script(script, shellName string, scope int, deferred, conditional bool, depth int) {
+func (b *factBuilder) script(script, shellName string, scope int, deferred, conditional bool, depth int) bool {
 	if depth >= maxShellDepth || b.bytes+len(script) > maxScriptBytes {
 		b.diagnostic("shell analysis limit reached")
-		return
+		return false
 	}
 	variant, ok := shellLangVariant(shellName)
 	if !ok {
 		b.diagnostic("unsupported shell: " + shellName)
-		return
+		return false
 	}
 	b.bytes += len(script)
 	file, err := syntax.NewParser(syntax.Variant(variant)).Parse(strings.NewReader(script), "")
 	if err != nil {
 		b.diagnostic("invalid shell syntax")
-		return
+		if variant != syntax.LangPOSIX {
+			return false
+		}
+		if b.bytes+len(script) > maxScriptBytes {
+			b.diagnostic("shell analysis limit reached")
+			return false
+		}
+		// Best-effort fallback for bashisms (e.g. `&>log`) written under default /bin/sh.
+		b.bytes += len(script)
+		file, err = syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(script), "")
+		if err != nil {
+			return false
+		}
 	}
 	b.walkStmts(file.Stmts, script, scope, deferred, conditional, depth, 0)
+	return true
 }
 
 func (b *factBuilder) walkStmts(
@@ -236,6 +253,7 @@ func (b *factBuilder) walkCmd(cmd syntax.Command, source string, scope int, defe
 	case *syntax.DeclClause:
 		b.result.EnvironmentMayChange = true
 		for _, assign := range node.Args {
+			b.recordAssign(assign, source, scope)
 			b.walkSubstitutions(assign, source, scope, deferred, conditional, depth, nesting+1)
 		}
 		return noOutcome
@@ -284,7 +302,11 @@ func (b *factBuilder) walkBinaryCmd(
 	if node.Op == syntax.OrStmt {
 		return stmtOutcome{successCall: -1, failureCall: right.failureCall}
 	}
-	return stmtOutcome{successCall: right.successCall, failureCall: -1}
+	successCall := right.successCall
+	if successCall < 0 {
+		successCall = left.successCall
+	}
+	return stmtOutcome{successCall: successCall, failureCall: -1}
 }
 
 func collectPipelineStages(node *syntax.BinaryCmd) []*syntax.Stmt {
@@ -385,6 +407,7 @@ func (b *factBuilder) walkCallExpr(
 	if len(node.Assigns) > 0 {
 		b.result.EnvironmentMayChange = true
 		for _, assign := range node.Assigns {
+			b.recordAssign(assign, source, scope)
 			b.walkSubstitutions(assign, source, scope, deferred, conditional, depth, nesting+1)
 		}
 	}
@@ -493,6 +516,9 @@ func (b *factBuilder) call(values []Value, spans []Span, span Span, scope int, d
 	words, chain, ok := values, []string{}, true
 	if !function {
 		words, chain, ok = unwrap(values, shellForm)
+		if ok && len(chain) > 0 {
+			b.recordWrapperAssignments(values[:len(values)-len(words)], scope)
+		}
 	}
 	if !ok {
 		b.result.Calls = append(b.result.Calls, Invocation{
@@ -521,6 +547,7 @@ func (b *factBuilder) call(values []Value, spans []Span, span Span, scope int, d
 	}
 	builtin := isShellBuiltinCall(&call, shellForm)
 	b.recordCallEffects(&call, words, scope, deferred, conditional, builtin)
+	callIdx := len(b.result.Calls)
 	b.result.Calls = append(b.result.Calls, call)
 	if function {
 		b.diagnostic("shell function invocation is not expanded")
@@ -530,7 +557,8 @@ func (b *factBuilder) call(values []Value, spans []Span, span Span, scope int, d
 		b.diagnostic("dynamic shell state is not evaluated")
 		return
 	}
-	b.nestedScript(words, call.Name, scope, deferred, conditional, depth)
+	b.nestedScript(callIdx, words, call.Name, scope, deferred, conditional, depth)
+	b.findExecCalls(callIdx, words, call.Name, scope, deferred, conditional, depth)
 }
 
 func (b *factBuilder) recordCallEffects(call *Invocation, words []Value, scope int, deferred, conditional, builtin bool) {
@@ -558,7 +586,38 @@ func isDynamicShellStateBuiltin(name string) bool {
 	}
 }
 
-func (b *factBuilder) nestedScript(words []Value, name string, scope int, deferred, conditional bool, depth int) {
+func (b *factBuilder) recordAssign(assign *syntax.Assign, source string, scope int) {
+	if assign == nil || assign.Name == nil || assign.Value == nil {
+		return
+	}
+	span := rawSpan(assign.Value)
+	raw := ""
+	if span.Start >= 0 && span.End <= len(source) && span.Start <= span.End {
+		raw = source[span.Start:span.End]
+	}
+	b.result.Assignments = append(b.result.Assignments, Assignment{
+		Name:  assign.Name.Value,
+		Value: wordValue(assign.Value, raw),
+		Scope: scope,
+	})
+}
+
+func (b *factBuilder) recordWrapperAssignments(prefix []Value, scope int) {
+	for _, v := range prefix {
+		if !v.Known || strings.HasPrefix(v.Text, "-") {
+			continue
+		}
+		if name, val, ok := strings.Cut(v.Text, "="); ok && name != "" {
+			b.result.Assignments = append(b.result.Assignments, Assignment{
+				Name:  name,
+				Value: Value{Text: val, Known: true},
+				Scope: scope,
+			})
+		}
+	}
+}
+
+func (b *factBuilder) nestedScript(callIdx int, words []Value, name string, scope int, deferred, conditional bool, depth int) {
 	if !isScriptShell(name) && name != suCommand {
 		return
 	}
@@ -576,7 +635,7 @@ func (b *factBuilder) nestedScript(words []Value, name string, scope int, deferr
 	childScope := b.scope(scope, ScopeShellScript)
 	b.options[childScope] = resolved.options
 	if b.nested == nil {
-		call := b.result.Calls[len(b.result.Calls)-1]
+		call := b.result.Calls[callIdx]
 		nested := call.Span
 		if resolved.spanArgIndex >= 0 && resolved.spanArgIndex < len(call.ArgumentSpans) {
 			nested = call.ArgumentSpans[resolved.spanArgIndex]
@@ -584,7 +643,74 @@ func (b *factBuilder) nestedScript(words []Value, name string, scope int, deferr
 		b.nested = &nested
 		defer func() { b.nested = nil }()
 	}
-	b.script(resolved.script.Text, resolved.shellName, childScope, deferred, conditional, depth+1)
+	if b.script(resolved.script.Text, resolved.shellName, childScope, deferred, conditional, depth+1) && resolved.spanArgIndex >= 0 {
+		b.result.Calls[callIdx].ExpandedArgs = append(b.result.Calls[callIdx].ExpandedArgs, resolved.spanArgIndex)
+	}
+}
+
+var findValueFlags = map[string]int{
+	"-name": 1, "-iname": 1, "-path": 1, "-ipath": 1, "-wholename": 1,
+	"-iwholename": 1, "-regex": 1, "-iregex": 1, "-lname": 1, "-ilname": 1,
+	"-type": 1, "-xtype": 1, "-perm": 1, "-user": 1, "-group": 1,
+	"-uid": 1, "-gid": 1, "-size": 1, "-mtime": 1, "-atime": 1,
+	"-ctime": 1, "-mmin": 1, "-amin": 1, "-cmin": 1, "-newer": 1,
+	"-anewer": 1, "-cnewer": 1, "-maxdepth": 1, "-mindepth": 1,
+	"-fstype": 1, "-inum": 1, "-links": 1, "-samefile": 1,
+	"-printf": 1, "-fprintf": 2, "-fprint": 1, "-fprint0": 1, "-fls": 1,
+	"-regextype": 1, "-context": 1, "-files0-from": 1,
+}
+
+const findPlaceholder = "{}"
+
+func isFindPlaceholder(v *Value) bool {
+	return (v.Known && v.Text == findPlaceholder) || (!v.Known && v.Pattern == findPlaceholder)
+}
+
+func findExecEnd(args []Value, start int) int {
+	for end := start; end < len(args); end++ {
+		if !args[end].Known {
+			continue
+		}
+		if args[end].Text == ";" || (args[end].Text == "+" && end > start && isFindPlaceholder(&args[end-1])) {
+			return end
+		}
+	}
+	return len(args)
+}
+
+func (b *factBuilder) findExecCalls(callIdx int, words []Value, name string, scope int, deferred, _ bool, depth int) {
+	if name != "find" {
+		return
+	}
+	args := words[1:]
+	for i := 0; i < len(args); i++ {
+		if !args[i].Known {
+			continue
+		}
+		if skip := findValueFlags[args[i].Text]; skip > 0 {
+			i += skip
+			continue
+		}
+		if args[i].Text != "-exec" && args[i].Text != "-execdir" {
+			continue
+		}
+		if depth >= maxShellDepth {
+			b.diagnostic("shell analysis limit reached")
+			return
+		}
+		start := i + 1
+		end := findExecEnd(args, start)
+		if end >= len(args) || end <= start {
+			b.diagnostic("unresolved find -exec")
+			break
+		}
+		for idx := start; idx < end; idx++ {
+			b.result.Calls[callIdx].ExpandedArgs = append(b.result.Calls[callIdx].ExpandedArgs, idx)
+		}
+		execScope := b.scope(scope, ScopeConditional)
+		b.call(args[start:end], nil, b.result.Calls[callIdx].Span, execScope, deferred, true, depth+1, false)
+		i = end
+	}
 }
 
 // argumentSpans keeps the spans of the last count words, the arguments left
