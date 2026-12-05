@@ -208,6 +208,7 @@ func buildTerraformScopedUnit(
 ) *engine.ScopedUnit {
 	rootID := scopedRootID(rootDir, repoPath)
 	resIDs, hasDupIDs := tfeval.AssignScopedIDs(resources)
+	hasDups := hasDuplicateDecls || hasDupIDs
 	graph := tfeval.ResolveScopedRefsWithIDs(ctx, resIDs, hasDupIDs, resources)
 	if parseIncomplete {
 		graph.Incomplete.Parse = true
@@ -274,6 +275,7 @@ func buildTerraformScopedUnit(
 			TerraformBlock:       block,
 			Occurrence:           occurrences[r],
 			Locate:               newTerraformScopedLocator(fm, filesByID, block, r.DefLine),
+			RenderFix:            newTerraformScopedFixRenderer(r, fm, &data, hasDups, isExternal),
 		}
 		unit.Resources[resType] = append(unit.Resources[resType], res)
 		unit.ByID[resID] = res
