@@ -14,6 +14,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
+	cicdengine "github.com/DataDog/datadog-iac-scanner/pkg/cicd/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	dockerengine "github.com/DataDog/datadog-iac-scanner/pkg/docker/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
@@ -137,6 +138,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		PlatformHook: engine.CombinePlatformHooks(
 			c.buildTerraformHook(ctx, tfModules),
 			dockerengine.NewOrchestrator(),
+			cicdengine.NewOrchestrator(),
 		),
 		Inventory: c.inventory.sink(),
 		// Drop document maps after the OPA payload is built except for a JSON

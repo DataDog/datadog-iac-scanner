@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	cicdengine "github.com/DataDog/datadog-iac-scanner/pkg/cicd/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
@@ -365,6 +366,7 @@ func runFiles(
 	inspector.SetPlatformHook(engine.CombinePlatformHooks(
 		tfengine.NewOrchestrator(),
 		dockerengine.NewOrchestrator(),
+		cicdengine.NewOrchestrator(),
 	))
 
 	allFiles.SortByDocumentKey()
