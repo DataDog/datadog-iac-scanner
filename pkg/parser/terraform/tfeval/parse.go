@@ -47,13 +47,13 @@ var reservedModuleAttrs = map[string]bool{
 // content-push scans only ever see pushed files.
 func parseDir(
 	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
-) ([]*hclsyntax.Body, map[string][]byte, error) {
+) (bodies []*hclsyntax.Body, sources map[string][]byte, skipped []string, err error) {
 	if fsys == nil {
 		fsys = vfs.Default()
 	}
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	selected := tfmodules.SelectConfigEntries(entries, dir, allow, "")
@@ -62,24 +62,28 @@ func parseDir(
 	// defaults and module attributes they set win over the directory's other
 	// files, matching the order module discovery assembles the same directory in.
 	selected = tfpath.OrderOverrideLast(selected, func(entry fs.DirEntry) string { return entry.Name() })
-	bodies := make([]*hclsyntax.Body, 0, len(selected))
-	sources := make(map[string][]byte, len(selected))
+	bodies = make([]*hclsyntax.Body, 0, len(selected))
+	sources = make(map[string][]byte, len(selected))
 	for _, entry := range selected {
 		path, ok := tfmodules.ConfinedFilePath(ctx, entry, dir, packageRoot)
 		if !ok {
-			continue
-		}
-		src, rErr := tfmodules.ReadConfigFile(ctx, fsys, path, packageRoot)
-		if rErr != nil {
+			skipped = append(skipped, filepath.Join(dir, entry.Name()))
 			continue
 		}
 		name := vfs.Source(fsys, path)
+		src, rErr := tfmodules.ReadConfigFile(ctx, fsys, path, packageRoot)
+		if rErr != nil {
+			skipped = append(skipped, name)
+			continue
+		}
 		if body, ok := parseConfigBody(src, name); ok {
 			bodies = append(bodies, body)
 			sources[name] = src
+		} else {
+			skipped = append(skipped, name)
 		}
 	}
-	return bodies, sources, nil
+	return bodies, sources, skipped, nil
 }
 
 // rootNonResourceMarkers are HCL block keywords that a root directory's module
@@ -89,6 +93,7 @@ var rootNonResourceMarkers = [...][]byte{
 	[]byte("variable"),
 	[]byte("locals"),
 	[]byte("data"),
+	[]byte("provider"),
 	[]byte("terraform"),
 }
 
@@ -179,13 +184,13 @@ type rootFileSlot struct {
 
 func readRootFileSlots(
 	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
-) (slots []rootFileSlot, deferredCount int, err error) {
+) (slots []rootFileSlot, deferredCount int, skipped []string, err error) {
 	if fsys == nil {
 		fsys = vfs.Default()
 	}
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 
 	selected := tfmodules.SelectConfigEntries(entries, dir, allow, "")
@@ -196,32 +201,38 @@ func readRootFileSlots(
 	for _, entry := range selected {
 		path, ok := tfmodules.ConfinedFilePath(ctx, entry, dir, packageRoot)
 		if !ok {
+			skipped = append(skipped, filepath.Join(dir, entry.Name()))
 			continue
 		}
+		name := vfs.Source(fsys, path)
 		src, rErr := tfmodules.ReadConfigFile(ctx, fsys, path, packageRoot)
 		if rErr != nil {
+			skipped = append(skipped, name)
 			continue
 		}
-		path = vfs.Source(fsys, path)
-		if !mayAffectRootModules(src, path) {
-			slots = append(slots, rootFileSlot{path: path, src: src, deferred: true})
+		if !mayAffectRootModules(src, name) {
+			slots = append(slots, rootFileSlot{path: name, src: src, deferred: true})
 			deferredCount++
 			continue
 		}
-		if body, ok := parseConfigBody(src, path); ok {
-			slots = append(slots, rootFileSlot{path: path, src: src, body: body})
+		if body, ok := parseConfigBody(src, name); ok {
+			slots = append(slots, rootFileSlot{path: name, src: src, body: body})
+		} else {
+			skipped = append(skipped, name)
 		}
 	}
-	return slots, deferredCount, nil
+	return slots, deferredCount, skipped, nil
 }
 
-func assembleRootSlots(slots []rootFileSlot, parseDeferred bool) (bodies []*hclsyntax.Body, sources map[string][]byte) {
+func assembleRootSlots(slots []rootFileSlot, parseDeferred bool) (bodies []*hclsyntax.Body, sources map[string][]byte, skipped []string) {
 	bodies = make([]*hclsyntax.Body, 0, len(slots))
 	sources = make(map[string][]byte, len(slots))
 	for i := range slots {
 		if parseDeferred && slots[i].deferred {
 			if body, ok := parseConfigBody(slots[i].src, slots[i].path); ok {
 				slots[i].body = body
+			} else {
+				skipped = append(skipped, slots[i].path)
 			}
 		}
 		if slots[i].body != nil {
@@ -229,7 +240,7 @@ func assembleRootSlots(slots []rootFileSlot, parseDeferred bool) (bodies []*hcls
 			sources[slots[i].path] = slots[i].src
 		}
 	}
-	return bodies, sources
+	return bodies, sources, skipped
 }
 
 // parseRootDirForModules parses a root directory when root resources will not
@@ -237,7 +248,7 @@ func assembleRootSlots(slots []rootFileSlot, parseDeferred bool) (bodies []*hcls
 // output / provider blocks are deferred and only parsed if any module, locals,
 // or data block may reference a managed resource.
 func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot string) dirParse {
-	slots, deferredCount, err := readRootFileSlots(ctx, dir, packageRoot, e.mergeAllow, e.fsys)
+	slots, deferredCount, skipped, err := readRootFileSlots(ctx, dir, packageRoot, e.mergeAllow, e.fsys)
 	if err != nil {
 		return dirParse{err: err}
 	}
@@ -249,23 +260,37 @@ func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot
 		}
 	}
 
-	bodies, sources := assembleRootSlots(slots, false)
+	bodies, sources, _ := assembleRootSlots(slots, false)
 	varDecls, localExprs, modules, resources, outputs := collectBlocks(bodies)
 	dataBlocks := collectDataBlocks(bodies)
 	if deferredCount > 0 && len(modules) > 0 && rootNeedsDeferredResourceFiles(modules, localExprs, dataBlocks) {
-		bodies, sources = assembleRootSlots(slots, true)
+		var deferredSkipped []string
+		bodies, sources, deferredSkipped = assembleRootSlots(slots, true)
+		skipped = append(skipped, deferredSkipped...)
 		varDecls, localExprs, modules, resources, outputs = collectBlocks(bodies)
 		dataBlocks = collectDataBlocks(bodies)
+	} else {
+		for _, slot := range slots {
+			if slot.deferred {
+				if _, ok := parseConfigBody(slot.src, slot.path); !ok {
+					skipped = append(skipped, slot.path)
+				}
+			}
+		}
 	}
 
+	providers, providerConsumed := collectProviderBlocks(bodies)
 	dp := dirParse{
-		bodies:     bodies,
-		sources:    sources,
-		varDecls:   varDecls,
-		localExprs: localExprs,
-		modules:    modules,
-		resources:  resources,
-		outputs:    outputs,
+		bodies:           bodies,
+		sources:          sources,
+		skippedFiles:     skipped,
+		varDecls:         varDecls,
+		localExprs:       localExprs,
+		modules:          modules,
+		providers:        providers,
+		providerConsumed: providerConsumed,
+		resources:        resources,
+		outputs:          outputs,
 	}
 	dp.resourceTypes = declaredResourceTypes(dp.resources)
 	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, dataBlocks)

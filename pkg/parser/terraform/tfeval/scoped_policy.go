@@ -1,0 +1,554 @@
+/*
+ * Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2.0 License.
+ *
+ * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
+ */
+package tfeval
+
+import (
+	"encoding/json"
+	"io"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+)
+
+func unmarshalJSON(raw []byte, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+func attachPolicyComputed(
+	attrName string,
+	val any,
+	hasVal bool,
+	body *hclsyntax.Body,
+	evalCtx *hcl.EvalContext,
+	computed, computedUnknowns map[string]any,
+) {
+	if s, ok := val.(string); ok {
+		if decoded, isPolicy := DecodePolicyJSONString(s); isPolicy {
+			computed[attrName+"_doc"] = decoded
+		}
+		return
+	}
+	if hasVal || body == nil {
+		return
+	}
+	if attr := body.Attributes[attrName]; attr != nil {
+		if doc, docUnk, ok := decodePartialJsonencode(attr.Expr, evalCtx); ok {
+			computed[attrName+"_doc"] = doc
+			if docUnk != nil {
+				computedUnknowns[attrName+"_doc"] = docUnk
+			}
+		}
+	}
+}
+
+// DecodePolicyJSONString parses a JSON string containing an AWS IAM policy
+// (`Statement`) or GCP IAM policy (`bindings`) and returns its normalized form.
+// Classification happens after JSON parsing so escaped property names are
+// handled cleanly.
+func DecodePolicyJSONString(s string) (map[string]any, bool) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, false
+	}
+	var m map[string]any
+	if err := unmarshalJSON([]byte(trimmed), &m); err != nil {
+		return nil, false
+	}
+	if !isPolicyDocument(m, nil) {
+		return nil, false
+	}
+	norm, _ := NormalizePolicyDoc(m, nil)
+	return norm, true
+}
+
+func isPolicyDocument(doc, unk map[string]any) bool {
+	if _, ok := doc["Statement"]; ok {
+		return true
+	}
+	if _, ok := doc["bindings"]; ok {
+		return true
+	}
+	if _, ok := unk["Statement"]; ok {
+		return true
+	}
+	if _, ok := unk["bindings"]; ok {
+		return true
+	}
+	return false
+}
+
+// NormalizePolicyDoc normalizes an AWS IAM or GCP IAM policy document together
+// with its corresponding unknown mask so both HCL (including partial
+// jsonencode) and Plan JSON expose one consistent shape:
+//   - AWS `Statement` is always a slice of statement objects.
+//   - AWS `Action`, `NotAction`, `Resource`, `NotResource` are always slices.
+//   - AWS `Principal` / `NotPrincipal` preserve bare `"*"` as `"*"` (distinct
+//     from `{"AWS": ["*"]}`) and normalize every principal map entry to a slice.
+//   - AWS `Effect` preserves exact casing (AWS IAM is case-sensitive).
+//   - AWS `Condition` leaf scalars are normalized to 1-element slices; object
+//     operands are preserved as-is.
+//   - GCP `bindings` and each binding's `members` are always slices; GCP
+//     `condition` objects are preserved untouched.
+func NormalizePolicyDoc(doc, unk map[string]any) (normDoc, normUnk map[string]any) {
+	if doc == nil && unk == nil {
+		return nil, nil
+	}
+	if doc != nil {
+		normDoc = cloneShallowMap(doc)
+	}
+	if unk != nil {
+		normUnk = cloneShallowMap(unk)
+	}
+	if _, hasStmt := doc["Statement"]; hasStmt || (unk != nil && unk["Statement"] != nil) {
+		normalizeAWSStatements(normDoc, normUnk)
+	}
+	if _, hasBindings := doc["bindings"]; hasBindings || (unk != nil && unk["bindings"] != nil) {
+		normalizeGCPBindings(normDoc, normUnk)
+	}
+	return normDoc, nilIfEmptyMap(normUnk)
+}
+
+func normalizeAWSStatements(doc, unk map[string]any) {
+	var rawStmts any
+	if doc != nil {
+		rawStmts = doc["Statement"]
+	}
+	var rawUnk any
+	if unk != nil {
+		rawUnk = unk["Statement"]
+	}
+	stmts, stmtUnks := wrapSingletonPair(rawStmts, rawUnk)
+	if stmts != nil {
+		out := make([]any, len(stmts))
+		for i, elem := range stmts {
+			var elemUnk any
+			if i < len(stmtUnks) {
+				elemUnk = stmtUnks[i]
+			}
+			ns, nu := normalizeAWSStatement(elem, elemUnk)
+			out[i] = ns
+			if i < len(stmtUnks) {
+				stmtUnks[i] = nu
+			} else if nu != nil {
+				for len(stmtUnks) < i {
+					stmtUnks = append(stmtUnks, nil)
+				}
+				stmtUnks = append(stmtUnks, nu)
+			}
+		}
+		if doc != nil {
+			doc["Statement"] = out
+		}
+	}
+	if unk != nil && rawUnk != nil {
+		if stmtUnks != nil {
+			unk["Statement"] = stmtUnks
+		}
+	}
+}
+
+func normalizeAWSStatement(raw, rawUnk any) (normStmt, normUnk any) {
+	stmt, ok := raw.(map[string]any)
+	if !ok {
+		return raw, rawUnk
+	}
+	out := cloneShallowMap(stmt)
+	var unkMap map[string]any
+	if u, ok := rawUnk.(map[string]any); ok {
+		unkMap = cloneShallowMap(u)
+	}
+	normalizeStatementListFields(out, unkMap)
+	normalizeStatementPrincipalFields(out, unkMap)
+	if cond, exists := out["Condition"]; exists {
+		var cu any
+		if unkMap != nil {
+			cu = unkMap["Condition"]
+		}
+		nc, ncu := normalizeAWSCondition(cond, cu)
+		out["Condition"] = nc
+		if unkMap != nil && cu != nil {
+			unkMap["Condition"] = ncu
+		}
+	}
+	if unkMap != nil {
+		return out, unkMap
+	}
+	return out, rawUnk
+}
+
+func normalizeStatementListFields(out, unkMap map[string]any) {
+	for _, key := range [...]string{"Action", "NotAction", "Resource", "NotResource"} {
+		v, exists := out[key]
+		if !exists {
+			continue
+		}
+		var u any
+		if unkMap != nil {
+			u = unkMap[key]
+		}
+		nv, nu := wrapSingletonPair(v, u)
+		if nv != nil {
+			out[key] = nv
+		}
+		if unkMap != nil && u != nil && nu != nil {
+			unkMap[key] = nu
+		}
+	}
+}
+
+func normalizeStatementPrincipalFields(out, unkMap map[string]any) {
+	for _, key := range [...]string{"Principal", "NotPrincipal"} {
+		v, exists := out[key]
+		if !exists {
+			continue
+		}
+		var u any
+		if unkMap != nil {
+			u = unkMap[key]
+		}
+		nv, nu := normalizePrincipal(v, u)
+		out[key] = nv
+		if unkMap != nil && u != nil {
+			unkMap[key] = nu
+		}
+	}
+}
+
+func normalizePrincipal(raw, rawUnk any) (normVal, normUnk any) {
+	// Preserve bare wildcard `"*"` distinct from `{"AWS": ["*"]}`.
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return raw, rawUnk
+	}
+	out := make(map[string]any, len(m))
+	var unkOut map[string]any
+	if u, ok := rawUnk.(map[string]any); ok {
+		unkOut = cloneShallowMap(u)
+	}
+	for k, v := range m {
+		var vu any
+		if unkOut != nil {
+			vu = unkOut[k]
+		}
+		nv, nu := wrapSingletonPair(v, vu)
+		if nv != nil {
+			out[k] = nv
+		} else {
+			out[k] = v
+		}
+		if unkOut != nil && vu != nil && nu != nil {
+			unkOut[k] = nu
+		}
+	}
+	if unkOut != nil {
+		return out, unkOut
+	}
+	return out, rawUnk
+}
+
+func normalizeAWSCondition(raw, rawUnk any) (normCond, normUnk any) {
+	opMap, ok := raw.(map[string]any)
+	if !ok {
+		return raw, rawUnk
+	}
+	out := make(map[string]any, len(opMap))
+	var unkOut map[string]any
+	if u, ok := rawUnk.(map[string]any); ok {
+		unkOut = cloneShallowMap(u)
+	}
+	for op, rawKeys := range opMap {
+		keyMap, ok := rawKeys.(map[string]any)
+		if !ok {
+			out[op] = rawKeys
+			continue
+		}
+		var opUnk map[string]any
+		if unkOut != nil {
+			opUnk, _ = unkOut[op].(map[string]any)
+		}
+		normKeys, unkKeys := normalizeAWSConditionOp(keyMap, opUnk)
+		out[op] = normKeys
+		if unkOut != nil && unkKeys != nil {
+			unkOut[op] = unkKeys
+		}
+	}
+	if unkOut != nil {
+		return out, unkOut
+	}
+	return out, rawUnk
+}
+
+func normalizeAWSConditionOp(keyMap, opUnk map[string]any) (normKeys, unkKeys map[string]any) {
+	normKeys = make(map[string]any, len(keyMap))
+	if opUnk != nil {
+		unkKeys = cloneShallowMap(opUnk)
+	}
+	for k, leaf := range keyMap {
+		switch leaf.(type) {
+		case []any, map[string]any, nil:
+			normKeys[k] = leaf
+		default:
+			normKeys[k] = []any{leaf}
+			if unkKeys != nil && unkKeys[k] != nil {
+				if _, isSlice := unkKeys[k].([]any); !isSlice {
+					unkKeys[k] = []any{unkKeys[k]}
+				}
+			}
+		}
+	}
+	return normKeys, unkKeys
+}
+
+func normalizeGCPBindings(doc, unk map[string]any) {
+	var rawBindings, rawUnk any
+	if doc != nil {
+		rawBindings = doc["bindings"]
+	}
+	if unk != nil {
+		rawUnk = unk["bindings"]
+	}
+	bindings, bindingUnks := wrapSingletonPair(rawBindings, rawUnk)
+	if bindings != nil {
+		out := make([]any, len(bindings))
+		for i, elem := range bindings {
+			var bu any
+			if i < len(bindingUnks) {
+				bu = bindingUnks[i]
+			}
+			nb, nbu := normalizeSingleGCPBinding(elem, bu)
+			out[i] = nb
+			if nbu != nil && i < len(bindingUnks) {
+				bindingUnks[i] = nbu
+			}
+		}
+		if doc != nil {
+			doc["bindings"] = out
+		}
+	}
+	if unk != nil && rawUnk != nil && bindingUnks != nil {
+		unk["bindings"] = bindingUnks
+	}
+}
+
+func normalizeSingleGCPBinding(elem, rawUnk any) (normBinding, normUnk any) {
+	bm, ok := elem.(map[string]any)
+	if !ok {
+		return elem, rawUnk
+	}
+	copyBM := cloneShallowMap(bm)
+	var buMap map[string]any
+	if um, ok := rawUnk.(map[string]any); ok {
+		buMap = cloneShallowMap(um)
+	}
+	if members, exists := copyBM["members"]; exists {
+		var mu any
+		if buMap != nil {
+			mu = buMap["members"]
+		}
+		nm, nmu := wrapSingletonPair(members, mu)
+		if nm != nil {
+			copyBM["members"] = nm
+		}
+		if buMap != nil && mu != nil && nmu != nil {
+			buMap["members"] = nmu
+		}
+	}
+	if buMap != nil {
+		return copyBM, buMap
+	}
+	return copyBM, rawUnk
+}
+
+// wrapSingletonPair normalizes a value that may be a single element or a slice
+// into a slice, applying the exact same wrapping to its unknown counterpart.
+func wrapSingletonPair(val, unk any) (valSlice, unkSlice []any) {
+	if val != nil {
+		if s, ok := val.([]any); ok {
+			valSlice = s
+		} else {
+			valSlice = []any{val}
+		}
+	}
+	if unk != nil {
+		if s, ok := unk.([]any); ok {
+			unkSlice = s
+		} else if _, isBool := unk.(bool); !isBool {
+			unkSlice = []any{unk}
+		}
+	}
+	return valSlice, unkSlice
+}
+
+func cloneShallowMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func unwrapPolicyExpr(expr hclsyntax.Expression) hclsyntax.Expression {
+	for expr != nil {
+		switch e := expr.(type) {
+		case *hclsyntax.ParenthesesExpr:
+			expr = e.Expression
+		case *hclsyntax.TemplateWrapExpr:
+			expr = e.Wrapped
+		case *hclsyntax.TemplateExpr:
+			if len(e.Parts) == 1 {
+				expr = e.Parts[0]
+				continue
+			}
+			return expr
+		default:
+			return expr
+		}
+	}
+	return nil
+}
+
+// decodePartialJsonencode extracts known fields from a `jsonencode(...)` call
+// whose argument contains unknown leaves (e.g. `Principal.AWS = var.arn`) and
+// runs it through NormalizePolicyDoc so partial HCL policies match full JSON.
+func decodePartialJsonencode(expr hclsyntax.Expression, evalCtx *hcl.EvalContext) (doc map[string]any, unkOut any, ok bool) {
+	call, isCall := unwrapPolicyExpr(expr).(*hclsyntax.FunctionCallExpr)
+	if !isCall || call.Name != "jsonencode" || len(call.Args) != 1 {
+		return nil, nil, false
+	}
+	val, unk, hasVal := evalExprPartialScoped(call.Args[0], evalCtx)
+	var m map[string]any
+	if hasVal {
+		m, _ = val.(map[string]any)
+	}
+	if rootUnk, isBool := unk.(bool); isBool && rootUnk {
+		if !isPolicyDocument(m, nil) {
+			return nil, nil, false
+		}
+		normDoc, _ := NormalizePolicyDoc(m, nil)
+		return normDoc, true, true
+	}
+	var u map[string]any
+	if unk != nil {
+		u, _ = unk.(map[string]any)
+	}
+	if !isPolicyDocument(m, u) {
+		return nil, nil, false
+	}
+	if m == nil {
+		m = make(map[string]any)
+	}
+	normDoc, normUnk := NormalizePolicyDoc(m, u)
+	if len(normUnk) == 0 {
+		return normDoc, nil, true
+	}
+	return normDoc, normUnk, true
+}
+
+func evalExprPartialScoped(expr hclsyntax.Expression, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {
+	if evalCtx != nil {
+		if ctyVal, diags := expr.Value(evalCtx); !diags.HasErrors() && ctyVal != cty.NilVal {
+			unmarked, _ := ctyVal.UnmarkDeep()
+			if unmarked.IsKnown() {
+				return ctyToScoped(unmarked, false, nil, "", nil)
+			}
+		}
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return evalPartialObjectCons(e, evalCtx)
+	case *hclsyntax.TupleConsExpr:
+		return evalPartialTupleCons(e, evalCtx)
+	case *hclsyntax.ParenthesesExpr:
+		return evalExprPartialScoped(e.Expression, evalCtx)
+	case *hclsyntax.ConditionalExpr:
+		return evalPartialConditional(e, evalCtx)
+	default:
+		return nil, true, false
+	}
+}
+
+func evalPartialObjectCons(e *hclsyntax.ObjectConsExpr, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {
+	out := make(map[string]any, len(e.Items))
+	unkMap := make(map[string]any)
+	hasDynamicKey := false
+	for _, item := range e.Items {
+		kVal, _, kHas := evalExprPartialScoped(item.KeyExpr, evalCtx)
+		kStr, isStr := kVal.(string)
+		if !kHas || !isStr {
+			hasDynamicKey = true
+			continue
+		}
+		vVal, vUnk, vHas := evalExprPartialScoped(item.ValueExpr, evalCtx)
+		if vHas {
+			out[kStr] = vVal
+		}
+		if vUnk != nil {
+			unkMap[kStr] = vUnk
+		}
+	}
+	if hasDynamicKey {
+		// An unresolved key can add or shadow any key on this object; collapse
+		// its unknown mask to boolean true rather than leaking a synthetic key.
+		return out, true, true
+	}
+	if len(unkMap) == 0 {
+		return out, nil, true
+	}
+	return out, unkMap, true
+}
+
+func evalPartialTupleCons(e *hclsyntax.TupleConsExpr, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {
+	out := make([]any, 0, len(e.Exprs))
+	var unkSlice []any
+	hasUnk := false
+	for _, elem := range e.Exprs {
+		vVal, vUnk, vHas := evalExprPartialScoped(elem, evalCtx)
+		if vHas {
+			out = append(out, vVal)
+		} else {
+			out = append(out, nil)
+		}
+		if vUnk != nil {
+			hasUnk = true
+			unkSlice = append(unkSlice, vUnk)
+		} else {
+			unkSlice = append(unkSlice, nil)
+		}
+	}
+	if !hasUnk {
+		return out, nil, true
+	}
+	return out, unkSlice, true
+}
+
+func evalPartialConditional(e *hclsyntax.ConditionalExpr, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {
+	if evalCtx == nil {
+		return nil, true, false
+	}
+	condVal, diags := e.Condition.Value(evalCtx)
+	if diags.HasErrors() || condVal == cty.NilVal {
+		return nil, true, false
+	}
+	condVal, _ = condVal.UnmarkDeep()
+	if !condVal.IsKnown() || condVal.IsNull() || condVal.Type() != cty.Bool {
+		return nil, true, false
+	}
+	if condVal.True() {
+		return evalExprPartialScoped(e.TrueResult, evalCtx)
+	}
+	return evalExprPartialScoped(e.FalseResult, evalCtx)
+}
