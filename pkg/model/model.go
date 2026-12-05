@@ -1089,6 +1089,7 @@ type Vulnerability struct {
 	Remediation           string           `db:"remediation" json:"remediation"`
 	RemediationType       string           `db:"remediation_type" json:"remediation_type"`
 	RemediationLocation   ResourceLocation `json:"remediationLocation"`
+	SarifFix              *SarifFix        `json:"sarifFix,omitempty"`
 	QueryDuration         time.Duration    `json:"query_duration"`
 	LineWithVulnerability string           `json:"lineWithVulnerability"`
 	ResourceSource        string           `json:"resourceSource"`
@@ -1386,6 +1387,7 @@ func (r *ReportedLocation) Apply(v *Vulnerability) {
 	v.RemediationLocation = ResourceLocation{}
 	v.Remediation = ""
 	v.RemediationType = ""
+	v.SarifFix = nil
 	v.BlockLocation = ResourceLocation{}
 	v.ResourceSource = ""
 	v.FileSource = nil
