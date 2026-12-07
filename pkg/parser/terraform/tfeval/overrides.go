@@ -29,10 +29,11 @@ const (
 	metaArgDependsOn     = "depends_on"
 )
 
-// ResourceOverride retains the declaration and every matching override in
-// application order. Effective keeps the declaration's header and body range,
-// and each effective argument and nested block retains its own source range.
-type ResourceOverride struct {
+// BlockOverride retains the declaration of a resource, data, module or
+// variable block and every matching override in application order. Effective
+// keeps the declaration's header and body range, and each effective argument
+// and nested block retains its own source range.
+type BlockOverride struct {
 	Declaration   *hclsyntax.Block
 	Effective     *hclsyntax.Block
 	Contributions []*hclsyntax.Block
@@ -49,8 +50,15 @@ func attachDeclarationBodies(resources []ResolvedResource, declarations map[*hcl
 
 // ResourceOverrides returns the resource and data overrides of a scanned
 // directory, including blocks that expand to zero instances.
-func (e *Evaluator) ResourceOverrides(ctx context.Context, dir string) []ResourceOverride {
+func (e *Evaluator) ResourceOverrides(ctx context.Context, dir string) []BlockOverride {
 	return e.parseDir(ctx, dir, "").overrides
+}
+
+// Overrides returns every override of a scanned directory: resource and data
+// overrides first, then module and variable ones.
+func (e *Evaluator) Overrides(ctx context.Context, dir string) []BlockOverride {
+	parsed := e.parseDir(ctx, dir, "")
+	return slices.Concat(parsed.overrides, parsed.configOverrides)
 }
 
 // StandaloneOverrideScope prepares the block-level context of a module for
@@ -77,7 +85,7 @@ func (e *Evaluator) populateStandaloneData(ctx context.Context, parsed *dirParse
 // OverrideDocument renders an effective declaration at block granularity.
 // The module scope has no resource-specific count or for_each iteration.
 func (e *Evaluator) OverrideDocument(
-	ctx context.Context, override *ResourceOverride, scope *ModuleScope,
+	ctx context.Context, override *BlockOverride, scope *ModuleScope,
 ) map[string]interface{} {
 	r := ResolvedResource{Body: override.Effective.Body, Scope: scope, Data: override.Effective.Type == blockTypeData}
 	evalCtx := &hcl.EvalContext{}
@@ -97,11 +105,13 @@ func (e *Evaluator) OverrideDocument(
 type overrideBlockKey struct{ kind, typ, name string }
 type blockPosition struct{ body, block int }
 
-func resourceOverrideKey(block *hclsyntax.Block) (overrideBlockKey, bool) {
+// overrideKey identifies the blocks an override file merges into: resources,
+// data sources, module calls and variables.
+func overrideKey(block *hclsyntax.Block) (overrideBlockKey, bool) {
 	switch {
 	case (block.Type == scheduledResource || block.Type == blockTypeData) && len(block.Labels) == 2:
 		return overrideBlockKey{block.Type, block.Labels[0], block.Labels[1]}, true
-	case block.Type == blockTypeVariable && len(block.Labels) == 1:
+	case (block.Type == blockTypeVariable || block.Type == blockTypeModule) && len(block.Labels) == 1:
 		return overrideBlockKey{kind: block.Type, name: block.Labels[0]}, true
 	default:
 		return overrideBlockKey{}, false
@@ -112,7 +122,7 @@ func baseDeclarations(bodies []*hclsyntax.Body) map[overrideBlockKey]blockPositi
 	declarations := make(map[overrideBlockKey]blockPosition)
 	for i, body := range bodies {
 		for j, block := range body.Blocks {
-			key, ok := resourceOverrideKey(block)
+			key, ok := overrideKey(block)
 			if !ok {
 				continue
 			}
@@ -126,29 +136,34 @@ func baseDeclarations(bodies []*hclsyntax.Body) map[overrideBlockKey]blockPositi
 	return declarations
 }
 
-// resolveResourceOverrides receives bodies in configuration order, with
-// overrides last. Copy only the bodies and blocks an override changes, so
-// directories without applicable overrides keep their existing parse shape.
-func resolveResourceOverrides(
+// resolveOverrides receives bodies in configuration order, with overrides
+// last. Copy only the bodies and blocks an override changes, so directories
+// without applicable overrides keep their existing parse shape. It returns the
+// resource and data overrides apart from the module and variable ones.
+//
+// As in Terraform, a module override replaces each argument it sets (source,
+// version, count, for_each, providers and the module's inputs) and cannot set
+// depends_on. A variable override replaces each argument it sets.
+func resolveOverrides(
 	ctx context.Context, bodies []*hclsyntax.Body, sources map[string][]byte,
-) ([]*hclsyntax.Body, []ResourceOverride) {
+) (result []*hclsyntax.Body, resources, config []BlockOverride) {
 	firstOverride := slices.IndexFunc(bodies, func(body *hclsyntax.Body) bool {
 		return tfpath.IsOverrideFile(body.SrcRange.Filename)
 	})
 	if firstOverride == -1 {
-		return bodies, nil
+		return bodies, nil, nil
 	}
 
 	declarations := baseDeclarations(bodies[:firstOverride])
-	result := slices.Clone(bodies)
+	result = slices.Clone(bodies)
 	byKey := make(map[overrideBlockKey]int)
 	jsonBlocks := make(map[string]hcl.Blocks)
-	var overrides []ResourceOverride
+	var overrides []BlockOverride
 	log := logger.FromContext(ctx)
 	for i, body := range bodies[firstOverride:] {
 		remaining := make(hclsyntax.Blocks, 0, len(body.Blocks))
 		for _, block := range body.Blocks {
-			key, ok := resourceOverrideKey(block)
+			key, ok := overrideKey(block)
 			if !ok {
 				remaining = append(remaining, block)
 				continue
@@ -164,15 +179,17 @@ func resolveResourceOverrides(
 			decl := bodies[pos.body].Blocks[pos.block]
 			effective := result[pos.body].Blocks[pos.block]
 			contribution := block
-			if !isVariable {
+			// A module call's JSON arguments are all attributes: only resource
+			// and data bodies need their nested blocks told apart.
+			if !isVariable && key.kind != blockTypeModule {
 				if effective == decl {
 					effective = overrideJSONBlock(decl, sources, jsonBlocks)
 				}
-				if block.Body.Attributes[metaArgDependsOn] != nil {
-					log.Error().Str("file", block.TypeRange.Filename).Int("line", block.TypeRange.Start.Line).
-						Msg("tfeval: depends_on is invalid in a resource or data override")
-				}
 				contribution = overrideJSONBlock(block, sources, jsonBlocks)
+			}
+			if !isVariable && block.Body.Attributes[metaArgDependsOn] != nil {
+				log.Error().Str("file", block.TypeRange.Filename).Int("line", block.TypeRange.Start.Line).
+					Msg("tfeval: depends_on is invalid in a resource, data or module override")
 			}
 			merged := *effective
 			merged.Body = mergeOverrideBody(effective, contribution, !isVariable)
@@ -182,22 +199,35 @@ func resolveResourceOverrides(
 				result[pos.body] = &bodyCopy
 			}
 			result[pos.body].Blocks[pos.block] = &merged
-			if !isVariable {
-				index, exists := byKey[key]
-				if !exists {
-					index = len(overrides)
-					byKey[key] = index
-					overrides = append(overrides, ResourceOverride{Declaration: decl})
-				}
-				overrides[index].Effective = &merged
-				overrides[index].Contributions = append(overrides[index].Contributions, contribution)
+			index, exists := byKey[key]
+			if !exists {
+				index = len(overrides)
+				byKey[key] = index
+				overrides = append(overrides, BlockOverride{Declaration: decl})
 			}
+			overrides[index].Effective = &merged
+			overrides[index].Contributions = append(overrides[index].Contributions, contribution)
 		}
 		bodyCopy := *body
 		bodyCopy.Blocks = remaining
 		result[firstOverride+i] = &bodyCopy
 	}
-	return result, overrides
+	resources, config = splitOverrides(overrides)
+	return result, resources, config
+}
+
+// splitOverrides separates the resource and data overrides from the module and
+// variable ones, keeping their order.
+func splitOverrides(overrides []BlockOverride) (resources, config []BlockOverride) {
+	for _, override := range overrides {
+		switch override.Effective.Type {
+		case blockTypeVariable, blockTypeModule:
+			config = append(config, override)
+		default:
+			resources = append(resources, override)
+		}
+	}
+	return resources, config
 }
 
 // overrideJSONBlock resolves the block/attribute ambiguity of JSON where a

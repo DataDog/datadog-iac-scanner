@@ -259,7 +259,7 @@ type ModuleViews func(rootDir, callAddr, moduleDir string) vfs.FS
 type dirParse struct {
 	bodies        []*hclsyntax.Body
 	sources       map[string][]byte
-	overrides     []ResourceOverride
+	overrides     []BlockOverride
 	declarations  map[*hclsyntax.Body]*hclsyntax.Body
 	varDecls      map[string]variableDecl
 	localExprs    map[string]hclsyntax.Expression
@@ -270,6 +270,9 @@ type dirParse struct {
 	locals        *localGraph
 	static        *dirStatic
 	err           error
+	// configOverrides are the module and variable overrides, merged into
+	// bodies like the resource and data ones in overrides.
+	configOverrides []BlockOverride
 }
 
 func New() *Evaluator {
@@ -358,7 +361,7 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
 	dp := dirParse{bodies: bodies, sources: sources, err: err}
 	if err == nil {
-		dp.bodies, dp.overrides = resolveResourceOverrides(ctx, bodies, sources)
+		dp.bodies, dp.overrides, dp.configOverrides = resolveOverrides(ctx, bodies, sources)
 		if len(dp.overrides) > 0 {
 			dp.declarations = make(map[*hclsyntax.Body]*hclsyntax.Body, len(dp.overrides))
 			for _, override := range dp.overrides {
