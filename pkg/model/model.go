@@ -513,6 +513,8 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		HelmID:              f.HelmID,
 		IDInfo:              f.IDInfo,
 		HelmAttribution:     f.HelmAttribution,
+		Kustomize:           f.Kustomize,
+		RenderRoot:          f.RenderRoot,
 		SourceDocumentIndex: f.SourceDocumentIndex,
 		YAMLSourceLine:      f.YAMLSourceLine,
 		YAMLTextLine:        f.YAMLTextLine,
@@ -1231,6 +1233,9 @@ type KustomizeAttribution struct {
 	// report-path rewriting, and the render root with its kustomization, for the
 	// shared path-filter contract only.
 	SourcePaths []string `json:"-"`
+	// Writers says which fields the transformers above the source may have
+	// written; see KustomizeWriters. The zero value means none.
+	Writers KustomizeWriters `json:"-"`
 	// Generator is set for generated objects: the generator kind and name in the
 	// kustomization file (FileName).
 	Generator *KustomizeGenerator

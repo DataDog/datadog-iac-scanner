@@ -2981,3 +2981,125 @@ func TestPlanRefusedKustomizationEdgesUseKustomizeDecoding(t *testing.T) {
 		})
 	}
 }
+
+// writersOf renders the tree and returns the writers of the Deployment's
+// source attribution.
+func writersOf(t *testing.T, files map[string]string) model.KustomizeWriters {
+	t.Helper()
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	for _, d := range res.Documents {
+		if d.Kustomize.Kind == "Deployment" {
+			return d.Kustomize.Writers
+		}
+	}
+	t.Fatal("no Deployment rendered")
+	return model.KustomizeWriters{}
+}
+
+// TestRenderWritersFollowTheChain: the transformers of the kustomizations
+// between the render root and a source decide which of its fields may differ
+// from what is written.
+func TestRenderWritersFollowTheChain(t *testing.T) {
+	base := map[string]string{
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	}
+	with := func(overlay string, extra map[string]string) map[string]string {
+		files := map[string]string{"o/kustomization.yaml": "resources: [../base]\n" + overlay}
+		for k, v := range base {
+			files[k] = v
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+
+	require.Equal(t, model.KustomizeWriters{}, writersOf(t, with("", nil)))
+
+	t.Run("json6902 patch", func(t *testing.T) {
+		w := writersOf(t, with("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/securityContext\n      value: {privileged: true}\n", nil))
+		require.True(t, w.Any)
+	})
+	t.Run("strategic merge patch file", func(t *testing.T) {
+		w := writersOf(t, with("patches:\n- path: fix.yaml\n", map[string]string{
+			"o/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        securityContext:\n          privileged: true\n",
+		}))
+		require.True(t, w.Any)
+	})
+	t.Run("replacements", func(t *testing.T) {
+		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
+		require.True(t, w.Any)
+	})
+	t.Run("component", func(t *testing.T) {
+		w := writersOf(t, with("components: [comp]\n", map[string]string{
+			"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonLabels: {tier: web}\n",
+		}))
+		require.True(t, w.Any, "a component can apply any transformer to its parent's objects")
+	})
+	t.Run("field transformers", func(t *testing.T) {
+		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
+		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
+	})
+	t.Run("generators rename what refers to them", func(t *testing.T) {
+		for name, overlay := range map[string]string{
+			"configMapGenerator": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n",
+			"secretGenerator":    "secretGenerator:\n- name: sec\n  literals: [A=b]\n",
+		} {
+			w := writersOf(t, with(overlay, nil))
+			require.Equal(t, model.KustomizeWriters{Names: true}, w, "%s: a hash suffix rewrites the names that refer to the generated object", name)
+		}
+	})
+	t.Run("transformers that write any field", func(t *testing.T) {
+		for name, overlay := range map[string]string{
+			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",
+			"labels fieldSpec": "labels:\n- pairs: {a: b}\n  fields:\n  - path: spec/template/spec/containers/securityContext\n    create: true\n",
+		} {
+			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
+		}
+	})
+	t.Run("build metadata writes labels and annotations", func(t *testing.T) {
+		w := writersOf(t, with("buildMetadata: [managedByLabel]\n", nil))
+		require.True(t, w.Metadata)
+		require.False(t, w.Any)
+	})
+	t.Run("a patch in the base chain counts", func(t *testing.T) {
+		files := map[string]string{
+			"o/kustomization.yaml":    "resources: [../base]\n",
+			"base/kustomization.yaml": "resources: [deploy.yaml]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n",
+			"base/deploy.yaml":        identityDeployment,
+		}
+		require.True(t, writersOf(t, files).Any)
+	})
+	t.Run("a sibling's generator or renames reach the references to it", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			sibling string
+			want    model.KustomizeWriters
+		}{
+			"generator hash":    {"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", model.KustomizeWriters{Names: true}},
+			"name prefix":       {"namePrefix: dev-\n", model.KustomizeWriters{Names: true}},
+			"namespace":         {"namespace: dev\n", model.KustomizeWriters{Namespaces: true}},
+			"images and labels": {"images:\n- name: nginx\n  newTag: \"1\"\ncommonLabels: {a: b}\n", model.KustomizeWriters{}},
+		} {
+			files := map[string]string{
+				"o/kustomization.yaml": "resources: [../a, ../b]\n",
+				"a/kustomization.yaml": "resources: [deploy.yaml]\n",
+				"a/deploy.yaml":        identityDeployment,
+				"b/kustomization.yaml": "resources: [cm.yaml]\n" + tc.sibling,
+				"b/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n",
+			}
+			require.Equal(t, tc.want, writersOf(t, files), name)
+		}
+	})
+	t.Run("a patch in a sibling chain does not", func(t *testing.T) {
+		files := map[string]string{
+			"o/kustomization.yaml": "resources: [../a, ../b]\n",
+			"a/kustomization.yaml": "resources: [deploy.yaml]\n",
+			"a/deploy.yaml":        identityDeployment,
+			"b/kustomization.yaml": "resources: [cm.yaml]\npatches:\n- target: {kind: ConfigMap}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n",
+			"b/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		}
+		require.Equal(t, model.KustomizeWriters{}, writersOf(t, files))
+	})
+}

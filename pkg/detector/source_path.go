@@ -26,8 +26,8 @@ type pathDetector interface {
 	DetectPath(context.Context, *model.FileMetadata, model.SourcePath, int) (model.VulnerabilityLines, error)
 }
 
-// sourceDocumentCache retains only the current source snapshot. It is populated
-// exclusively by structured findings; legacy marker trees are not source authority.
+// sourceDocumentCache retains the current written-source snapshot for structured
+// paths and generator entries. Legacy marker trees are not source authority.
 type sourceDocumentCache struct {
 	mu              sync.Mutex
 	kind            model.FileKind
@@ -59,7 +59,7 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 		return impl.DetectPath(ctx, file, path, d.outputLines)
 	}
 	if file.Kind == model.KindKUSTOMIZE {
-		return detectKustomizePath(ctx, file)
+		return d.detectKustomizePath(ctx, file, path)
 	}
 	if file.Kind != model.KindYAML && file.Kind != model.KindJSON {
 		return model.VulnerabilityLines{}, fmt.Errorf("structured source paths unsupported for %s", file.Kind)
@@ -100,6 +100,50 @@ func (cache *sourceDocumentCache) matchesYAMLSource(file *model.FileMetadata, li
 	return cache.documents != nil && cache.kind == file.Kind &&
 		cache.textCoordinates == nativeCI && (!nativeCI || cache.originalSource == file.OriginalData) &&
 		sameSourceLines(lines, cache.lines)
+}
+
+func (d *DetectLine) detectKustomizePath(
+	ctx context.Context, file *model.FileMetadata, path model.SourcePath,
+) (model.VulnerabilityLines, error) {
+	d.source.mu.Lock()
+	defer d.source.mu.Unlock()
+	if file.Kustomize != nil && file.Kustomize.Generator != nil {
+		result := generatorLine(ctx, file, &d.source)
+		if err := ctx.Err(); err != nil {
+			return model.VulnerabilityLines{}, err
+		}
+		return result, nil
+	}
+	documents, err := d.source.load(ctx, file)
+	if err != nil {
+		return kustomizePathFallback(ctx, file, 1)
+	}
+	return d.kustomizeWrittenPath(ctx, file, path, documents)
+}
+
+func (d *DetectLine) kustomizeWrittenPath(ctx context.Context, file *model.FileMetadata, path model.SourcePath,
+	documents []*yaml.Node) (model.VulnerabilityLines, error) {
+	index := file.SourceDocumentIndex
+	if index < 0 || index >= len(documents) {
+		return sourceFallback(file, 1), nil
+	}
+	// A location is exact only when nothing above the document could have
+	// written the field: a patched value is not what the source says.
+	if file.Kustomize != nil && file.Kustomize.Writers.MayWrite(path) {
+		return kustomizePathFallback(ctx, file, documents[index].Line)
+	}
+	line, err := d.source.writtenNodeLineStrict(ctx, documents[index], path)
+	if err != nil {
+		return kustomizePathFallback(ctx, file, documents[index].Line)
+	}
+	return sourceLines(file, line, d.outputLines)
+}
+
+func kustomizePathFallback(ctx context.Context, file *model.FileMetadata, line int) (model.VulnerabilityLines, error) {
+	if err := ctx.Err(); err != nil {
+		return model.VulnerabilityLines{}, err
+	}
+	return sourceFallback(file, line), nil
 }
 
 func (cache *sourceDocumentCache) load(ctx context.Context, file *model.FileMetadata) ([]*yaml.Node, error) {
@@ -182,6 +226,16 @@ func decodeWrittenYAML(ctx context.Context, source string, emptyMappingSkipped b
 }
 
 func (cache *sourceDocumentCache) writtenNodeLine(ctx context.Context, node *yaml.Node, path model.SourcePath) (int, error) {
+	return cache.writtenNodeLineMode(ctx, node, path, true)
+}
+
+func (cache *sourceDocumentCache) writtenNodeLineStrict(ctx context.Context, node *yaml.Node, path model.SourcePath) (int, error) {
+	return cache.writtenNodeLineMode(ctx, node, path, false)
+}
+
+func (cache *sourceDocumentCache) writtenNodeLineMode(
+	ctx context.Context, node *yaml.Node, path model.SourcePath, allowMissingLeaf bool,
+) (int, error) {
 	line := node.Line
 	for index, segment := range path {
 		next, position, err := cache.writtenNodeChild(ctx, node, segment)
@@ -189,7 +243,7 @@ func (cache *sourceDocumentCache) writtenNodeLine(ctx context.Context, node *yam
 			return 0, err
 		}
 		if next == nil {
-			if index != len(path)-1 {
+			if index != len(path)-1 || !allowMissingLeaf {
 				return 0, fmt.Errorf("missing intermediate source property")
 			}
 			return line, nil
@@ -283,15 +337,6 @@ func sourceLines(file *model.FileMetadata, line, output int) (model.Vulnerabilit
 		Line: line, ResolvedFile: file.FilePath, VulnLines: GetAdjacentVulnLines(line-1, output, lines),
 		LineWithVulnerability: lines[line-1], VulnerablilityLocation: loc, BlockLocation: loc,
 	}, nil
-}
-
-// detectKustomizePath reports a structured finding of a rendered object at file
-// level: the rendered path does not name a line of any source file.
-func detectKustomizePath(ctx context.Context, file *model.FileMetadata) (model.VulnerabilityLines, error) {
-	if err := ctx.Err(); err != nil {
-		return model.VulnerabilityLines{}, err
-	}
-	return sourceFallback(file, 1), nil
 }
 
 // sourceFallback preserves a structured finding when a rendered Kustomize path

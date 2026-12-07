@@ -31,6 +31,16 @@ type defaultDetectLine struct {
 // DetectLine searches vulnerability line if kindDetectLine is not in detectors
 func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetadata, searchKey string,
 	outputLines int) model.VulnerabilityLines {
+	result, _ := d.detect(ctx, file, searchKey, outputLines)
+	return result
+}
+
+// detect is DetectLine that also returns the segments of the search key a text
+// match did not reach: the line is then the last one matched, the parent of
+// what the key names. It is nil when the key was matched whole or resolved
+// structurally.
+func (d defaultDetectLine) detect(ctx context.Context, file *model.FileMetadata, searchKey string,
+	outputLines int) (result model.VulnerabilityLines, unmatched []string) {
 	contextLogger := logger.FromContext(ctx)
 	detector := &DefaultDetectLineResponse{
 		CurrentLine:     0,
@@ -49,7 +59,7 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 	}
 
 	if result, ok := detectCloudFormationLoopLine(file, searchKey, outputLines); ok {
-		return result
+		return result, nil
 	}
 
 	// Terraform plan JSON is remapped under a top-level "resource" key, so the
@@ -57,21 +67,21 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 	// structurally (mirroring the legacy searchLine) before any text matching.
 	if file.Kind == model.KindTerraformPlan {
 		if result := detectTerraformPlanLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
-			return *result
+			return *result, nil
 		}
 	}
 
 	// Deep anchored keys (e.g. Ansible's "name={{task}}.{{module}}.policy.Statement[0].Principal")
 	// resolve structurally: the text matcher cannot advance through bracket indices.
 	if result := detectAnchoredLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
-		return *result
+		return *result, nil
 	}
 
 	// YAML aliases have no descendant text at their use. Prefer the exact
 	// structural location; a forward text search can reach an unrelated resource
 	// and incorrectly inherit its suppression comment.
 	if result := detectYAMLStructuralLine(file, searchKey, lines, outputLines); result != nil {
-		return *result
+		return *result, nil
 	}
 
 	splitSanitized, extractedString := splitLegacySearchKey(searchKey, splitLiteralDots)
@@ -80,7 +90,7 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 	// source file, so the text-matcher cannot advance through them. handleArrayIndex
 	// tries a structured gjson lookup first; on failure it strips numerics and falls
 	// back to the text-matcher.
-	if result, remaining := handleArrayIndex(
+	if indexed, remaining := handleArrayIndex(
 		splitSanitized,
 		extractedString,
 		file,
@@ -88,14 +98,14 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 		outputLines,
 		lines,
 		file.Kind == model.KindTerraformPlan,
-	); result != nil {
-		return *result
+	); indexed != nil {
+		return *indexed, nil
 	} else if remaining != nil {
 		splitSanitized = remaining
 	}
 
 	start, end := model.ResourceLine{}, model.ResourceLine{}
-	for _, key := range splitSanitized {
+	for i, key := range splitSanitized {
 		substr1, substr2 := GenerateSubstrings(ctx, key, extractedString, lines, detector.CurrentLine)
 
 		// BICEP-specific tweaks in order to make bicep files compatible with ARM queries
@@ -107,6 +117,7 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 		detector, start, end, lines = detector.DetectCurrentLine(substr1, substr2, 0, lines, file.Kind)
 
 		if detector.IsBreak {
+			unmatched = splitSanitized[i:]
 			break
 		}
 	}
@@ -120,7 +131,7 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 				Start: start,
 				End:   end,
 			},
-		}
+		}, unmatched
 	}
 
 	var filePathSplit = strings.Split(file.FilePath, "/")
@@ -130,7 +141,7 @@ func (d defaultDetectLine) DetectLine(ctx context.Context, file *model.FileMetad
 		Line:         undetectedVulnerabilityLine,
 		VulnLines:    &[]model.CodeLine{},
 		ResolvedFile: detector.ResolvedFile,
-	}
+	}, unmatched
 }
 
 // detectTerraformPlanLine resolves a plan searchKey (e.g. "type[name].attr")

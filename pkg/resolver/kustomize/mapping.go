@@ -279,9 +279,95 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	g.record(attr, doc.FileName)
+	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
+}
+
+// attributeWriters records which fields the kustomizations above attr's source
+// may have written. A generated object has no source file to write.
+func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, g *loadGraph, chain []string, proven bool) {
+	if attr.Generator == nil {
+		attr.Writers = r.fieldWriters(g, chain, proven)
+	}
+}
+
+// fieldWriters summarizes which fields the kustomizations of chain, the ones
+// above a source, may write. An unproven chain, or a source loaded through
+// several, may be written by anything. Names and namespaces are also written
+// from outside the chain: a generator's hash or a rename in a sibling base
+// rewrites the references to it from every object the render root loads.
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model.KustomizeWriters {
+	if chain == nil || !proven {
+		return model.KustomizeWriters{Any: true}
+	}
+	var w model.KustomizeWriters
+	for _, p := range chain {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			return model.KustomizeWriters{Any: true}
+		}
+		kw := kustomizationWriters(k)
+		w.Any = w.Any || kw.Any
+		w.Images = w.Images || kw.Images
+		w.Replicas = w.Replicas || kw.Replicas
+		w.Metadata = w.Metadata || kw.Metadata
+	}
+	renames := r.renderRenames(g)
+	w.Any = w.Any || renames.Any
+	w.Names, w.Namespaces = renames.Names, renames.Namespaces
+	return w
+}
+
+// renderRenames returns what the kustomizations of the whole render may rename,
+// computed once per render: Names and Namespaces from any of them, and Any when
+// one cannot be read.
+func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
+	if g.renamesKnown {
+		return g.renames
+	}
+	g.renamesKnown = true
+	for p := range g.kusts {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			g.renames = model.KustomizeWriters{Any: true}
+			return g.renames
+		}
+		kw := kustomizationWriters(k)
+		g.renames.Names = g.renames.Names || kw.Names
+		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
+	}
+	return g.renames
+}
+
+// kustomizationWriters reports which fields k may write in the objects below
+// it. The fields that load or generate objects, order the build or only
+// configure patches write none; the field transformers write what their name
+// suggests. Any other field that is set may write any field, including one
+// added to the schema later, so a transformer this does not know of fails
+// toward the object's start.
+func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
+	w := model.KustomizeWriters{
+		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
+		Replicas:   len(k.Replicas) > 0,
+		Names:      k.NamePrefix != "" || k.NameSuffix != "" || len(k.ConfigMapGenerator) > 0 || len(k.SecretGenerator) > 0,
+		Namespaces: k.Namespace != "",
+		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
+			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
+	}
+	// A label with field specs of its own can write any field.
+	w.Any = slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
+	rest := *k
+	rest.TypeMeta, rest.MetaData = types.TypeMeta{}, nil
+	rest.Resources, rest.Bases = nil, nil //nolint:staticcheck // legacy bases
+	rest.GeneratorOptions, rest.SortOptions, rest.OpenAPI = nil, nil, nil
+	rest.HelmGlobals, rest.HelmCharts, rest.HelmChartInflationGenerator = nil, nil, nil //nolint:staticcheck // legacy chart inflation
+	rest.Images, rest.ImageTags, rest.Replicas = nil, nil, nil                          //nolint:staticcheck // legacy imageTags
+	rest.NamePrefix, rest.NameSuffix, rest.Namespace = "", "", ""
+	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
+	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
+	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
+	return w
 }
 
 // matchGenerator returns the generator entry of genKind in file attr renders.
@@ -360,6 +446,10 @@ type loadGraph struct {
 	children    map[string][]string
 	// steps counts the entries, kustomization probes and walks taken.
 	steps int
+	// renames is what the kustomizations of the render may rename, once
+	// renamesKnown; see renderRenames.
+	renames      model.KustomizeWriters
+	renamesKnown bool
 }
 
 // loadGraph walks the kustomizations rootKust loads once, depth first in

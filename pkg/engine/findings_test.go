@@ -396,8 +396,8 @@ func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
 	require.Equal(t, "/ConfigMap|a|app", unnamed.KustomizeResourceID)
 	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{unnamed, build("b", "n/a")}), 2)
 
-	// Binding must use the rule's rendered subject, not a name that overlaps
-	// another object's rendered name.
+	// Display names can overlap another object's rendered name. Binding must
+	// use the rule's rendered subject before source-facing display conversion.
 	objects := &model.KustomizeObjects{Objects: []model.KustomizeObject{
 		{Kind: "ConfigMap", Name: "dev-app", ResourceID: "/ConfigMap||dev-app"},
 		{Kind: "ConfigMap", Name: "app", ResourceID: "/ConfigMap||app"},
@@ -410,6 +410,7 @@ func TestFindingSet_KeepsOneFindingPerRenderedObject(t *testing.T) {
 		}
 	}
 	a, b = build("a", "dev-app"), build("b", "app")
+	require.Equal(t, "app", a.ResourceName)
 	require.Equal(t, "/ConfigMap||dev-app", a.KustomizeResourceID)
 	require.Equal(t, "/ConfigMap||app", b.KustomizeResourceID)
 	require.Len(t, decodeAll(newFindingSet(true, nil), []model.Vulnerability{a, b}), 2)
