@@ -175,6 +175,32 @@ _walk_path(node, path) := node if {
 	count(path) > 0
 	val := object.get(node, path, _missing)
 	val != _missing
+} else := val if {
+	# Handle object-form singleton blocks (e.g. .tf.json versioning: {"enabled": true}
+	# or Plan SingleNestedAttribute) when rules index them with 0 after dd.blocks.
+	count(path) >= 2
+	0 in path
+	stripped := [seg | some seg in path; seg != 0]
+	count(stripped) > 0
+	_zeros_hit_objects(node, path)
+	val := object.get(node, stripped, _missing)
+	val != _missing
+}
+
+_zeros_hit_objects(node, path) if {
+	every idx, seg in path {
+		_zero_seg_ok(node, path, idx, seg)
+	}
+}
+
+_zero_seg_ok(_, _, _, seg) if {
+	seg != 0
+}
+
+_zero_seg_ok(node, path, idx, 0) if {
+	prefix := [s | some j, s in path; j < idx; s != 0]
+	target := object.get(node, prefix, _missing)
+	is_object(target)
 }
 
 _has_path(node, path) if {
@@ -201,7 +227,7 @@ _is_edge_open(from_type, attr_path) if {
 	input.incomplete.refs[sprintf("%s.%s", [from_type, attr_path])] == true
 }
 
-_edge_open_bool(from_type, attr_path) := true if {
+_edge_open_bool(from_type, attr_path) if {
 	_is_edge_open(from_type, attr_path)
 } else := false
 `

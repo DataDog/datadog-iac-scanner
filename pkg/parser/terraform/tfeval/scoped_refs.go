@@ -1510,14 +1510,11 @@ func (idx *rootRefIndex) selectBlockRefCandidates(
 	return nil, 2, true
 }
 
-const (
-	awsIAMPolicyDocType = "aws_iam_policy_document"
-	awsKMSAliasType     = "aws_kms_alias"
-)
+const awsIAMPolicyDocType = "aws_iam_policy_document"
 
 var resourceIdentityAttrByType = map[string][]string{
 	scopedAttrBucket:              {"aws_s3_bucket", "google_storage_bucket"},
-	"key_id":                      {"aws_kms_key", awsKMSAliasType},
+	"key_id":                      {"aws_kms_key", "aws_kms_alias"},
 	"cluster_identifier":          {"aws_rds_cluster", "aws_redshift_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
 	"topic_arn":                   {"aws_sns_topic"},
 	"queue_url":                   {"aws_sqs_queue"},
@@ -1527,8 +1524,6 @@ var resourceIdentityAttrByType = map[string][]string{
 	"minified_json":               {awsIAMPolicyDocType},
 	"role_definition_resource_id": {"azurerm_role_definition"},
 	"zone_id":                     {"aws_route53_zone"},
-	"target_key_arn":              {awsKMSAliasType},
-	"target_key_id":               {awsKMSAliasType},
 }
 
 // IsResourceIdentityAttrForType reports whether attr is a self-identity
