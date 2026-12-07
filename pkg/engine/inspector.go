@@ -586,11 +586,7 @@ func (c *Inspector) Inspect(
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
 
-	var parsedQueries []*ast.Module
-	if len(queries) > 0 {
-		parsedQueries = c.QueryLoader.parseQueryModules(ctx, queries, c.numWorkers)
-	}
-	legacyIndices, scopedIndices := partitionQueriesByFormat(queries, parsedQueries)
+	legacyIndices, scopedIndices, scopedMods := c.QueryLoader.classifyQueriesByFormat(ctx, queries, c.numWorkers)
 	legacyQueries := make([]model.QueryMetadata, len(legacyIndices))
 	for i, origIdx := range legacyIndices {
 		legacyQueries[i] = queries[origIdx]
@@ -647,7 +643,7 @@ func (c *Inspector) Inspect(
 	// Phase 1: Legacy `input.document` queries (only when at least one legacy rule is loaded).
 	if len(legacyIndices) > 0 {
 		legacyVulns, err := c.runLegacyEvalPhase(
-			ctx, scanID, files, filesMap, extraDocs, queries, parsedQueries,
+			ctx, scanID, files, filesMap, extraDocs, queries,
 			legacyIndices, len(scopedIndices) > 0, baseStores, baseDataHashes, routing, occurrences,
 		)
 		if err != nil {
@@ -674,7 +670,7 @@ func (c *Inspector) Inspect(
 			runtime.GC()
 		}
 		scopedVulns, err := c.executeScopedQueriesStreaming(
-			ctx, scanID, filesMap, queries, parsedQueries, scopedIndices,
+			ctx, scanID, filesMap, queries, scopedMods, scopedIndices,
 			produceScopedUnits, baseStores, baseDataHashes, routing, occurrences,
 		)
 		if err != nil {
@@ -694,7 +690,6 @@ func (c *Inspector) runLegacyEvalPhase(
 	filesMap map[string]*model.FileMetadata,
 	extraDocs []model.Document,
 	queries []model.QueryMetadata,
-	parsedQueries []*ast.Module,
 	legacyIndices []int,
 	hasScoped bool,
 	baseStores map[string]storage.Store,
@@ -704,15 +699,10 @@ func (c *Inspector) runLegacyEvalPhase(
 ) ([]model.Vulnerability, error) {
 	contextLogger := logger.FromContext(ctx)
 	legacyQueries := queries
-	legacyParsed := parsedQueries
 	if hasScoped {
 		legacyQueries = make([]model.QueryMetadata, len(legacyIndices))
-		legacyParsed = make([]*ast.Module, len(legacyIndices))
 		for i, qi := range legacyIndices {
 			legacyQueries[i] = queries[qi]
-			if qi < len(parsedQueries) {
-				legacyParsed[i] = parsedQueries[qi]
-			}
 		}
 	}
 
@@ -735,7 +725,7 @@ func (c *Inspector) runLegacyEvalPhase(
 
 	var rulePlans []ruleExecPlan
 	if !c.enableCoverageReport {
-		rulePlans = c.QueryLoader.planQueries(ctx, legacyQueries, legacyParsed, payloads.index, c.numWorkers)
+		rulePlans = c.QueryLoader.planQueries(ctx, legacyQueries, nil, payloads.index, c.numWorkers)
 	}
 
 	var sharedQueries map[int]*rego.PreparedEvalQuery

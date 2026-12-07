@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
@@ -190,20 +191,57 @@ func typedEdgesToAny(src map[string]map[string][]string) map[string]any {
 	return out
 }
 
-// partitionQueriesByFormat splits queries into legacy `input.document` indices
-// and scoped `input.resources` indices using their already-parsed OPA ASTs.
-func partitionQueriesByFormat(
+// classifyQueriesByFormat splits queries into legacy `input.document` indices
+// and scoped `input.resources` indices without retaining parsed ASTs for legacy
+// queries. Queries whose source text does not mention "results" cannot declare
+// a scoped `results` entrypoint and skip upfront OPA AST parsing completely so
+// legacy-only scans pay zero extra Peak RSS.
+func (q *QueryLoader) classifyQueriesByFormat(
+	ctx context.Context,
 	queries []model.QueryMetadata,
-	parsedQueries []*ast.Module,
-) (legacyIdx, scopedIdx []int) {
+	numWorkers int,
+) (legacyIdx, scopedIdx []int, scopedMods []*ast.Module) {
+	if len(queries) == 0 {
+		return nil, nil, nil
+	}
+	var candidates []int
 	for i := range queries {
-		if i < len(parsedQueries) && RuleInputFormat(parsedQueries[i]) == InputFormatResources {
+		if strings.Contains(queries[i].Content, "results") {
+			candidates = append(candidates, i)
+		}
+	}
+	if len(candidates) == 0 {
+		legacyIdx = make([]int, len(queries))
+		for i := range queries {
+			legacyIdx[i] = i
+		}
+		return legacyIdx, nil, nil
+	}
+	candidateMods := make([]*ast.Module, len(candidates))
+	_ = utils.ForEach(ctx, candidates, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
+		func(_ context.Context, qi int, ci int) error {
+			query := &queries[qi]
+			renamed := pkgDatadogDecl.ReplaceAllString(query.Content, fmt.Sprintf("${1}package datadog.q%d", qi))
+			mod, parseErr := ast.ParseModuleWithOpts(query.Query, renamed,
+				ast.ParserOptions{RegoVersion: ast.RegoV1})
+			if parseErr == nil && RuleInputFormat(mod) == InputFormatResources {
+				candidateMods[ci] = mod
+			}
+			return nil
+		})
+	isScoped := make([]*ast.Module, len(queries))
+	for ci, qi := range candidates {
+		isScoped[qi] = candidateMods[ci]
+	}
+	for i := range queries {
+		if mod := isScoped[i]; mod != nil {
 			scopedIdx = append(scopedIdx, i)
+			scopedMods = append(scopedMods, mod)
 		} else {
 			legacyIdx = append(legacyIdx, i)
 		}
 	}
-	return legacyIdx, scopedIdx
+	return legacyIdx, scopedIdx, scopedMods
 }
 
 func (c *Inspector) prepareScopedQueries(
@@ -287,7 +325,7 @@ func (c *Inspector) executeScopedQueriesStreaming(
 	scanID string,
 	filesMap map[string]*model.FileMetadata,
 	queries []model.QueryMetadata,
-	parsedQueries []*ast.Module,
+	scopedMods []*ast.Module,
 	scopedIndices []int,
 	produce ScopedUnitProducer,
 	baseStores map[string]storage.Store,
@@ -300,15 +338,13 @@ func (c *Inspector) executeScopedQueriesStreaming(
 	}
 
 	scopedQueries := make([]model.QueryMetadata, len(scopedIndices))
-	scopedMods := make([]*ast.Module, len(scopedIndices))
 	for si, qi := range scopedIndices {
 		scopedQueries[si] = queries[qi]
-		if qi < len(parsedQueries) {
-			scopedMods[si] = parsedQueries[qi]
-		}
 	}
 
 	prepared, err := c.prepareScopedQueries(ctx, scopedQueries, scopedMods, baseStores, baseDataHashes)
+	// Release parsed scoped ASTs immediately after compilation.
+	clear(scopedMods)
 	if err != nil {
 		return nil, err
 	}

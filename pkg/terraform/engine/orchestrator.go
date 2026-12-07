@@ -145,10 +145,17 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	legacyTargets := engine.RuleTargetedResourceTypes(filterTerraformQueries(legacyQueries), libs...)
 
 	hasHCL := shouldInstantiateLocalModules(req.Platforms, req.Files)
-	if req.NeedsLegacy && hasHCL {
-		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
-			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences,
-		)
+	var scopedOccurrences map[string]map[string]*model.ResourceOccurrence
+	if hasHCL && (req.NeedsLegacy || (!req.NeedsScoped && req.Inventory != nil)) {
+		if req.NeedsLegacy && req.NeedsScoped && req.Inventory != nil {
+			moduleDocs, syntheticFiles, moduleExtras, moduleFiles, scopedOccurrences = o.instantiateLocalModulesWithOccurrences(
+				ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences, true,
+			)
+		} else {
+			moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
+				ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences,
+			)
+		}
 		// A canceled scan must not scan the modules that were evaluated only in
 		// part; instantiateLocalModules mutates nothing in that case.
 		if err := ctx.Err(); err != nil {
@@ -161,7 +168,7 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	var produceScoped engine.ScopedUnitProducer
 	if req.NeedsScoped {
 		stats = &engine.ScopedUncertaintyStats{}
-		produceScoped = o.newScopedUnitProducer(req, hasHCL, stats)
+		produceScoped = o.newScopedUnitProducer(req, hasHCL, stats, scopedOccurrences)
 	}
 
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
@@ -180,10 +187,11 @@ func (o *Orchestrator) newScopedUnitProducer(
 	req *engine.PlatformEvalRequest,
 	hasHCL bool,
 	stats *engine.ScopedUncertaintyStats,
+	existingOccurrences map[string]map[string]*model.ResourceOccurrence,
 ) engine.ScopedUnitProducer {
 	return func(ctx context.Context, emit func(*engine.ScopedUnit) error) error {
 		if hasHCL {
-			if err := o.streamHCLScopedUnits(ctx, req, stats, emit); err != nil {
+			if err := o.streamHCLScopedUnits(ctx, req, stats, existingOccurrences, emit); err != nil {
 				return err
 			}
 		}

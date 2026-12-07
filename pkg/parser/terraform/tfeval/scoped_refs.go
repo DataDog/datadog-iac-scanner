@@ -293,7 +293,8 @@ func resolveSingleResourceRefs(
 				idx.curForEachModAddr = ""
 			}()
 		}
-		traceBodyRefs(idx, r.ModuleAddress, r.Body, r.DynamicCounts, "", evalCtx, resType, confirmed, inferred, incomplete)
+		isJSON := strings.HasSuffix(strings.ToLower(r.DefinedIn), ".json")
+		traceBodyRefs(idx, r.ModuleAddress, r.Body, r.DynamicCounts, "", evalCtx, resType, isJSON, confirmed, inferred, incomplete)
 	}
 	resolveLiteralFallbackRefs(idx, r, selfID, resType, *confirmed, inferred, incomplete)
 }
@@ -306,6 +307,7 @@ func traceBodyRefs(
 	prefix string,
 	evalCtx *hcl.EvalContext,
 	resType string,
+	isJSON bool,
 	confirmed *TypedEdgeMap,
 	inferred *TypedEdgeMap,
 	incomplete *ScopedIncomplete,
@@ -317,7 +319,11 @@ func traceBodyRefs(
 		if prefix == "" && isMetaAttr(attrName) {
 			continue
 		}
-		traceAttrRef(idx, modAddr, joinBlockPath(prefix, attrName), attr.Expr, evalCtx, resType, confirmed, inferred, incomplete)
+		attrPath := joinBlockPath(prefix, attrName)
+		if isJSON && traceJSONNestedBlockAttrRef(idx, modAddr, attrName, attrPath, attr.Expr, evalCtx, resType, confirmed, inferred, incomplete) {
+			continue
+		}
+		traceAttrRef(idx, modAddr, attrPath, attr.Expr, evalCtx, resType, confirmed, inferred, incomplete)
 	}
 	for _, b := range body.Blocks {
 		if b.Type == blockTypeDynamic {
@@ -338,8 +344,98 @@ func traceBodyRefs(
 			}
 			continue
 		}
-		traceBodyRefs(idx, modAddr, b.Body, counts, joinBlockPath(prefix, b.Type), evalCtx, resType, confirmed, inferred, incomplete)
+		traceBodyRefs(idx, modAddr, b.Body, counts, joinBlockPath(prefix, b.Type), evalCtx, resType, isJSON, confirmed, inferred, incomplete)
 	}
+}
+
+// isJSONOrdinaryMapAttr reports attribute names that represent free-form maps
+// rather than nested Terraform blocks in .tf.json files, so references inside
+// them stay anchored at the map attribute path just like native HCL.
+func isJSONOrdinaryMapAttr(name string) bool {
+	switch name {
+	case "tags", "tags_all", "default_tags", "labels", "effective_labels",
+		"annotations", "variables", "environment", "parameters", "settings",
+		"match_labels", "node_selector", "selector", KindData, "string_data",
+		"binary_data", "dimensions", "headers", "metadata":
+		return true
+	default:
+		return false
+	}
+}
+
+// traceJSONNestedBlockAttrRef descends into object or list-of-object attributes
+// produced by jsonBodyToHCL for .tf.json files so nested block references (e.g.
+// logging.target_bucket) and open-ref markers match native HCL paths. Returns
+// false for ordinary maps or expressions with non-static keys so the caller
+// traces the expression under attrPath.
+func traceJSONNestedBlockAttrRef(
+	idx *rootRefIndex,
+	modAddr, attrName, attrPath string,
+	expr hclsyntax.Expression,
+	evalCtx *hcl.EvalContext,
+	resType string,
+	confirmed, inferred *TypedEdgeMap,
+	incomplete *ScopedIncomplete,
+) bool {
+	if isJSONOrdinaryMapAttr(attrName) {
+		return false
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return traceJSONObjectBlockRef(idx, modAddr, attrPath, e, evalCtx, resType, confirmed, inferred, incomplete)
+	case *hclsyntax.TupleConsExpr:
+		if len(e.Exprs) == 0 {
+			return false
+		}
+		for _, elem := range e.Exprs {
+			obj, ok := elem.(*hclsyntax.ObjectConsExpr)
+			if !ok || !allStaticObjectKeys(obj, evalCtx) {
+				return false
+			}
+		}
+		for _, elem := range e.Exprs {
+			obj := elem.(*hclsyntax.ObjectConsExpr)
+			traceJSONObjectBlockRef(idx, modAddr, attrPath, obj, evalCtx, resType, confirmed, inferred, incomplete)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func allStaticObjectKeys(obj *hclsyntax.ObjectConsExpr, evalCtx *hcl.EvalContext) bool {
+	if len(obj.Items) == 0 {
+		return false
+	}
+	for _, item := range obj.Items {
+		if k, ok := objectConsKeyString(item.KeyExpr, evalCtx); !ok || k == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func traceJSONObjectBlockRef(
+	idx *rootRefIndex,
+	modAddr, attrPath string,
+	obj *hclsyntax.ObjectConsExpr,
+	evalCtx *hcl.EvalContext,
+	resType string,
+	confirmed, inferred *TypedEdgeMap,
+	incomplete *ScopedIncomplete,
+) bool {
+	if !allStaticObjectKeys(obj, evalCtx) {
+		return false
+	}
+	for _, item := range obj.Items {
+		k, _ := objectConsKeyString(item.KeyExpr, evalCtx)
+		nestedPath := joinBlockPath(attrPath, k)
+		if traceJSONNestedBlockAttrRef(idx, modAddr, k, nestedPath, item.ValueExpr, evalCtx, resType, confirmed, inferred, incomplete) {
+			continue
+		}
+		traceAttrRef(idx, modAddr, nestedPath, item.ValueExpr, evalCtx, resType, confirmed, inferred, incomplete)
+	}
+	return true
 }
 
 func traceAttrRef(

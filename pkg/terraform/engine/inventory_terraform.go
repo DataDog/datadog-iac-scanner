@@ -37,6 +37,10 @@ type terraformInventory struct {
 	// modulePaths keeps one copy of each module path: every instance of a
 	// module, in every root that calls it, has the same.
 	modulePaths map[string]string
+	// trackScoped enables recording root->address->occurrence pointers so
+	// mixed legacy+scoped scans reuse the exact occurrences emitted in phase 1.
+	trackScoped      bool
+	scopedByRootAddr map[string]map[string]*model.ResourceOccurrence
 }
 
 // newTerraformInventory returns nil when the scan has no inventory.
@@ -155,6 +159,7 @@ func (inv *terraformInventory) addRoot(
 		}
 		seen[address] = true
 		occurrence := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
+		inv.recordScopedOccurrence(dir, address, occurrence)
 		row := engine.ProjectInventoryResource(occurrence)
 		inv.addModuleFields(&row, occurrence.Terraform.Attribution)
 		inv.sink.AddResource(&row)
@@ -180,6 +185,23 @@ func (inv *terraformInventory) addRoot(
 		}
 	}
 	return instances
+}
+
+// recordScopedOccurrence retains the exact occurrence pointer emitted during
+// legacy evaluation so mixed legacy+scoped scans reuse it for finding links.
+func (inv *terraformInventory) recordScopedOccurrence(dir, address string, occurrence *model.ResourceOccurrence) {
+	if !inv.trackScoped {
+		return
+	}
+	if inv.scopedByRootAddr == nil {
+		inv.scopedByRootAddr = make(map[string]map[string]*model.ResourceOccurrence)
+	}
+	byAddr := inv.scopedByRootAddr[dir]
+	if byAddr == nil {
+		byAddr = make(map[string]*model.ResourceOccurrence)
+		inv.scopedByRootAddr[dir] = byAddr
+	}
+	byAddr[address] = occurrence
 }
 
 // associateWrittenOccurrence indexes root declarations and external module

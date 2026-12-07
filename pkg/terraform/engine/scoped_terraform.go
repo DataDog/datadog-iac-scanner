@@ -72,6 +72,7 @@ func (o *Orchestrator) streamHCLScopedUnits(
 	ctx context.Context,
 	req *engine.PlatformEvalRequest,
 	stats *engine.ScopedUncertaintyStats,
+	existingOccurrences map[string]map[string]*model.ResourceOccurrence,
 	emit func(*engine.ScopedUnit) error,
 ) error {
 	resolver := o.buildRemoteResolver(req.RepoPath)
@@ -112,7 +113,7 @@ func (o *Orchestrator) streamHCLScopedUnits(
 			stats.AttemptedUnits++
 		}
 		unit, ok := o.evaluateOneHCLScopedRoot(
-			ctx, evaluator, dir, base, req.Files, byAbsPath, filesByDir, filesByID, lookup, inv, stats,
+			ctx, evaluator, dir, base, req.Files, byAbsPath, filesByDir, filesByID, lookup, inv, existingOccurrences[dir], stats,
 		)
 		evaluator.ForgetRootParse(dir)
 		evaluator.ReleaseEvalCache()
@@ -137,6 +138,7 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 	filesByID map[string]*model.FileMetadata,
 	lookup moduleProvenanceLookup,
 	inv *terraformInventory,
+	existingRootOccurrences map[string]*model.ResourceOccurrence,
 	stats *engine.ScopedUncertaintyStats,
 ) (*engine.ScopedUnit, bool) {
 	resources, _, _, err := evaluator.EvaluateModule(ctx, dir, evaluator.LoadRootVarsWithContext(ctx, dir))
@@ -173,8 +175,11 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 	}
 
 	var occurrences map[*tfeval.ResolvedResource]*model.ResourceOccurrence
-	if inv != nil {
+	switch {
+	case inv != nil:
 		occurrences = inv.addRoot(dir, resources, true, nil)
+	case len(existingRootOccurrences) > 0:
+		occurrences = reuseScopedOccurrences(resources, existingRootOccurrences)
 	}
 
 	attributions := newModuleAttributionCache()
@@ -188,6 +193,26 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 	}
 	recordScopedUnitStats(stats, unit.Incomplete)
 	return unit, true
+}
+
+// reuseScopedOccurrences maps freshly evaluated scoped resources back to the
+// exact *model.ResourceOccurrence pointers emitted during legacy evaluation so
+// pointer-based inventory linking stays intact in mixed-rule scans.
+func reuseScopedOccurrences(
+	resources []tfeval.ResolvedResource,
+	byAddr map[string]*model.ResourceOccurrence,
+) map[*tfeval.ResolvedResource]*model.ResourceOccurrence {
+	out := make(map[*tfeval.ResolvedResource]*model.ResourceOccurrence, len(resources))
+	for i := range resources {
+		_, addr, _ := resources[i].PartialAddress()
+		if occ := byAddr[addr]; occ != nil {
+			out[&resources[i]] = occ
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // buildTerraformScopedUnit turns one evaluated Terraform root (including all
