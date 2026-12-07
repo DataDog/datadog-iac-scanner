@@ -1035,6 +1035,20 @@ func TestPathFilterWithTargets(t *testing.T) {
 			require.Equal(t, tc.excluded, base.WithTargets(tc.targets).ExcludesAny(tc.known...))
 		})
 	}
+	// Documents are known by canonical paths: a target reached through a
+	// symlink is the same file as the one its canonical path names.
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(in("real"), 0o755))
+	require.NoError(t, os.WriteFile(in("real", "Kustomization"), []byte("resources: []\n"), 0o600))
+	require.NoError(t, os.Symlink(in("real"), in("alias")))
+	viaAlias, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	viaAlias = viaAlias.WithTargets([]string{in("alias", "Kustomization")})
+	require.False(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"a target through a directory symlink keeps what its canonical path names")
+	require.True(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "other.yaml")))
+
 	var none *PathFilter
 	require.True(t, none.WithTargets([]string{in("a")}).ExcludesAny(in("b")), "a nil filter takes targets too")
 	unrestricted, err := ExpandPathFilter(nil, nil)
