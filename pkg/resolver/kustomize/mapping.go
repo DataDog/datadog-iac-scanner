@@ -313,16 +313,31 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model
 		w.Replicas = w.Replicas || kw.Replicas
 		w.Metadata = w.Metadata || kw.Metadata
 	}
+	renames := r.renderRenames(g)
+	w.Any = w.Any || renames.Any
+	w.Names, w.Namespaces = renames.Names, renames.Namespaces
+	return w
+}
+
+// renderRenames returns what the kustomizations of the whole render may rename,
+// computed once per render: Names and Namespaces from any of them, and Any when
+// one cannot be read.
+func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
+	if g.renamesKnown {
+		return g.renames
+	}
+	g.renamesKnown = true
 	for p := range g.kusts {
 		k, ok := r.Kustomization(p)
 		if !ok {
-			return model.KustomizeWriters{Any: true}
+			g.renames = model.KustomizeWriters{Any: true}
+			return g.renames
 		}
 		kw := kustomizationWriters(k)
-		w.Names = w.Names || kw.Names
-		w.Namespaces = w.Namespaces || kw.Namespaces
+		g.renames.Names = g.renames.Names || kw.Names
+		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
 	}
-	return w
+	return g.renames
 }
 
 // kustomizationWriters reports which fields k may write in the objects below
@@ -431,6 +446,10 @@ type loadGraph struct {
 	children    map[string][]string
 	// steps counts the entries, kustomization probes and walks taken.
 	steps int
+	// renames is what the kustomizations of the render may rename, once
+	// renamesKnown; see renderRenames.
+	renames      model.KustomizeWriters
+	renamesKnown bool
 }
 
 // loadGraph walks the kustomizations rootKust loads once, depth first in
