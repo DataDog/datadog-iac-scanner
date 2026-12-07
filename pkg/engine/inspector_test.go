@@ -473,6 +473,19 @@ func TestKubernetesScopes(t *testing.T) {
 	require.Equal(t, []string{"a-1", "kna"}, scopeDocIDs(t, scopes[1]))
 	require.Equal(t, []string{"b-1"}, scopeDocIDs(t, scopes[2]))
 
+	// A document of unknown platform is visible to the scope it belongs to: a
+	// rendered one stays with its root, and a raw one with the raw scope.
+	scopes = kubernetesScopes(
+		[]string{"overlays/a", "", "overlays/a", "overlays/b"},
+		[]*ast.Term{docTerm("a-1"), docTerm("raw"), docTerm("a-unknown"), docTerm("b-1")},
+		[][]string{{"kubernetes"}, {"kubernetes"}, nil, {"kubernetes"}},
+		[]int{2},
+	)
+	require.Len(t, scopes, 3)
+	require.Equal(t, []string{"raw"}, scopeDocIDs(t, scopes[0]))
+	require.Equal(t, []string{"a-1", "a-unknown"}, scopeDocIDs(t, scopes[1]))
+	require.Equal(t, []string{"b-1"}, scopeDocIDs(t, scopes[2]))
+
 	// A non-Kubernetes doc is not scoped at all: only the root holding the
 	// Kubernetes doc forms a scope.
 	scopes = kubernetesScopes(

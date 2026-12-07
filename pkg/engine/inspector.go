@@ -564,19 +564,25 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	if scopes := payloads.kubernetesScopes; scopes != nil && canonicalPlatformKey(query.Metadata.Platform) == platformKubernetes {
 		// Every Kubernetes rule runs once per render root, not only those
 		// relating documents; each run sees a subset of the documents, so the
-		// total cost stays close to one run over the whole payload.
+		// total cost stays close to one run over the whole payload. A rule's
+		// prefiltered subset is drawn from the whole payload, so a scoped run
+		// reads its scope's documents instead.
 		for i := range scopes {
 			queryContext.payload = &scopes[i]
 			// Each scope decodes its own results: a finding set is single-use
 			// (findings empties it), so reinitialize it per scope.
 			queryContext.findings = newFindingSet(c.compactFindingsAtDecode, routing)
 			queryContext.findings.recordDuplicates = c.inventory != nil
-			v, _, _, runErr := c.doRun(ctx, queryContext)
+			v, raised, severity, runErr := c.doRun(ctx, queryContext)
 			if runErr != nil {
 				err = runErr
 				break
 			}
 			vuls = append(vuls, v...)
+			moduleRaised += raised
+			if moduleSeverity == "" {
+				moduleSeverity = severity
+			}
 		}
 	} else {
 		vuls, moduleRaised, moduleSeverity, err = c.doRun(ctx, queryContext)
@@ -2636,8 +2642,10 @@ func kubernetesScopes(rootsPerDoc []string, terms []*ast.Term, bucketsPerDoc [][
 	if len(byScope) < 2 && (len(byScope) == 0 || byScope[""] != nil) {
 		return nil
 	}
+	// A document of unknown platform may be read by any rule, so it stays with
+	// the scope it was rendered in, or the raw scope.
 	for _, idx := range unknownDocs {
-		byScope[""] = append(byScope[""], terms[idx])
+		byScope[rootsPerDoc[idx]] = append(byScope[rootsPerDoc[idx]], terms[idx])
 	}
 	roots := make([]string, 0, len(byScope))
 	for r := range byScope {
