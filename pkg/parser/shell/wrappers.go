@@ -17,6 +17,7 @@ const (
 	commandBuiltin = "command"
 	chrootCommand  = "chroot"
 	xargsCommand   = "xargs"
+	busyboxCommand = "busybox"
 )
 
 type wrapperSpec struct {
@@ -49,6 +50,7 @@ var wrappers = map[string]wrapperSpec{
 	"timeout":      wrapper(1, "s signal k kill-after", "v", "foreground preserve-status verbose"),
 	"gosu":         {operands: 1},
 	"su-exec":      {operands: 1},
+	busyboxCommand: {},
 	chrootCommand:  wrapper(1, "userspec groups", "", "skip-chdir"),
 	xargsCommand: wrapper(0,
 		"a arg-file d delimiter E I L max-lines n max-args P max-procs s max-chars",
@@ -77,6 +79,18 @@ func unwrap(values []Value, shellForm bool) ([]Value, []string, bool) {
 }
 
 func wrapperStart(values []Value, name string, spec wrapperSpec) (int, bool) {
+	if name == busyboxCommand {
+		if len(values) == 1 {
+			return 0, true
+		}
+		if !values[1].Known {
+			return 0, false
+		}
+		if strings.HasPrefix(values[1].Text, "-") {
+			return 0, true
+		}
+		return 1, true
+	}
 	i := 1
 	for i < len(values) {
 		if !values[i].Known {
