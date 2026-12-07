@@ -279,23 +279,25 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	r.attributeWriters(attr, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
+	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
 // may have written. A generated object has no source file to write.
-func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, chain []string, proven bool) {
+func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, g *loadGraph, chain []string, proven bool) {
 	if attr.Generator == nil {
-		attr.Writers = r.fieldWriters(chain, proven)
+		attr.Writers = r.fieldWriters(g, chain, proven)
 	}
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
 // above a source, may write. An unproven chain, or a source loaded through
-// several, may be written by anything.
-func (r *Renderer) fieldWriters(chain []string, proven bool) model.KustomizeWriters {
+// several, may be written by anything. Names and namespaces are also written
+// from outside the chain: a generator's hash or a rename in a sibling base
+// rewrites the references to it from every object the render root loads.
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
@@ -309,9 +311,16 @@ func (r *Renderer) fieldWriters(chain []string, proven bool) model.KustomizeWrit
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
+		w.Metadata = w.Metadata || kw.Metadata
+	}
+	for p := range g.kusts {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			return model.KustomizeWriters{Any: true}
+		}
+		kw := kustomizationWriters(k)
 		w.Names = w.Names || kw.Names
 		w.Namespaces = w.Namespaces || kw.Namespaces
-		w.Metadata = w.Metadata || kw.Metadata
 	}
 	return w
 }

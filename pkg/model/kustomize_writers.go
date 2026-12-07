@@ -44,9 +44,14 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 
 // isNameReference reports whether key holds the name of an object: name, and
 // the fields Kustomize's name references rewrite, such as serviceAccountName,
-// claimName, secretName and resourceNames.
+// claimName, secretName and resourceNames, and the few whose key does not say
+// so, such as a StorageClass's secretRef.
 func isNameReference(key string) bool {
 	key = strings.ToLower(key)
+	switch key {
+	case "secretref", "configmap", "service", "subjects":
+		return true
+	}
 	return strings.HasSuffix(key, "name") || strings.HasSuffix(key, "names")
 }
 

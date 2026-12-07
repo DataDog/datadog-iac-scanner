@@ -3072,6 +3072,26 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		}
 		require.True(t, writersOf(t, files).Any)
 	})
+	t.Run("a sibling's generator or renames reach the references to it", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			sibling string
+			want    model.KustomizeWriters
+		}{
+			"generator hash":    {"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", model.KustomizeWriters{Names: true}},
+			"name prefix":       {"namePrefix: dev-\n", model.KustomizeWriters{Names: true}},
+			"namespace":         {"namespace: dev\n", model.KustomizeWriters{Namespaces: true}},
+			"images and labels": {"images:\n- name: nginx\n  newTag: \"1\"\ncommonLabels: {a: b}\n", model.KustomizeWriters{}},
+		} {
+			files := map[string]string{
+				"o/kustomization.yaml": "resources: [../a, ../b]\n",
+				"a/kustomization.yaml": "resources: [deploy.yaml]\n",
+				"a/deploy.yaml":        identityDeployment,
+				"b/kustomization.yaml": "resources: [cm.yaml]\n" + tc.sibling,
+				"b/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n",
+			}
+			require.Equal(t, tc.want, writersOf(t, files), name)
+		}
+	})
 	t.Run("a patch in a sibling chain does not", func(t *testing.T) {
 		files := map[string]string{
 			"o/kustomization.yaml": "resources: [../a, ../b]\n",
