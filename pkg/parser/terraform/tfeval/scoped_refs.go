@@ -283,6 +283,16 @@ func resolveSingleResourceRefs(
 	incomplete *ScopedIncomplete,
 ) {
 	if r.Body != nil {
+		if feAttr := r.Body.Attributes[metaArgForEach]; feAttr != nil {
+			idx.curForEachExpr = feAttr.Expr
+			idx.curInstanceKey = r.InstanceKey
+			idx.curForEachModAddr = r.ModuleAddress
+			defer func() {
+				idx.curForEachExpr = nil
+				idx.curInstanceKey = cty.NilVal
+				idx.curForEachModAddr = ""
+			}()
+		}
 		traceBodyRefs(idx, r.ModuleAddress, r.Body, r.DynamicCounts, "", evalCtx, resType, confirmed, inferred, incomplete)
 	}
 	resolveLiteralFallbackRefs(idx, r, selfID, resType, *confirmed, inferred, incomplete)
@@ -387,11 +397,13 @@ func resolveLiteralFallbackRefs(
 	incomplete *ScopedIncomplete,
 ) {
 	for attrName, val := range r.Attributes {
-		if len(confirmed[attrName]) > 0 {
+		unmarked, _ := val.UnmarkDeep()
+		isScalar := unmarked.IsKnown() && !unmarked.IsNull() && unmarked.Type() == cty.String
+		if isScalar && len(confirmed[attrName]) > 0 {
 			continue
 		}
 		for _, s := range extractKnownStrings(val) {
-			applyLiteralFallbackString(idx, s, attrName, selfID, resType, inferred, incomplete)
+			applyLiteralFallbackString(idx, s, attrName, selfID, resType, confirmed[attrName], inferred, incomplete)
 		}
 	}
 }
@@ -427,6 +439,7 @@ func extractKnownStrings(val cty.Value) []string {
 func applyLiteralFallbackString(
 	idx *rootRefIndex,
 	s, attrName, selfID, resType string,
+	confirmedByType map[string][]string,
 	inferred *TypedEdgeMap,
 	incomplete *ScopedIncomplete,
 ) {
@@ -435,7 +448,7 @@ func applyLiteralFallbackString(
 	case 1:
 		if truncated {
 			incomplete.MarkRef(resType, attrName)
-		} else {
+		} else if !slices.Contains(confirmedByType[cands[0].Type], cands[0].ID) {
 			AddTypedEdge(inferred, attrName, cands[0].Type, cands[0].ID)
 		}
 	case 0:
@@ -467,6 +480,9 @@ type rootRefIndex struct {
 	childrenByParentLabel map[string]map[string][]childCallRecord
 	literals              *LiteralCandidateIndex
 	walkedScopes          map[string]bool
+	curForEachExpr        hclsyntax.Expression
+	curInstanceKey        cty.Value
+	curForEachModAddr     string
 }
 
 func newRootRefIndex(resources []ResolvedResource, resIDs []string) *rootRefIndex {
@@ -927,12 +943,45 @@ func (idx *rootRefIndex) traceTraversal(
 	case KindData:
 		return idx.traceBlockRef(modAddr, KindData, trav[1:], visited, depth)
 	case rootEach:
-		return nil, true
+		return idx.traceEachRef(modAddr, trav, evalCtx, visited, depth)
 	case rootPath, rootTerraform, metaArgCount, scopedRootSelf:
 		return nil, false
 	default:
 		return idx.traceBlockRef(modAddr, KindResource, trav, visited, depth)
 	}
+}
+
+const scopedAttrValue = "value"
+
+func (idx *rootRefIndex) traceEachRef(
+	modAddr string,
+	trav hcl.Traversal,
+	evalCtx *hcl.EvalContext,
+	visited map[string]bool,
+	depth int,
+) ([]string, bool) {
+	if idx.curForEachExpr == nil || modAddr != idx.curForEachModAddr || len(trav) < 2 {
+		return nil, true
+	}
+	attr, ok := trav[1].(hcl.TraverseAttr)
+	if !ok || attr.Name != scopedAttrValue {
+		return nil, true
+	}
+	if idx.curInstanceKey == cty.NilVal || idx.curInstanceKey.IsNull() || !idx.curInstanceKey.IsKnown() {
+		return nil, true
+	}
+	key := modAddr + "::each.value"
+	if visited[key] {
+		return nil, true
+	}
+	visited[key] = true
+	defer delete(visited, key)
+	tail := append(hcl.Traversal{hcl.TraverseIndex{Key: idx.curInstanceKey}}, trav[2:]...)
+	targets, open := idx.traceExpr(modAddr, idx.curForEachExpr, tail, evalCtx, visited, depth+1)
+	if len(targets) > 0 && !open {
+		return targets, false
+	}
+	return nil, true
 }
 
 func (idx *rootRefIndex) traceLocalRef(
@@ -1311,6 +1360,21 @@ func (idx *rootRefIndex) selectBlockRefCandidates(
 	return nil, 2, true
 }
 
+const awsIAMPolicyDocType = "aws_iam_policy_document"
+
+var resourceIdentityAttrByType = map[string][]string{
+	scopedAttrBucket:              {"aws_s3_bucket", "google_storage_bucket"},
+	"key_id":                      {"aws_kms_key", "aws_kms_alias"},
+	"cluster_identifier":          {"aws_rds_cluster", "aws_redshift_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
+	"topic_arn":                   {"aws_sns_topic"},
+	"queue_url":                   {"aws_sqs_queue"},
+	"stream_arn":                  {"aws_kinesis_stream"},
+	"policy_data":                 {"google_iam_policy"},
+	"json":                        {awsIAMPolicyDocType},
+	"minified_json":               {awsIAMPolicyDocType},
+	"role_definition_resource_id": {"azurerm_role_definition"},
+}
+
 // IsResourceIdentityAttrForType reports whether attr is a self-identity
 // attribute of resourceType (as opposed to a foreign-key attribute like
 // `aws_subnet.vpc_id` / `aws_s3_bucket_logging.bucket` or a user map like
@@ -1320,27 +1384,7 @@ func IsResourceIdentityAttrForType(resourceType, attr string) bool {
 		return true
 	}
 	baseType := strings.TrimPrefix(resourceType, KindData+".")
-	switch attr {
-	case scopedAttrBucket:
-		return baseType == "aws_s3_bucket" || baseType == "google_storage_bucket"
-	case "key_id":
-		return baseType == "aws_kms_key" || baseType == "aws_kms_alias"
-	case "cluster_identifier":
-		return baseType == "aws_rds_cluster" || baseType == "aws_redshift_cluster" ||
-			baseType == "aws_docdb_cluster" || baseType == "aws_neptune_cluster"
-	case "topic_arn":
-		return baseType == "aws_sns_topic"
-	case "queue_url":
-		return baseType == "aws_sqs_queue"
-	case "stream_arn":
-		return baseType == "aws_kinesis_stream"
-	case "policy_data":
-		return baseType == "google_iam_policy"
-	case "json", "minified_json":
-		return baseType == "aws_iam_policy_document"
-	default:
-		return false
-	}
+	return slices.Contains(resourceIdentityAttrByType[attr], baseType)
 }
 
 // IsResourceIdentityAttr reports whether name is a universal Terraform
@@ -1349,7 +1393,7 @@ func IsResourceIdentityAttrForType(resourceType, attr string) bool {
 func IsResourceIdentityAttr(name string) bool {
 	switch name {
 	case "id", "arn", scopedAttrName, "bucket_domain_name", "bucket_regional_domain_name",
-		"self_link", "unique_id", "uri", "dns_name", "endpoint", "fqdn",
+		"self_link", "unique_id", "uri", "url", "dns_name", "endpoint", "fqdn",
 		"hostname", "domain_name":
 		return true
 	default:

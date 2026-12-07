@@ -370,8 +370,8 @@ func (pidx *planIndex) addPlanResource(
 
 	resType := planScopedResourceType(mode, typ)
 	if mode == tfjson.ManagedResourceMode && values != nil {
-		for _, nameAttr := range [...]string{planAttrBucket, planAttrName} {
-			if s, ok := values[nameAttr].(string); ok && s != "" {
+		for _, idAttr := range [...]string{planAttrBucket, planAttrName, planAttrID, "url", "role_definition_resource_id"} {
+			if s, ok := values[idAttr].(string); ok && s != "" {
 				pidx.literals.Add(s, resID, resType)
 			}
 		}
@@ -475,7 +475,7 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 			// Strip explicit null on top-level Plan resource argument.
 			continue
 		}
-		pv, pu, hasVal := projectPlanValue(v, u)
+		pv, pu, hasVal := projectPlanValue(v, u, false)
 		if hasVal && pv != nil {
 			attrs[k] = pv
 		}
@@ -487,7 +487,7 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 		if _, seen := values[k]; seen {
 			continue
 		}
-		if _, pu, _ := projectPlanValue(nil, ku); pu != nil {
+		if _, pu, _ := projectPlanValue(nil, ku, false); pu != nil {
 			unknowns[k] = pu
 		}
 	}
@@ -497,21 +497,33 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 	return attrs, unknowns
 }
 
-func projectPlanValue(val, unknown any) (projVal, projUnk any, hasVal bool) {
+func projectPlanValue(val, unknown any, stripNulls bool) (projVal, projUnk any, hasVal bool) {
 	if b, ok := unknown.(bool); ok && b {
 		return nil, true, false
 	}
-	switch u := unknown.(type) {
-	case map[string]any:
-		return projectPlanMap(val, u)
+	if uMap, ok := unknown.(map[string]any); ok {
+		return projectPlanMap(val, uMap, stripNulls)
+	}
+	if uSlice, ok := unknown.([]any); ok {
+		return projectPlanSlice(val, uSlice)
+	}
+	// Even when unknown is nil, recurse into slices and block objects so unset
+	// schema fields (null) inside nested Plan JSON blocks are stripped to match
+	// HCL's "null equals omitted" block-field semantics while preserving map nulls.
+	switch val.(type) {
 	case []any:
-		return projectPlanSlice(val, u)
+		return projectPlanSlice(val, nil)
+	case map[string]any:
+		if stripNulls {
+			return projectPlanMap(val, nil, true)
+		}
+		return val, nil, true
 	default:
 		return val, nil, true
 	}
 }
 
-func projectPlanMap(val any, u map[string]any) (projVal, projUnk any, hasVal bool) {
+func projectPlanMap(val any, u map[string]any, stripNulls bool) (projVal, projUnk any, hasVal bool) {
 	vm, ok := val.(map[string]any)
 	if !ok {
 		if len(u) == 0 {
@@ -522,7 +534,14 @@ func projectPlanMap(val any, u map[string]any) (projVal, projUnk any, hasVal boo
 	out := make(map[string]any, len(vm))
 	unkOut := make(map[string]any)
 	for k, v := range vm {
-		pv, pu, ph := projectPlanValue(v, u[k])
+		var ku any
+		if u != nil {
+			ku = u[k]
+		}
+		if stripNulls && ku == nil && v == nil {
+			continue
+		}
+		pv, pu, ph := projectPlanValue(v, ku, false)
 		if ph {
 			// Preserve map-member nulls (e.g. tags = { a = null }).
 			out[k] = pv
@@ -535,7 +554,7 @@ func projectPlanMap(val any, u map[string]any) (projVal, projUnk any, hasVal boo
 		if _, seen := vm[k]; seen {
 			continue
 		}
-		if _, pu, _ := projectPlanValue(nil, ku); pu != nil {
+		if _, pu, _ := projectPlanValue(nil, ku, false); pu != nil {
 			unkOut[k] = pu
 		}
 	}
@@ -565,7 +584,10 @@ func projectPlanSlice(val any, u []any) (projVal, projUnk any, hasVal bool) {
 		if i < len(u) {
 			eu = u[i]
 		}
-		pv, pu, ph := projectPlanValue(elem, eu)
+		// In Terraform Plan JSON, map elements of a slice represent nested
+		// blocks whose unset schema attributes are serialized as null.
+		_, elemIsBlock := elem.(map[string]any)
+		pv, pu, ph := projectPlanValue(elem, eu, elemIsBlock)
 		if i < len(vs) {
 			if ph {
 				out = append(out, pv)
@@ -693,7 +715,7 @@ func (pidx *planIndex) attachConfigResource(unit *engine.ScopedUnit, cr *tfjson.
 			// ActionRead outputs that are computed by the provider even though
 			// they are not written in configuration.expressions).
 			if cr.Mode != tfjson.DataResourceMode {
-				res.Unknowns = pruneUnconfiguredUnknowns(res.Unknowns, cr.Expressions, provHasDefaults)
+				res.Unknowns = pruneUnconfiguredUnknowns(res.Attrs, res.Unknowns, cr.Expressions, provHasDefaults)
 			}
 		}
 	}
@@ -715,13 +737,34 @@ func (pidx *planIndex) attachPlanExprMap(
 			attrPath = prefix + "." + attrName
 		}
 		if len(expr.References) > 0 {
-			targets, hasOpen := pidx.resolvePlanExprRefs(expr.References, modAddr, make(map[string]bool), 0)
-			applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen)
+			if slices.ContainsFunc(expr.References, func(r string) bool { return strings.Contains(r, "[count.index]") }) {
+				for _, id := range instanceIDs {
+					instRefs := substitutePlanCountIndex(expr.References, id)
+					targets, hasOpen := pidx.resolvePlanExprRefs(instRefs, modAddr, make(map[string]bool), 0)
+					applyPlanExprRefs(unit, []string{id}, attrPath, targets, hasOpen)
+				}
+			} else {
+				targets, hasOpen := pidx.resolvePlanExprRefs(expr.References, modAddr, make(map[string]bool), 0)
+				applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen)
+			}
 		}
 		for _, nested := range expr.NestedBlocks {
 			pidx.attachPlanExprMap(unit, nested, attrPath, modAddr, instanceIDs)
 		}
 	}
+}
+
+func substitutePlanCountIndex(refs []string, instanceID string) []string {
+	lb := strings.LastIndexByte(instanceID, '[')
+	if lb < 0 || !strings.HasSuffix(instanceID, "]") {
+		return refs
+	}
+	suffix := instanceID[lb:]
+	out := make([]string, len(refs))
+	for i, r := range refs {
+		out[i] = strings.ReplaceAll(r, "[count.index]", suffix)
+	}
+	return out
 }
 
 // applyPlanExprRefs records Plan JSON expression dependency targets. Because
@@ -758,6 +801,11 @@ func applyPlanExprRefs(
 					markUnitOpenRef(unit, res.Type, attrPath)
 				}
 			default:
+				for _, tid := range targets {
+					if target := unit.ByID[tid]; target != nil && planTargetMatchKind(res, attrPath, target) != planMatchContradicted {
+						tfeval.AddTypedEdge(&res.InferredRefs, attrPath, target.Type, target.ID)
+					}
+				}
 				markUnitOpenRef(unit, res.Type, attrPath)
 			}
 		}
@@ -990,7 +1038,10 @@ func (pidx *planIndex) resolvePlanBlockTraversal(trav hcl.Traversal, modAddr str
 		case 0:
 			return nil, false
 		default:
-			return nil, true
+			// Bare collection reference (e.g. `aws_s3_bucket.this` alongside
+			// `count.index` / `each.key`): return all instances as candidates
+			// while keeping open=true so absence checks stay conservative.
+			return append([]string(nil), cands...), true
 		}
 	}
 	if len(trav) > attrStepIdx {
@@ -1176,7 +1227,13 @@ func (pidx *planIndex) attachRootOutputReverseEdges(unit *engine.ScopedUnit, out
 	}
 }
 
-func pruneUnconfiguredUnknowns(unknowns map[string]any, exprs map[string]*tfjson.Expression, providerHasDefaultTags bool) map[string]any {
+const planAttrID = "id"
+
+func pruneUnconfiguredUnknowns(
+	attrs, unknowns map[string]any,
+	exprs map[string]*tfjson.Expression,
+	providerHasDefaultTags bool,
+) map[string]any {
 	if len(unknowns) == 0 {
 		return nil
 	}
@@ -1185,16 +1242,7 @@ func pruneUnconfiguredUnknowns(unknowns map[string]any, exprs map[string]*tfjson
 			continue
 		}
 		if k == planAttrTagsAll || k == planAttrEffLabels {
-			rawKey := planAttrTags
-			if k == planAttrEffLabels {
-				rawKey = planAttrLabels
-			}
-			// On fresh creates where neither the resource nor its provider
-			// configures tags/default_tags, Terraform marks tags_all as
-			// computed (after_unknown: true) even though effective tags are empty.
-			if !providerHasDefaultTags && isNullOrUnsetPlanExpr(exprs[rawKey]) {
-				delete(unknowns, k)
-			}
+			pruneEmptyPlanTagsUnknown(unknowns, exprs, k, providerHasDefaultTags)
 			continue
 		}
 		expr := exprs[k]
@@ -1202,19 +1250,51 @@ func pruneUnconfiguredUnknowns(unknowns map[string]any, exprs map[string]*tfjson
 			delete(unknowns, k)
 			continue
 		}
+		if restoreLiteralConstantUnknown(attrs, unknowns, k, u, expr) {
+			continue
+		}
 		if uSlice, ok := u.([]any); ok && len(expr.NestedBlocks) > 0 {
-			pruned := pruneUnconfiguredUnknownSlice(uSlice, expr.NestedBlocks)
-			if pruned == nil {
-				delete(unknowns, k)
-			} else {
-				unknowns[k] = pruned
-			}
+			pruneNestedPlanUnknowns(attrs, unknowns, k, uSlice, expr.NestedBlocks)
 		}
 	}
 	if len(unknowns) == 0 {
 		return nil
 	}
 	return unknowns
+}
+
+func pruneEmptyPlanTagsUnknown(unknowns map[string]any, exprs map[string]*tfjson.Expression, k string, providerHasDefaultTags bool) {
+	rawKey := planAttrTags
+	if k == planAttrEffLabels {
+		rawKey = planAttrLabels
+	}
+	if !providerHasDefaultTags && isNullOrUnsetPlanExpr(exprs[rawKey]) {
+		delete(unknowns, k)
+	}
+}
+
+func restoreLiteralConstantUnknown(attrs, unknowns map[string]any, k string, u any, expr *tfjson.Expression) bool {
+	b, isBool := u.(bool)
+	if !isBool || !b || expr.ConstantValue == nil || len(expr.References) > 0 || len(expr.NestedBlocks) > 0 {
+		return false
+	}
+	if attrs != nil {
+		attrs[k] = expr.ConstantValue
+	}
+	delete(unknowns, k)
+	return true
+}
+
+func pruneNestedPlanUnknowns(attrs, unknowns map[string]any, k string, uSlice []any, nested []map[string]*tfjson.Expression) {
+	var attrSlice []any
+	if attrs != nil {
+		attrSlice, _ = attrs[k].([]any)
+	}
+	if pruned := pruneUnconfiguredUnknownSlice(attrSlice, uSlice, nested); pruned == nil {
+		delete(unknowns, k)
+	} else {
+		unknowns[k] = pruned
+	}
 }
 
 func isNullOrUnsetPlanExpr(expr *tfjson.Expression) bool {
@@ -1224,7 +1304,7 @@ func isNullOrUnsetPlanExpr(expr *tfjson.Expression) bool {
 	return expr.ConstantValue == nil && len(expr.References) == 0 && len(expr.NestedBlocks) == 0
 }
 
-func pruneUnconfiguredUnknownSlice(uSlice []any, nested []map[string]*tfjson.Expression) []any {
+func pruneUnconfiguredUnknownSlice(attrSlice, uSlice []any, nested []map[string]*tfjson.Expression) []any {
 	hasAny := false
 	for i, elem := range uSlice {
 		if elem == nil {
@@ -1235,7 +1315,11 @@ func pruneUnconfiguredUnknownSlice(uSlice []any, nested []map[string]*tfjson.Exp
 			continue
 		}
 		if elemMap, ok := elem.(map[string]any); ok {
-			p := pruneUnconfiguredUnknowns(elemMap, nested[i], false)
+			var attrMap map[string]any
+			if i < len(attrSlice) {
+				attrMap, _ = attrSlice[i].(map[string]any)
+			}
+			p := pruneUnconfiguredUnknowns(attrMap, elemMap, nested[i], false)
 			if p == nil {
 				uSlice[i] = nil
 			} else {
@@ -1319,7 +1403,22 @@ func detectPlanScopedLine(
 		sections = []string{dataRoot}
 	}
 	var lines model.VulnerabilityLines
-	_ = file.UseLineInfoDocumentSections(ctx, sections, func(_ map[string]interface{}) error {
+	_ = file.UseLineInfoDocumentSections(ctx, sections, func(doc map[string]interface{}) error {
+		if lineNr := resolvePlanLineInfoPath(doc, kind, block.Type, block.Name, path); lineNr > 1 {
+			fileLines := file.Lines()
+			if lineNr <= len(fileLines) {
+				lines = model.VulnerabilityLines{
+					Line:         lineNr,
+					VulnLines:    detector.GetAdjacentVulnLines(lineNr-1, 3, fileLines),
+					ResolvedFile: file.FilePath,
+					VulnerablilityLocation: model.ResourceLocation{
+						Start: model.ResourceLine{Line: lineNr},
+						End:   model.ResourceLine{Line: lineNr},
+					},
+				}
+				return nil
+			}
+		}
 		lines = d.DetectLine(ctx, file, searchKey)
 		return nil
 	})
@@ -1327,6 +1426,128 @@ func detectPlanScopedLine(
 		lines = d.DetectLine(ctx, file.WithoutLineInfoView(), searchKey)
 	}
 	return lines
+}
+
+// resolvePlanLineInfoPath walks a Plan JSON LineInfoDocument through arbitrarily
+// nested arrays of objects (e.g. spec[0].container[0].security_context[0].privileged)
+// where json_line.go nests line markers under `_dd_lines._dd_<key>._dd_arr[i]`.
+// Handles both typed *model.LineObject maps (lazy loader) and plain JSON maps
+// (eager parser). If a trailing segment is absent, returns the deepest matched
+// parent line within the resource.
+func resolvePlanLineInfoPath(doc map[string]interface{}, kind, resType, resName string, path []any) int {
+	if doc == nil || len(path) == 0 {
+		return -1
+	}
+	sec, _ := doc[kind].(map[string]interface{})
+	byType, _ := sec[resType].(map[string]interface{})
+	resNode, _ := byType[resName].(map[string]interface{})
+	if resNode == nil {
+		return -1
+	}
+	lineMap := resNode["_dd_lines"]
+	if lineMap == nil {
+		return -1
+	}
+	var lineObj interface{}
+	bestLine := -1
+	for _, rawSeg := range path {
+		switch seg := rawSeg.(type) {
+		case string:
+			next, ok := planLineMapChild(lineMap, "_dd_"+seg)
+			if !ok {
+				return bestLine
+			}
+			lineObj = next
+			lineMap = nil
+			if l := planLineObjLine(next); l > 0 {
+				bestLine = l
+			}
+		case int, float64, json.Number:
+			idx, ok := planPathIndex(seg)
+			if !ok {
+				return bestLine
+			}
+			elem, ok := planLineObjArrElem(lineObj, idx)
+			if !ok {
+				return bestLine
+			}
+			lineMap = elem
+			lineObj = nil
+			if def, ok := planLineMapChild(lineMap, "_dd__default"); ok {
+				if l := planLineObjLine(def); l > 0 {
+					bestLine = l
+				}
+			}
+		default:
+			return bestLine
+		}
+	}
+	return bestLine
+}
+
+func planLineMapChild(m interface{}, key string) (interface{}, bool) {
+	switch t := m.(type) {
+	case map[string]*model.LineObject:
+		v, ok := t[key]
+		return v, ok && v != nil
+	case map[string]interface{}:
+		v, ok := t[key]
+		return v, ok && v != nil
+	default:
+		return nil, false
+	}
+}
+
+func planLineObjLine(lo interface{}) int {
+	switch t := lo.(type) {
+	case *model.LineObject:
+		if t != nil {
+			return t.Line
+		}
+	case map[string]interface{}:
+		switch n := t["_dd_line"].(type) {
+		case int:
+			return n
+		case float64:
+			return int(n)
+		case json.Number:
+			if i, err := n.Int64(); err == nil {
+				return int(i)
+			}
+		}
+	}
+	return -1
+}
+
+func planLineObjArrElem(lo interface{}, idx int) (interface{}, bool) {
+	if idx < 0 {
+		return nil, false
+	}
+	switch t := lo.(type) {
+	case *model.LineObject:
+		if t != nil && idx < len(t.Arr) {
+			return t.Arr[idx], true
+		}
+	case map[string]interface{}:
+		if arr, ok := t["_dd_arr"].([]interface{}); ok && idx < len(arr) {
+			return arr[idx], arr[idx] != nil
+		}
+	}
+	return nil, false
+}
+
+func planPathIndex(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case float64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
 }
 
 // formatPlanSearchKey builds a search key for the Plan JSON detector using
