@@ -353,13 +353,18 @@ func traceBodyRefs(
 // syntax is otherwise schema-ambiguous between map attributes and nested
 // blocks). References inside ordinary maps stay anchored at the map attribute
 // path just like native HCL.
-func isJSONOrdinaryMapAttr(name string) bool {
+func isJSONOrdinaryMapAttr(resType, name string) bool {
+	baseType := strings.TrimPrefix(resType, KindData+".")
 	switch name {
 	case "tags", "tags_all", "default_tags", "labels", "effective_labels",
 		"annotations", "variables", "environment", "triggers", "triggers_replace",
 		"match_labels", "node_selector", "selector", KindData, "string_data",
 		"binary_data", "dimensions", "headers":
 		return true
+	case "metadata":
+		return !strings.HasPrefix(baseType, "kubernetes_") && !strings.HasPrefix(baseType, "helm_")
+	case "parameters":
+		return strings.Contains(baseType, "cloudformation") || strings.Contains(baseType, "template_deployment")
 	default:
 		return false
 	}
@@ -379,11 +384,11 @@ func traceJSONNestedBlockAttrRef(
 	confirmed, inferred *TypedEdgeMap,
 	incomplete *ScopedIncomplete,
 ) bool {
-	if isJSONOrdinaryMapAttr(attrName) {
-		return false
-	}
 	switch e := expr.(type) {
 	case *hclsyntax.ObjectConsExpr:
+		if isJSONOrdinaryMapAttr(resType, attrName) {
+			return false
+		}
 		return traceJSONObjectBlockRef(idx, modAddr, attrPath, e, evalCtx, resType, confirmed, inferred, incomplete)
 	case *hclsyntax.TupleConsExpr:
 		if len(e.Exprs) == 0 {

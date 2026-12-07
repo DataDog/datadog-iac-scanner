@@ -687,11 +687,11 @@ func (pidx *planIndex) attachConfigResource(unit *engine.ScopedUnit, cr *tfjson.
 	}
 	provHasDefaults := pidx.providerHasDefTags[cr.ProviderConfigKey]
 	for _, id := range instanceIDs {
-		if res := unit.ByID[id]; res != nil && len(res.Unknowns) > 0 {
+		if res := unit.ByID[id]; res != nil {
 			// Preserve after_unknown for data sources (especially pending
 			// ActionRead outputs that are computed by the provider even though
 			// they are not written in configuration.expressions).
-			if cr.Mode != tfjson.DataResourceMode {
+			if len(res.Unknowns) > 0 && cr.Mode != tfjson.DataResourceMode {
 				res.Unknowns = pruneUnconfiguredUnknowns(res.Attrs, res.Unknowns, cr.Expressions, provHasDefaults)
 			}
 			stripPlannedNestedBlockNulls(res.Attrs, cr.Expressions)
