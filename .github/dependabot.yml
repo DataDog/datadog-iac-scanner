@@ -4,6 +4,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 2
     groups:
       gh-actions-packages:
         patterns:
@@ -12,11 +14,23 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 2
+    ignore:
+      # Temporarily paused; remove once upstream releases are verified again.
+      - dependency-name: "github.com/hashicorp/*"
   - package-ecosystem: "gomod"
     directory: "/.github/scripts/report"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 2
+    ignore:
+      # Temporarily paused; remove once upstream releases are verified again.
+      - dependency-name: "github.com/hashicorp/*"
   - package-ecosystem: "pip"
     directory: "/.github/scripts/lint-licenses"
     schedule:
       interval: "monthly"
+    cooldown:
+      default-days: 2
