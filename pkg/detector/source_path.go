@@ -58,6 +58,9 @@ func (d *DetectLine) DetectPath(ctx context.Context, file *model.FileMetadata, p
 	if impl, ok := d.detectors[file.Kind].(pathDetector); ok {
 		return impl.DetectPath(ctx, file, path, d.outputLines)
 	}
+	if file.Kind == model.KindKUSTOMIZE {
+		return detectKustomizePath(ctx, file)
+	}
 	if file.Kind != model.KindYAML && file.Kind != model.KindJSON {
 		return model.VulnerabilityLines{}, fmt.Errorf("structured source paths unsupported for %s", file.Kind)
 	}
@@ -280,6 +283,31 @@ func sourceLines(file *model.FileMetadata, line, output int) (model.Vulnerabilit
 		Line: line, ResolvedFile: file.FilePath, VulnLines: GetAdjacentVulnLines(line-1, output, lines),
 		LineWithVulnerability: lines[line-1], VulnerablilityLocation: loc, BlockLocation: loc,
 	}, nil
+}
+
+// detectKustomizePath reports a structured finding of a rendered object at file
+// level: the rendered path does not name a line of any source file.
+func detectKustomizePath(ctx context.Context, file *model.FileMetadata) (model.VulnerabilityLines, error) {
+	if err := ctx.Err(); err != nil {
+		return model.VulnerabilityLines{}, err
+	}
+	return sourceFallback(file, 1), nil
+}
+
+// sourceFallback preserves a structured finding when a rendered Kustomize path
+// cannot be mapped exactly to the source. It deliberately includes no source
+// text because that text may belong to a different document or generated value.
+func sourceFallback(file *model.FileMetadata, line int) model.VulnerabilityLines {
+	if line < 1 {
+		line = 1
+	}
+	loc := model.ResourceLocation{Start: model.ResourceLine{Line: line, Col: 1}, End: model.ResourceLine{Line: line, Col: 1}}
+	return model.VulnerabilityLines{
+		Line: line, ResolvedFile: file.FilePath,
+		VulnLines:              &[]model.CodeLine{{Position: line}},
+		VulnerablilityLocation: loc, RemediationLocation: loc, BlockLocation: loc,
+		SkipInlineSuppression: true,
+	}
 }
 
 func sameSourceLines(a, b []string) bool {

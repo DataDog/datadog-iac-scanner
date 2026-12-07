@@ -108,6 +108,22 @@ func TestFileMetadatas(t *testing.T) {
 	})
 }
 
+func TestKnownPathsIncludesKustomizeSourceProvenance(t *testing.T) {
+	canonical := "/repo/target.yaml"
+	lexical := "/repo/app/link.yaml"
+	attr := &KustomizeAttribution{SourcePaths: []string{lexical, canonical}}
+
+	resolved := &ResolvedHelm{FileName: canonical, Kustomize: attr}
+	resolvedPaths := resolved.KnownPaths()
+	require.Contains(t, resolvedPaths, canonical)
+	require.Contains(t, resolvedPaths, lexical)
+
+	metadata := &FileMetadata{FilePath: canonical, Kustomize: attr}
+	metadataPaths := metadata.KnownPaths()
+	require.Contains(t, metadataPaths, canonical)
+	require.Contains(t, metadataPaths, lexical)
+}
+
 func TestHelmInvocationsContaining(t *testing.T) {
 	invocations := HelmInvocations{
 		{RenderedLine: 3, RenderedEnd: 6, Position: ResourceLine{Line: 1}},
@@ -202,7 +218,7 @@ func TestDetectionView_ReleaseSubstringIndex(t *testing.T) {
 		return result
 	})
 	for i := range substringIndexAfterScans {
-		_, ok := view.LinesContaining(string(rune('a' + i%26)) + string(rune('A'+i/26)))
+		_, ok := view.LinesContaining(string(rune('a'+i%26)) + string(rune('A'+i/26)))
 		require.True(t, ok)
 	}
 	require.NotNil(t, view.linesLazy.index)
@@ -210,3 +226,12 @@ func TestDetectionView_ReleaseSubstringIndex(t *testing.T) {
 	require.Nil(t, view.linesLazy.index)
 	require.Zero(t, view.linesLazy.scans)
 }
+
+func keys(parts ...string) SourcePath {
+	path := make(SourcePath, 0, len(parts))
+	for _, p := range parts {
+		path = append(path, PathSegment{Key: p})
+	}
+	return path
+}
+

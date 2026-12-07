@@ -105,6 +105,9 @@ type Result struct {
 	Documents []model.ResolvedHelm
 	// Reads are the files the render consumed, sorted.
 	Reads []string
+	// LoadedDirs maps each kustomization read to the directories it was loaded
+	// from, which differ from its own when it is a symlink.
+	LoadedDirs map[string][]string
 	// MappingFailures counts documents whose source document was not found.
 	MappingFailures int
 	// RunNs is the time krusty spent building the ResMap; MapNs the time
@@ -345,7 +348,7 @@ func (r *Renderer) completeRender(ctx context.Context, a *adapter, out *runOutco
 		}
 		return nil, &RenderError{Reason: reason}
 	}
-	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), RunNs: out.runNs}
+	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs}
 	mapStart := time.Now()
 	if err := r.mapResources(res, out.m, out.kustFile, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the

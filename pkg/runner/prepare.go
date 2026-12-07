@@ -140,6 +140,10 @@ func prepareSources(ctx context.Context,
 		return err
 	}
 	files = coverage.withoutRaw(files)
+	if d, ok := src.(diskSource); ok {
+		files = renderKustomizeRoots(ctx, d.Kustomize(), d.ChartRoots(), services, files, scanID,
+			maxResolverDepth)
+	}
 
 	contextLogger.Info().Msgf("Collected %d files to process across %d parsers", len(files), len(services))
 

@@ -10,6 +10,12 @@ import "strings"
 // FileCommands reads the dd-iac-scan commands in the comments that open a
 // file, before the code starts.
 func FileCommands(commentToken, filePath, fileContent string) CommentsCommands {
+	return ContentCommands(commentToken, fileContent, strings.HasSuffix(filePath, ".yaml"))
+}
+
+// ContentCommands reads the same commands from content that has no file name,
+// such as a rendered document; yamlContent skips the "---" document markers.
+func ContentCommands(commentToken, fileContent string, yamlContent bool) CommentsCommands {
 	commentsCommands := make(CommentsCommands)
 	if commentToken == "" {
 		return commentsCommands
@@ -19,7 +25,7 @@ func FileCommands(commentToken, filePath, fileContent string) CommentsCommands {
 		if line == "" {
 			continue
 		}
-		if strings.HasSuffix(filePath, ".yaml") && strings.HasPrefix(line, "---") {
+		if yamlContent && strings.HasPrefix(line, "---") {
 			continue
 		}
 		if !strings.HasPrefix(line, commentToken) {

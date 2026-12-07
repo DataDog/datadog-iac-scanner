@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -992,4 +993,77 @@ func TestPathFilterGlobMatchesRenderedFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ignored.ExcludesAny(pod), "a glob drops the rendered template it names")
 	require.False(t, ignored.ExcludesAny(other))
+}
+
+func TestPathFilterWithAdditionalIgnore(t *testing.T) {
+	base, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	require.Same(t, base, base.WithAdditionalIgnore(nil), "a nil predicate changes nothing")
+
+	root := t.TempDir()
+	hidden := filepath.Join(root, "hidden", "a.yaml")
+	filter := base.WithAdditionalIgnore(func(p string) bool { return strings.Contains(p, "hidden") })
+	require.True(t, filter.ExcludesAny(hidden))
+	require.False(t, filter.ExcludesAny(filepath.Join(root, "shown", "a.yaml")))
+	require.False(t, base.ExcludesAny(hidden), "the original filter is unchanged")
+
+	var none *PathFilter
+	require.True(t, none.WithAdditionalIgnore(func(string) bool { return true }).ExcludesAny(hidden), "a nil filter takes a predicate too")
+}
+
+// TestPathFilterWithTargets: a scan pointed at files keeps what is known by a
+// path within a target, on top of ignore-paths and only-paths rather than
+// instead of them; the original filter and an unrestricted one are unchanged.
+func TestPathFilterWithTargets(t *testing.T) {
+	root := t.TempDir()
+	in := func(parts ...string) string { return filepath.Join(append([]string{root}, parts...)...) }
+	for name, tc := range map[string]struct {
+		ignore, only, targets []string
+		known                 []string
+		excluded              bool
+	}{
+		"the target file":                        {targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml"), in("app")}, excluded: false},
+		"a sibling the target does not name":     {targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "other.yaml"), in("app")}, excluded: true},
+		"a directory target keeps what is in it": {targets: []string{in("app")}, known: []string{in("app", "other.yaml")}, excluded: false},
+		"known by a path within a target":        {targets: []string{in("app", "deploy.yaml")}, known: []string{in("base", "x.yaml"), in("app", "deploy.yaml")}, excluded: false},
+		"an ignored path still drops":            {ignore: []string{in("app", "deploy.yaml")}, targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml")}, excluded: true},
+		"outside only-paths still drops":         {only: []string{in("b")}, targets: []string{in("app", "deploy.yaml")}, known: []string{in("app", "deploy.yaml")}, excluded: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, err := ExpandPathFilter(tc.ignore, tc.only)
+			require.NoError(t, err)
+			require.Equal(t, tc.excluded, base.WithTargets(tc.targets).ExcludesAny(tc.known...))
+		})
+	}
+	// Documents are known by canonical paths: a target reached through a
+	// symlink is the same file as the one its canonical path names.
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(in("real"), 0o755))
+	require.NoError(t, os.WriteFile(in("real", "Kustomization"), []byte("resources: []\n"), 0o600))
+	require.NoError(t, os.Symlink(in("real"), in("alias")))
+	viaAlias, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	viaAlias = viaAlias.WithTargets([]string{in("alias", "Kustomization")})
+	require.False(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"a target through a directory symlink keeps what its canonical path names")
+	require.True(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "other.yaml")))
+	// The canonical path does not admit a target the scan excludes by the path
+	// it was given.
+	ignoredAlias, err := ExpandPathFilter([]string{in("alias", "Kustomization")}, nil)
+	require.NoError(t, err)
+	ignoredAlias = ignoredAlias.WithTargets([]string{in("alias", "Kustomization")})
+	require.True(t, ignoredAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"an ignored target stays excluded through its canonical path")
+	gitignored := viaAlias.WithAdditionalIgnore(func(abs string) bool { return abs == in("alias", "Kustomization") })
+	gitignored = gitignored.WithTargets([]string{in("alias", "Kustomization")})
+	require.True(t, gitignored.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"a gitignored target stays excluded through its canonical path")
+
+	var none *PathFilter
+	require.True(t, none.WithTargets([]string{in("a")}).ExcludesAny(in("b")), "a nil filter takes targets too")
+	unrestricted, err := ExpandPathFilter(nil, nil)
+	require.NoError(t, err)
+	unrestricted.WithTargets([]string{in("a")})
+	require.False(t, unrestricted.ExcludesAny(in("b")), "the original filter is unchanged")
 }
