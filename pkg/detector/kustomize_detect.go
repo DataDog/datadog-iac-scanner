@@ -2,6 +2,7 @@ package detector
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -16,10 +17,13 @@ import (
 // own document, under the name and namespace written there.
 //
 // The line is claimed only when no transformer above the source could have
-// written the field. Otherwise, or when the source does not hold the field, the
-// finding is reported at the start of the object's document: the right object,
-// with no excerpt and no inline suppression, since that line is not the field.
-// An object not mapped to a source document is reported on its file.
+// written the field, and only for what the key names: an element picked by
+// index is resolved in the source document, and a key the source holds only in
+// part is claimed for the part when what is missing is a field, which a scan
+// reports on its parent. Otherwise, or when the source does not hold the field,
+// the finding is reported at the start of the object's document: the right
+// object, with no excerpt and no inline suppression, since that line is not the
+// field. An object not mapped to a source document is reported on its file.
 func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMetadata, searchKey string) model.VulnerabilityLines {
 	d.source.mu.Lock()
 	defer d.source.mu.Unlock()
@@ -37,24 +41,30 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
-	lines := file.Lines()
-	end := len(lines)
-	if index+1 < len(documents) {
-		end = documents[index+1].Line - 1
-	}
-	for end > start && isDocumentSeparator(lines[end-1]) {
-		end--
-	}
-	if start < 1 || start > end || end > len(lines) {
+	if path, indexed, ok := searchKeyStructure(searchKey); indexed {
+		// The text matcher cannot tell the elements of a list apart by index.
+		if !ok {
+			return fallback
+		}
+		line, err := d.source.writtenNodeLineStrict(ctx, documents[index], path)
+		if err != nil {
+			return fallback
+		}
+		if got, err := sourceLines(file, line, d.outputLines); err == nil {
+			return got
+		}
 		return fallback
 	}
-	span := append([]string(nil), lines[start-1:end]...)
+	span, ok := documentSpan(file, documents, index)
+	if !ok {
+		return fallback
+	}
 	scoped := &model.FileMetadata{FilePath: file.FilePath, OriginalData: strings.Join(span, "\n"), Kind: file.Kind}
 	scoped.LinesOriginalData = &span
 	// A search that finds nothing is expected here, not a warning.
 	quiet := zerolog.Nop().WithContext(ctx)
-	got := defaultDetectLine{}.DetectLine(quiet, scoped, SourceSearchKey(a, searchKey), d.outputLines)
-	if got.Line < 1 {
+	got, unmatched := defaultDetectLine{}.detect(quiet, scoped, SourceSearchKey(a, searchKey), d.outputLines)
+	if got.Line < 1 || selectsElement(unmatched) {
 		return fallback
 	}
 	shiftLines(&got, start-1)
@@ -62,18 +72,48 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	return got
 }
 
+// documentSpan returns the lines of the document at index, without the blank
+// lines, comments and separator after it.
+func documentSpan(file *model.FileMetadata, documents []*yaml.Node, index int) ([]string, bool) {
+	lines := file.Lines()
+	start, end := documents[index].Line, len(lines)
+	if index+1 < len(documents) {
+		end = documents[index+1].Line - 1
+	}
+	for end > start && isDocumentSeparator(lines[end-1]) {
+		end--
+	}
+	if start < 1 || start > end || end > len(lines) {
+		return nil, false
+	}
+	return append([]string(nil), lines[start-1:end]...), true
+}
+
+// selectsElement reports whether the segments of a search key a text match did
+// not reach pick an element by what it holds (name={{web}}): the source has no
+// such element, which is not the absence of a field.
+func selectsElement(unmatched []string) bool {
+	return slices.ContainsFunc(unmatched, func(segment string) bool { return strings.Contains(segment, "=") })
+}
+
 // SourceSearchKey rewrites the rendered metadata name and namespace of a's
 // resource in searchKey to the ones written in its source file; other values
-// that happen to equal them, such as a container name, are left alone.
+// that happen to equal them, such as a container name, are left alone. A
+// namespace only the render has is dropped: the key already names the document.
 func SourceSearchKey(a *model.KustomizeAttribution, searchKey string) string {
 	if a.SourceName != "" && a.RenderedName != a.SourceName {
 		searchKey = strings.ReplaceAll(searchKey, "metadata.name={{"+a.RenderedName+"}}", "metadata.name={{"+a.SourceName+"}}")
 	}
-	if a.RenderedNamespace != "" && a.SourceNamespace != "" && a.RenderedNamespace != a.SourceNamespace {
-		searchKey = strings.ReplaceAll(searchKey, "metadata.namespace={{"+a.RenderedNamespace+"}}",
-			"metadata.namespace={{"+a.SourceNamespace+"}}")
+	if a.RenderedNamespace == "" || a.RenderedNamespace == a.SourceNamespace {
+		return searchKey
 	}
-	return searchKey
+	rendered := "metadata.namespace={{" + a.RenderedNamespace + "}}"
+	if a.SourceNamespace != "" {
+		return strings.ReplaceAll(searchKey, rendered, "metadata.namespace={{"+a.SourceNamespace+"}}")
+	}
+	searchKey = strings.ReplaceAll(searchKey, "."+rendered+".", ".")
+	searchKey = strings.TrimSuffix(searchKey, "."+rendered)
+	return strings.TrimPrefix(searchKey, rendered+".")
 }
 
 // searchKeyFields reads the field a search key points at as a source path, for
@@ -98,6 +138,40 @@ func searchKeyFields(searchKey string) model.SourcePath {
 		}
 	}
 	return path
+}
+
+// searchKeyStructure reads a search key as a path in its object's document:
+// without the name and namespace that pick the object, which the document is
+// already. indexed reports a key that picks an element by index, and ok that
+// the path can be followed as it is: a key that also picks an element by what
+// it holds cannot.
+func searchKeyStructure(searchKey string) (path model.SourcePath, indexed, ok bool) {
+	segments, _ := splitLegacySearchKey(searchKey, splitLiteralDots)
+	ok = true
+	for i := 0; i < len(segments); i++ {
+		if segments[i] == "metadata" && i+2 < len(segments) &&
+			(strings.HasPrefix(segments[i+1], "name=") || strings.HasPrefix(segments[i+1], "namespace=")) {
+			i++
+			continue
+		}
+		key, _, selector := strings.Cut(segments[i], "=")
+		key, indexes := splitIndexes(key)
+		if selector && i < len(segments)-1 {
+			ok = false
+			continue
+		}
+		if n, err := strconv.Atoi(key); err == nil {
+			path = append(path, model.PathSegment{Index: n, IsIndex: true})
+			indexed = true
+		} else if key != "" {
+			path = append(path, model.PathSegment{Key: key})
+		}
+		for _, n := range indexes {
+			path = append(path, model.PathSegment{Index: n, IsIndex: true})
+			indexed = true
+		}
+	}
+	return path, indexed, ok
 }
 
 // splitIndexes splits trailing [n] indexes off a key segment.

@@ -3042,6 +3042,28 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
 		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
 	})
+	t.Run("generators rename what refers to them", func(t *testing.T) {
+		for name, overlay := range map[string]string{
+			"configMapGenerator": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n",
+			"secretGenerator":    "secretGenerator:\n- name: sec\n  literals: [A=b]\n",
+		} {
+			w := writersOf(t, with(overlay, nil))
+			require.Equal(t, model.KustomizeWriters{Names: true}, w, "%s: a hash suffix rewrites the names that refer to the generated object", name)
+		}
+	})
+	t.Run("transformers that write any field", func(t *testing.T) {
+		for name, overlay := range map[string]string{
+			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",
+			"labels fieldSpec": "labels:\n- pairs: {a: b}\n  fields:\n  - path: spec/template/spec/containers/securityContext\n    create: true\n",
+		} {
+			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
+		}
+	})
+	t.Run("build metadata writes labels and annotations", func(t *testing.T) {
+		w := writersOf(t, with("buildMetadata: [managedByLabel]\n", nil))
+		require.True(t, w.Metadata)
+		require.False(t, w.Any)
+	})
 	t.Run("a patch in the base chain counts", func(t *testing.T) {
 		files := map[string]string{
 			"o/kustomization.yaml":    "resources: [../base]\n",

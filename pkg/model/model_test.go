@@ -253,6 +253,15 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("spec", "template", "spec", "volumes", "configMap", "name")),
 		"name references are rewritten wherever they appear")
 	require.False(t, KustomizeWriters{Names: true}.MayWrite(privileged))
+	// Kustomize's name references: fields that hold another object's name under
+	// other keys, and annotations that name one.
+	for _, field := range []string{"serviceAccountName", "secretName", "claimName", "storageClassName", "priorityClassName",
+		"serviceName", "volumeName", "ingressClassName", "resourceNames"} {
+		require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("spec", "template", "spec", field)), field)
+		require.False(t, KustomizeWriters{Images: true, Replicas: true, Namespaces: true, Metadata: true}.MayWrite(
+			keys("spec", "template", "spec", field)), field)
+	}
+	require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("metadata", "annotations", "nginx.ingress.kubernetes.io/auth-secret")))
 	require.True(t, KustomizeWriters{Namespaces: true}.MayWrite(keys("metadata", "namespace")))
 	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("metadata", "labels", "app")))
 	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("spec", "selector", "matchLabels", "app")))

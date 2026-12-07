@@ -368,7 +368,7 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 		"a field absent from the source, as a scan reports it": {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{}, "web", 10, true},
 		"a field absent from the source, patched":              {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{Any: true}, "web", 6, false},
 		"the same key in the third document":                   {strings.ReplaceAll(privileged, "dev-web", "dev-other"), 2, model.KustomizeWriters{}, "other", 29, true},
-		"another document's field is never borrowed":           {"metadata.name={{dev-first}}.spec.template.spec.containers.name={{web}}.securityContext.privileged", 0, model.KustomizeWriters{}, "first", 4, true},
+		"another document's field is never borrowed":           {"metadata.name={{dev-first}}.spec.template.spec.containers.name={{web}}.securityContext.privileged", 0, model.KustomizeWriters{}, "first", 1, false},
 		"object not mapped to a source document":               {privileged, -1, model.KustomizeWriters{}, "web", 1, false},
 		"a name under a name transformer":                      {"metadata.name={{dev-web}}", 1, model.KustomizeWriters{Names: true}, "web", 6, false},
 	} {
@@ -386,6 +386,57 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 			}
 			require.True(t, got.SkipInlineSuppression, "a document-level location has no line to ignore")
 			require.Empty(t, got.LineWithVulnerability, "no excerpt is shown for a location that is not the field")
+		})
+	}
+}
+
+// TestKustomizeSearchKeyOnlyClaimsWhatItMatched: the line of a search key is
+// claimed only for the field the key names. An element picked by index is
+// resolved in the source document, never by the first element a text search
+// finds; a selector the source does not hold, such as a namespace only the
+// render has, or an index it does not reach, is reported at the object.
+func TestKustomizeSearchKeyOnlyClaimsWhatItMatched(t *testing.T) {
+	source := strings.Join([]string{
+		"apiVersion: v1", "kind: Pod", "metadata:", "  name: pod", // 1-4
+		"spec:", "  containers:", // 5-6
+		"    # dd-iac-scan ignore-line",                                            // 7
+		"    - name: first", "      securityContext:", "        privileged: false", // 8-10
+		"    - name: second", "      securityContext:", "        privileged: true", // 11-13
+		"",
+	}, "\n")
+	pod := "metadata.name={{dev-pod}}."
+	for name, tc := range map[string]struct {
+		key       string
+		namespace [2]string // rendered, source
+		writers   model.KustomizeWriters
+		want      int // the line of the field; zero when it is reported at the object
+	}{
+		"an indexed element is the one the index names": {pod + "spec.containers.1.securityContext.privileged", [2]string{}, model.KustomizeWriters{}, 13},
+		"a bracket index names the same element":        {pod + "spec.containers[1].securityContext.privileged", [2]string{}, model.KustomizeWriters{}, 13},
+		"the first element by index":                    {pod + "spec.containers.0.securityContext.privileged", [2]string{}, model.KustomizeWriters{}, 10},
+		"an index the source does not reach":            {pod + "spec.containers.5.securityContext.privileged", [2]string{}, model.KustomizeWriters{}, 0},
+		"an index with a selector is not resolved by position": {pod + "spec.containers.name={{second}}.ports.0.containerPort",
+			[2]string{}, model.KustomizeWriters{}, 0},
+		"a namespace only the render has is not searched": {pod + "metadata.namespace={{dev}}.spec.containers.name={{second}}.securityContext.privileged",
+			[2]string{"dev", ""}, model.KustomizeWriters{Namespaces: true}, 13},
+		"a namespace the source names but does not hold": {pod + "metadata.namespace={{dev}}.spec.containers.name={{second}}.securityContext.privileged",
+			[2]string{"dev", "prod"}, model.KustomizeWriters{Namespaces: true}, 0},
+		"an element the source does not hold":       {pod + "spec.containers.name={{third}}.securityContext.privileged", [2]string{}, model.KustomizeWriters{}, 0},
+		"a name reference under a name transformer": {pod + "spec.serviceAccountName", [2]string{}, model.KustomizeWriters{Names: true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "pod.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
+				SourceDocumentIndex: 0, Kustomize: &model.KustomizeAttribution{Kind: "Pod", SourceName: "pod", RenderedName: "dev-pod",
+					RenderedNamespace: tc.namespace[0], SourceNamespace: tc.namespace[1], Writers: tc.writers}}
+			got := NewDetectLine(3).DetectLine(context.Background(), file, tc.key)
+			if tc.want > 0 {
+				require.Equal(t, tc.want, got.Line)
+				require.False(t, got.SkipInlineSuppression, "an exact line honors an ignore comment on it")
+				return
+			}
+			require.Equal(t, 1, got.Line, "reported at the start of the object's document")
+			require.True(t, got.SkipInlineSuppression, "a document-level location has no line to ignore")
+			require.Empty(t, got.LineWithVulnerability)
 		})
 	}
 }

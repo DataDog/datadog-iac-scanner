@@ -279,12 +279,17 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	chain := g.record(attr, doc.FileName)
-	if attr.Generator == nil {
-		attr.Writers = r.fieldWriters(chain, g.count(doc.FileName) == 1)
-	}
+	r.attributeWriters(attr, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
+}
+
+// attributeWriters records which fields the kustomizations above attr's source
+// may have written. A generated object has no source file to write.
+func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, chain []string, proven bool) {
+	if attr.Generator == nil {
+		attr.Writers = r.fieldWriters(chain, proven)
+	}
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
@@ -298,32 +303,47 @@ func (r *Renderer) fieldWriters(chain []string, proven bool) model.KustomizeWrit
 	for _, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
-			w.Any = true
-			continue
+			return model.KustomizeWriters{Any: true}
 		}
-		w.Any = w.Any || writesAnyField(k)
-		w.Images = w.Images || len(k.Images) > 0
-		w.Replicas = w.Replicas || len(k.Replicas) > 0
-		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != ""
-		w.Namespaces = w.Namespaces || k.Namespace != ""
-		w.Metadata = w.Metadata || writesMetadata(k)
+		kw := kustomizationWriters(k)
+		w.Any = w.Any || kw.Any
+		w.Images = w.Images || kw.Images
+		w.Replicas = w.Replicas || kw.Replicas
+		w.Names = w.Names || kw.Names
+		w.Namespaces = w.Namespaces || kw.Namespaces
+		w.Metadata = w.Metadata || kw.Metadata
 	}
 	return w
 }
 
-// writesAnyField reports whether k applies a transformer that can write any
-// field of the objects below it.
-func writesAnyField(k *types.Kustomization) bool {
-	return len(k.Patches) > 0 || len(k.PatchesStrategicMerge) > 0 || //nolint:staticcheck // legacy patchesStrategicMerge
-		len(k.PatchesJson6902) > 0 || //nolint:staticcheck // legacy patchesJson6902
-		len(k.Replacements) > 0 || len(k.Components) > 0 || len(k.Configurations) > 0 || len(k.Crds) > 0
-}
-
-// writesMetadata reports whether k sets labels or annotations on the objects
-// below it, selectors included.
-func writesMetadata(k *types.Kustomization) bool {
-	return len(k.CommonLabels) > 0 || //nolint:staticcheck // legacy kustomizations still declare commonLabels
-		len(k.Labels) > 0 || len(k.CommonAnnotations) > 0
+// kustomizationWriters reports which fields k may write in the objects below
+// it. The fields that load or generate objects, order the build or only
+// configure patches write none; the field transformers write what their name
+// suggests. Any other field that is set may write any field, including one
+// added to the schema later, so a transformer this does not know of fails
+// toward the object's start.
+func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
+	w := model.KustomizeWriters{
+		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
+		Replicas:   len(k.Replicas) > 0,
+		Names:      k.NamePrefix != "" || k.NameSuffix != "" || len(k.ConfigMapGenerator) > 0 || len(k.SecretGenerator) > 0,
+		Namespaces: k.Namespace != "",
+		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
+			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
+	}
+	// A label with field specs of its own can write any field.
+	w.Any = slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
+	rest := *k
+	rest.TypeMeta, rest.MetaData = types.TypeMeta{}, nil
+	rest.Resources, rest.Bases = nil, nil //nolint:staticcheck // legacy bases
+	rest.GeneratorOptions, rest.SortOptions, rest.OpenAPI = nil, nil, nil
+	rest.HelmGlobals, rest.HelmCharts, rest.HelmChartInflationGenerator = nil, nil, nil //nolint:staticcheck // legacy chart inflation
+	rest.Images, rest.ImageTags, rest.Replicas = nil, nil, nil                          //nolint:staticcheck // legacy imageTags
+	rest.NamePrefix, rest.NameSuffix, rest.Namespace = "", "", ""
+	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
+	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
+	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
+	return w
 }
 
 // matchGenerator returns the generator entry of genKind in file attr renders.
