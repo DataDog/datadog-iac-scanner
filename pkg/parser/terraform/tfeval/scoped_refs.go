@@ -1049,6 +1049,32 @@ func (idx *rootRefIndex) traceTraversal(
 
 const scopedAttrValue = "value"
 
+func (idx *rootRefIndex) rebindForEach(r *ResolvedResource) func() {
+	prevExpr := idx.curForEachExpr
+	prevKey := idx.curInstanceKey
+	prevMod := idx.curForEachModAddr
+	if r != nil && r.Body != nil {
+		if feAttr := r.Body.Attributes[metaArgForEach]; feAttr != nil {
+			idx.curForEachExpr = feAttr.Expr
+			idx.curInstanceKey = r.InstanceKey
+			idx.curForEachModAddr = r.ModuleAddress
+		} else {
+			idx.curForEachExpr = nil
+			idx.curInstanceKey = cty.NilVal
+			idx.curForEachModAddr = ""
+		}
+	} else {
+		idx.curForEachExpr = nil
+		idx.curInstanceKey = cty.NilVal
+		idx.curForEachModAddr = ""
+	}
+	return func() {
+		idx.curForEachExpr = prevExpr
+		idx.curInstanceKey = prevKey
+		idx.curForEachModAddr = prevMod
+	}
+}
+
 func (idx *rootRefIndex) traceEachRef(
 	modAddr string,
 	trav hcl.Traversal,
@@ -1087,6 +1113,8 @@ func (idx *rootRefIndex) traceLocalRef(
 	visited map[string]bool,
 	depth int,
 ) ([]string, bool) {
+	restore := idx.rebindForEach(nil)
+	defer restore()
 	attr, ok := trav[1].(hcl.TraverseAttr)
 	if !ok {
 		return nil, true
@@ -1220,6 +1248,8 @@ func (idx *rootRefIndex) traceVarRef(
 	visited map[string]bool,
 	depth int,
 ) ([]string, bool) {
+	restore := idx.rebindForEach(nil)
+	defer restore()
 	attr, ok := trav[1].(hcl.TraverseAttr)
 	if !ok {
 		return nil, true
@@ -1419,7 +1449,9 @@ func (idx *rootRefIndex) traceTargetAttrExpr(
 			return nil, true, true
 		}
 		visited[key] = true
+		restore := idx.rebindForEach(c.res)
 		subTargets, subOpen := idx.traceExpr(c.res.ModuleAddress, attr.Expr, tail, scopedEvalContext(c.res), visited, depth+1)
+		restore()
 		delete(visited, key)
 		for _, t := range subTargets {
 			if !slices.Contains(allTargets, t) {

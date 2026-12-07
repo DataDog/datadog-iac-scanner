@@ -475,7 +475,7 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 			// Strip explicit null on top-level Plan resource argument.
 			continue
 		}
-		pv, pu, hasVal := projectPlanValue(v, u, false)
+		pv, pu, hasVal := projectPlanValue(v, u)
 		if hasVal && pv != nil {
 			attrs[k] = pv
 		}
@@ -487,7 +487,7 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 		if _, seen := values[k]; seen {
 			continue
 		}
-		if _, pu, _ := projectPlanValue(nil, ku, false); pu != nil {
+		if _, pu, _ := projectPlanValue(nil, ku); pu != nil {
 			unknowns[k] = pu
 		}
 	}
@@ -497,33 +497,20 @@ func projectPlanRootAttrs(values map[string]any, afterUnknown any) (attrs, unkno
 	return attrs, unknowns
 }
 
-func projectPlanValue(val, unknown any, stripNulls bool) (projVal, projUnk any, hasVal bool) {
+func projectPlanValue(val, unknown any) (projVal, projUnk any, hasVal bool) {
 	if b, ok := unknown.(bool); ok && b {
 		return nil, true, false
 	}
 	if uMap, ok := unknown.(map[string]any); ok {
-		return projectPlanMap(val, uMap, stripNulls)
+		return projectPlanMap(val, uMap)
 	}
 	if uSlice, ok := unknown.([]any); ok {
 		return projectPlanSlice(val, uSlice)
 	}
-	// Even when unknown is nil, recurse into slices and block objects so unset
-	// schema fields (null) inside nested Plan JSON blocks are stripped to match
-	// HCL's "null equals omitted" block-field semantics while preserving map nulls.
-	switch val.(type) {
-	case []any:
-		return projectPlanSlice(val, nil)
-	case map[string]any:
-		if stripNulls {
-			return projectPlanMap(val, nil, true)
-		}
-		return val, nil, true
-	default:
-		return val, nil, true
-	}
+	return val, nil, true
 }
 
-func projectPlanMap(val any, u map[string]any, stripNulls bool) (projVal, projUnk any, hasVal bool) {
+func projectPlanMap(val any, u map[string]any) (projVal, projUnk any, hasVal bool) {
 	vm, ok := val.(map[string]any)
 	if !ok {
 		if len(u) == 0 {
@@ -534,14 +521,7 @@ func projectPlanMap(val any, u map[string]any, stripNulls bool) (projVal, projUn
 	out := make(map[string]any, len(vm))
 	unkOut := make(map[string]any)
 	for k, v := range vm {
-		var ku any
-		if u != nil {
-			ku = u[k]
-		}
-		if stripNulls && ku == nil && v == nil {
-			continue
-		}
-		pv, pu, ph := projectPlanValue(v, ku, false)
+		pv, pu, ph := projectPlanValue(v, u[k])
 		if ph {
 			// Preserve map-member nulls (e.g. tags = { a = null }).
 			out[k] = pv
@@ -554,7 +534,7 @@ func projectPlanMap(val any, u map[string]any, stripNulls bool) (projVal, projUn
 		if _, seen := vm[k]; seen {
 			continue
 		}
-		if _, pu, _ := projectPlanValue(nil, ku, false); pu != nil {
+		if _, pu, _ := projectPlanValue(nil, ku); pu != nil {
 			unkOut[k] = pu
 		}
 	}
@@ -584,10 +564,7 @@ func projectPlanSlice(val any, u []any) (projVal, projUnk any, hasVal bool) {
 		if i < len(u) {
 			eu = u[i]
 		}
-		// In Terraform Plan JSON, map elements of a slice represent nested
-		// blocks whose unset schema attributes are serialized as null.
-		_, elemIsBlock := elem.(map[string]any)
-		pv, pu, ph := projectPlanValue(elem, eu, elemIsBlock)
+		pv, pu, ph := projectPlanValue(elem, eu)
 		if i < len(vs) {
 			if ph {
 				out = append(out, pv)
@@ -717,9 +694,43 @@ func (pidx *planIndex) attachConfigResource(unit *engine.ScopedUnit, cr *tfjson.
 			if cr.Mode != tfjson.DataResourceMode {
 				res.Unknowns = pruneUnconfiguredUnknowns(res.Attrs, res.Unknowns, cr.Expressions, provHasDefaults)
 			}
+			stripPlannedNestedBlockNulls(res.Attrs, cr.Expressions)
 		}
 	}
 	pidx.attachPlanExprMap(unit, cr.Expressions, "", modAddr, instanceIDs)
+}
+
+// stripPlannedNestedBlockNulls removes unset null schema fields inside
+// configuration-backed nested blocks (expr.NestedBlocks) while preserving
+// ordinary map-member and object-valued list attribute nulls (e.g.
+// terraform_data.input = [{ keep = null }]).
+func stripPlannedNestedBlockNulls(attrs map[string]any, exprs map[string]*tfjson.Expression) {
+	if len(attrs) == 0 || len(exprs) == 0 {
+		return
+	}
+	for k, expr := range exprs {
+		if expr == nil || len(expr.NestedBlocks) == 0 {
+			continue
+		}
+		slice, ok := attrs[k].([]any)
+		if !ok {
+			continue
+		}
+		for i, elem := range slice {
+			blockMap, ok := elem.(map[string]any)
+			if !ok {
+				continue
+			}
+			for bk, bv := range blockMap {
+				if bv == nil {
+					delete(blockMap, bk)
+				}
+			}
+			if i < len(expr.NestedBlocks) {
+				stripPlannedNestedBlockNulls(blockMap, expr.NestedBlocks[i])
+			}
+		}
+	}
 }
 
 func (pidx *planIndex) attachPlanExprMap(
@@ -1405,17 +1416,8 @@ func detectPlanScopedLine(
 	var lines model.VulnerabilityLines
 	_ = file.UseLineInfoDocumentSections(ctx, sections, func(doc map[string]interface{}) error {
 		if lineNr := resolvePlanLineInfoPath(doc, kind, block.Type, block.Name, path); lineNr > 1 {
-			fileLines := file.Lines()
-			if lineNr <= len(fileLines) {
-				lines = model.VulnerabilityLines{
-					Line:         lineNr,
-					VulnLines:    detector.GetAdjacentVulnLines(lineNr-1, 3, fileLines),
-					ResolvedFile: file.FilePath,
-					VulnerablilityLocation: model.ResourceLocation{
-						Start: model.ResourceLine{Line: lineNr},
-						End:   model.ResourceLine{Line: lineNr},
-					},
-				}
+			if resolved, ok := buildPlanLineMatch(file, lineNr); ok {
+				lines = resolved
 				return nil
 			}
 		}
@@ -1428,9 +1430,26 @@ func detectPlanScopedLine(
 	return lines
 }
 
-// resolvePlanLineInfoPath walks a Plan JSON LineInfoDocument through arbitrarily
-// nested arrays of objects (e.g. spec[0].container[0].security_context[0].privileged)
-// where json_line.go nests line markers under `_dd_lines._dd_<key>._dd_arr[i]`.
+func buildPlanLineMatch(file *model.FileMetadata, lineNr int) (model.VulnerabilityLines, bool) {
+	fileLines := file.Lines()
+	if lineNr <= 1 || lineNr > len(fileLines) {
+		return model.VulnerabilityLines{}, false
+	}
+	return model.VulnerabilityLines{
+		Line:         lineNr,
+		VulnLines:    detector.GetAdjacentVulnLines(lineNr-1, 3, fileLines),
+		ResolvedFile: file.FilePath,
+		VulnerablilityLocation: model.ResourceLocation{
+			Start: model.ResourceLine{Line: lineNr},
+			End:   model.ResourceLine{Line: lineNr},
+		},
+	}, true
+}
+
+// resolvePlanLineInfoPath walks a Plan JSON LineInfoDocument through nested
+// objects (e.g. tags.Owner, metadata.enable-oslogin) and nested arrays of
+// objects (e.g. spec[0].container[0].security_context[0].privileged) where
+// json_line.go stores line markers under `_dd_lines._dd_<key>._dd_arr[i]`.
 // Handles both typed *model.LineObject maps (lazy loader) and plain JSON maps
 // (eager parser). If a trailing segment is absent, returns the deepest matched
 // parent line within the resource.
@@ -1444,6 +1463,8 @@ func resolvePlanLineInfoPath(doc map[string]interface{}, kind, resType, resName 
 	if resNode == nil {
 		return -1
 	}
+	curNode := resNode
+	var curArr []interface{}
 	lineMap := resNode["_dd_lines"]
 	if lineMap == nil {
 		return -1
@@ -1458,7 +1479,7 @@ func resolvePlanLineInfoPath(doc map[string]interface{}, kind, resType, resName 
 				return bestLine
 			}
 			lineObj = next
-			lineMap = nil
+			curNode, curArr, lineMap = planLineChildStep(curNode, seg)
 			if l := planLineObjLine(next); l > 0 {
 				bestLine = l
 			}
@@ -1473,6 +1494,7 @@ func resolvePlanLineInfoPath(doc map[string]interface{}, kind, resType, resName 
 			}
 			lineMap = elem
 			lineObj = nil
+			curNode, curArr = planLineArrStep(curArr, idx)
 			if def, ok := planLineMapChild(lineMap, "_dd__default"); ok {
 				if l := planLineObjLine(def); l > 0 {
 					bestLine = l
@@ -1483,6 +1505,36 @@ func resolvePlanLineInfoPath(doc map[string]interface{}, kind, resType, resName 
 		}
 	}
 	return bestLine
+}
+
+func planLineChildStep(curNode map[string]interface{}, key string) (
+	childNode map[string]interface{}, childArr []interface{}, childLines interface{},
+) {
+	if curNode == nil {
+		return nil, nil, nil
+	}
+	switch child := curNode[key].(type) {
+	case map[string]interface{}:
+		return child, nil, child["_dd_lines"]
+	case []interface{}:
+		return nil, child, nil
+	default:
+		return nil, nil, nil
+	}
+}
+
+func planLineArrStep(curArr []interface{}, idx int) (elemNode map[string]interface{}, nextArr []interface{}) {
+	if idx < 0 || idx >= len(curArr) {
+		return nil, nil
+	}
+	switch elem := curArr[idx].(type) {
+	case map[string]interface{}:
+		return elem, nil
+	case []interface{}:
+		return nil, elem
+	default:
+		return nil, nil
+	}
 }
 
 func planLineMapChild(m interface{}, key string) (interface{}, bool) {
