@@ -180,7 +180,7 @@ func (f *PathFilter) withinTargets(abs string) bool {
 // WithTargets returns a copy that keeps only what is known by a path within
 // one of targets, the paths the scan was pointed at. A target reached through
 // a symlink also stands for its canonical path, which is how rendered
-// documents are known.
+// documents are known, unless the scan excludes the target as it was given.
 func (f *PathFilter) WithTargets(targets []string) *PathFilter {
 	var filtered PathFilter
 	if f != nil {
@@ -190,7 +190,7 @@ func (f *PathFilter) WithTargets(targets []string) *PathFilter {
 	for _, t := range targets {
 		if abs, ok := absPath(t); ok {
 			filtered.targets = append(filtered.targets, abs)
-			if canonical, err := filepath.EvalSymlinks(abs); err == nil && canonical != abs {
+			if canonical, err := filepath.EvalSymlinks(abs); err == nil && canonical != abs && !filtered.ignoredPath(abs) {
 				filtered.targets = append(filtered.targets, canonical)
 			}
 		}

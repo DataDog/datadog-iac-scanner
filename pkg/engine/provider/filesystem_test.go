@@ -1048,6 +1048,17 @@ func TestPathFilterWithTargets(t *testing.T) {
 	require.False(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
 		"a target through a directory symlink keeps what its canonical path names")
 	require.True(t, viaAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "other.yaml")))
+	// The canonical path does not admit a target the scan excludes by the path
+	// it was given.
+	ignoredAlias, err := ExpandPathFilter([]string{in("alias", "Kustomization")}, nil)
+	require.NoError(t, err)
+	ignoredAlias = ignoredAlias.WithTargets([]string{in("alias", "Kustomization")})
+	require.True(t, ignoredAlias.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"an ignored target stays excluded through its canonical path")
+	gitignored := viaAlias.WithAdditionalIgnore(func(abs string) bool { return abs == in("alias", "Kustomization") })
+	gitignored = gitignored.WithTargets([]string{in("alias", "Kustomization")})
+	require.True(t, gitignored.ExcludesAny(filepath.Join(canonicalRoot, "real", "Kustomization")),
+		"a gitignored target stays excluded through its canonical path")
 
 	var none *PathFilter
 	require.True(t, none.WithTargets([]string{in("a")}).ExcludesAny(in("b")), "a nil filter takes targets too")
