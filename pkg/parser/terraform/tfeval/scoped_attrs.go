@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/jsonfilter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -241,6 +242,7 @@ func ScopedAttributes(ctx context.Context, r *ResolvedResource) ScopedResourceDa
 
 	markMissingDeclaredAttrsUnknown(r.Body, attrs, unknowns, explicitNulls)
 	attachEffectiveTags(r, attrs, unknowns, computed, computedUnknowns)
+	AttachCloudWatchFilterComputed(ScopedResourceType(r), attrs, unknowns, computed, computedUnknowns)
 
 	return ScopedResourceData{
 		Attrs:            attrs,
@@ -249,6 +251,24 @@ func ScopedAttributes(ctx context.Context, r *ResolvedResource) ScopedResourceDa
 		ComputedUnknowns: nilIfEmptyMap(computedUnknowns),
 		OpenBlocks:       nilIfEmptyBoolMap(openBlocks),
 		Conditional:      HasUnknownCardinality(r),
+	}
+}
+
+// AttachCloudWatchFilterComputed parses `aws_cloudwatch_log_metric_filter.pattern`
+// into `computed.filter_expr` (or marks `computed_unknowns.filter_expr = true`
+// when `pattern` is unknown) identically for HCL and Plan JSON producers.
+func AttachCloudWatchFilterComputed(resType string, attrs, unknowns, computed, computedUnknowns map[string]any) {
+	if resType != "aws_cloudwatch_log_metric_filter" {
+		return
+	}
+	if pat, ok := attrs["pattern"].(string); ok && pat != "" {
+		if expr, parsed := jsonfilter.ParseExpr(pat); parsed {
+			computed["filter_expr"] = expr
+		}
+		return
+	}
+	if unknowns != nil && unknowns["pattern"] != nil {
+		computedUnknowns["filter_expr"] = true
 	}
 }
 

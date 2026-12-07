@@ -368,10 +368,12 @@ func isJSONOrdinaryMapAttr(resType, name string) bool {
 	baseType := strings.TrimPrefix(resType, KindData+".")
 	switch name {
 	case "tags", "tags_all", "default_tags", "labels", "effective_labels",
-		"annotations", "variables", "environment", "triggers", "triggers_replace",
+		"annotations", "variables", "triggers", "triggers_replace",
 		"match_labels", "node_selector", "selector", KindData, "string_data",
 		"binary_data", "dimensions", "headers":
 		return true
+	case "environment":
+		return baseType != "aws_lambda_function"
 	case "metadata":
 		return !strings.HasPrefix(baseType, "kubernetes_") && !strings.HasPrefix(baseType, "helm_")
 	case "parameters":

@@ -8,6 +8,7 @@ package tfeval
 import (
 	"encoding/json"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -47,6 +48,11 @@ func attachPolicyComputed(
 	}
 	if attr := body.Attributes[attrName]; attr != nil {
 		if doc, docUnk, ok := decodePartialJsonencode(attr.Expr, evalCtx); ok {
+			computed[attrName+"_doc"] = doc
+			if docUnk != nil {
+				computedUnknowns[attrName+"_doc"] = docUnk
+			}
+		} else if doc, docUnk, ok := decodePartialPolicyTemplate(attr.Expr, evalCtx); ok {
 			computed[attrName+"_doc"] = doc
 			if docUnk != nil {
 				computedUnknowns[attrName+"_doc"] = docUnk
@@ -434,6 +440,10 @@ func decodePartialJsonencode(expr hclsyntax.Expression, evalCtx *hcl.EvalContext
 	if hasVal {
 		m, _ = val.(map[string]any)
 	}
+	return finalizePartialPolicyDoc(m, unk)
+}
+
+func finalizePartialPolicyDoc(m map[string]any, unk any) (doc map[string]any, unkOut any, ok bool) {
 	if rootUnk, isBool := unk.(bool); isBool && rootUnk {
 		if !isPolicyDocument(m, nil) {
 			return nil, nil, false
@@ -441,10 +451,7 @@ func decodePartialJsonencode(expr hclsyntax.Expression, evalCtx *hcl.EvalContext
 		normDoc, _ := NormalizePolicyDoc(m, nil)
 		return normDoc, true, true
 	}
-	var u map[string]any
-	if unk != nil {
-		u, _ = unk.(map[string]any)
-	}
+	u, _ := unk.(map[string]any)
 	if !isPolicyDocument(m, u) {
 		return nil, nil, false
 	}
@@ -456,6 +463,167 @@ func decodePartialJsonencode(expr hclsyntax.Expression, evalCtx *hcl.EvalContext
 		return normDoc, nil, true
 	}
 	return normDoc, normUnk, true
+}
+
+// decodePartialPolicyTemplate parses a JSON policy heredoc or template string
+// whose `${...}` interpolations are partially unknown (e.g.
+// `"Resource": "${aws_elasticsearch_domain.example.arn}/*"`). Unknown parts
+// are substituted with a collision-free internal sentinel only during JSON
+// decoding, then stripped from the resulting document and recorded in
+// computed_unknowns so no sentinel ever leaks into OPA input.
+func decodePartialPolicyTemplate(expr hclsyntax.Expression, evalCtx *hcl.EvalContext) (doc map[string]any, unkOut any, ok bool) {
+	tmpl, isTmpl := unwrapPolicyExpr(expr).(*hclsyntax.TemplateExpr)
+	if !isTmpl || len(tmpl.Parts) == 0 {
+		return nil, nil, false
+	}
+	sentinel := chooseTemplateSentinel(tmpl.Parts)
+	rendered, hasUnknownPart := renderTemplateWithSentinel(tmpl.Parts, evalCtx, sentinel)
+	if !hasUnknownPart {
+		return nil, nil, false
+	}
+	trimmed := strings.TrimSpace(rendered)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, nil, false
+	}
+	var raw map[string]any
+	if err := unmarshalJSON([]byte(trimmed), &raw); err != nil {
+		return nil, nil, false
+	}
+	cleanVal, cleanUnk, _ := stripTemplateSentinel(raw, sentinel)
+	cleanDoc, _ := cleanVal.(map[string]any)
+	return finalizePartialPolicyDoc(cleanDoc, cleanUnk)
+}
+
+func renderTemplateWithSentinel(parts []hclsyntax.Expression, evalCtx *hcl.EvalContext, sentinel string) (string, bool) {
+	var b strings.Builder
+	hasUnknownPart := false
+	for _, part := range parts {
+		if s, known := evalTemplatePartString(part, evalCtx); known {
+			b.WriteString(s)
+		} else {
+			hasUnknownPart = true
+			b.WriteString(sentinel)
+		}
+	}
+	return b.String(), hasUnknownPart
+}
+
+func chooseTemplateSentinel(parts []hclsyntax.Expression) string {
+	const base = "__DD_SCOPED_UNK_"
+	var allLit strings.Builder
+	for _, part := range parts {
+		if lit, ok := part.(*hclsyntax.LiteralValueExpr); ok && lit.Val.IsKnown() && !lit.Val.IsNull() && lit.Val.Type() == cty.String {
+			allLit.WriteString(lit.Val.AsString())
+		}
+	}
+	haystack := allLit.String()
+	for i := 0; ; i++ {
+		cand := base + strings.Repeat("X", i) + "__"
+		if !strings.Contains(haystack, cand) {
+			return cand
+		}
+	}
+}
+
+func evalTemplatePartString(part hclsyntax.Expression, evalCtx *hcl.EvalContext) (string, bool) {
+	if lit, ok := part.(*hclsyntax.LiteralValueExpr); ok {
+		return ctyTemplateScalarToString(lit.Val)
+	}
+	if evalCtx == nil {
+		return "", false
+	}
+	val, diags := part.Value(evalCtx)
+	if diags.HasErrors() || val == cty.NilVal {
+		return "", false
+	}
+	return ctyTemplateScalarToString(val)
+}
+
+func ctyTemplateScalarToString(v cty.Value) (string, bool) {
+	v, _ = v.UnmarkDeep()
+	if !v.IsKnown() || v.IsNull() {
+		return "", false
+	}
+	switch v.Type() {
+	case cty.String:
+		return v.AsString(), true
+	case cty.Bool:
+		if v.True() {
+			return "true", true
+		}
+		return "false", true
+	case cty.Number:
+		numVal, _, hasNum := ctyNumberToScoped(v)
+		if !hasNum {
+			return "", false
+		}
+		switch n := numVal.(type) {
+		case int64:
+			return strconv.FormatInt(n, 10), true
+		case json.Number:
+			return n.String(), true
+		default:
+			return "", false
+		}
+	default:
+		return "", false
+	}
+}
+
+func stripTemplateSentinel(v any, sentinel string) (clean, unk any, hasVal bool) {
+	switch tv := v.(type) {
+	case string:
+		if strings.Contains(tv, sentinel) {
+			return nil, true, false
+		}
+		return tv, nil, true
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		unkOut := make(map[string]any)
+		unknownKey := false
+		for k, mv := range tv {
+			if strings.Contains(k, sentinel) {
+				unknownKey = true
+				continue
+			}
+			cv, cu, ch := stripTemplateSentinel(mv, sentinel)
+			if ch {
+				out[k] = cv
+			}
+			if cu != nil {
+				unkOut[k] = cu
+			}
+		}
+		if unknownKey {
+			return out, true, len(out) > 0
+		}
+		if len(unkOut) == 0 {
+			return out, nil, true
+		}
+		return out, unkOut, len(out) > 0
+	case []any:
+		out := make([]any, 0, len(tv))
+		unkOut := make([]any, len(tv))
+		hasUnk := false
+		for i, elem := range tv {
+			cv, cu, ch := stripTemplateSentinel(elem, sentinel)
+			if ch {
+				out = append(out, cv)
+			} else {
+				out = append(out, nil)
+			}
+			if cu != nil {
+				hasUnk = true
+				unkOut[i] = cu
+			}
+		}
+		if !hasUnk {
+			return out, nil, true
+		}
+		return out, unkOut, true
+	default:
+		return v, nil, true
+	}
 }
 
 func evalExprPartialScoped(expr hclsyntax.Expression, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {

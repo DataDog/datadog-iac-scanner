@@ -384,7 +384,7 @@ func (pidx *planIndex) addPlanResource(
 		attrs = make(map[string]any)
 		unknowns = map[string]any{planUnknownBlockKey: true}
 	}
-	computed := extractPlanPolicyComputed(attrs)
+	computed, computedUnknowns := extractPlanComputed(resType, attrs, unknowns)
 
 	blockKindName := terraformResourceBlock
 	if mode == tfjson.DataResourceMode {
@@ -393,15 +393,16 @@ func (pidx *planIndex) addPlanResource(
 	resKey := formatPlanResourceKey(modAddr, name, index)
 	block := model.TerraformBlock{Kind: blockKindName, Type: typ, Name: resKey}
 	res := &engine.ScopedResource{
-		ID:             resID,
-		Attrs:          attrs,
-		Computed:       computed,
-		Unknowns:       unknowns,
-		Type:           resType,
-		Name:           resKey,
-		FileID:         f.ID,
-		TerraformBlock: block,
-		Locate:         newPlanScopedLocator(f, block, sourceSection),
+		ID:               resID,
+		Attrs:            attrs,
+		Computed:         computed,
+		Unknowns:         unknowns,
+		ComputedUnknowns: computedUnknowns,
+		Type:             resType,
+		Name:             resKey,
+		FileID:           f.ID,
+		TerraformBlock:   block,
+		Locate:           newPlanScopedLocator(f, block, sourceSection),
 	}
 	unit.Resources[res.Type] = append(unit.Resources[res.Type], res)
 	unit.ByID[resID] = res
@@ -584,6 +585,25 @@ func projectPlanSlice(val any, u []any) (projVal, projUnk any, hasVal bool) {
 	return out, unkOut, true
 }
 
+func extractPlanComputed(resType string, attrs, unknowns map[string]any) (computed, computedUnknowns map[string]any) {
+	computed = extractPlanPolicyComputed(attrs)
+	if resType != "aws_cloudwatch_log_metric_filter" {
+		return computed, nil
+	}
+	if computed == nil {
+		computed = make(map[string]any)
+	}
+	computedUnknowns = make(map[string]any)
+	tfeval.AttachCloudWatchFilterComputed(resType, attrs, unknowns, computed, computedUnknowns)
+	if len(computed) == 0 {
+		computed = nil
+	}
+	if len(computedUnknowns) == 0 {
+		computedUnknowns = nil
+	}
+	return computed, computedUnknowns
+}
+
 func extractPlanPolicyComputed(attrs map[string]any) map[string]any {
 	var computed map[string]any
 	for k, v := range attrs {
@@ -691,13 +711,35 @@ func (pidx *planIndex) attachConfigResource(unit *engine.ScopedUnit, cr *tfjson.
 			// Preserve after_unknown for data sources (especially pending
 			// ActionRead outputs that are computed by the provider even though
 			// they are not written in configuration.expressions).
-			if len(res.Unknowns) > 0 && cr.Mode != tfjson.DataResourceMode {
+			if cr.Mode == tfjson.DataResourceMode {
+				projectPlanDataConfigConstants(res, cr.Expressions)
+			} else if len(res.Unknowns) > 0 {
 				res.Unknowns = pruneUnconfiguredUnknowns(res.Attrs, res.Unknowns, cr.Expressions, provHasDefaults)
 			}
 			stripPlannedNestedBlockNulls(res.Attrs, cr.Expressions)
 		}
 	}
 	pidx.attachPlanExprMap(unit, cr.Expressions, "", modAddr, instanceIDs)
+}
+
+// projectPlanDataConfigConstants copies static literal input arguments from
+// configuration.expressions onto deferred ActionRead data sources whose
+// planned_values/prior_state entry was absent, preserving unknown outputs.
+func projectPlanDataConfigConstants(res *engine.ScopedResource, exprs map[string]*tfjson.Expression) {
+	if res == nil || len(exprs) == 0 {
+		return
+	}
+	for k, expr := range exprs {
+		if expr == nil || expr.ConstantValue == nil || len(expr.References) > 0 || len(expr.NestedBlocks) > 0 {
+			continue
+		}
+		if res.Attrs == nil {
+			res.Attrs = make(map[string]any)
+		}
+		if _, exists := res.Attrs[k]; !exists {
+			res.Attrs[k] = expr.ConstantValue
+		}
+	}
 }
 
 // stripPlannedNestedBlockNulls removes unset null schema fields inside

@@ -12,10 +12,42 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 )
 
+// ParseExpr parses an AWS CloudWatch Logs JSON filter pattern string into a
+// plain JSON-decoded AST value (`map[string]any` with `_op`, `_left`, `_right`,
+// `_selector`, `_value`) without any legacy wrapper keys. Returns (nil, false)
+// if jsonFilter is not a valid JSON filter pattern.
+func ParseExpr(jsonFilter string) (any, bool) {
+	parsed, ok := parseFilter(jsonFilter)
+	if !ok || parsed.FilterExpression == nil {
+		return nil, false
+	}
+	raw, err := json.Marshal(parsed.FilterExpression)
+	if err != nil {
+		return nil, false
+	}
+	var out any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
 // Resolve parses an AWS CloudWatch Logs JSON filter pattern string into its
 // canonical JSON AST representation, returning the original string unchanged
 // if it is not a valid JSON filter pattern.
 func Resolve(jsonFilter string) string {
+	parsed, ok := parseFilter(jsonFilter)
+	if !ok {
+		return jsonFilter
+	}
+	parsedByte, err := json.Marshal(parsed)
+	if err != nil {
+		return jsonFilter
+	}
+	return string(parsedByte)
+}
+
+func parseFilter(jsonFilter string) (parser.AWSJSONFilter, bool) {
 	is := antlr.NewInputStream(jsonFilter)
 
 	lexer := parser.NewJSONFilterLexer(is)
@@ -32,13 +64,7 @@ func Resolve(jsonFilter string) string {
 
 	visitor := parser.NewJSONFilterPrinterVisitor()
 	if errorListener.HasErrors() {
-		return jsonFilter
+		return parser.AWSJSONFilter{}, false
 	}
-
-	parsed := visitor.VisitAll(tree)
-	parsedByte, err := json.Marshal(parsed)
-	if err != nil {
-		return jsonFilter
-	}
-	return string(parsedByte)
+	return visitor.VisitAll(tree), true
 }
