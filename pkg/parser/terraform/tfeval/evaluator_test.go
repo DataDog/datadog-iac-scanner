@@ -4589,4 +4589,77 @@ resource "aws_s3_bucket" "conditional" {
 		require.Equal(t, "*", st["Principal"], "bare wildcard Principal must stay distinct from {\"AWS\": [\"*\"]}")
 		require.Equal(t, []any{"false"}, st["Condition"].(map[string]any)["Bool"].(map[string]any)["aws:SecureTransport"])
 	})
+
+	t.Run("partial-template policy normalization, CloudWatch computed.filter_expr, and route53 zone_id identity", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "", map[string]string{
+			"main.tf": `
+variable "pat" { type = string }
+
+resource "aws_api_gateway_rest_api" "api" { name = "demo" }
+
+resource "aws_api_gateway_rest_api_policy" "pol" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "execute-api:*",
+      "Resource": "${aws_api_gateway_rest_api.api.execution_arn}/*"
+    }
+  ]
+}
+EOF
+}
+
+resource "aws_cloudwatch_log_metric_filter" "known" {
+  name           = "cmk"
+  pattern        = "{ ($.eventSource = kms.amazonaws.com) && ($.eventName = DisableKey) }"
+  log_group_name = "lg"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "unk" {
+  name           = "unk"
+  pattern        = var.pat
+  log_group_name = "lg"
+}
+
+resource "aws_route53_zone" "z" { name = "example.com" }
+resource "aws_route53_query_log" "q" {
+  zone_id                  = aws_route53_zone.z.zone_id
+  cloudwatch_log_group_arn = "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/q"
+}
+`,
+		})
+		res, _, _, err := New().EvaluateModule(t.Context(), subDir, nil)
+		require.NoError(t, err)
+
+		pol := findResource(t, res, "aws_api_gateway_rest_api_policy", "pol")
+		polScoped := ScopedAttributes(t.Context(), &pol)
+		polDoc := polScoped.Computed["policy_doc"].(map[string]any)
+		st := polDoc["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, "Allow", st["Effect"])
+		require.Equal(t, "*", st["Principal"])
+		require.Equal(t, []any{"execute-api:*"}, st["Action"])
+		require.Empty(t, st["Resource"], "interpolated Resource with unknown ref must be stripped from policy_doc")
+		polUnk := polScoped.ComputedUnknowns["policy_doc"].(map[string]any)
+		stUnk := polUnk["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, true, stUnk["Resource"], "interpolated Resource must be marked unknown in computed_unknowns")
+
+		knownMF := findResource(t, res, "aws_cloudwatch_log_metric_filter", "known")
+		knownScoped := ScopedAttributes(t.Context(), &knownMF)
+		filterAST := knownScoped.Computed["filter_expr"].(map[string]any)
+		require.Equal(t, "&&", filterAST["_op"])
+
+		unkMF := findResource(t, res, "aws_cloudwatch_log_metric_filter", "unk")
+		unkScoped := ScopedAttributes(t.Context(), &unkMF)
+		require.Nil(t, unkScoped.Computed["filter_expr"])
+		require.Equal(t, true, unkScoped.ComputedUnknowns["filter_expr"])
+
+		graph := ResolveScopedRefs(t.Context(), res)
+		require.False(t, graph.Incomplete.Refs["aws_route53_query_log.zone_id"], "aws_route53_zone.zone_id must resolve as a self-identity attribute")
+	})
 }

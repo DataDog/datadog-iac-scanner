@@ -738,6 +738,7 @@ func projectPlanDataConfigConstants(res *engine.ScopedResource, exprs map[string
 		}
 		if _, exists := res.Attrs[k]; !exists {
 			res.Attrs[k] = expr.ConstantValue
+			delete(res.Unknowns, k)
 		}
 	}
 }

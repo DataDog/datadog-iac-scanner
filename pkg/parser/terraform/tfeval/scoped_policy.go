@@ -476,8 +476,7 @@ func decodePartialPolicyTemplate(expr hclsyntax.Expression, evalCtx *hcl.EvalCon
 	if !isTmpl || len(tmpl.Parts) == 0 {
 		return nil, nil, false
 	}
-	sentinel := chooseTemplateSentinel(tmpl.Parts)
-	rendered, hasUnknownPart := renderTemplateWithSentinel(tmpl.Parts, evalCtx, sentinel)
+	rendered, sentinel, hasUnknownPart := renderTemplateWithSentinel(tmpl.Parts, evalCtx)
 	if !hasUnknownPart {
 		return nil, nil, false
 	}
@@ -494,29 +493,38 @@ func decodePartialPolicyTemplate(expr hclsyntax.Expression, evalCtx *hcl.EvalCon
 	return finalizePartialPolicyDoc(cleanDoc, cleanUnk)
 }
 
-func renderTemplateWithSentinel(parts []hclsyntax.Expression, evalCtx *hcl.EvalContext, sentinel string) (string, bool) {
-	var b strings.Builder
-	hasUnknownPart := false
-	for _, part := range parts {
+func renderTemplateWithSentinel(parts []hclsyntax.Expression, evalCtx *hcl.EvalContext) (rendered, sentinel string, hasUnknownPart bool) {
+	type partResult struct {
+		val   string
+		known bool
+	}
+	evaluated := make([]partResult, len(parts))
+	var knownAll strings.Builder
+	for i, part := range parts {
 		if s, known := evalTemplatePartString(part, evalCtx); known {
-			b.WriteString(s)
+			evaluated[i] = partResult{val: s, known: true}
+			knownAll.WriteString(s)
 		} else {
 			hasUnknownPart = true
+		}
+	}
+	if !hasUnknownPart {
+		return "", "", false
+	}
+	sentinel = chooseNonCollidingSentinel(knownAll.String())
+	var b strings.Builder
+	for _, pr := range evaluated {
+		if pr.known {
+			b.WriteString(pr.val)
+		} else {
 			b.WriteString(sentinel)
 		}
 	}
-	return b.String(), hasUnknownPart
+	return b.String(), sentinel, true
 }
 
-func chooseTemplateSentinel(parts []hclsyntax.Expression) string {
+func chooseNonCollidingSentinel(haystack string) string {
 	const base = "__DD_SCOPED_UNK_"
-	var allLit strings.Builder
-	for _, part := range parts {
-		if lit, ok := part.(*hclsyntax.LiteralValueExpr); ok && lit.Val.IsKnown() && !lit.Val.IsNull() && lit.Val.Type() == cty.String {
-			allLit.WriteString(lit.Val.AsString())
-		}
-	}
-	haystack := allLit.String()
 	for i := 0; ; i++ {
 		cand := base + strings.Repeat("X", i) + "__"
 		if !strings.Contains(haystack, cand) {

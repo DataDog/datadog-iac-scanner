@@ -22,13 +22,14 @@ import (
 )
 
 const (
-	scopedAttrName     = "name"
-	scopedAttrBucket   = "bucket"
-	scopedRootSelf     = "self"
-	scopedBlockContent = "content"
-	scopedDynamicKey   = "_dynamic"
-	scopedAttrTags     = "tags"
-	scopedAttrLabels   = "labels"
+	scopedAttrName        = "name"
+	scopedAttrBucket      = "bucket"
+	scopedRootSelf        = "self"
+	scopedBlockContent    = "content"
+	scopedDynamicKey      = "_dynamic"
+	scopedAttrTags        = "tags"
+	scopedAttrLabels      = "labels"
+	scopedUnknownBlockKey = "_block"
 )
 
 // ScopedResourceData is the canonical, rule-facing projection of a single
@@ -267,7 +268,7 @@ func AttachCloudWatchFilterComputed(resType string, attrs, unknowns, computed, c
 		}
 		return
 	}
-	if unknowns != nil && unknowns["pattern"] != nil {
+	if unknowns != nil && (unknowns["pattern"] != nil || unknowns[scopedUnknownBlockKey] == true) {
 		computedUnknowns["filter_expr"] = true
 	}
 }
