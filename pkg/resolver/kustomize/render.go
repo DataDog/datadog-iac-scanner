@@ -174,6 +174,24 @@ func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 	}
 }
 
+// Plan plans the roots among dirs within the renderer's phase budget, which
+// planning shares with the renders. When the budget or ctx ends first it
+// returns no roots and the error: nothing is rendered, everything is scanned
+// as written. Only the budget tripping, not caller cancellation, trips the
+// safety net.
+func (r *Renderer) Plan(ctx context.Context, dirs, chartRoots []string) ([]PlannedRoot, error) {
+	r.mu.Lock()
+	phase := r.deadline
+	r.mu.Unlock()
+	planCtx, cancel := context.WithDeadline(ctx, phase)
+	defer cancel()
+	roots, err := Plan(planCtx, dirs, chartRoots, r.BoundedRead(), r.Canonical)
+	if err != nil && ctx.Err() == nil {
+		r.tripSafetyNet()
+	}
+	return roots, err
+}
+
 // Canonical returns the absolute, symlink-free form of p when it lies inside
 // the confinement root, and whether it does. The planner uses it so a
 // dependency reached through a symlink matches the directory discovered by

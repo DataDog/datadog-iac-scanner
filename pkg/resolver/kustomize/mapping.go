@@ -62,7 +62,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		return &RenderError{Reason: ReasonTimeout}
 	}
 	mode := r.renameMode(res.Reads)
-	g := r.loadGraph(res.Root, rootKust, closure)
+	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
 	for _, rs := range m.Resources() {
@@ -426,9 +426,14 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 }
 
 // planClosure plans root alone, for a render that was not planned with its
-// siblings: the affixes then come from the same walk as in a scan.
-func (r *Renderer) planClosure(root string) map[string]Affixes {
-	for _, planned := range Plan([]string{root}, nil, r.BoundedRead(), r.Canonical) {
+// siblings: the affixes then come from the same walk as in a scan. A plan that
+// ends early has no closure, so the attribution fails closed to file level.
+func (r *Renderer) planClosure(ctx context.Context, root string) map[string]Affixes {
+	roots, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
+	if err != nil {
+		return nil
+	}
+	for _, planned := range roots {
 		return planned.Closure
 	}
 	return nil
@@ -497,9 +502,9 @@ type loadGraph struct {
 // loadGraph walks the kustomizations rootKust loads once, depth first in
 // entry order, then counts paths in topological order. Remote entries never
 // match a local file, and missing ones load nothing.
-func (r *Renderer) loadGraph(root, rootKust string, closure map[string]Affixes) *loadGraph {
+func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure map[string]Affixes) *loadGraph {
 	if closure == nil {
-		closure = r.planClosure(root)
+		closure = r.planClosure(ctx, root)
 	}
 	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},

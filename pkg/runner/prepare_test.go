@@ -117,6 +117,22 @@ func TestRenderKustomizeUnknownFieldParentKeepsBaseRaw(t *testing.T) {
 	require.Equal(t, files, got, "the rejected parent and its referenced base must be left for the raw scan")
 }
 
+func TestRenderKustomizeCanceledPlanningScansEverythingRaw(t *testing.T) {
+	root := t.TempDir()
+	kust := filepath.Join(root, "app", "kustomization.yaml")
+	manifest := filepath.Join(root, "app", "deployment.yaml")
+	writeFile(t, kust, "resources: [deployment.yaml]\n")
+	writeFile(t, manifest, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+	services := kustomizeTestServices(t, root, kust, manifest)
+	files := []provider.InventoryFile{{Path: kust, Ext: ".yaml"}, {Path: manifest, Ext: ".yaml"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got := renderKustomizeRoots(ctx, &provider.KustomizeSettings{
+		Roots: []string{filepath.Join(root, "app")}, RepoPath: root, MaxFileBytes: 5 << 20,
+	}, nil, services, files, "canceled-plan", 15)
+	require.Equal(t, files, got, "a scan whose planning was stopped keeps every file for the raw scan")
+}
+
 func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {
 	ctx := t.Context()
 	const multi = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n" +
