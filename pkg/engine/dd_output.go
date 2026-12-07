@@ -130,6 +130,16 @@ referrers(resource, from_type, attr_path) := {
 	"open": _edge_open_bool(from_type, attr_path),
 }
 
+# 8. targets(resource, target_type, attr_path) mirrors referrers for forward
+#    edges from resource to resources of type target_type on attr_path:
+#      - confirmed: definite expression/structural refs
+#      - possible:  inferred/candidate edges (literal matches, Plan dependency
+#                   candidates, or multi-instance collections)
+targets(resource, target_type, attr_path) := {
+	"confirmed": object.get(resource, ["refs", target_type, attr_path], []),
+	"possible": object.get(resource, ["inferred_refs", target_type, attr_path], []),
+}
+
 # referrer_state(resource, from_type, attr_path) summarizes simple existence
 # into "present", "absent", or "unknown".
 referrer_state(resource, from_type, attr_path) := "present" if {

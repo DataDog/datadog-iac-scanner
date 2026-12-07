@@ -805,16 +805,16 @@ func applyPlanExprRefs(
 				}
 				switch planTargetMatchKind(res, attrPath, target) {
 				case planMatchConfirmed:
-					tfeval.AddTypedEdge(&res.Refs, attrPath, target.Type, target.ID)
+					tfeval.AddTypedEdge(&res.Refs, target.Type, attrPath, target.ID)
 				case planMatchPossible:
-					tfeval.AddTypedEdge(&res.InferredRefs, attrPath, target.Type, target.ID)
+					tfeval.AddTypedEdge(&res.InferredRefs, target.Type, attrPath, target.ID)
 				case planMatchContradicted:
 					markUnitOpenRef(unit, res.Type, attrPath)
 				}
 			default:
 				for _, tid := range targets {
 					if target := unit.ByID[tid]; target != nil && planTargetMatchKind(res, attrPath, target) != planMatchContradicted {
-						tfeval.AddTypedEdge(&res.InferredRefs, attrPath, target.Type, target.ID)
+						tfeval.AddTypedEdge(&res.InferredRefs, target.Type, attrPath, target.ID)
 					}
 				}
 				markUnitOpenRef(unit, res.Type, attrPath)
@@ -1093,7 +1093,7 @@ func (pidx *planIndex) attachEffectiveTagsAndLiteralRefs(unit *engine.ScopedUnit
 	for _, res := range unit.ByID {
 		attachPlanEffectiveTags(res)
 		for attrName, val := range res.Attrs {
-			if len(res.Refs[attrName]) > 0 || len(res.InferredRefs[attrName]) > 0 {
+			if tfeval.HasTypedEdgeForAttr(res.Refs, attrName) || tfeval.HasTypedEdgeForAttr(res.InferredRefs, attrName) {
 				continue
 			}
 			for _, s := range extractPlanStrings(val) {
@@ -1128,7 +1128,7 @@ func (pidx *planIndex) applyPlanLiteralMatch(unit *engine.ScopedUnit, res *engin
 		if truncated {
 			markUnitOpenRef(unit, res.Type, attrName)
 		} else {
-			tfeval.AddTypedEdge(&res.InferredRefs, attrName, cands[0].Type, cands[0].ID)
+			tfeval.AddTypedEdge(&res.InferredRefs, cands[0].Type, attrName, cands[0].ID)
 		}
 	case 0:
 		if truncated {

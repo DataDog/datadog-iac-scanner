@@ -56,7 +56,7 @@ func (s *ScopedIncomplete) MarkRef(fromType, attrPath string) {
 	s.Refs[fromType+"."+attrPath] = true
 }
 
-// TypedEdgeMap maps attrPath -> targetType -> sorted canonical target IDs
+// TypedEdgeMap maps targetType -> attrPath -> sorted canonical target IDs
 // (for forward edges) or fromType -> attrPath -> sorted source IDs (for reverse
 // edges).
 type TypedEdgeMap = map[string]map[string][]string
@@ -92,7 +92,7 @@ func AddTypedEdge(m *TypedEdgeMap, outer, inner, id string) {
 }
 
 // InvertTypedEdges builds reverse-adjacency maps (`fromType -> attrPath ->
-// [sourceID]`) from forward maps (`attrPath -> targetType -> [targetID]`).
+// [sourceID]`) from forward maps (`targetType -> attrPath -> [targetID]`).
 // When conditional[srcIdx] is true, edges from that conditional resource are
 // placed into conditionalOut (if non-nil) rather than confirmed reverse edges
 // so rules do not need to dynamically look up `input.resources[fromType][id]`
@@ -116,8 +116,8 @@ func InvertTypedEdges(
 		srcID := ids[srcIdx]
 		srcType := types[srcIdx]
 		isCond := srcIdx < len(conditional) && conditional[srcIdx] && conditionalOut != nil
-		for attrPath, byTargetType := range fwd {
-			for _, targetIDs := range byTargetType {
+		for _, byAttr := range fwd {
+			for attrPath, targetIDs := range byAttr {
 				for _, targetID := range targetIDs {
 					if targetIdx, ok := idxByID[targetID]; ok {
 						if isCond {
@@ -131,6 +131,17 @@ func InvertTypedEdges(
 		}
 	}
 	return reverse
+}
+
+// HasTypedEdgeForAttr reports whether m (`targetType -> attrPath -> [id]`)
+// already contains any target IDs recorded for attrPath across any target type.
+func HasTypedEdgeForAttr(m TypedEdgeMap, attrPath string) bool {
+	for _, byAttr := range m {
+		if len(byAttr[attrPath]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // LiteralCandidate is one cross-type literal-name reference match.
@@ -459,12 +470,12 @@ func traceAttrRef(
 	targets, inferredTargets, open := idx.traceExprWithInferred(modAddr, expr, nil, evalCtx, make(map[string]bool), 0)
 	for _, targetID := range targets {
 		if targetType, ok := idx.typeByID[targetID]; ok {
-			AddTypedEdge(confirmed, attrPath, targetType, targetID)
+			AddTypedEdge(confirmed, targetType, attrPath, targetID)
 		}
 	}
 	for _, targetID := range inferredTargets {
 		if targetType, ok := idx.typeByID[targetID]; ok {
-			AddTypedEdge(inferred, attrPath, targetType, targetID)
+			AddTypedEdge(inferred, targetType, attrPath, targetID)
 		}
 	}
 	if open {
@@ -504,11 +515,11 @@ func resolveLiteralFallbackRefs(
 	for attrName, val := range r.Attributes {
 		unmarked, _ := val.UnmarkDeep()
 		isScalar := unmarked.IsKnown() && !unmarked.IsNull() && unmarked.Type() == cty.String
-		if isScalar && len(confirmed[attrName]) > 0 {
+		if isScalar && HasTypedEdgeForAttr(confirmed, attrName) {
 			continue
 		}
 		for _, s := range extractKnownStrings(val) {
-			applyLiteralFallbackString(idx, s, attrName, selfID, resType, confirmed[attrName], inferred, incomplete)
+			applyLiteralFallbackString(idx, s, attrName, selfID, resType, confirmed, inferred, incomplete)
 		}
 	}
 }
@@ -544,7 +555,7 @@ func extractKnownStrings(val cty.Value) []string {
 func applyLiteralFallbackString(
 	idx *rootRefIndex,
 	s, attrName, selfID, resType string,
-	confirmedByType map[string][]string,
+	confirmed TypedEdgeMap,
 	inferred *TypedEdgeMap,
 	incomplete *ScopedIncomplete,
 ) {
@@ -553,8 +564,8 @@ func applyLiteralFallbackString(
 	case 1:
 		if truncated {
 			incomplete.MarkRef(resType, attrName)
-		} else if !slices.Contains(confirmedByType[cands[0].Type], cands[0].ID) {
-			AddTypedEdge(inferred, attrName, cands[0].Type, cands[0].ID)
+		} else if !slices.Contains(confirmed[cands[0].Type][attrName], cands[0].ID) {
+			AddTypedEdge(inferred, cands[0].Type, attrName, cands[0].ID)
 		}
 	case 0:
 		if truncated {

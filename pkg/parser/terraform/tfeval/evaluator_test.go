@@ -4198,7 +4198,7 @@ resource "aws_iam_role" "partial_policy" {
 	require.Equal(
 		t,
 		[]string{"module.storage.aws_s3_bucket.mod_bucket"},
-		refsByAddr["aws_s3_bucket_versioning.mod_ver"]["bucket"]["aws_s3_bucket"],
+		refsByAddr["aws_s3_bucket_versioning.mod_ver"]["aws_s3_bucket"]["bucket"],
 		"local -> module output -> child resource ref must resolve with canonical address and target type",
 	)
 	require.Equal(
@@ -4274,7 +4274,7 @@ module "controls" {
 		require.Equal(
 			t,
 			[]string{`module.storage["a"].aws_s3_bucket.b`},
-			refs2["module.controls.aws_s3_bucket_versioning.v"]["bucket"]["aws_s3_bucket"],
+			refs2["module.controls.aws_s3_bucket_versioning.v"]["aws_s3_bucket"]["bucket"],
 			"must follow selected conditional branch through resource-free wrapper and indexed module",
 		)
 	})
@@ -4325,7 +4325,7 @@ resource "aws_security_group" "pos" {
 				refs2[CanonicalAddress(&res2[i])] = graph2.RefsByIndex[i]
 			}
 		}
-		require.Equal(t, []string{"aws_s3_bucket.a"}, refs2["aws_s3_bucket_versioning.only_a"]["bucket"]["aws_s3_bucket"])
+		require.Equal(t, []string{"aws_s3_bucket.a"}, refs2["aws_s3_bucket_versioning.only_a"]["aws_s3_bucket"]["bucket"])
 		require.True(t, graph2.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "each.* ref must conservatively mark incomplete.refs")
 
 		sg := findResource(t, res2, "aws_security_group", "pos")
@@ -4402,10 +4402,10 @@ resource "aws_s3_bucket_versioning" "opaque" {
 				refsByAddr[CanonicalAddress(&res2[i])] = graphIdx.RefsByIndex[i]
 			}
 		}
-		require.Equal(t, []string{"aws_s3_bucket.a"}, refsByAddr["module.child.aws_s3_bucket_versioning.sel"]["bucket"]["aws_s3_bucket"], "var.ids.a through chained local alias must resolve only to bucket a")
-		require.Equal(t, []string{"aws_s3_bucket.logs[0]"}, refsByAddr["module.indexed[0].aws_s3_bucket_versioning.direct[0]"]["bucket"]["aws_s3_bucket"])
-		require.Equal(t, []string{"aws_s3_bucket.logs[1]"}, refsByAddr["module.indexed[1].aws_s3_bucket_versioning.direct[0]"]["bucket"]["aws_s3_bucket"])
-		require.Empty(t, refsByAddr["aws_s3_bucket_versioning.opaque"]["bucket"], "opaque merge().chosen must not emit definite targets")
+		require.Equal(t, []string{"aws_s3_bucket.a"}, refsByAddr["module.child.aws_s3_bucket_versioning.sel"]["aws_s3_bucket"]["bucket"], "var.ids.a through chained local alias must resolve only to bucket a")
+		require.Equal(t, []string{"aws_s3_bucket.logs[0]"}, refsByAddr["module.indexed[0].aws_s3_bucket_versioning.direct[0]"]["aws_s3_bucket"]["bucket"])
+		require.Equal(t, []string{"aws_s3_bucket.logs[1]"}, refsByAddr["module.indexed[1].aws_s3_bucket_versioning.direct[0]"]["aws_s3_bucket"]["bucket"])
+		require.False(t, HasTypedEdgeForAttr(refsByAddr["aws_s3_bucket_versioning.opaque"], "bucket"), "opaque merge().chosen must not emit definite targets")
 		require.True(t, graphIdx.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "opaque merge().chosen must mark incomplete.refs")
 
 		bucketA := findResource(t, res2, "aws_s3_bucket", "a")
@@ -4468,11 +4468,11 @@ resource "aws_s3_bucket_versioning" "v5" { bucket = "shared-name" }
 				refsByAddr[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
 			}
 		}
-		require.Equal(t, []string{"aws_vpc.main"}, refsByAddr["aws_flow_log.net"]["vpc_id"]["aws_vpc"],
+		require.Equal(t, []string{"aws_vpc.main"}, refsByAddr["aws_flow_log.net"]["aws_vpc"]["vpc_id"],
 			"foreign-key attribute aws_subnet.private.vpc_id must trace to aws_vpc.main, not aws_subnet.private")
-		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_versioning.via_pab"]["bucket"]["aws_s3_bucket"],
+		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_versioning.via_pab"]["aws_s3_bucket"]["bucket"],
 			"foreign-key attribute aws_s3_bucket_public_access_block.p.bucket must trace to aws_s3_bucket.b")
-		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_logging.via_pass"]["bucket"]["aws_s3_bucket"],
+		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_logging.via_pass"]["aws_s3_bucket"]["bucket"],
 			"output-only child module must preserve reference forwarding")
 		require.True(t, graph.Incomplete.Refs["aws_s3_bucket_versioning.bucket"],
 			"truncated literal-name candidate list must mark incomplete.refs instead of silently dropping")
@@ -4548,7 +4548,7 @@ resource "aws_s3_bucket" "conditional" {
 				refsByAddr[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
 			}
 		}
-		require.Equal(t, []string{"aws_s3_bucket.logs"}, refsByAddr["aws_s3_bucket.app"]["logging.target_bucket"]["aws_s3_bucket"],
+		require.Equal(t, []string{"aws_s3_bucket.logs"}, refsByAddr["aws_s3_bucket.app"]["aws_s3_bucket"]["logging.target_bucket"],
 			"nested HCL block attribute reference must resolve under dotted path")
 		require.True(t, graph.Incomplete.Types["aws_s3_bucket"], "unknown cardinality must set incomplete.types[type]")
 
