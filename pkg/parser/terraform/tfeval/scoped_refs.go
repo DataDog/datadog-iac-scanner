@@ -365,6 +365,8 @@ func isJSONOrdinaryMapAttr(resType, name string) bool {
 		return !strings.HasPrefix(baseType, "kubernetes_") && !strings.HasPrefix(baseType, "helm_")
 	case "parameters":
 		return strings.Contains(baseType, "cloudformation") || strings.Contains(baseType, "template_deployment")
+	case "input":
+		return baseType == "terraform_data"
 	default:
 		return false
 	}
@@ -373,8 +375,8 @@ func isJSONOrdinaryMapAttr(resType, name string) bool {
 // traceJSONNestedBlockAttrRef descends into object or list-of-object attributes
 // produced by jsonBodyToHCL for .tf.json files so nested block references (e.g.
 // logging.target_bucket) and open-ref markers match native HCL paths. Returns
-// false for ordinary maps or expressions with non-static keys so the caller
-// traces the expression under attrPath.
+// false for ordinary maps/collection attributes or expressions with non-static
+// keys so the caller traces the expression under attrPath.
 func traceJSONNestedBlockAttrRef(
 	idx *rootRefIndex,
 	modAddr, attrName, attrPath string,
@@ -384,11 +386,11 @@ func traceJSONNestedBlockAttrRef(
 	confirmed, inferred *TypedEdgeMap,
 	incomplete *ScopedIncomplete,
 ) bool {
+	if isJSONOrdinaryMapAttr(resType, attrName) {
+		return false
+	}
 	switch e := expr.(type) {
 	case *hclsyntax.ObjectConsExpr:
-		if isJSONOrdinaryMapAttr(resType, attrName) {
-			return false
-		}
 		return traceJSONObjectBlockRef(idx, modAddr, attrPath, e, evalCtx, resType, confirmed, inferred, incomplete)
 	case *hclsyntax.TupleConsExpr:
 		if len(e.Exprs) == 0 {
