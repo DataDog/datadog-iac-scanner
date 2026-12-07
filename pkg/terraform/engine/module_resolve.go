@@ -119,11 +119,11 @@ func (o *Orchestrator) instantiateLocalModulesWithOccurrences(
 	res, inv := o.resolveModulesSafely(ctx, files, repoPath, fsys, sink, resolver, targets, occurrences, trackScoped)
 	contextLogger := logger.FromContext(ctx)
 	logModuleInstantiationSummary(&contextLogger, &res)
-	if !res.ok {
-		return nil, nil, nil, nil, nil
-	}
 	if inv != nil {
 		scopedOccurrences = inv.scopedByRootAddr
+	}
+	if !res.ok {
+		return nil, nil, nil, nil, scopedOccurrences
 	}
 	rootDirs := newRootIndex(res.rootDirs)
 	for _, f := range files {

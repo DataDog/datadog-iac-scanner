@@ -349,14 +349,16 @@ func traceBodyRefs(
 }
 
 // isJSONOrdinaryMapAttr reports attribute names that represent free-form maps
-// rather than nested Terraform blocks in .tf.json files, so references inside
-// them stay anchored at the map attribute path just like native HCL.
+// rather than nested Terraform blocks in .tf.json files (where Terraform JSON
+// syntax is otherwise schema-ambiguous between map attributes and nested
+// blocks). References inside ordinary maps stay anchored at the map attribute
+// path just like native HCL.
 func isJSONOrdinaryMapAttr(name string) bool {
 	switch name {
 	case "tags", "tags_all", "default_tags", "labels", "effective_labels",
-		"annotations", "variables", "environment", "parameters", "settings",
+		"annotations", "variables", "environment", "triggers", "triggers_replace",
 		"match_labels", "node_selector", "selector", KindData, "string_data",
-		"binary_data", "dimensions", "headers", "metadata":
+		"binary_data", "dimensions", "headers":
 		return true
 	default:
 		return false
