@@ -1479,6 +1479,7 @@ func TestExecuteQueries_CanceledContextReturnsError(t *testing.T) {
 		nil,
 		nil,
 		nil,
+		nil,
 	)
 
 	require.ErrorIs(t, err, context.Canceled)

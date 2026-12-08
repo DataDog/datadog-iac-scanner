@@ -1,0 +1,11 @@
+{
+  "id": "terraform-sg-open-ingress",
+  "queryName": "Security group ingress open to the internet",
+  "severity": "HIGH",
+  "category": "Networking and Firewall",
+  "descriptionText": "A security group allows ingress from 0.0.0.0/0.",
+  "descriptionUrl": "https://example.invalid/sg-open-ingress",
+  "platform": "Terraform",
+  "descriptionID": "b2c3d4e5",
+  "cwe": "284"
+}

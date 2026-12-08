@@ -106,11 +106,16 @@ func suppressAtCallSite(v *model.Vulnerability, attr *model.ModuleAttribution, c
 // FileName and the detected ranges remain the module body, for fingerprints,
 // provenance and fixes. ReportLocation is the resolved user-facing location;
 // report writers must not derive it again or fall back to the module body.
+//
+// A plan finding mapped into a module has no attribution: the plan, not module
+// evaluation, tells which instance it is on. It is reported where it was mapped
+// to, in a repository file.
 func (r *findingRouting) resolveLocation(v *model.Vulnerability) (*model.FileMetadata, bool) {
 	v.ReportLocation = nil
 	attr := v.ModuleAttribution
 	if attr == nil {
-		return nil, v.ModuleCallChain == "" && !r.external(v.FileName)
+		mapped := v.TerraformSource == model.TerraformSourceTFPlan
+		return nil, (v.ModuleCallChain == "" || mapped) && !r.external(v.FileName)
 	}
 	location := attr.CallSite
 	caller := r.callers[location.Filename]

@@ -10,13 +10,17 @@ import (
 	"maps"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/planmap"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -28,6 +32,11 @@ type Orchestrator struct {
 	externalPathRoots map[string]bool
 	mergeAllow        map[string]struct{}
 	rootVars          map[string]cty.Value
+	// addressRegistry holds the HCL blocks the scan parsed, which plan findings are mapped to; nil
+	// when they are not. mapper maps them, built once for the scan.
+	addressRegistry *registry.AddressRegistry
+	mapperOnce      sync.Once
+	mapper          *planmap.Mapper
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -57,6 +66,19 @@ func (o *Orchestrator) SetExternalModulePaths(paths []string) {
 // SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
 func (o *Orchestrator) SetMergeAllow(paths []string) {
 	o.mergeAllow = tfpath.AllowSet(paths)
+}
+
+// SetAddressRegistry makes the findings raised on Terraform plans map to the HCL blocks reg holds,
+// which the scan's Terraform parser registers.
+func (o *Orchestrator) SetAddressRegistry(reg *registry.AddressRegistry) {
+	o.addressRegistry = reg
+}
+
+// selectedConfigFiles returns the configuration files of dir the evaluation reads through fsys,
+// OpenTofu precedence over the scan's inventory included; ok is false when dir cannot be listed.
+func (o *Orchestrator) selectedConfigFiles(fsys vfs.FS, dir string) (files []string, ok bool) {
+	files, err := tfmodules.SelectedConfigPaths(fsys, dir, o.mergeAllow)
+	return files, err == nil
 }
 
 // SetTerraformRootVars supplies the scan's explicitly selected Terraform inputs.
@@ -139,11 +161,16 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
 
-	return &engine.PlatformEvalPlan{
+	plan := &engine.PlatformEvalPlan{
 		ExtraDocs:      moduleDocs,
 		SyntheticFiles: syntheticFiles,
 		Router:         routing,
-	}, nil
+	}
+	if mapper := o.planMapper(req.FS); mapper != nil {
+		// Assigned only when set: a nil *Mapper would make a non-nil Locator.
+		plan.Locator = mapper
+	}
+	return plan, nil
 }
 
 func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas) bool {
@@ -157,4 +184,33 @@ func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas
 		}
 	}
 	return false
+}
+
+// planMapper returns the scan's plan finding mapper, reading the HCL files through fsys, nil
+// without an address registry. It is built at the first evaluation: the scan parses every file,
+// registering its blocks, before it evaluates any.
+func (o *Orchestrator) planMapper(fsys vfs.FS) *planmap.Mapper {
+	if o.addressRegistry == nil {
+		return nil
+	}
+	o.mapperOnce.Do(func() {
+		// Locating an argument an override file sets reads the directory as the evaluation merges it.
+		evaluator := tfeval.NewWithFS(fsys)
+		evaluator.SetMergeAllow(o.mergeAllow)
+		opts := planmap.Options{
+			FS:          fsys,
+			IsExternal:  o.IsExternalPath,
+			ConfigFiles: func(dir string) ([]string, bool) { return o.selectedConfigFiles(fsys, filepath.FromSlash(dir)) },
+			Overrides:   evaluator.Overrides,
+		}
+		if len(o.remoteModules) > 0 {
+			modules := o.remoteModules
+			opts.RemoteModule = func(callerDir, source, version, name string) (string, bool) {
+				module, ok := lookupRemoteModule(modules, callerDir, source, version, name)
+				return module.ModuleRoot, ok
+			}
+		}
+		o.mapper = planmap.New(o.addressRegistry, opts)
+	})
+	return o.mapper
 }

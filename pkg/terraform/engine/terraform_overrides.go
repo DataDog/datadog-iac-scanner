@@ -38,7 +38,7 @@ func (d overrideDefinition) indexType() string {
 }
 
 type overrideProjection struct {
-	config   tfeval.ResourceOverride
+	config   tfeval.BlockOverride
 	decl     *model.FileMetadata
 	live     bool
 	remove   bool
@@ -75,7 +75,7 @@ func scanTerraformOverrides(
 	return overrides
 }
 
-func (o *terraformOverrides) add(config tfeval.ResourceOverride) {
+func (o *terraformOverrides) add(config tfeval.BlockOverride) {
 	decl := config.Declaration
 	path := absPath(decl.TypeRange.Filename, o.repoPath)
 	file := o.byPath[path]
@@ -251,7 +251,7 @@ func setTerraformBlock(file *model.FileMetadata, key model.TerraformBlock, docum
 }
 
 func (o *terraformOverrides) setSource(
-	file *model.FileMetadata, key model.TerraformBlock, config *tfeval.ResourceOverride,
+	file *model.FileMetadata, key model.TerraformBlock, config *tfeval.BlockOverride,
 ) {
 	decl := config.Declaration
 	line := decl.TypeRange.Start.Line

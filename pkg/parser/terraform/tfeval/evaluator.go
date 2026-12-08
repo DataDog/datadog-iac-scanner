@@ -26,6 +26,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	tffunctions "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/functions"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
@@ -259,7 +260,7 @@ type ModuleViews func(rootDir, callAddr, moduleDir string) vfs.FS
 type dirParse struct {
 	bodies        []*hclsyntax.Body
 	sources       map[string][]byte
-	overrides     []ResourceOverride
+	overrides     []BlockOverride
 	declarations  map[*hclsyntax.Body]*hclsyntax.Body
 	varDecls      map[string]variableDecl
 	localExprs    map[string]hclsyntax.Expression
@@ -270,6 +271,9 @@ type dirParse struct {
 	locals        *localGraph
 	static        *dirStatic
 	err           error
+	// configOverrides are the module and variable overrides, merged into
+	// bodies like the resource and data ones in overrides.
+	configOverrides []BlockOverride
 }
 
 func New() *Evaluator {
@@ -358,7 +362,7 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
 	dp := dirParse{bodies: bodies, sources: sources, err: err}
 	if err == nil {
-		dp.bodies, dp.overrides = resolveResourceOverrides(ctx, bodies, sources)
+		dp.bodies, dp.overrides, dp.configOverrides = resolveOverrides(ctx, bodies, sources)
 		if len(dp.overrides) > 0 {
 			dp.declarations = make(map[*hclsyntax.Body]*hclsyntax.Body, len(dp.overrides))
 			for _, override := range dp.overrides {
@@ -597,7 +601,7 @@ func shallowBlocksReadData(parsed *dirParse) bool {
 	}
 	for _, body := range parsed.bodies {
 		for _, blk := range body.Blocks {
-			if blk.Type == KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
+			if blk.Type == tfaddress.KindProvider && bodyReadsData(blk.Body, parsed.locals.dataLocals) {
 				return true
 			}
 		}
@@ -610,7 +614,7 @@ func bodyReadsData(body *hclsyntax.Body, dataLocals map[string]bool) bool {
 		switch trav.RootName() {
 		case blockTypeData:
 			return true
-		case KindLocal:
+		case tfaddress.KindLocal:
 			if name, ok := terraform.LocalTraversalName(trav); ok && dataLocals[name] {
 				return true
 			}
@@ -1283,9 +1287,9 @@ func isStaticMetaExpr(expr hcl.Expression, locals map[string]hclsyntax.Expressio
 	}
 	for _, trav := range expr.Variables() {
 		switch trav.RootName() {
-		case rootVar, "path", KindTerraform:
+		case rootVar, "path", tfaddress.KindTerraform:
 			continue
-		case KindLocal:
+		case tfaddress.KindLocal:
 			if len(locals) == 0 || len(trav) < 2 {
 				return false
 			}

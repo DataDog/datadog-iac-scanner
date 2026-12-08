@@ -1,0 +1,22 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "variables": {"encrypted": {"value": false}},
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_db_instance.db", "mode": "managed", "type": "aws_db_instance", "name": "db",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+     "values": {"engine": "postgres", "storage_encrypted": false}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_db_instance.db", "mode": "managed", "type": "aws_db_instance", "name": "db",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"engine": "postgres", "storage_encrypted": false}}}
+  ],
+  "configuration": {"root_module": {
+    "resources": [
+      {"address": "aws_db_instance.db", "mode": "managed", "type": "aws_db_instance", "name": "db",
+       "expressions": {"engine": {"constant_value": "postgres"}, "storage_encrypted": {"references": ["var.encrypted"]}}}
+    ],
+    "variables": {"encrypted": {"default": false}}
+  }}
+}

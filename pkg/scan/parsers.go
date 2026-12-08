@@ -18,6 +18,7 @@ import (
 	protoParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/grpc"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	cicdParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd"
 	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	dockerComposeParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/dockercompose"
@@ -32,12 +33,16 @@ type ParserOptions struct {
 	Types       []string
 	// Terragrunt makes the Terraform parser accept terragrunt.hcl units.
 	Terragrunt bool
+	// Registry receives the HCL block addresses that plan findings map to. Nil
+	// when plan findings are not mapped to HCL.
+	Registry *registry.AddressRegistry
 }
 
 // BuildDefaultParsers registers all scanner parsers in canonical order and
 // builds the filtered parser slice for the requested platforms.
 func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Parser, error) {
 	tfParser := terraformParser.NewDefaultWithParams(opts.FS, opts.SCIInfo)
+	tfParser.SetAddressRegistry(opts.Registry)
 	if opts.Terragrunt {
 		tfParser.EnableTerragrunt()
 	}

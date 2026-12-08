@@ -362,6 +362,11 @@ type QueryContext struct {
 	// does not rebuild it per finding.
 	cachedFrameworks []model.Framework
 	frameworksCached bool
+	// locator, which may be nil, places the findings raised on a document that stands for
+	// other source files in the source that declares them.
+	locator FindingLocator
+	// repoPath is the scanned repository root.
+	repoPath string
 }
 
 var (
@@ -504,6 +509,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	locator FindingLocator,
 	occurrences DocumentOccurrenceIndex,
 	plan *ruleExecPlan,
 ) QueryResult {
@@ -553,6 +559,8 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		discardLineInfoAfterUse: c.discardLineInfoAfterUse,
 		findings:                newFindingSet(c.compactFindingsAtDecode, routing),
 		occurrences:             occurrences,
+		locator:                 locator,
+		repoPath:                c.repoPath,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -632,9 +640,11 @@ func (c *Inspector) Inspect(
 
 	var extraDocs []model.Document
 	var routing FindingRouter
+	var locator FindingLocator
 	if evalPlan != nil {
 		extraDocs = evalPlan.ExtraDocs
 		routing = evalPlan.Router
+		locator = evalPlan.Locator
 		// Synthetic files stand in for module instantiations of a file that has
 		// already been read; they are only joined once findings need to be
 		// attributed back to a call site.
@@ -717,7 +727,7 @@ func (c *Inspector) Inspect(
 		len(sharedQueries)+batchedCount, len(queries))
 
 	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches)
+		baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, rulePlans, batches)
 	if err != nil {
 		return nil, err
 	}
@@ -765,9 +775,10 @@ func (c *Inspector) executeQueries( //nolint:unused // invoked directly by inspe
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	locator FindingLocator,
 ) ([]model.Vulnerability, error) {
 	return c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, nil, nil, nil)
+		baseStores, baseDataHashes, sharedQueries, routing, locator, nil, nil, nil)
 }
 
 type queryEvalUnit struct {
@@ -804,6 +815,7 @@ func (c *Inspector) runQueryUnits(
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	locator FindingLocator,
 	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
@@ -817,7 +829,7 @@ func (c *Inspector) runQueryUnits(
 					plan = &rulePlans[i]
 				}
 				results[i] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, i,
-					baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
+					baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, plan)
 				return nil
 			})
 	}
@@ -826,7 +838,7 @@ func (c *Inspector) runQueryUnits(
 		func(ctx context.Context, u queryEvalUnit, _ int) error {
 			if u.batchIdx >= 0 {
 				c.evalQueryBatch(ctx, scanID, filesMap, payloads, queries, batches[u.batchIdx],
-					baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, results)
+					baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, rulePlans, results)
 				return nil
 			}
 			var plan *ruleExecPlan
@@ -834,7 +846,7 @@ func (c *Inspector) runQueryUnits(
 				plan = &rulePlans[u.queryID]
 			}
 			results[u.queryID] = c.evalQuery(ctx, scanID, filesMap, payloads, queries, u.queryID,
-				baseStores, baseDataHashes, sharedQueries, routing, occurrences, plan)
+				baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, plan)
 			return nil
 		})
 }
@@ -849,6 +861,7 @@ func (c *Inspector) executeQueriesWithPlans(
 	baseDataHashes map[string]uint64,
 	sharedQueries map[int]*rego.PreparedEvalQuery,
 	routing FindingRouter,
+	locator FindingLocator,
 	occurrences DocumentOccurrenceIndex,
 	rulePlans []ruleExecPlan,
 	batches []queryBatch,
@@ -880,7 +893,7 @@ func (c *Inspector) executeQueriesWithPlans(
 
 	results := make([]QueryResult, len(queries))
 	err := c.runQueryUnits(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, occurrences, rulePlans, batches, results)
+		baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, rulePlans, batches, results)
 	// The closure never returns a non-nil error itself, so ForEach only reports
 	// context cancellation here; surfacing it keeps a canceled scan from being
 	// reported as a successful scan with partial/empty results.
@@ -1731,6 +1744,15 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		contextLogger.Debug().Msgf("Dropping finding in ignored file %s", vulnerability.FileName)
 		return nil, false
 	}
+	if reported := vulnerability.ReportedComments; reported != nil {
+		// A finding reported in another file than the scanned one (a plan finding mapped to HCL)
+		// is subject to that file's comments.
+		commands, ignoreLines = reported.Commands, reported.IgnoreLines
+		if _, ignored := commands["ignore"]; ignored {
+			contextLogger.Debug().Msgf("Suppressing vulnerability reported in ignored file %s", vulnerability.FileName)
+			MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+		}
+	}
 	if ShouldSkipVulnerability(commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
 		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
 			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
@@ -1744,11 +1766,8 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, true
 	}
 
-	if !vulnerability.SkipInlineSuppression && CheckComment(vulnerability.Line, ignoreLines) {
-		contextLogger.Debug().
-			Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
-		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
-	}
+	suppressByIgnoreLines(ctx, vulnerability, ignoreLines)
+	suppressAtMappedModuleCall(vulnerability)
 
 	// Must follow the ignore-line checks, which use the detected file's lines.
 	file.Reported.Apply(vulnerability)
@@ -1785,6 +1804,12 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 				file.Reported.PathOr(file.FilePath), v.QueryID)
 			return true
 		}
+		// A plan finding mapped into a local module's own files is filtered at its caller too.
+		if call := v.MappedModuleCall; call != nil && RulePathExcluded(call.Filename, rc.IgnorePaths, rc.OnlyPaths) {
+			contextLogger.Debug().Msgf("Dropping finding mapped into a module called from %s for rule %s (rule path filter)",
+				call.Filename, v.QueryID)
+			return true
+		}
 	}
 	if c.reportedFileExcluded(file, v) {
 		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
@@ -1804,8 +1829,13 @@ func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vuln
 }
 
 // findingPaths lists the paths a rule's path filters match a finding against: the
-// file's, plus the file a Terragrunt unit reports the finding on when it differs.
+// file's, plus the file a Terragrunt unit reports the finding on when it differs. A plan finding
+// mapped to HCL is reported in, and filtered by, the HCL file it was mapped to rather than the
+// plan file; one left in the plan keeps the plan's paths.
 func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
+	if v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath {
+		return []string{v.FileName}
+	}
 	paths := file.KnownPaths()
 	if file.TerragruntTranslation != nil && v.FileName != "" && !slices.Contains(paths, v.FileName) {
 		paths = append(paths, v.FileName)
@@ -2673,4 +2703,34 @@ func renderRootsPerDoc(filesMap map[string]*model.FileMetadata, allDocs []interf
 		}
 	}
 	return roots
+}
+
+// suppressByIgnoreLines suppresses a finding on an ignored line. A finding reported in another
+// file than the scanned one is also suppressed when the line it is shown at is ignored.
+func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerability, ignoreLines []int) {
+	if vulnerability.SkipInlineSuppression {
+		return
+	}
+	if CheckComment(vulnerability.Line, ignoreLines) || vulnerability.ReportedComments != nil &&
+		CheckComment(vulnerability.RemediationLocation.Start.Line, ignoreLines) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+	}
+}
+
+// suppressAtMappedModuleCall honors, for a plan finding mapped into a local module's own files, the
+// caller file's disable directive and an ignore comment on the module call's header, as the HCL
+// scan does for its module findings.
+func suppressAtMappedModuleCall(vulnerability *model.Vulnerability) {
+	call, comments := vulnerability.MappedModuleCall, vulnerability.MappedModuleCallComments
+	if call == nil || comments == nil {
+		return
+	}
+	if ShouldSkipVulnerability(comments.Commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
+		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
+	}
+	if CheckComment(call.LineStart, comments.IgnoreLines) {
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
@@ -86,6 +87,12 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 
 	if len(extractedPaths.Path) == 0 {
 		return nil, nil
+	}
+
+	// One registry per scan, shared by the Terraform parser and the plan finding mapper.
+	c.addressRegistry = nil
+	if c.ScanParams.ShouldScanTfPlans {
+		c.addressRegistry = registry.New()
 	}
 
 	paramsPlatforms := c.ScanParams.GetEffectivePlatforms()
@@ -379,6 +386,7 @@ func (c *Client) createService(
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
 		FS:          c.fsys,
 		SCIInfo:     c.ScanParams.SCIInfo,
+		Registry:    c.addressRegistry,
 		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
 		Terragrunt:  c.ScanParams.ShouldScanTerragrunt,
 		Types:       types,

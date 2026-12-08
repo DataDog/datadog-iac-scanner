@@ -35,6 +35,11 @@ func NewDetectLine(outputLines int) *DetectLine {
 	}
 }
 
+// OutputLines is the number of lines around a detected line that findings show.
+func (d *DetectLine) OutputLines() int {
+	return d.outputLines
+}
+
 // SetupLogs will change the logger feild to be used in kindDetectLine DetectLine method
 func (d *DetectLine) SetupLogs(logger *zerolog.Logger) {
 	d.logWithFields = logger

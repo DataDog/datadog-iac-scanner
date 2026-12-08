@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
+	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -19,6 +20,19 @@ import (
 // and applying caller-level path filters and suppressions).
 type FindingRouter interface {
 	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
+}
+
+// FindingLocator places a finding raised on a document that stands for other source files (a
+// Terraform plan stands for its HCL) in the source that declares it.
+type FindingLocator interface {
+	// LineInfoSections returns the sections of file's line-info document Locate reads, beyond
+	// the ones line detection reads.
+	LineInfoSections(file *model.FileMetadata) []string
+	// Locate returns the lines of a finding of a platform's rule on file, with the search key,
+	// resource type and resource name the rule reported, in the source file declaring it, d
+	// detecting its lines; ok is false when the finding stays on file.
+	Locate(ctx context.Context, file *model.FileMetadata, platform, searchKey, resourceType, resourceName string,
+		d *detector.DetectLine) (lines model.VulnerabilityLines, ok bool)
 }
 
 // PlatformEvalRequest carries the generic scan inputs needed by a PlatformHook
@@ -40,6 +54,9 @@ type PlatformEvalPlan struct {
 	ExtraDocs      []model.Document
 	SyntheticFiles []*model.FileMetadata
 	Router         FindingRouter
+	// Locator, which may be nil, places the findings raised on documents standing for other
+	// source files.
+	Locator FindingLocator
 }
 
 // PlatformHook decouples platform-specific pre-eval document expansion,

@@ -10,6 +10,7 @@ import (
 	"context"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
+	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -52,7 +53,7 @@ func ProviderToDocument(ctx context.Context, p *ProviderConfig) map[string]inter
 func hasProviderBlocks(bodies []*hclsyntax.Body) bool {
 	for _, body := range bodies {
 		for _, block := range body.Blocks {
-			if block.Type == KindProvider && len(block.Labels) >= 1 && block.Labels[0] != "" {
+			if block.Type == tfaddress.KindProvider && len(block.Labels) >= 1 && block.Labels[0] != "" {
 				return true
 			}
 		}
@@ -72,7 +73,7 @@ func (e *Evaluator) evalRawFileProviderBlocks(
 	var raw []*hclsyntax.Block
 	for _, body := range bodies {
 		for _, block := range body.Blocks {
-			if block.Type == KindProvider && len(block.Labels) >= 1 && block.Labels[0] != "" {
+			if block.Type == tfaddress.KindProvider && len(block.Labels) >= 1 && block.Labels[0] != "" {
 				raw = append(raw, block)
 			}
 		}

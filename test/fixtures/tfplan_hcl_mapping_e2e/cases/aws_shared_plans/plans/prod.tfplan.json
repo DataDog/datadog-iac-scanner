@@ -1,0 +1,136 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.8",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs",
+         "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+         "values": {"bucket": "prod-logs", "acl": "public-read", "force_destroy": false, "tags": null}},
+        {"address": "aws_instance.web[0]", "mode": "managed", "type": "aws_instance", "name": "web", "index": 0,
+         "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+         "values": {"ami": "ami-12345678", "instance_type": "t3.micro", "monitoring": null, "tags": null}},
+        {"address": "aws_instance.web[1]", "mode": "managed", "type": "aws_instance", "name": "web", "index": 1,
+         "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+         "values": {"ami": "ami-12345678", "instance_type": "t3.micro", "monitoring": null, "tags": null}}
+      ],
+      "child_modules": [
+        {
+          "address": "module.log_bucket",
+          "resources": [
+            {"address": "module.log_bucket.aws_s3_bucket.this[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+             "index": 0, "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0,
+             "values": {"bucket": "prod-archive", "force_destroy": false, "object_lock_enabled": false, "tags": null}}
+          ]
+        },
+        {
+          "address": "module.network",
+          "resources": [
+            {"address": "module.network.aws_security_group.ssh", "mode": "managed", "type": "aws_security_group", "name": "ssh",
+             "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+             "values": {"name": "ssh", "description": "Managed by Terraform", "tags": null,
+                        "ingress": [{"cidr_blocks": ["0.0.0.0/0"], "description": "", "from_port": 22, "ipv6_cidr_blocks": [],
+                                     "prefix_list_ids": [], "protocol": "tcp", "security_groups": [], "self": false, "to_port": 22}]}},
+            {"address": "module.network.aws_vpc.this", "mode": "managed", "type": "aws_vpc", "name": "this",
+             "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+             "values": {"cidr_block": "10.0.0.0/16", "enable_dns_support": true, "tags": null}}
+          ],
+          "child_modules": [
+            {
+              "address": "module.network.module.subnets",
+              "resources": [
+                {"address": "module.network.module.subnets.aws_subnet.this", "mode": "managed", "type": "aws_subnet", "name": "this",
+                 "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 1,
+                 "values": {"cidr_block": "10.0.1.0/24", "map_public_ip_on_launch": true, "tags": null}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["update"], "before": {"bucket": "prod-logs", "acl": "private"}, "after": {"bucket": "prod-logs", "acl": "public-read"}, "after_unknown": {}}},
+    {"address": "aws_instance.web[0]", "mode": "managed", "type": "aws_instance", "name": "web", "index": 0,
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["no-op"], "before": {"ami": "ami-12345678"}, "after": {"ami": "ami-12345678"}, "after_unknown": {}}},
+    {"address": "aws_instance.web[1]", "mode": "managed", "type": "aws_instance", "name": "web", "index": 1,
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"ami": "ami-12345678"}, "after_unknown": {"id": true}}},
+    {"address": "module.log_bucket.aws_s3_bucket.this[0]", "module_address": "module.log_bucket", "mode": "managed",
+     "type": "aws_s3_bucket", "name": "this", "index": 0, "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"bucket": "prod-archive"}, "after_unknown": {"id": true}}},
+    {"address": "module.network.aws_security_group.ssh", "module_address": "module.network", "mode": "managed",
+     "type": "aws_security_group", "name": "ssh", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["delete", "create"], "before": {"name": "ssh"}, "after": {"name": "ssh"}, "after_unknown": {"id": true}}},
+    {"address": "module.network.aws_vpc.this", "module_address": "module.network", "mode": "managed",
+     "type": "aws_vpc", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["no-op"], "before": {"cidr_block": "10.0.0.0/16"}, "after": {"cidr_block": "10.0.0.0/16"}, "after_unknown": {}}},
+    {"address": "module.network.module.subnets.aws_subnet.this", "module_address": "module.network.module.subnets",
+     "mode": "managed", "type": "aws_subnet", "name": "this", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"map_public_ip_on_launch": true}, "after_unknown": {"id": true}}}
+  ],
+  "configuration": {
+    "provider_config": {"aws": {"name": "aws", "full_name": "registry.terraform.io/hashicorp/aws"}},
+    "root_module": {
+      "resources": [
+        {"address": "aws_s3_bucket.logs", "mode": "managed", "type": "aws_s3_bucket", "name": "logs", "provider_config_key": "aws",
+         "expressions": {"acl": {"constant_value": "public-read"}, "bucket": {"constant_value": "prod-logs"}}, "schema_version": 0},
+        {"address": "aws_instance.web", "mode": "managed", "type": "aws_instance", "name": "web", "provider_config_key": "aws",
+         "expressions": {"ami": {"constant_value": "ami-12345678"}, "instance_type": {"constant_value": "t3.micro"}},
+         "schema_version": 1, "count_expression": {"constant_value": 2}}
+      ],
+      "module_calls": {
+        "log_bucket": {
+          "source": "terraform-aws-modules/s3-bucket/aws",
+          "expressions": {"bucket": {"constant_value": "prod-archive"}},
+          "module": {
+            "resources": [
+              {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this", "provider_config_key": "aws",
+               "expressions": {"bucket": {"references": ["var.bucket"]}, "force_destroy": {"references": ["var.force_destroy"]}},
+               "schema_version": 0, "count_expression": {"references": ["local.create_bucket"]}}
+            ],
+            "variables": {"bucket": {"default": null}, "force_destroy": {"default": false}, "acl": {"default": null}}
+          },
+          "version_constraint": "4.1.2"
+        },
+        "network": {
+          "source": "../../modules/network",
+          "expressions": {"cidr": {"constant_value": "10.0.0.0/16"}},
+          "module": {
+            "resources": [
+              {"address": "aws_security_group.ssh", "mode": "managed", "type": "aws_security_group", "name": "ssh",
+               "provider_config_key": "network:aws",
+               "expressions": {"name": {"constant_value": "ssh"}, "vpc_id": {"references": ["aws_vpc.this.id", "aws_vpc.this"]},
+                               "ingress": [{"cidr_blocks": {"references": ["var.allowed_cidr"]}, "from_port": {"constant_value": 22},
+                                            "protocol": {"constant_value": "tcp"}, "to_port": {"constant_value": 22}}]},
+               "schema_version": 1},
+              {"address": "aws_vpc.this", "mode": "managed", "type": "aws_vpc", "name": "this", "provider_config_key": "network:aws",
+               "expressions": {"cidr_block": {"references": ["var.cidr"]}}, "schema_version": 1}
+            ],
+            "module_calls": {
+              "subnets": {
+                "source": "./subnets",
+                "expressions": {"public": {"constant_value": true}, "vpc_id": {"references": ["aws_vpc.this.id", "aws_vpc.this"]}},
+                "module": {
+                  "resources": [
+                    {"address": "aws_subnet.this", "mode": "managed", "type": "aws_subnet", "name": "this",
+                     "provider_config_key": "network.subnets:aws",
+                     "expressions": {"cidr_block": {"constant_value": "10.0.1.0/24"},
+                                     "map_public_ip_on_launch": {"references": ["var.public"]},
+                                     "vpc_id": {"references": ["var.vpc_id"]}},
+                     "schema_version": 1}
+                  ],
+                  "variables": {"public": {}, "vpc_id": {}}
+                }
+              }
+            },
+            "variables": {"allowed_cidr": {"default": "0.0.0.0/0"}, "cidr": {}}
+          }
+        }
+      }
+    }
+  }
+}

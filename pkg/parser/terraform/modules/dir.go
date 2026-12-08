@@ -14,6 +14,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
 
 // ConfigEntries returns non-directory entries matching pred.
@@ -60,6 +61,24 @@ func SelectHCLConfigEntries(entries []fs.DirEntry, dir string, allow map[string]
 // SelectConfigEntries is SelectHCLConfigEntries plus JSON configuration files.
 func SelectConfigEntries(entries []fs.DirEntry, dir string, allow map[string]struct{}, keep string) []fs.DirEntry {
 	return selectConfigEntries(entries, dir, allow, keep, tfpath.IsConfig)
+}
+
+// SelectedConfigPaths returns the paths, joined to dir, of the configuration files of dir the
+// evaluation reads: SelectConfigEntries over what fsys lists, with the scan's allow set.
+func SelectedConfigPaths(fsys vfs.FS, dir string, allow map[string]struct{}) ([]string, error) {
+	if fsys == nil {
+		fsys = vfs.Default()
+	}
+	entries, err := fsys.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	selected := SelectConfigEntries(entries, dir, allow, "")
+	paths := make([]string, 0, len(selected))
+	for _, entry := range selected {
+		paths = append(paths, filepath.Join(dir, entry.Name()))
+	}
+	return paths, nil
 }
 
 func selectConfigEntries(

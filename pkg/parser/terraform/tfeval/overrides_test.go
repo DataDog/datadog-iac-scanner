@@ -7,10 +7,13 @@
 package tfeval
 
 import (
+	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -615,4 +618,144 @@ func TestOverrideWithAmbiguousBaseStaysStandalone(t *testing.T) {
 	for i, want := range []string{"first", "second", "standalone"} {
 		require.Equal(t, cty.StringVal(want), resources[i].Attributes["value"])
 	}
+}
+
+func TestModuleOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, override, file string
+	}{
+		{"native", "override.tf", `module "app" {
+  value = "override"
+  depends_on = []
+}`},
+		{"JSON", "override.tf.json", `{"module":{"app":{"value":"override","depends_on":[]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := writeModule(t, root, "root", map[string]string{
+				"main.tf": `module "app" {
+  source     = "../child"
+  value      = "base"
+  other      = "retained"
+  depends_on = [example.sibling]
+}
+resource "example" "sibling" {}`,
+				tc.override: tc.file,
+			})
+			child := `variable "value" {}
+variable "other" {}
+resource "example" "this" {
+  value = var.value
+  other = var.other
+}`
+			writeModule(t, root, "child", map[string]string{"main.tf": child})
+			e := New()
+			resources, _, _, err := e.EvaluateModule(t.Context(), dir, nil)
+			require.NoError(t, err)
+			r := findResource(t, resources, "example", "this")
+			require.Equal(t, "module.app", r.ModuleAddress)
+			require.Equal(t, cty.StringVal("override"), r.Attributes["value"], "the module evaluates the overridden input")
+			require.Equal(t, cty.StringVal("retained"), r.Attributes["other"])
+
+			require.Empty(t, e.ResourceOverrides(t.Context(), dir))
+			overrides := e.Overrides(t.Context(), dir)
+			require.Len(t, overrides, 1)
+			o := overrides[0]
+			require.Equal(t, "module", o.Effective.Type)
+			require.Equal(t, filepath.Join(dir, "main.tf"), o.Declaration.TypeRange.Filename)
+			require.Equal(t, filepath.Join(dir, "main.tf"), o.Effective.TypeRange.Filename)
+			require.Len(t, o.Contributions, 1)
+			require.Equal(t, filepath.Join(dir, tc.override), o.Contributions[0].TypeRange.Filename)
+			attrs := o.Effective.Body.Attributes
+			require.Equal(t, filepath.Join(dir, tc.override), attrs["value"].SrcRange.Filename)
+			require.Equal(t, filepath.Join(dir, "main.tf"), attrs["other"].SrcRange.Filename)
+			require.Equal(t, filepath.Join(dir, "main.tf"), attrs["depends_on"].SrcRange.Filename,
+				"depends_on cannot be overridden")
+		})
+	}
+}
+
+// Terraform lets a module override replace the call's source, version and
+// meta-arguments like any other argument.
+func TestModuleOverrideSourceVersionAndCount(t *testing.T) {
+	root := t.TempDir()
+	dir := writeModule(t, root, "root", map[string]string{
+		"main.tf": `module "app" {
+  source  = "../old"
+  version = "1.0.0"
+}`,
+		"override.tf": `module "app" {
+  source  = "../new"
+  version = "2.0.0"
+  count   = 2
+}`,
+	})
+	writeModule(t, root, "old", map[string]string{"main.tf": `resource "example" "old" {}`})
+	writeModule(t, root, "new", map[string]string{"main.tf": `resource "example" "new" { value = "new" }`})
+	e := New()
+	resources, _, _, err := e.EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	var addresses []string
+	for _, r := range resources {
+		address, ok := r.TerraformAddress()
+		require.True(t, ok)
+		addresses = append(addresses, address)
+	}
+	require.ElementsMatch(t, []string{"module.app[0].example.new", "module.app[1].example.new"}, addresses)
+	overrides := e.Overrides(t.Context(), dir)
+	require.Len(t, overrides, 1)
+	attrs := overrides[0].Effective.Body.Attributes
+	require.Equal(t, filepath.Join(dir, "override.tf"), attrs["source"].SrcRange.Filename)
+	require.Equal(t, filepath.Join(dir, "override.tf"), attrs["version"].SrcRange.Filename)
+	require.Equal(t, filepath.Join(dir, "override.tf"), attrs["count"].SrcRange.Filename)
+}
+
+func TestModuleOverrideWithoutBaseStaysStandalone(t *testing.T) {
+	root := t.TempDir()
+	dir := writeModule(t, root, "root", map[string]string{
+		"main.tf":     `resource "example" "this" {}`,
+		"override.tf": `module "app" { source = "../child" }`,
+	})
+	writeModule(t, root, "child", map[string]string{"main.tf": `resource "example" "child" {}`})
+	var logs bytes.Buffer
+	ctx := zerolog.New(&logs).Level(zerolog.WarnLevel).WithContext(t.Context())
+	e := New()
+	resources, _, _, err := e.EvaluateModule(ctx, dir, nil)
+	require.NoError(t, err)
+	r := findResource(t, resources, "example", "child")
+	require.Equal(t, "module.app", r.ModuleAddress)
+	require.Empty(t, e.Overrides(ctx, dir))
+	require.Contains(t, logs.String(), "keeping override as a standalone block")
+	// The log is JSON, which escapes the separators of a Windows path.
+	file, err := json.Marshal(filepath.Join(dir, "override.tf"))
+	require.NoError(t, err)
+	require.Contains(t, logs.String(), strings.Trim(string(file), `"`))
+}
+
+func TestVariableOverrides(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "module", map[string]string{
+		"variables.tf": `variable "value" {
+  type        = string
+  description = "base"
+  default     = "base"
+}`,
+		"main.tf":       `resource "example" "this" { value = var.value }`,
+		"a_override.tf": `variable "value" { default = "first" }`,
+		"z_override.tf": `variable "value" { description = "last" }`,
+	})
+	e := New()
+	resources, _, _, err := e.EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	require.Equal(t, cty.StringVal("first"), findResource(t, resources, "example", "this").Attributes["value"])
+	require.Empty(t, e.ResourceOverrides(t.Context(), dir))
+	overrides := e.Overrides(t.Context(), dir)
+	require.Len(t, overrides, 1)
+	o := overrides[0]
+	require.Equal(t, "variable", o.Effective.Type)
+	require.Equal(t, filepath.Join(dir, "variables.tf"), o.Declaration.TypeRange.Filename)
+	require.Len(t, o.Contributions, 2)
+	attrs := o.Effective.Body.Attributes
+	require.Equal(t, filepath.Join(dir, "a_override.tf"), attrs["default"].SrcRange.Filename)
+	require.Equal(t, filepath.Join(dir, "z_override.tf"), attrs["description"].SrcRange.Filename)
+	require.Equal(t, filepath.Join(dir, "variables.tf"), attrs["type"].SrcRange.Filename)
 }

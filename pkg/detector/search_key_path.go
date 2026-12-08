@@ -180,3 +180,15 @@ func skipQuotedSearchKey(s string, open int) int {
 	}
 	return len(s)
 }
+
+// SearchKeyPath expands a search key into the path components line detection follows (see
+// expandSearchKeyPath).
+func SearchKeyPath(searchKey string) []string {
+	return expandSearchKeyPath(searchKey)
+}
+
+// SplitSearchKeyDots splits a search key on the dots outside brackets and quotes (see
+// splitTopLevelDots).
+func SplitSearchKeyDots(s string) []string {
+	return splitTopLevelDots(s)
+}
