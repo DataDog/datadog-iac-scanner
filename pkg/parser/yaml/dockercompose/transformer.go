@@ -29,11 +29,14 @@ const (
 // sibling-file access, and the override file's raw bytes (raw, because merging
 // mutates nodes and each document needs a fresh copy).
 type transformer struct {
-	fsys   vfs.FS
-	dir    string
-	self   string
-	env    map[string]string
-	logger zerolog.Logger
+	fsys vfs.FS
+	dir  string
+	// confine checks that a resolved target path stays within the compose
+	// file's read root (see vfs.ConfineRead).
+	confine func(target string) error
+	self    string
+	env     map[string]string
+	logger  zerolog.Logger
 	// overrideContent is the raw sibling override file content, nil when absent.
 	overrideContent []byte
 	// overrideName is the sibling override file's name relative to dir, set
@@ -173,7 +176,8 @@ func (t *transformer) lookupVar(name string) (string, bool) {
 	return v, ok
 }
 
-// siblingPath resolves path relative to the compose file's directory.
+// siblingPath resolves path relative to the compose file's directory. It names
+// the file for caches and cycle keys; readSibling confines the read itself.
 func (t *transformer) siblingPath(path string) string {
 	if filepath.IsAbs(path) {
 		return path
@@ -181,11 +185,17 @@ func (t *transformer) siblingPath(path string) string {
 	return filepath.Join(t.dir, path)
 }
 
-// readSibling reads a sibling file, nil when unreadable.
+// readSibling reads a sibling file, nil when unreadable or outside the
+// compose file's read root (env_file and extends name files Compose would
+// read, but the scanner never reads outside the scanned tree).
 func (t *transformer) readSibling(path string) []byte {
 	full := t.siblingPath(path)
 	if content, ok := t.fileContent[full]; ok {
 		return content
+	}
+	if err := t.confine(full); err != nil {
+		t.logger.Debug().Msgf("dockercompose: could not read %s: %s", full, err)
+		return nil
 	}
 	content, err := t.fsys.ReadFile(full)
 	if err != nil {

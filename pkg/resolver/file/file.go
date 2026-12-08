@@ -255,7 +255,7 @@ func (r *Resolver) MayResolve(ctx context.Context, content []byte, path string) 
 				frames = append(frames, frame{ref: ref})
 			}
 		case string:
-			if r.mayResolveString(value, dir, base, ref) {
+			if r.mayResolveString(ctx, value, dir, base, ref) {
 				return true
 			}
 		}
@@ -263,14 +263,14 @@ func (r *Resolver) MayResolve(ctx context.Context, content []byte, path string) 
 	return false
 }
 
-func (r *Resolver) mayResolveString(value, dir, base string, ref bool) bool {
+func (r *Resolver) mayResolveString(ctx context.Context, value, dir, base string, ref bool) bool {
 	switch {
 	case value == base:
 		return false
 	case strings.HasPrefix(value, "#"):
 		return ref && value != "#"
 	default:
-		found, _, _ := r.findFilePath(dir, value, false, r.Extension)
+		found, _, _ := r.findFilePath(ctx, dir, value, false, r.Extension)
 		return found
 	}
 }
@@ -497,7 +497,7 @@ func (r *Resolver) resolveYamlPath(
 	} else { // external file resolve
 		value = checkServerlessFileReference(value)
 
-		exists, path, filename := r.findFilePath(filepath.Dir(filePath), value, ansibleVars, r.Extension)
+		exists, path, filename := r.findFilePath(ctx, filepath.Dir(filePath), value, ansibleVars, r.Extension)
 		if !exists {
 			return *v, false
 		}
@@ -654,7 +654,7 @@ func (r *Resolver) resolvePath(
 		splitPath = strings.SplitN(path, "#", 2) // splitting by removing the section to look for in the file
 		obj = fullObject
 	} else { // external file resolve
-		exists, path, onlyFilePath := r.findFilePath(filepath.Dir(filePath), value, false, r.Extension)
+		exists, path, onlyFilePath := r.findFilePath(ctx, filepath.Dir(filePath), value, false, r.Extension)
 		if !exists {
 			return value, false
 		}
@@ -827,7 +827,11 @@ func checkServerlessFileReference(value string) string {
 	return value
 }
 
-func (r *Resolver) findFilePath(folderPath, filename string, ansibleVars bool, extensions []string) (exists bool, path, filePath string) {
+// findFilePath finds the file a reference in folderPath names. A reference
+// that leads outside the referencing file's read root (vfs.ConfineRead) is
+// not followed.
+func (r *Resolver) findFilePath(ctx context.Context, folderPath, filename string, ansibleVars bool,
+	extensions []string) (exists bool, path, filePath string) {
 	name, fragment, hasFragment := strings.Cut(filename, "#")
 	path = filepath.Join(folderPath, name)
 	// Validate the file component, never the fragment. Most scalar values are
@@ -837,10 +841,12 @@ func (r *Resolver) findFilePath(folderPath, filename string, ansibleVars bool, e
 	}
 	if ansibleVars {
 		var found bool
-		found, path = r.findAnsibleVarsPath(folderPath, name)
+		found, path = r.findAnsibleVarsPath(ctx, folderPath, name)
 		if !found {
 			return false, "", ""
 		}
+	} else if err := vfs.ConfineRead(ctx, r.fsys, folderPath, path); err != nil {
+		return false, "", ""
 	} else if _, err := r.fsys.Stat(path); err != nil {
 		return false, "", ""
 	}
@@ -852,13 +858,16 @@ func (r *Resolver) findFilePath(folderPath, filename string, ansibleVars bool, e
 	return true, path, filePath
 }
 
-func (r *Resolver) findAnsibleVarsPath(folderPath, filename string) (exists bool, ansibleVarsPath string) {
+func (r *Resolver) findAnsibleVarsPath(ctx context.Context, folderPath, filename string) (exists bool, ansibleVarsPath string) {
 	possiblePaths := []string{
 		filepath.Join(folderPath, "vars", filename),
 		filepath.Join(folderPath, filename),
 	}
 
 	for _, path := range possiblePaths {
+		if err := vfs.ConfineRead(ctx, r.fsys, folderPath, path); err != nil {
+			continue
+		}
 		if _, err := r.fsys.Stat(path); err == nil {
 			return true, path
 		}

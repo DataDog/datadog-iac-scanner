@@ -114,7 +114,7 @@ func makeFileSetFunc(baseDir, rootDir string, fsys vfs.FS) function.Function {
 			var matches []cty.Value
 			for _, full := range files {
 				rel, err := filepath.Rel(root, full)
-				if err != nil || !confinedRel(rel) {
+				if err != nil || !vfs.WithinRel(rel) {
 					continue
 				}
 				rel = filepath.ToSlash(rel)
@@ -163,81 +163,13 @@ func readConfinedFile(baseDir, rootDir string, fsys vfs.FS, rel string) ([]byte,
 	return fsys.ReadFile(full)
 }
 
-// ConfinePath resolves rel against root and rejects any result that leaves
-// root, following symlinks on disk like the file functions do.
-func ConfinePath(root string, fsys vfs.FS, rel string) (string, error) {
-	return confinePath(root, root, fsys, rel)
-}
-
 // confinePath resolves rel against baseDir and rejects any result that leaves that tree.
 func confinePath(baseDir, rootDir string, fsys vfs.FS, rel string) (string, error) {
-	base := filepath.Clean(baseDir)
-	if base == "" {
-		base = "."
+	joined, err := vfs.Confine(fsys, baseDir, rootDir, rel)
+	if err != nil {
+		return "", fmt.Errorf("path %q is %w", rel, errOutsideConfig)
 	}
-	root := filepath.Clean(rootDir)
-	if root == "" {
-		root = base
-	}
-	joined := joinUnderRoots(base, root, rel)
-	for _, allowed := range []string{base, root} {
-		relToRoot, err := filepath.Rel(allowed, joined)
-		if err == nil && confinedRel(relToRoot) && verifyResolvedConfined(fsys, allowed, joined) == nil {
-			return joined, nil
-		}
-	}
-	return "", fmt.Errorf("path %q is %w", rel, errOutsideConfig)
-}
-
-func joinUnderRoots(base, root, rel string) string {
-	if filepath.IsAbs(rel) {
-		return filepath.Clean(rel)
-	}
-	cleaned := filepath.Clean(rel)
-	for _, allowed := range []string{base, root} {
-		if cleaned == allowed || strings.HasPrefix(cleaned, allowed+string(filepath.Separator)) {
-			return cleaned
-		}
-	}
-	return filepath.Clean(filepath.Join(base, rel))
-}
-
-func verifyResolvedConfined(fsys vfs.FS, root, joined string) error {
-	if vfs.IsInMemory(fsys) || vfs.Source(fsys, joined) != filepath.Clean(joined) {
-		// A view serving the path from another file has confined that file (vfs.Source).
-		return nil
-	}
-	realRoot := root
-	if resolved, err := vfs.RealPath(fsys, root); err == nil {
-		realRoot = resolved
-	}
-	candidate := filepath.Clean(joined)
-	rootClean := filepath.Clean(root)
-	for {
-		if resolved, err := vfs.RealPath(fsys, candidate); err == nil {
-			rel, err := filepath.Rel(realRoot, resolved)
-			if err != nil || !confinedRel(rel) {
-				return fmt.Errorf("path %q is outside the configuration directory", joined)
-			}
-			return nil
-		}
-		if candidate == rootClean {
-			return nil
-		}
-		relToRoot, err := filepath.Rel(rootClean, candidate)
-		if err != nil || !confinedRel(relToRoot) {
-			return nil
-		}
-		parent := filepath.Dir(candidate)
-		if parent == candidate {
-			return nil
-		}
-		candidate = parent
-	}
-}
-
-func confinedRel(rel string) bool {
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return joined, nil
 }
 
 func isNotExist(err error) bool {

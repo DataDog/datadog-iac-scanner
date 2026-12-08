@@ -77,6 +77,12 @@ func AddCertificateInfo(ctx context.Context, fsys vfs.FS, path, content string) 
 			filePath = filepath.Join(filepath.Dir(path), content)
 		}
 	}
+	// The certificate must stay within the input file's read root, wherever
+	// the reference resolved.
+	if err := vfs.ConfineRead(ctx, fsys, filepath.Dir(path), filePath); err != nil {
+		loggerFromContext.Debug().Msgf("certificate %s is outside the scanned tree: %s", filePath, err)
+		return nil
+	}
 
 	date, err := getCertificateInfo(fsys, filePath)
 
