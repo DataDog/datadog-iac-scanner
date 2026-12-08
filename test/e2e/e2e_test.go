@@ -819,6 +819,19 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"base/all.yaml", "overlays/dev", 17}}, got)
 	})
 
+	t.Run("a patched render reports the file that holds the finding, not a document", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - all.yaml\n",
+			"base/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+			"overlays/replaced/kustomization.yaml": "resources:\n  - ../../base\nreplacements:\n" +
+				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
+				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
+		// A replacement may rename or rewrite anything, so no name or kind proves which document
+		// the object came from: the finding is reported at the start of the file Kustomize names.
+		require.Equal(t, []kustomizeFinding{{"base/all.yaml", "overlays/replaced", 1}}, got)
+	})
+
 	// the size limit means one thing in the analyzer and the renderer:
 	// negative is unlimited, zero admits only empty files.
 	t.Run("max file size zero renders nothing a raw scan would refuse", func(t *testing.T) {
