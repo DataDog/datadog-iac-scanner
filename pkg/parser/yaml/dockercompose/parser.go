@@ -66,9 +66,13 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 		return resolved, yamlParser.ConvertKeysToString(documents), ignoreLines, resolvedFiles, nil
 	}
 
+	dir := filepath.Dir(filePath)
 	t := &transformer{
-		fsys:   p.fsys,
-		dir:    filepath.Dir(filePath),
+		fsys: p.fsys,
+		dir:  dir,
+		confine: func(target string) error {
+			return vfs.ConfineRead(ctx, p.fsys, dir, target)
+		},
 		self:   filePath,
 		logger: logger.FromContext(ctx),
 	}
@@ -96,7 +100,7 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 // does not exist or cannot be read (Compose also just proceeds without it).
 func (p *Parser) loadEnv(ctx context.Context, filePath string) map[string]string {
 	contextLogger := logger.FromContext(ctx)
-	content, err := p.fsys.ReadFile(filepath.Join(filepath.Dir(filePath), envFileName))
+	content, err := p.readSibling(ctx, filePath, envFileName)
 	if err != nil {
 		contextLogger.Debug().Msgf("dockercompose: no .env loaded for %s: %s", filePath, err)
 		return nil
@@ -115,7 +119,7 @@ func (p *Parser) loadOverride(ctx context.Context, filePath string) (content []b
 	if name == "" {
 		return nil, ""
 	}
-	content, err := p.fsys.ReadFile(filepath.Join(filepath.Dir(filePath), name))
+	content, err := p.readSibling(ctx, filePath, name)
 	if err == nil {
 		return content, name
 	}
@@ -123,6 +127,17 @@ func (p *Parser) loadOverride(ctx context.Context, filePath string) (content []b
 		contextLogger.Debug().Msgf("dockercompose: could not read override %s: %s", name, err)
 	}
 	return nil, ""
+}
+
+// readSibling reads the file name next to filePath, refusing a symlink that
+// leads outside the compose file's read root.
+func (p *Parser) readSibling(ctx context.Context, filePath, name string) ([]byte, error) {
+	dir := filepath.Dir(filePath)
+	target := filepath.Join(dir, name)
+	if err := vfs.ConfineRead(ctx, p.fsys, dir, target); err != nil {
+		return nil, err
+	}
+	return p.fsys.ReadFile(target)
 }
 
 // SupportedExtensions returns extensions supported by this parser, which are yaml and yml extension

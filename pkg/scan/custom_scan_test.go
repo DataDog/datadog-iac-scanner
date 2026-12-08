@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -49,6 +50,11 @@ is_privileged(container) := container.securityContext.privileged
 `,
 			LibraryInputData: "{}",
 		}, nil
+	case "dockercompose", "ansible":
+		return source.RegoLibraries{
+			LibraryCode:      fmt.Sprintf("package generic.%s\nimport rego.v1\n", strings.ToLower(platform)),
+			LibraryInputData: "{}",
+		}, nil
 	default:
 		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q", platform)
 	}
@@ -79,17 +85,103 @@ DatadogPolicy contains result if {
 		require.Empty(t, failures)
 		require.Len(t, findings, 1)
 		finding := findings[0]
-		require.True(t, filepath.IsAbs(finding.FileName))
-		require.Equal(t, "scan-target.tf", filepath.Base(finding.FileName))
+		require.Equal(t, "scan-target.tf", finding.FileName)
 		require.Equal(t, "module[example].acl", finding.SearchKey)
 		require.Equal(t, 3, finding.Line)
 		require.Nil(t, finding.ModuleAttribution)
 		return finding
 	}
 	first, second := run(), run()
-	require.NotEqual(t, first.FileName, second.FileName)
 	require.NotEmpty(t, first.FileID)
 	require.Equal(t, first.FileID, second.FileID)
+}
+
+// A custom evaluation runs a caller's sample and rule on a shared worker, so a
+// file the sample names must never be read from the host filesystem: neither by
+// an absolute path nor by a relative path climbing out of the working directory.
+func TestCustomEvaluationReadsNothingOutsideItsInput(t *testing.T) {
+	const marker = "outside-marker-7f3a"
+	outside := t.TempDir()
+	write := func(name, content string) string {
+		t.Helper()
+		path := filepath.Join(outside, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	envFile := write("secret.env", "LEAK="+marker+"\n")
+	baseFile := write("base.yaml", "services:\n  base:\n    image: alpine\n    environment:\n      LEAK: "+marker+"\n")
+	refYAML := write("ref.yaml", "leak: "+marker+"\n")
+	tfSecret := write("secret.txt", marker)
+	// Put CWD in a sibling temp dir so relative paths from the sample's root
+	// would reach outside if evaluation ever fell back to the host disk.
+	wd := t.TempDir()
+	t.Chdir(wd)
+	relToOutside := func(abs string) string {
+		rel, err := filepath.Rel(wd, abs)
+		require.NoError(t, err)
+		return filepath.ToSlash(rel)
+	}
+	// The rule reports any document that holds the marker anywhere.
+	const rule = `package datadog
+DatadogPolicy contains result if {
+  some doc in input.document
+  walk(doc, [_, value])
+  is_string(value)
+  contains(value, "` + marker + `")
+  result := {
+    "documentId": doc.id,
+    "resourceType": "leak",
+    "resourceName": "leak",
+    "searchKey": "leak",
+  }
+}`
+	// Positive controls: each tested platform must parse and report an inline
+	// marker, so the escape cases below cannot pass vacuously.
+	for _, tt := range []struct {
+		platform, sample string
+	}{
+		{"DockerCompose", "services:\n  web:\n    image: alpine\n    environment:\n      LEAK: " + marker + "\n"},
+		{"Kubernetes", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\ndata:\n  leak: " + marker + "\n"},
+		{"Ansible", "- hosts: all\n  vars:\n    leak: " + marker + "\n"},
+		{"Terraform", "resource \"null_resource\" \"x\" {\n  triggers = { leak = \"" + marker + "\" }\n}\n"},
+	} {
+		t.Run(tt.platform+" inline control", func(t *testing.T) {
+			findings, failures, err := runCustomRegoQuery(t.Context(), tt.platform, rule, []byte(tt.sample), testLibSource())
+			require.NoError(t, err)
+			require.Empty(t, failures)
+			require.Len(t, findings, 1, "platform %s must parse and evaluate the rule", tt.platform)
+		})
+	}
+
+	for _, tt := range []struct {
+		name, platform, sample string
+	}{
+		{"compose env_file absolute", "DockerCompose",
+			"services:\n  web:\n    image: alpine\n    env_file: " + envFile + "\n"},
+		{"compose env_file relative", "DockerCompose",
+			"services:\n  web:\n    image: alpine\n    env_file: " + relToOutside(envFile) + "\n"},
+		{"compose env_file long form", "DockerCompose",
+			"services:\n  web:\n    image: alpine\n    env_file:\n      - path: " + envFile + "\n        required: true\n"},
+		{"compose extends absolute", "DockerCompose",
+			"services:\n  web:\n    extends:\n      file: " + baseFile + "\n      service: base\n"},
+		{"compose extends relative", "DockerCompose",
+			"services:\n  web:\n    extends:\n      file: " + relToOutside(baseFile) + "\n      service: base\n"},
+		{"kubernetes $ref", "Kubernetes",
+			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\ndata:\n  $ref: " + relToOutside(refYAML) + "\n"},
+		{"ansible include_vars", "Ansible",
+			"- hosts: all\n  tasks:\n    - include_vars: " + relToOutside(refYAML) + "\n"},
+		{"terraform file absolute", "Terraform",
+			"resource \"null_resource\" \"x\" {\n  triggers = { leak = file(" + fmt.Sprintf("%q", filepath.ToSlash(tfSecret)) + ") }\n}\n"},
+		{"terraform file relative", "Terraform",
+			"resource \"null_resource\" \"x\" {\n  triggers = { leak = file(" + fmt.Sprintf("%q", relToOutside(tfSecret)) + ") }\n}\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			findings, failures, err := runCustomRegoQuery(t.Context(), tt.platform, rule, []byte(tt.sample), testLibSource())
+			require.NoError(t, err)
+			require.Empty(t, failures)
+			require.Empty(t, findings, "the sample read a file outside its input")
+		})
+	}
 }
 
 // validTerraformRego is a minimal DatadogPolicy rule that passes every phase.

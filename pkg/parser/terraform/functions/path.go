@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
 )
@@ -51,7 +52,7 @@ func MakeAbsPathFunc(baseDir string) function.Function {
 		Params: []function.Parameter{{Name: "path", Type: cty.String}},
 		Type:   function.StaticReturnType(cty.String),
 		Impl: func(args []cty.Value, retType cty.Type) (cty.Value, error) {
-			p := joinUnderRoots(root, root, args[0].AsString())
+			p := vfs.JoinUnderRoots(root, root, args[0].AsString())
 			return cty.StringVal(filepath.ToSlash(p)), nil
 		},
 	})

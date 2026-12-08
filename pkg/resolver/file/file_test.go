@@ -677,7 +677,7 @@ func FuzzMayResolveDoesNotMissReferences(f *testing.F) {
 				if strings.HasPrefix(value, "#") {
 					return ref && value != "#"
 				}
-				exists, _, _ := resolver.findFilePath(filepath.FromSlash("/scan"), value, false, []string{".json"})
+				exists, _, _ := resolver.findFilePath(t.Context(), filepath.FromSlash("/scan"), value, false, []string{".json"})
 				return exists
 			case []any:
 				for _, child := range value {
@@ -718,4 +718,72 @@ func BenchmarkMayResolveNestedJSON(b *testing.B) {
 			}
 		})
 	}
+}
+
+func TestResolverConfinesReferencesToReadRoot(t *testing.T) {
+	outside := t.TempDir()
+	outsideYAML := filepath.Join(outside, "secret.yaml")
+	require.NoError(t, os.WriteFile(outsideYAML, []byte("secret: outside-value\n"), 0o600))
+	outsideJSON := filepath.Join(outside, "secret.json")
+	require.NoError(t, os.WriteFile(outsideJSON, []byte(`{"secret":"outside-value"}`), 0o600))
+
+	repo := t.TempDir()
+	appDir := filepath.Join(repo, "app")
+	sharedDir := filepath.Join(repo, "shared")
+	require.NoError(t, os.MkdirAll(appDir, 0o700))
+	require.NoError(t, os.MkdirAll(sharedDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "ok.yaml"), []byte("ok: inside-value\n"), 0o600))
+	require.NoError(t, os.Symlink(outsideYAML, filepath.Join(appDir, "link.yaml")))
+	require.NoError(t, os.Symlink(outsideJSON, filepath.Join(appDir, "link.json")))
+
+	relOutsideYAML, err := filepath.Rel(appDir, outsideYAML)
+	require.NoError(t, err)
+	relOutsideJSON, err := filepath.Rel(appDir, outsideJSON)
+	require.NoError(t, err)
+
+	ctx := vfs.WithReadRoot(t.Context(), repo)
+
+	t.Run("YAML allows in-root and blocks escapes", func(t *testing.T) {
+		r := NewResolver(vfs.DiskFS{}, yaml.Unmarshal, yaml.Marshal, []string{".yaml", ".yml"})
+		inRoot := r.Resolve(ctx, []byte("data:\n  $ref: ../shared/ok.yaml\n"), filepath.Join(appDir, "main.yaml"), 0, 5, nil)
+		require.Contains(t, string(inRoot), "inside-value")
+
+		for _, ref := range []string{relOutsideYAML, "link.yaml"} {
+			r = NewResolver(vfs.DiskFS{}, yaml.Unmarshal, yaml.Marshal, []string{".yaml", ".yml"})
+			got := r.Resolve(ctx, []byte("data:\n  $ref: "+ref+"\n"), filepath.Join(appDir, "main.yaml"), 0, 5, nil)
+			require.NotContains(t, string(got), "outside-value", "ref=%q", ref)
+		}
+	})
+
+	t.Run("Ansible include_vars blocks escapes", func(t *testing.T) {
+		for _, ref := range []string{relOutsideYAML, "link.yaml"} {
+			r := NewResolver(vfs.DiskFS{}, yaml.Unmarshal, yaml.Marshal, []string{".yaml", ".yml"})
+			got := r.Resolve(ctx, []byte("- hosts: all\n  tasks:\n    - include_vars: "+ref+"\n"), filepath.Join(appDir, "playbook.yaml"), 0, 5, nil)
+			require.NotContains(t, string(got), "outside-value", "ref=%q", ref)
+		}
+	})
+
+	t.Run("JSON blocks escapes", func(t *testing.T) {
+		for _, ref := range []string{relOutsideJSON, "link.json"} {
+			r := NewResolver(vfs.DiskFS{}, json.Unmarshal, json.Marshal, []string{".json"})
+			got := r.Resolve(ctx, []byte(`{"data":{"$ref":"`+filepath.ToSlash(ref)+`"}}`), filepath.Join(appDir, "main.json"), 0, 5, nil)
+			require.NotContains(t, string(got), "outside-value", "ref=%q", ref)
+		}
+	})
+
+	t.Run("relative repo root blocks parent escape", func(t *testing.T) {
+		work := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(work, "repo"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(work, "secret.yaml"), []byte("secret: outside-value\n"), 0o600))
+		t.Chdir(work)
+
+		relCtx := vfs.WithReadRoot(t.Context(), "repo")
+		r := NewResolver(vfs.DiskFS{}, yaml.Unmarshal, yaml.Marshal, []string{".yaml", ".yml"})
+		got := r.Resolve(relCtx, []byte("data:\n  $ref: ../secret.yaml\n"), filepath.Join("repo", "main.yaml"), 0, 5, nil)
+		require.NotContains(t, string(got), "outside-value")
+
+		r = NewResolver(vfs.DiskFS{}, yaml.Unmarshal, yaml.Marshal, []string{".yaml", ".yml"})
+		got = r.Resolve(relCtx, []byte("- hosts: all\n  tasks:\n    - include_vars: ../secret.yaml\n"), filepath.Join("repo", "playbook.yaml"), 0, 5, nil)
+		require.NotContains(t, string(got), "outside-value")
+	})
 }

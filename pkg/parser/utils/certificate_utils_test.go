@@ -85,3 +85,25 @@ func TestCertificateFilesystem(t *testing.T) {
 		})
 	}
 }
+
+func TestAddCertificateInfoConfinesToReadRoot(t *testing.T) {
+	pem, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "fixtures", "test_certificate", "certificate.pem"))
+	require.NoError(t, err)
+	outside := t.TempDir()
+	outsideCert := filepath.Join(outside, "outside.pem")
+	require.NoError(t, os.WriteFile(outsideCert, pem, 0o600))
+
+	repo := t.TempDir()
+	appDir := filepath.Join(repo, "app")
+	require.NoError(t, os.MkdirAll(appDir, 0o700))
+	require.NoError(t, os.Symlink(outsideCert, filepath.Join(appDir, "link.pem")))
+
+	relOutside, err := filepath.Rel(appDir, outsideCert)
+	require.NoError(t, err)
+
+	ctx := vfs.WithReadRoot(t.Context(), repo)
+	input := filepath.Join(appDir, "main.yaml")
+	for _, ref := range []string{outsideCert, relOutside, "link.pem"} {
+		require.Nil(t, AddCertificateInfo(ctx, vfs.DiskFS{}, input, ref), "ref=%q", ref)
+	}
+}

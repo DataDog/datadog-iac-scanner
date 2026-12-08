@@ -872,3 +872,80 @@ func TestCopyNode_MemoizesSharedAnchors(t *testing.T) {
 	require.Equal(t, "l9", copied.Content[1].Alias.Anchor,
 		"the shared copy keeps the anchor's identity")
 }
+
+func TestParse_ConfinesSiblingReadsToScanRoot(t *testing.T) {
+	outside := t.TempDir()
+	outsideEnv := filepath.Join(outside, "secret.env")
+	require.NoError(t, os.WriteFile(outsideEnv, []byte("LEAK=outside-secret\n"), 0o600))
+	outsideCompose := filepath.Join(outside, "base.yaml")
+	require.NoError(t, os.WriteFile(outsideCompose, []byte("services:\n  base:\n    image: alpine\n    environment:\n      LEAK: outside-secret\n"), 0o600))
+	outsideOverride := filepath.Join(outside, "override.yaml")
+	require.NoError(t, os.WriteFile(outsideOverride, []byte("services:\n  web:\n    environment:\n      LEAK: outside-secret\n"), 0o600))
+
+	repo := t.TempDir()
+	appDir := filepath.Join(repo, "app")
+	sharedDir := filepath.Join(repo, "shared")
+	require.NoError(t, os.MkdirAll(appDir, 0o700))
+	require.NoError(t, os.MkdirAll(sharedDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "common.env"), []byte("SHARED=ok\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(sharedDir, "base.yaml"), []byte("services:\n  base:\n    image: alpine:3.20\n"), 0o600))
+	require.NoError(t, os.Symlink(outsideEnv, filepath.Join(appDir, "link.env")))
+	require.NoError(t, os.Symlink(outsideCompose, filepath.Join(appDir, "link-base.yaml")))
+	require.NoError(t, os.Symlink(outsideEnv, filepath.Join(appDir, ".env")))
+	require.NoError(t, os.Symlink(outsideOverride, filepath.Join(appDir, "compose.override.yaml")))
+
+	relOutsideEnv, err := filepath.Rel(appDir, outsideEnv)
+	require.NoError(t, err)
+	relOutsideCompose, err := filepath.Rel(appDir, outsideCompose)
+	require.NoError(t, err)
+
+	ctx := vfs.WithReadRoot(t.Context(), repo)
+	p := NewDefaultWithFS(vfs.DiskFS{})
+	composePath := filepath.Join(appDir, "compose.yaml")
+
+	t.Run("allows in-repo sibling references", func(t *testing.T) {
+		src := []byte("services:\n  web:\n    extends:\n      file: ../shared/base.yaml\n      service: base\n    env_file: ../shared/common.env\n")
+		_, docs, _, _, err := p.Parse(ctx, src, composePath, 15)
+		require.NoError(t, err)
+		raw, err := json.Marshal(docs)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "alpine:3.20")
+		require.Contains(t, string(raw), "SHARED=ok")
+		require.NotContains(t, string(raw), "outside-secret", "escaping .env / override symlinks must be ignored")
+	})
+
+	t.Run("preserves directory-relative references matching parent dir name", func(t *testing.T) {
+		mem := vfs.NewMemFS(map[string][]byte{
+			"app/settings.env":     []byte("SOURCE=wrong-parent\n"),
+			"app/app/settings.env": []byte("SOURCE=nested-child\n"),
+		})
+		mp := NewDefaultWithFS(mem)
+		src := []byte("services:\n  web:\n    image: alpine\n    env_file: app/settings.env\n")
+		_, docs, _, _, err := mp.Parse(t.Context(), src, "app/compose.yaml", 15)
+		require.NoError(t, err)
+		raw, err := json.Marshal(docs)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), "SOURCE=nested-child")
+		require.NotContains(t, string(raw), "SOURCE=wrong-parent")
+	})
+
+	for _, tt := range []struct {
+		name, src string
+	}{
+		{"env_file absolute", "services:\n  web:\n    image: alpine\n    env_file: " + outsideEnv + "\n"},
+		{"env_file relative escape", "services:\n  web:\n    image: alpine\n    env_file: " + relOutsideEnv + "\n"},
+		{"env_file symlink escape", "services:\n  web:\n    image: alpine\n    env_file: link.env\n"},
+		{"extends absolute", "services:\n  web:\n    extends:\n      file: " + outsideCompose + "\n      service: base\n"},
+		{"extends relative escape", "services:\n  web:\n    extends:\n      file: " + relOutsideCompose + "\n      service: base\n"},
+		{"extends symlink escape", "services:\n  web:\n    extends:\n      file: link-base.yaml\n      service: base\n"},
+		{"dotenv symlink escape", "services:\n  web:\n    image: alpine:${LEAK:-default}\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, docs, _, _, err := p.Parse(ctx, []byte(tt.src), composePath, 15)
+			require.NoError(t, err)
+			raw, err := json.Marshal(docs)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "outside-secret")
+		})
+	}
+}

@@ -8,8 +8,6 @@ package scan
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -22,6 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
 
 const scanTargetJSON = "scan-target.json"
@@ -47,8 +46,9 @@ func platformTempFileName(platform string) string {
 	return scanTargetJSON
 }
 
-// RunCustomRegoQuery writes fileContent to a temp file and runs regoContent against it
-// using the same OPA setup as a normal scan.
+// RunCustomRegoQuery evaluates regoContent against fileContent in memory
+// using the same OPA setup as a normal scan, never writing the sample to disk
+// or reading host files.
 func RunCustomRegoQuery(
 	ctx context.Context,
 	platform string,
@@ -64,30 +64,13 @@ func RunCustomRegoQuery(
 
 func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileContent []byte,
 	libSource source.QueriesSource) ([]model.Vulnerability, map[string]error, error) {
-	tmpDir, err := os.MkdirTemp("", "iac-custom-scan-*")
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating temp dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	const (
-		ownerReadWritePerm = 0600
-		ownerReadWriteExec = 0700
-	)
-	tmpFile := filepath.Join(tmpDir, platformTempFileName(platform))
-	if err := os.MkdirAll(filepath.Dir(tmpFile), ownerReadWriteExec); err != nil {
-		return nil, nil, fmt.Errorf("creating temp file dir: %w", err)
-	}
-
-	if err := os.WriteFile(tmpFile, fileContent, ownerReadWritePerm); err != nil {
-		return nil, nil, fmt.Errorf("writing temp file: %w", err)
-	}
-	scanTargetPath := filepath.ToSlash(tmpFile)
+	scanTargetPath := platformTempFileName(platform)
+	memfs := vfs.NewMemFS(map[string][]byte{scanTargetPath: fileContent})
 
 	// LibrariesDefaultBasePath ("./assets/libraries") is CWD-relative; the CLI is
 	// always invoked from the repo root so this resolves correctly.
 	params := &Parameters{
-		Path:                    []string{scanTargetPath},
+		Path:                    memfs.Paths(),
 		QueriesPath:             []string{"."},
 		LibrariesPath:           source.LibrariesDefaultBasePath,
 		PreviewLines:            3,
@@ -100,17 +83,15 @@ func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileC
 		ExcludeGitIgnore:        true,
 	}
 
-	c, err := NewClient(ctx, params, (*printer.Printer)(nil))
+	c, err := NewClient(ctx, params, (*printer.Printer)(nil),
+		WithFS(memfs),
+		WithInMemoryScan(memfs.Paths()),
+		WithQuerySourceFactory(func(_ context.Context, _ []string) (source.QueriesSource, error) {
+			return &customRegoSource{platform: platform, regoContent: regoContent, libSource: libSource}, nil
+		}),
+	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("creating scan client: %w", err)
-	}
-	c.documentRoot = tmpDir
-
-	c.analyzerOverride = func(_ context.Context) (model.AnalyzedPaths, error) {
-		return model.AnalyzedPaths{Types: []string{platform}}, nil
-	}
-	c.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
-		return &customRegoSource{platform: platform, regoContent: regoContent, libSource: libSource}, nil
 	}
 
 	results, err := c.executeScan(ctx)

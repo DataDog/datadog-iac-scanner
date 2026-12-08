@@ -392,7 +392,7 @@ func isLocalSource(source string) bool {
 }
 
 func (t *translator) confined(p string) bool {
-	_, err := functions.ConfinePath(t.root, t.fsys, vfs.AbsOrClean(t.fsys, p))
+	_, err := vfs.Confine(t.fsys, t.root, t.root, vfs.AbsOrClean(t.fsys, p))
 	return err == nil
 }
 
