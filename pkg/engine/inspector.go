@@ -371,10 +371,19 @@ type QueryContext struct {
 
 var (
 	unsafeRegoFunctions = map[string]struct{}{
-		"http.send":   {},
-		"opa.runtime": {},
+		"http.send":          {},
+		"opa.runtime":        {},
+		"net.lookup_ip_addr": {},
+		"json.match_schema":  {},
+		"json.verify_schema": {},
 	}
 )
+
+// UnsafeRegoBuiltins returns an independent copy of the disallowed builtins for
+// host metadata, network access, and external JSON Schema references.
+func UnsafeRegoBuiltins() map[string]struct{} {
+	return maps.Clone(unsafeRegoFunctions)
+}
 
 // safeCapabilities returns the OPA capabilities for this version with the
 // unsafeRegoFunctions removed from the allowed-builtins list, so a rule

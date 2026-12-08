@@ -68,22 +68,35 @@ func parseTerraform(t *testing.T, path string) model.FileMetadatas {
 	return out
 }
 
-// TestSafeCapabilities_BlocksUnsafeBuiltins is the security guard for the
-// WithUnsafeBuiltins -> WithCapabilities migration: a rule referencing an unsafe
-// builtin (http.send / opa.runtime) must still fail to compile under the shared
-// compiler's capabilities, exactly as it did under WithUnsafeBuiltins.
+// TestSafeCapabilities_BlocksUnsafeBuiltins checks both compiler paths with valid
+// calls, so argument errors cannot make the rejection pass vacuously.
 func TestSafeCapabilities_BlocksUnsafeBuiltins(t *testing.T) {
-	for name := range unsafeRegoFunctions {
+	calls := map[string]string{
+		"http.send":          `http.send({"method": "get", "url": "https://example.invalid"})`,
+		"opa.runtime":        `opa.runtime()`,
+		"net.lookup_ip_addr": `net.lookup_ip_addr("example.invalid")`,
+		"json.match_schema":  `json.match_schema({}, {"type": "object"})`,
+		"json.verify_schema": `json.verify_schema({"type": "object"})`,
+	}
+	require.Len(t, calls, len(unsafeRegoFunctions))
+	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
-			src := "package datadog\nDatadogPolicy contains result if { result := " + name + "({}) }\n"
+			src := "package datadog\nDatadogPolicy contains result if { result := " + call + " }\n"
 			mod, err := ast.ParseModuleWithOpts("rule", src, ast.ParserOptions{RegoVersion: ast.RegoV1})
 			require.NoError(t, err)
-
+			unrestricted := ast.NewCompiler()
+			unrestricted.Compile(map[string]*ast.Module{"rule": mod})
+			require.False(t, unrestricted.Failed(), "control must compile: %v", unrestricted.Errors)
 			c := ast.NewCompiler().WithCapabilities(safeCapabilities())
 			c.Compile(map[string]*ast.Module{"rule": mod})
-			require.True(t, c.Failed(), "compile must reject the unsafe builtin %q", name)
+			require.True(t, c.Failed(), "compile must reject %s", name)
+			_, err = rego.New(rego.Query("data.datadog.DatadogPolicy"), rego.Module("rule", src), rego.UnsafeBuiltins(UnsafeRegoBuiltins())).PrepareForEval(t.Context())
+			require.Error(t, err, "legacy preparation must reject %s", name)
 		})
 	}
+	copy := UnsafeRegoBuiltins()
+	delete(copy, "net.lookup_ip_addr")
+	require.Contains(t, UnsafeRegoBuiltins(), "net.lookup_ip_addr")
 }
 
 // TestSafeCapabilities_AllowsNormalBuiltins guards the other direction: ordinary

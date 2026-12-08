@@ -14,6 +14,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/rego"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -259,10 +260,7 @@ func compileAgainstLibraries(ctx context.Context, regoContent string, libs regoL
 		rego.Module("Common", libs.common),
 		rego.Module("Generic", libs.platform),
 		rego.Module(customRuleFileName, regoContent),
-		rego.UnsafeBuiltins(map[string]struct{}{
-			"http.send":   {},
-			"opa.runtime": {},
-		}),
+		rego.UnsafeBuiltins(engine.UnsafeRegoBuiltins()),
 	).PrepareForEval(ctx)
 
 	if compileErr == nil {

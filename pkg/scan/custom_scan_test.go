@@ -762,21 +762,28 @@ func TestValidate_UndefinedLibraryFunctionIsReportedByOPA(t *testing.T) {
 }
 
 func TestValidate_UnsafeBuiltinIsRejected(t *testing.T) {
-	rego := `package datadog
-
+	for name, call := range map[string]string{
+		"http.send":          `http.send({"method": "get", "url": "https://example.invalid"})`,
+		"opa.runtime":        `opa.runtime()`,
+		"net.lookup_ip_addr": `net.lookup_ip_addr("example.invalid")`,
+		"json.match_schema":  `json.match_schema({}, {"type": "object"})`,
+		"json.verify_schema": `json.verify_schema({"type": "object"})`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rule := `package datadog
 DatadogPolicy contains result if {
-	some i
-	resp := http.send({"method": "get", "url": "https://example.com"})
-	result := {
-		"documentId": input.document[i].id,
-		"resourceType": "t",
-		"resourceName": "n",
-		"searchKey": resp.status_code,
+ some doc in input.document
+ value := ` + call + `
+ result := {"documentId": doc.id, "resourceType": "t", "resourceName": "n", "searchKey": sprintf("%v", [value])}
+}`
+			errs := validate(t, "terraform", rule)
+			require.Contains(t, allCodes(errs), "rego_type_error", "%s must be rejected by OPA", name)
+			findings, failures, err := runCustomRegoQuery(t.Context(), "Terraform", rule, []byte(`resource "null_resource" "x" {}`), testLibSource())
+			require.NoError(t, err)
+			require.Empty(t, findings)
+			require.NotEmpty(t, failures, "%s must also be rejected during evaluation", name)
+		})
 	}
-}
-`
-	errs := validate(t, "terraform", rego)
-	assert.NotEmpty(t, allCodes(errs), "http.send must be rejected")
 }
 
 // Any valid alias must work; the scanner does not maintain a table of known aliases.
