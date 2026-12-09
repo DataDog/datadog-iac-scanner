@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -943,7 +944,7 @@ func TestHelm_Resolve_RenderFailureCarriesChartRelease(t *testing.T) {
 	}
 	write("My_Payments/Chart.yaml", "apiVersion: v2\nname: My_Payments\nversion: 1.0.0\n")
 	write("My_Payments/templates/deployment.yaml",
-		"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ required \"set a name\" .Values.name }}\n")
+		"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ if not .Values.name }}{{ fail \"set a name\" }}{{ end }}{{ .Values.name }}\n")
 
 	_, err := (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "My_Payments"))
 	require.Error(t, err)
@@ -966,6 +967,61 @@ func TestHelm_Resolve_RenderFailureCarriesChartRelease(t *testing.T) {
 	_, err = (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "broken"))
 	require.Error(t, err)
 	require.False(t, errors.As(err, &failure))
+}
+
+// A chart reading values only a deployment supplies renders with them empty,
+// and says so. What it does set, and what it renders with them, is unchanged.
+func TestHelm_Resolve_FillsDeployTimeValues(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"lib/Chart.yaml": "apiVersion: v2\nname: lib\nversion: 1.0.0\n",
+		"lib/templates/_h.tpl": `{{ define "lib.tag" }}{{ .Values.image.tag | trunc 8 }}{{ end }}` + "\n" +
+			`{{ define "lib.region" }}{{ .Values.global.datacenter.region | default "none" }}{{ end }}`,
+		"app/Chart.yaml": "apiVersion: v2\nname: app\nversion: 1.0.0\n" +
+			"dependencies:\n- name: lib\n  version: 1.0.0\n  repository: file://../lib\n",
+		"app/values.yaml": "image:\n  repo: registry/app\nglobal:\n  oci:\n    registry: reg\n",
+		"app/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  namespace: ns\n" +
+			"data:\n  registry: {{ .Values.global.oci.registry }}\n  repo: {{ .Values.image.repo }}\n" +
+			"  tag: '{{ include \"lib.tag\" . }}'\n  region: {{ include \"lib.region\" . }}\n" +
+			"  cluster: '{{ .Values.global.datacenter.cluster }}'\n  team: {{ required \"team\" .Values.team }}\n",
+		"ok/Chart.yaml":          "apiVersion: v2\nname: ok\nversion: 1.0.0\n",
+		"ok/values.yaml":         "name: web\n",
+		"ok/templates/cm.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Values.name }}\n",
+		"fail/Chart.yaml":        "apiVersion: v2\nname: fail\nversion: 1.0.0\n",
+		"fail/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n{{ if not .Values.zones }}{{ fail \"zones are required\" }}{{ end }}\n",
+		"ok/templates/NOTES.txt": "notes",
+	})
+
+	resolver := NewResolver(vfs.DiskFS{}).WithChartRoots([]string{
+		filepath.Join(root, "app"), filepath.Join(root, "lib"),
+	})
+	app, err := resolver.Resolve(context.Background(), filepath.Join(root, "app"))
+	require.NoError(t, err)
+	require.True(t, app.DeployTimeValuesFilled)
+	cm := string(findResolvedBySuffix(t, app.File, "templates/cm.yaml").Content)
+	for _, want := range []string{
+		"registry: reg",      // set by the chart
+		"repo: registry/app", // set by the chart
+		"tag: ''",            // empty where the library trims it
+		"region: none",       // the template's own default applies
+		"cluster: ''",
+		"team: .Values.team", // required, named so a reader sees what was missing
+	} {
+		require.Contains(t, cm, want)
+	}
+
+	ok, err := (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "ok"))
+	require.NoError(t, err)
+	require.False(t, ok.DeployTimeValuesFilled, "a chart that renders with its values is not completed")
+	require.Contains(t, string(findResolvedBySuffix(t, ok.File, "templates/cm.yaml").Content), "name: web")
+
+	_, err = (&Resolver{}).Resolve(context.Background(), filepath.Join(root, "fail"))
+	require.ErrorContains(t, err, "zones are required", "a check no value settles still fails the chart")
+
+	// The same input renders the same output.
+	again, err := resolver.Resolve(context.Background(), filepath.Join(root, "app"))
+	require.NoError(t, err)
+	require.Equal(t, cm, string(findResolvedBySuffix(t, again.File, "templates/cm.yaml").Content))
 }
 
 func TestDefaultReleaseNameFor(t *testing.T) {

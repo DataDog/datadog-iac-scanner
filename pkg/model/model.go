@@ -1258,6 +1258,10 @@ type ResolvedFiles struct {
 	// are reported at, including those that rendered to nothing. A raw copy of one
 	// is not scanned: the render already covered it.
 	Covered []string
+	// DeployTimeValuesFilled reports that the chart does not render with the
+	// values it has: the ones a deployment supplies were filled in as empty
+	// values, so what it renders to is an approximation.
+	DeployTimeValuesFilled bool
 }
 
 // ResolvedHelm keeps the information of a file/template resolved

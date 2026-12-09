@@ -765,7 +765,7 @@ func TestPrepareDiskSources_RenderedDependencyReplacesRawTemplate(t *testing.T) 
 	files := map[string]string{
 		"lib/Chart.yaml": "apiVersion: v2\nname: lib\nversion: 1.0.0\n",
 		"lib/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n" +
-			"  name: {{ required \"name is required\" .Values.name }}\n",
+			"  name: {{ if not .Values.name }}{{ fail \"name is required\" }}{{ end }}{{ .Values.name }}\n",
 		"app/Chart.yaml": "apiVersion: v2\nname: app\nversion: 1.0.0\n" +
 			"dependencies:\n- name: lib\n  version: 1.0.0\n  repository: file://../lib\n",
 		"app/values.yaml":       "lib:\n  name: web\n",

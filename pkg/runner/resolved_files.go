@@ -46,6 +46,8 @@ func (s *Service) resolveOnly(ctx context.Context, filename string) (model.Resol
 }
 
 // storeResolvedFiles parses and stores already-rendered files for this service.
+//
+// nolint:gocritic
 func (s *Service) storeResolvedFiles(
 	ctx context.Context,
 	resFiles model.ResolvedFiles,
@@ -437,6 +439,15 @@ func helmRenderNeedsNoFiles(err error) bool {
 // at warn: those charts were scanned from their raw templates only.
 type unrenderedHelmCharts struct {
 	deployTimeValue, missingHelper atomic.Int64
+	// filled counts the charts rendered with the values a deployment supplies
+	// filled in, which are scanned as rendered.
+	filled atomic.Int64
+}
+
+func (u *unrenderedHelmCharts) recordRendered(files *model.ResolvedFiles) {
+	if files.DeployTimeValuesFilled {
+		u.filled.Add(1)
+	}
 }
 
 func (u *unrenderedHelmCharts) record(err error) {
@@ -450,11 +461,16 @@ func (u *unrenderedHelmCharts) record(err error) {
 }
 
 func (u *unrenderedHelmCharts) log(ctx context.Context) {
+	contextLogger := logger.FromContext(ctx)
+	if filled := u.filled.Load(); filled > 0 {
+		contextLogger.Info().Msgf(
+			"%d Helm charts need values only a deployment supplies: they were rendered with those values empty",
+			filled)
+	}
 	values, helpers := u.deployTimeValue.Load(), u.missingHelper.Load()
 	if values+helpers == 0 {
 		return
 	}
-	contextLogger := logger.FromContext(ctx)
 	contextLogger.Warn().Msgf(
 		"%d Helm charts could not be rendered and only their raw files were scanned "+
 			"(deploy-time values: %d, helpers from charts outside the scan: %d); "+

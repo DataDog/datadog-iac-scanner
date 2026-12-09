@@ -500,6 +500,21 @@ func TestUnrenderedHelmChartsSummary(t *testing.T) {
 	require.Contains(t, logBuf.String(), "deploy-time values: 2, helpers from charts outside the scan: 1")
 }
 
+func TestUnrenderedHelmChartsReportsFilledCharts(t *testing.T) {
+	var logBuf bytes.Buffer
+	ctx := zerolog.New(&logBuf).Level(zerolog.InfoLevel).WithContext(context.Background())
+	u := &unrenderedHelmCharts{}
+	u.recordRendered(&model.ResolvedFiles{})
+	u.log(ctx)
+	require.Empty(t, logBuf.String(), "charts rendered as they are need no report")
+
+	u.recordRendered(&model.ResolvedFiles{DeployTimeValuesFilled: true})
+	u.recordRendered(&model.ResolvedFiles{DeployTimeValuesFilled: true})
+	u.log(ctx)
+	require.Contains(t, logBuf.String(), `"level":"info"`)
+	require.Contains(t, logBuf.String(), "2 Helm charts need values only a deployment supplies")
+}
+
 func TestIsUnderFailedHelmChart(t *testing.T) {
 	svc := &Service{}
 	svc.recordFailedHelmChart("/repo/charts/watchdog", nil)
