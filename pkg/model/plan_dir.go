@@ -23,8 +23,11 @@ const planDirFingerprintPrefix = "\x00plan-dir/"
 type PlanDir struct {
 	// abs is the cleaned absolute path, matched lexically like the other path filters.
 	abs string
-	// realDir is abs with symlinks resolved, for the file size limit.
+	// realDir is dir with symlinks resolved, for the file size limit.
 	realDir string
+	// walked is where the repository walk finds the files when dir is a symlink inside the
+	// repository; "" otherwise.
+	walked string
 	// rel is the repository-relative slash path, for reports; "" when outside the repository.
 	rel string
 	// parents caches each file directory's real path.
@@ -40,14 +43,27 @@ func NewPlanDir(repoDir, dir string) *PlanDir {
 	if err != nil {
 		abs = filepath.Clean(dir)
 	}
-	realDir, err := filepath.EvalSymlinks(abs)
+	// Resolved before cleaning: "link/.." must follow the link.
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err == nil {
+		realDir, err = filepath.Abs(realDir)
+	}
 	if err != nil {
 		realDir = abs
 	}
 	d := &PlanDir{abs: abs, realDir: realDir}
-	if absRepo, err := filepath.Abs(repoDir); err == nil {
-		if rel, err := filepath.Rel(absRepo, abs); err == nil && filepath.IsLocal(rel) {
-			d.rel = filepath.ToSlash(rel)
+	absRepo, err := filepath.Abs(repoDir)
+	if err != nil {
+		return d
+	}
+	if rel, err := filepath.Rel(absRepo, abs); err == nil && filepath.IsLocal(rel) {
+		d.rel = filepath.ToSlash(rel)
+	}
+	if realRepo, err := filepath.EvalSymlinks(absRepo); err == nil {
+		if rel, err := filepath.Rel(realRepo, realDir); err == nil && rel != "." && filepath.IsLocal(rel) {
+			if walked := filepath.Join(absRepo, rel); walked != abs {
+				d.walked = walked
+			}
 		}
 	}
 	return d
@@ -90,13 +106,19 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 	return maxFileSize
 }
 
-// Scope adds the plan directory to non-empty global only-paths, given as absolute paths.
-// Ignore-paths still apply to it.
+// Scope adds the plan directory, and the target it is walked at, to non-empty global
+// only-paths given as absolute paths. Ignore-paths still apply to it.
 func (d *PlanDir) Scope(onlyPaths []string) []string {
-	if d == nil || len(onlyPaths) == 0 || slices.Contains(onlyPaths, d.abs) {
+	if d == nil || len(onlyPaths) == 0 {
 		return onlyPaths
 	}
-	return append(slices.Clip(onlyPaths), d.abs)
+	out := slices.Clip(onlyPaths)
+	for _, p := range []string{d.abs, d.walked} {
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ReportedPath strips the plan directory from a repository-relative slash path inside it.

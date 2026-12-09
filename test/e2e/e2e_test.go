@@ -243,112 +243,9 @@ func Test_E2EJSONConfigScannedAsTerraform(t *testing.T) {
 	}
 }
 
-// Test_E2EPlanDir checks that PlanDir lifts the size limit, in the analyzer and the runner, for its files only.
-func Test_E2EPlanDir(t *testing.T) {
-	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
-	require.NoError(t, err)
-	var doc map[string]any
-	require.NoError(t, json.Unmarshal(plan, &doc))
-	// 7 MB passes both the 5 MB analyzer check and the runner's cached-read check.
-	doc["padding"] = strings.Repeat("x", 7<<20)
-	big, err := json.Marshal(doc)
-	require.NoError(t, err)
-
-	repo := t.TempDir()
-	for _, p := range []string{filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("other", "tfplan.json")} {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(repo, p), big, 0o600))
-	}
-
-	for name, tc := range map[string]struct {
-		planDir string
-		files   int
-	}{
-		"no plan dir": {planDir: "", files: 0},
-		"plan dir":    {planDir: filepath.Join(repo, "plans"), files: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			params, ctx := scan.GetDefaultParameters(context.Background(), "")
-			params.Path = []string{repo}
-			params.RepoPath = repo
-			params.OutputPath = t.TempDir()
-			params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-			params.ShouldScanTfPlans = true
-			params.PlanDir = tc.planDir
-			params.Platform = []string{"terraform"}
-			params.FlagEvaluator = featureflags.NewLocalEvaluator()
-			params.SCIInfo = model.SCIInfo{
-				DiffAware:            model.DiffAware{Enabled: false},
-				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-			}
-
-			metadata, err := executeScan(ctx, params)
-			require.NoError(t, err)
-			require.Equal(t, tc.files, metadata.Stats.Files)
-		})
-	}
-}
-
-// Test_E2EPlanDirOnlyPaths checks that global only-paths keep the PlanDir in scope, and ignore-paths still apply to it.
-func Test_E2EPlanDirOnlyPaths(t *testing.T) {
-	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
-	require.NoError(t, err)
-
-	repo := t.TempDir()
-	files := map[string][]byte{
-		filepath.Join("infra", "main.tf"):             []byte("resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n"),
-		filepath.Join("legacy", "main.tf"):            []byte("resource \"aws_s3_bucket\" \"l\" {\n  bucket = \"l\"\n}\n"),
-		filepath.Join("plans", "prod", "tfplan.json"): plan,
-		filepath.Join("plans", "dev", "tfplan.json"):  plan,
-		filepath.Join("other", "tfplan.json"):         plan,
-	}
-	for p, content := range files {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(repo, p), content, 0o600))
-	}
-
-	for name, tc := range map[string]struct {
-		planDir     string
-		ignorePaths []string
-		files       int
-	}{
-		"no plan dir":                 {files: 1},
-		"plan dir":                    {planDir: "plans", files: 3},
-		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
-	} {
-		t.Run(name, func(t *testing.T) {
-			params, ctx := scan.GetDefaultParameters(context.Background(), "")
-			params.Path = []string{repo}
-			params.RepoPath = repo
-			params.OutputPath = t.TempDir()
-			params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
-			params.ShouldScanTfPlans = true
-			if tc.planDir != "" {
-				params.PlanDir = filepath.Join(repo, tc.planDir)
-			}
-			// The CLI resolves path filters against the repository root.
-			params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
-			for _, p := range tc.ignorePaths {
-				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
-			}
-			params.Platform = []string{"terraform"}
-			params.FlagEvaluator = featureflags.NewLocalEvaluator()
-			params.SCIInfo = model.SCIInfo{
-				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-			}
-
-			metadata, err := executeScan(ctx, params)
-			require.NoError(t, err)
-			require.Equal(t, tc.files, metadata.Stats.Files)
-		})
-	}
-}
-
-// Test_E2EPlanDirSARIFURI checks that SARIF locations and fingerprints drop the PlanDir prefix of its files.
-func Test_E2EPlanDirSARIFURI(t *testing.T) {
-	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
-	require.NoError(t, err)
-
+// planDirRules is a one-rule local ruleset, so plan-dir tests never reach the Datadog API.
+func planDirRules(t *testing.T) scan.ClientOption {
+	t.Helper()
 	bundleDir := t.TempDir()
 	rulesPath := filepath.Join(bundleDir, "rules.json")
 	librariesPath := filepath.Join(bundleDir, "libraries.json")
@@ -386,6 +283,122 @@ DatadogPolicy contains result if {
 	})
 	client, err := datadog.NewLocalFileClient(rulesPath, librariesPath)
 	require.NoError(t, err)
+	return scan.WithQuerySourceFactory(func(_ context.Context, platforms []string) (source.QueriesSource, error) {
+		return source.NewDatadogSource(client, source.WithWantedPlatforms(platforms))
+	})
+}
+
+// Test_E2EPlanDir checks that PlanDir lifts the size limit, in the analyzer and the runner, for its files only.
+func Test_E2EPlanDir(t *testing.T) {
+	rules := planDirRules(t)
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(plan, &doc))
+	// 7 MB passes both the 5 MB analyzer check and the runner's cached-read check.
+	doc["padding"] = strings.Repeat("x", 7<<20)
+	big, err := json.Marshal(doc)
+	require.NoError(t, err)
+
+	repo := t.TempDir()
+	for _, p := range []string{filepath.Join("plans", "prod", "tfplan.json"), filepath.Join("other", "tfplan.json")} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, p), big, 0o600))
+	}
+
+	for name, tc := range map[string]struct {
+		planDir string
+		files   int
+	}{
+		"no plan dir": {planDir: "", files: 0},
+		"plan dir":    {planDir: filepath.Join(repo, "plans"), files: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.ShouldScanTfPlans = true
+			params.PlanDir = tc.planDir
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				DiffAware:            model.DiffAware{Enabled: false},
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+
+			metadata, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
+		})
+	}
+}
+
+// Test_E2EPlanDirOnlyPaths checks that global only-paths keep the PlanDir in scope, and ignore-paths still apply to it.
+func Test_E2EPlanDirOnlyPaths(t *testing.T) {
+	rules := planDirRules(t)
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+
+	repo := t.TempDir()
+	files := map[string][]byte{
+		filepath.Join("infra", "main.tf"):             []byte("resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n"),
+		filepath.Join("legacy", "main.tf"):            []byte("resource \"aws_s3_bucket\" \"l\" {\n  bucket = \"l\"\n}\n"),
+		filepath.Join("plans", "prod", "tfplan.json"): plan,
+		filepath.Join("plans", "dev", "tfplan.json"):  plan,
+		filepath.Join("other", "tfplan.json"):         plan,
+		filepath.Join("generated", "tfplan.json"):     plan,
+	}
+	for p, content := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, p), content, 0o600))
+	}
+	// The walk does not follow links: it finds the plans of linked at generated/.
+	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "linked")))
+
+	for name, tc := range map[string]struct {
+		planDir     string
+		ignorePaths []string
+		files       int
+	}{
+		"no plan dir":                 {files: 1},
+		"plan dir":                    {planDir: "plans", files: 3},
+		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
+		"symlinked plan dir":          {planDir: "linked", files: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.ShouldScanTfPlans = true
+			if tc.planDir != "" {
+				params.PlanDir = filepath.Join(repo, tc.planDir)
+			}
+			// The CLI resolves path filters against the repository root.
+			params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
+			for _, p := range tc.ignorePaths {
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+
+			metadata, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
+		})
+	}
+}
+
+// Test_E2EPlanDirSARIFURI checks that SARIF locations and fingerprints drop the PlanDir prefix of its files.
+func Test_E2EPlanDirSARIFURI(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+
+	rules := planDirRules(t)
 
 	type result struct{ URI, Fingerprint string }
 	scanRepo := func(t *testing.T, planDir string, files ...string) []result {
@@ -406,11 +419,7 @@ DatadogPolicy contains result if {
 		params.SCIInfo = model.SCIInfo{
 			RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 		}
-		_, err := executeScan(ctx, params, scan.WithQuerySourceFactory(
-			func(_ context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
-				return source.NewDatadogSource(client, source.WithWantedPlatforms(paramsPlatforms))
-			},
-		))
+		_, err := executeScan(ctx, params, rules)
 		require.NoError(t, err)
 
 		raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))

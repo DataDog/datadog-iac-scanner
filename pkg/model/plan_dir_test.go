@@ -96,6 +96,39 @@ func TestPlanDirScope(t *testing.T) {
 	require.Empty(t, only[:2][1], "the caller's spare capacity is not written")
 }
 
+func TestPlanDirScopeSymlink(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("generated", "plans"), filepath.Join(repo, "plans")))
+	require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
+	infra := filepath.Join(repo, "infra")
+
+	require.Equal(t,
+		[]string{infra, filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
+		NewPlanDir(repo, filepath.Join(repo, "plans")).Scope([]string{infra}),
+		"the walk finds the files at the link's target")
+	require.Equal(t, []string{infra, filepath.Join(repo, "self")},
+		NewPlanDir(repo, filepath.Join(repo, "self")).Scope([]string{infra}),
+		"a link to the repository root does not bring the whole repository in scope")
+}
+
+func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
+	repo := t.TempDir()
+	write := func(p string) string {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte("{}"), 0o600))
+		return p
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "run"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("generated", "run"), filepath.Join(repo, "link")))
+	intended := write(filepath.Join(repo, "generated", "plans", "tfplan.json"))
+	unrelated := write(filepath.Join(repo, "plans", "tfplan.json"))
+
+	d := NewPlanDir(repo, filepath.Join(repo, "link")+string(filepath.Separator)+".."+string(filepath.Separator)+"plans")
+	require.True(t, d.SizeExempt(intended))
+	require.False(t, d.SizeExempt(unrelated))
+}
+
 func TestPlanDirFingerprintPath(t *testing.T) {
 	repo := t.TempDir()
 	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
