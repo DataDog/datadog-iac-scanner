@@ -393,6 +393,52 @@ resource "aws_s3_bucket" "nested" {}
 	require.Equal(t, "v1.2.3", nested.ModuleVersion)
 }
 
+func TestInventoryDefinitionPathForRegistrySibling(t *testing.T) {
+	const registrySource = "registry.terraform.io/example/buckets/aws"
+	root := writeRepo(t, map[string]string{
+		"main.tf": `module "example" { source = "` + registrySource + `" }`,
+	})
+	pkg := writeRepo(t, map[string]string{
+		"entry/main.tf": `resource "aws_s3_bucket" "entry" { tags = { fixture = "entry" } }
+module "shared" { source = "../shared" }
+`,
+		"shared/main.tf": `resource "aws_s3_bucket" "shared" { tags = { fixture = "shared" } }
+resource "aws_sns_topic" "shared" {}
+`,
+	})
+	manifestPath := filepath.Join(t.TempDir(), "modules.json")
+	writeJSONFile(t, manifestPath, resolver.Manifest{Modules: map[string]resolver.ManifestEntry{
+		registrySource: {LocalPath: filepath.Join(pkg, "entry"), PackageRoot: pkg, ResolvedVersion: "1.0.0"},
+	}})
+	generic := syntheticQuery("test-untagged", "terraform", "Terraform", `	some typ, resources in input.document[i].resource
+	some name, resource in resources
+	not resource.tags
+	key := sprintf("%s[%s]", [typ, name])`)
+	params := terraformParams(root)
+	params.TerraformModules = TerraformModulesOn
+	params.RemoteModulesManifestPath = manifestPath
+	params.NetworkIsolation = true
+
+	inv, fingerprints := scanLinks(t, params, inventoryTestQuery, generic)
+	require.Len(t, inv.Resources, 3)
+	require.Len(t, fingerprints, 3)
+	requireModuleDefinitionParity(t, inv, params)
+	refs := linkedRefs(inv)
+	var linked [][]string
+	for _, fp := range fingerprints {
+		linked = append(linked, refs[fp])
+	}
+	require.ElementsMatch(t, [][]string{
+		{".|module.example.aws_s3_bucket.entry"},
+		{".|module.example.module.shared.aws_s3_bucket.shared"},
+		{".|module.example.module.shared.aws_sns_topic.shared"},
+	}, linked)
+	rows := rowsByPath(inv)
+	require.Equal(t, "main.tf", rows["module.example.aws_s3_bucket.entry"].ModuleDefinitionPath)
+	require.Equal(t, "shared/main.tf", rows["module.example.module.shared.aws_s3_bucket.shared"].ModuleDefinitionPath)
+	require.Equal(t, "shared/main.tf", rows["module.example.module.shared.aws_sns_topic.shared"].ModuleDefinitionPath)
+}
+
 func TestInventoryTerraformUnresolvedModule(t *testing.T) {
 	root := writeRepo(t, map[string]string{
 		"main.tf": "module \"missing\" {\n  source  = \"terraform-aws-modules/missing/aws\"\n  version = \"1.0.0\"\n}\n\nresource \"aws_s3_bucket\" \"b\" {}\n",
