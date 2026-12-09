@@ -134,20 +134,22 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	}
 	contextLogger.Debug().Msgf("Merged helm values successfully, values count: %d", len(vals))
 
-	// Check chart dependencies to make sure all are present in /charts
-	contextLogger.Debug().Msgf("Loading chart from path: '%s'", chartPath)
-	chartRequested, err := loadChart(ctx, fsys, chartPath)
-	if err != nil {
-		// The chart could not be loaded, but Chart.yaml alone may still say
-		// what it is called.
-		name, _, _ := readChartMetadata(fsys, chartPath)
-		return nil, nil, nil, []string{}, nil, renderFailure(name, err)
+	load := func() (*chart.Chart, *fileLocator, error) {
+		contextLogger.Debug().Msgf("Loading chart from path: '%s'", chartPath)
+		ch, err := loadChart(ctx, fsys, chartPath)
+		if err != nil {
+			// Chart.yaml alone may still say what a chart is called.
+			name, _, _ := readChartMetadata(fsys, chartPath)
+			return nil, nil, renderFailure(name, err)
+		}
+		if attach {
+			return ch, attachMissingDependencies(ctx, fsys, index, ch, chartPath), nil
+		}
+		return ch, locateDependencies(ctx, fsys, ch, chartPath), nil
 	}
-	var locator *fileLocator
-	if attach {
-		locator = attachMissingDependencies(ctx, fsys, index, chartRequested, chartPath)
-	} else {
-		locator = locateDependencies(ctx, fsys, chartRequested, chartPath)
+	chartRequested, locator, err := load()
+	if err != nil {
+		return nil, nil, nil, []string{}, nil, err
 	}
 
 	// Set KubeVersion; clear the constraint only when unsatisfiable.
@@ -159,7 +161,6 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
-	chartRequested = makeDeterministic(chartRequested)
 	sources := setID(chartRequested, marks)
 
 	client.ReleaseName = defaultReleaseNameFor(chartRequested.Name())
@@ -172,7 +173,23 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	contextLogger.Debug().Msg("Chart installability check passed")
 
 	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, client.ReleaseName)
+	expansion := maxTemplateExpansion
+	rewritten := rewriteEnabledTemplates(chartRequested, vals, &expansion)
 	helmRelease, err := client.Run(chartRequested, vals)
+	if err != nil && rewritten {
+		contextLogger.Debug().Msgf("Rendering chart '%s' again with its original templates after deterministic substitutions failed", chartPath)
+		// Helm mutates the chart and its dependency aliases while running.
+		// Reload for the retry so it starts with the original dependency graph.
+		chartRequested, locator, err = load()
+		if err != nil {
+			return nil, nil, nil, []string{}, locator, err
+		}
+		if dropConstraint {
+			chartRequested.Metadata.KubeVersion = ""
+		}
+		sources = setID(chartRequested, marks)
+		helmRelease, err = client.Run(chartRequested, vals)
+	}
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, failed(err)
 	}
