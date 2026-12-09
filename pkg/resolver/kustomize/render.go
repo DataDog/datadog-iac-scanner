@@ -445,6 +445,9 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 		return "", &RenderError{Reason: reason}
 	}
 	cp := withOriginAnnotations(content)
+	if cp != nil {
+		cp = withoutNameDigests(cp)
+	}
 	if cp == nil {
 		return "", &RenderError{Reason: ReasonValidation}
 	}

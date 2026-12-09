@@ -85,7 +85,6 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		objects.Objects = append(objects.Objects, model.KustomizeObject{
 			Kind: attribution.Kind, Namespace: attribution.RenderedNamespace,
 			Name: attribution.RenderedName, ResourceID: attribution.ResourceID,
-			SourceName: attribution.SourceName, Hashed: attribution.Hashed,
 		})
 	}
 	for i := range res.Documents {
@@ -146,8 +145,7 @@ const (
 	renameAny renameMode = iota
 	// renameAffix: only namePrefix, nameSuffix and namespace rename.
 	renameAffix
-	// renameNone: a rendered name is its source name (a generator's plus its
-	// hash).
+	// renameNone: a rendered name is its source name (a generator's own).
 	renameNone
 )
 
@@ -193,7 +191,7 @@ func (r *Renderer) renameMode(reads []string) renameMode {
 // generatorEntries proves generated names unambiguous across the graph: every
 // entry creates (merge and replace keep the base origin under another
 // kustomization's options), and no entry name repeats, in any namespace or
-// level. Entries may hash differently: each is matched by its own hashing.
+// level.
 type generatorEntries struct {
 	names map[string]bool
 }
@@ -221,8 +219,8 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
-// replicas, inputs, generators with their options (the hash is matched apart),
-// and metadata of the build itself. Any other field, including one added to
+// replicas, inputs, generators with their options, and metadata of the build
+// itself. Any other field, including one added to
 // the schema later, may rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
 	"TypeMeta": true, "MetaData": true, "CommonLabels": true, "CommonAnnotations": true,
@@ -324,8 +322,8 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, g *loadGra
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
 // above a source, may write. An unproven chain, or a source loaded through
 // several, may be written by anything. Names and namespaces are also written
-// from outside the chain: a generator's hash or a rename in a sibling base
-// rewrites the references to it from every object the render root loads.
+// from outside the chain: a rename in a sibling base rewrites the references to
+// it from every object the render root loads.
 func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
@@ -379,7 +377,7 @@ func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
 	w := model.KustomizeWriters{
 		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas:   len(k.Replicas) > 0,
-		Names:      k.NamePrefix != "" || k.NameSuffix != "" || len(k.ConfigMapGenerator) > 0 || len(k.SecretGenerator) > 0,
+		Names:      k.NamePrefix != "" || k.NameSuffix != "",
 		Namespaces: k.Namespace != "",
 		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
 			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
@@ -843,15 +841,6 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 	return docs
 }
 
-// generatedAs reports whether name is the output of generator entry name n:
-// n itself with the hash disabled, else n and one hash segment.
-func generatedAs(name, n string, hashOff bool) bool {
-	if hashOff {
-		return name == n
-	}
-	return name != n && hashSuffix.ReplaceAllString(name, "") == n
-}
-
 // generatorArgs returns the ConfigMap and Secret generators of genKind
 // declared in k.
 func generatorArgs(k *types.Kustomization, genKind string) []types.GeneratorArgs {
@@ -869,28 +858,21 @@ func generatorArgs(k *types.Kustomization, genKind string) []types.GeneratorArgs
 	return args
 }
 
-func generatorHashDisabled(k *types.Kustomization, arg *types.GeneratorArgs) bool {
-	return k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash ||
-		arg.Options != nil && arg.Options.DisableNameSuffixHash
-}
-
 // generatorName returns the only generator entry of genKind
 // (ConfigMapGenerator or SecretGenerator) in the kustomization at path whose
-// name between prefix and suffix, with its hash unless disabled, is the
-// rendered name; none or several return nil.
+// name between prefix and suffix is the rendered name; none or several return
+// nil.
 func (r *Renderer) generatorName(path, genKind, rendered, prefix, suffix string) *types.GeneratorArgs {
 	k, ok := r.Kustomization(path)
 	if !ok {
 		return nil
 	}
 	args := generatorArgs(k, genKind)
-	hashOff := k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash
 	var best *types.GeneratorArgs
 	for i := range args {
 		n := args[i].Name
-		off := hashOff || args[i].Options != nil && args[i].Options.DisableNameSuffixHash
 		switch {
-		case n == "" || !generatedAs(rendered, prefix+n+suffix, off):
+		case n == "" || rendered != prefix+n+suffix:
 		case best != nil:
 			return nil
 		default:

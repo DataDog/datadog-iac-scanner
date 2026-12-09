@@ -189,6 +189,13 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if kust {
+		// Kustomize is served every kustomization without name digests.
+		if content = withoutNameDigests(content); content == nil {
+			a.refuse(ReasonValidation)
+			return nil, errRefused
+		}
+	}
 	a.reads[abs] = struct{}{}
 	return content, nil
 }
@@ -394,6 +401,103 @@ func (f *file) Write([]byte) (int, error)  { return 0, errReadOnly }
 func (f *file) Close() error               { return nil }
 func (f *file) Stat() (os.FileInfo, error) { return f.info, nil }
 
+// The YAML tags and the option withoutNameDigests writes.
+const (
+	yamlStr    = "!!str"
+	yamlBool   = "!!bool"
+	yamlTrue   = "true"
+	hashOption = "disableNameSuffixHash"
+)
+
+// withoutNameDigests returns content, a kustomization, with the hashing of the
+// names of generated objects disabled in generatorOptions and in every
+// generator entry, or nil when it cannot be read as one. Kustomize appends to
+// such a name a digest of the object's data, which would change with every
+// edit and, for a secret, let whoever reads a report test guesses of the
+// value; rendered without it, a generated object is named as its entry
+// writes it, wherever a name is reported.
+func withoutNameDigests(content []byte) []byte {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(content, &doc); err != nil || len(doc.Content) != 1 {
+		return nil
+	}
+	m := mappingOf(doc.Content[0])
+	if m == nil {
+		return nil
+	}
+	if !disableHashing(m, "generatorOptions") {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if key := m.Content[i].Value; key != "configMapGenerator" && key != "secretGenerator" {
+			continue
+		}
+		list := m.Content[i+1]
+		if list.Kind == yaml.AliasNode {
+			list = list.Alias
+		}
+		if list.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, entry := range list.Content {
+			entry := mappingOf(entry)
+			if entry == nil || !disableHashing(entry, "options") {
+				return nil
+			}
+		}
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// mappingOf returns n as a mapping, following an alias, or nil.
+func mappingOf(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	return n
+}
+
+// disableHashing sets disableNameSuffixHash in the mapping m holds under key,
+// creating or replacing it when it is absent or null. It reports false when
+// the field holds something else.
+func disableHashing(m *yaml.Node, key string) bool {
+	var options *yaml.Node
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			options = m.Content[i+1]
+			break
+		}
+	}
+	switch {
+	case options == nil:
+		options = &yaml.Node{Kind: yaml.MappingNode}
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlStr, Value: key}, options)
+	case options.Kind == yaml.ScalarNode && options.Tag == "!!null":
+		*options = yaml.Node{Kind: yaml.MappingNode}
+	default:
+		if options = mappingOf(options); options == nil {
+			return false
+		}
+	}
+	for i := 0; i+1 < len(options.Content); i += 2 {
+		if options.Content[i].Value == hashOption {
+			options.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlBool, Value: yamlTrue}
+			return true
+		}
+	}
+	options.Content = append(options.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlStr, Value: hashOption},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlBool, Value: yamlTrue})
+	return true
+}
+
 // withOriginAnnotations returns content with originAnnotations added to
 // buildMetadata, or nil when content is not a mapping.
 func withOriginAnnotations(content []byte) []byte {
@@ -415,7 +519,7 @@ func withOriginAnnotations(content []byte) []byte {
 				return content
 			}
 		}
-		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: types.OriginAnnotations})
+		seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: yamlStr, Value: types.OriginAnnotations})
 		out, err := yaml.Marshal(&doc)
 		if err != nil {
 			return nil
@@ -423,9 +527,9 @@ func withOriginAnnotations(content []byte) []byte {
 		return out
 	}
 	m.Content = append(m.Content,
-		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "buildMetadata"},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: yamlStr, Value: "buildMetadata"},
 		&yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{
-			{Kind: yaml.ScalarNode, Tag: "!!str", Value: types.OriginAnnotations},
+			{Kind: yaml.ScalarNode, Tag: yamlStr, Value: types.OriginAnnotations},
 		}})
 	out, err := yaml.Marshal(&doc)
 	if err != nil {

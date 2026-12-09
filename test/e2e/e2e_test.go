@@ -981,6 +981,9 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Len(t, got, 1)
 		require.Equal(t, kustomizeFinding{file: "app/Kustomization", root: "app", line: 2}, got[0])
 		require.NotContains(t, raw, "canary-e2e-literal")
+		// The generated Secret is named as its entry writes it: no digest of its data to guess from.
+		require.Contains(t, raw, "creds")
+		require.NotRegexp(t, "creds-[2456789bcdfghkmt]{10}", raw)
 	})
 
 	safeBase := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)

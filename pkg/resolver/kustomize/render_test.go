@@ -13,8 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +32,10 @@ import (
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 )
+
+// hashSuffix is the content digest Kustomize appends to the name of a
+// generated object; a render never leaves one.
+var hashSuffix = regexp.MustCompile(`-[2456789bcdfghkmt]{10}$`)
 
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -250,13 +254,7 @@ func TestRenderAttributesSources(t *testing.T) {
 			t.Errorf("%s: got %q, want %q (all: %v)", k, got[k], v, got)
 		}
 	}
-	var gen bool
-	for k, v := range got {
-		if strings.HasPrefix(k, "ConfigMap/settings-prod-") {
-			gen = v == "overlays/prod/kustomization.yaml#settings"
-		}
-	}
-	if !gen {
+	if got["ConfigMap/settings-prod"] != "overlays/prod/kustomization.yaml#settings" {
 		t.Errorf("generated config map not attributed to its kustomization: %v", got)
 	}
 	if res.MappingFailures != 0 {
@@ -1105,86 +1103,6 @@ func TestRenderGeneratorKind(t *testing.T) {
 	}
 }
 
-// TestRenderObjectsMarkGeneratedNames: the render's object index tells which
-// rendered names a generator produced, so a report never shows their digests.
-func TestRenderObjectsMarkGeneratedNames(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"o/kustomization.yaml": "resources:\n  - app.yaml\nconfigMapGenerator:\n  - name: settings\n    literals:\n      - A=b\n",
-		"o/app.yaml":           "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n  - name: c\n    image: i\n",
-	})
-	res, err := render(t, dir, "o")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var generated, plain int
-	for _, o := range res.Documents[0].Kustomize.Objects.Objects {
-		switch {
-		case o.Hashed:
-			generated++
-			if o.SourceName != "settings" || o.Name == "settings" {
-				t.Fatalf("generated object = %+v, want the rendered name with a digest and source name settings", o)
-			}
-		default:
-			plain++
-			if o.SourceName != "web" {
-				t.Fatalf("plain object = %+v", o)
-			}
-		}
-	}
-	if generated != 1 || plain != 1 {
-		t.Fatalf("generated %d, plain %d", generated, plain)
-	}
-}
-
-// TestRenderObjectsMarkOnlyNamesWithADigest: an object is hashed when its name
-// carries the digest a generator appended, however a patch rewrote its
-// metadata, and a generated object whose hash is disabled has none.
-func TestRenderObjectsMarkOnlyNamesWithADigest(t *testing.T) {
-	removeOrigin := "patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: remove\n      path: /metadata/annotations/config.kubernetes.io~1origin\n"
-	replaceAnnotations := "patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: replace\n      path: /metadata/annotations\n      value: {a: b}\n"
-	for name, tc := range map[string]struct {
-		overlay string
-		hashed  bool
-	}{
-		"digest":                    {"", true},
-		"origin annotation removed": {removeOrigin, true},
-		"annotations replaced":      {replaceAnnotations, true},
-		"hash disabled":             {"generatorOptions: {disableNameSuffixHash: true}\n", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := writeTree(t, map[string]string{
-				"o/kustomization.yaml": "buildMetadata: [originAnnotations]\nsecretGenerator:\n- name: cfg\n  literals: [A=b]\n" + tc.overlay,
-			})
-			res, err := render(t, dir, "o")
-			require.NoError(t, err)
-			require.Len(t, res.Documents, 1)
-			objects := res.Documents[0].Kustomize.Objects.Objects
-			require.Len(t, objects, 1)
-			require.Equal(t, tc.hashed, objects[0].Hashed, objects[0].Name)
-			require.Equal(t, tc.hashed, objects[0].Name != "cfg", objects[0].Name)
-		})
-	}
-}
-
-// TestRenderPatchedGeneratedIdentityIgnoresContent: a patch that rewrites a
-// generated object's annotations makes the patch its origin, and its identity
-// still does not change with its data.
-func TestRenderPatchedGeneratedIdentityIgnoresContent(t *testing.T) {
-	idOf := func(literal string) string {
-		dir := writeTree(t, map[string]string{
-			"o/kustomization.yaml": "buildMetadata: [originAnnotations]\nsecretGenerator:\n- name: cfg\n  literals: [A=" + literal + "]\n" +
-				"patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: replace\n      path: /metadata/annotations\n      value: {a: b}\n",
-		})
-		res, err := render(t, dir, "o")
-		require.NoError(t, err)
-		require.Len(t, res.Documents, 1)
-		return res.Documents[0].Kustomize.ResourceID
-	}
-	first, second := idOf("one"), idOf("two")
-	require.Equal(t, first, second)
-	require.Contains(t, first, "|cfg", "the identity is the generator's name, without the digest")
-}
-
 // TestRenderSerializationFailureFailsRoot fails the whole root when a
 // rendered resource cannot be serialized (a replacement writing a string
 // into an integer field), rather than dropping that resource.
@@ -1555,7 +1473,7 @@ func TestRenderAffixCollisionDisambiguates(t *testing.T) {
 		switch {
 		case a.Generator == nil && d.SourceDocumentIndex < 0:
 			t.Errorf("%s not attributed: the affix chain names one document", a.RenderedName)
-		case a.Generator != nil && !generatedAs(a.RenderedName, "dev-"+a.Generator.Name, false):
+		case a.Generator != nil && a.RenderedName != "dev-"+a.Generator.Name:
 			t.Errorf("%s attributed to generator %q", a.RenderedName, a.Generator.Name)
 		}
 	}
@@ -1629,11 +1547,7 @@ func TestRenderNestedNamesWithoutRenaming(t *testing.T) {
 		t.Fatalf("got %v, %d failures", got, res.MappingFailures)
 	}
 	for _, n := range []string{"gen", "gen-x"} {
-		var ok bool
-		for k, v := range got {
-			ok = ok || (strings.HasPrefix(k, n+"-") && v == n)
-		}
-		if !ok {
+		if got[n] != n {
 			t.Errorf("generator %s not attributed: %v", n, got)
 		}
 	}
@@ -1646,7 +1560,7 @@ func TestRenderNestedNamesWithoutRenaming(t *testing.T) {
 	// entry it explains exactly maps.
 	for _, d := range res.Documents {
 		a := d.Kustomize
-		if (a.Generator == nil && d.SourceDocumentIndex < 0) || (a.Generator != nil && !generatedAs(a.RenderedName, a.Generator.Name+"-s", false)) {
+		if (a.Generator == nil && d.SourceDocumentIndex < 0) || (a.Generator != nil && a.RenderedName != a.Generator.Name+"-s") {
 			t.Errorf("%s not attributed: the suffix names one document", a.RenderedName)
 		}
 	}
@@ -3084,19 +2998,16 @@ func namedGeneratedIDs(t *testing.T, files map[string]string, literal ...string)
 			continue
 		}
 		name := d.Kustomize.RenderedName
-		if !slices.Contains(literal, name) {
-			name = hashSuffix.ReplaceAllString(name, "")
-		}
 		ids[d.Kustomize.Kind+":"+d.Kustomize.RenderedNamespace+"/"+name] = d.Kustomize.ResourceID
 	}
 	return ids
 }
 
-// TestRenderGeneratedIdentityIsStable: whether a generated name carries a
-// content hash is proven from the object alone, so editing one generator, adding
-// or renaming an unrelated entry, or adding another kind never changes the
-// identity of an untouched generated object, and names that look hashed but
-// are literal keep their own identity.
+// TestRenderGeneratedIdentityIsStable: a generated name carries no content hash
+// (see withoutNameDigests), so editing one generator, adding or renaming an
+// unrelated entry, or adding another kind never changes the identity of an
+// untouched generated object, and names that look hashed keep their own
+// identity.
 func TestRenderGeneratedIdentityIsStable(t *testing.T) {
 	patch := "patches:\n- target: {kind: ConfigMap}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n"
 	with := func(files map[string]string, from, to string) map[string]string {
@@ -3184,17 +3095,8 @@ func TestRenderGeneratedIdentityIsStable(t *testing.T) {
 				"patches:\n- target: {kind: ConfigMap, name: settings}\n  patch: |-\n    - op: replace\n      path: /metadata/name\n      value: settings-d252m8c876\n",
 		}
 	}
-	// The hashed name of settings in namespace a is a function of its content
-	// alone: render once to learn it, then name a sibling after it.
-	hashed := ""
-	res, err := render(t, writeTree(t, siblings("filler", patch)), "o")
-	require.NoError(t, err)
-	for _, d := range res.Documents {
-		if d.Kustomize.Generator != nil && strings.HasPrefix(d.Kustomize.RenderedName, "settings-") {
-			hashed = d.Kustomize.RenderedName
-		}
-	}
-	require.NotEmpty(t, hashed)
+	// A sibling named like a content hash of settings.
+	const hashed = "settings-d252m8c876"
 
 	for name, tc := range map[string]struct {
 		before, after map[string]string
@@ -3375,13 +3277,13 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
 		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
 	})
-	t.Run("generators rename what refers to them", func(t *testing.T) {
+	t.Run("generators leave the names that refer to them", func(t *testing.T) {
 		for name, overlay := range map[string]string{
 			"configMapGenerator": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n",
 			"secretGenerator":    "secretGenerator:\n- name: sec\n  literals: [A=b]\n",
 		} {
 			w := writersOf(t, with(overlay, nil))
-			require.Equal(t, model.KustomizeWriters{Names: true}, w, "%s: a hash suffix rewrites the names that refer to the generated object", name)
+			require.Equal(t, model.KustomizeWriters{}, w, "%s: no hash suffix rewrites what refers to the generated object", name)
 		}
 	})
 	t.Run("transformers that write any field", func(t *testing.T) {
@@ -3410,7 +3312,7 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			sibling string
 			want    model.KustomizeWriters
 		}{
-			"generator hash":    {"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", model.KustomizeWriters{Names: true}},
+			"generator":         {"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", model.KustomizeWriters{}},
 			"name prefix":       {"namePrefix: dev-\n", model.KustomizeWriters{Names: true}},
 			"namespace":         {"namespace: dev\n", model.KustomizeWriters{Namespaces: true}},
 			"images and labels": {"images:\n- name: nginx\n  newTag: \"1\"\ncommonLabels: {a: b}\n", model.KustomizeWriters{}},
