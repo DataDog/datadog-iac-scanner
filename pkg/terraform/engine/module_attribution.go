@@ -717,8 +717,8 @@ func moduleFileName(filePath, repoPath string, packages []modulePackage) (string
 		}
 	}
 	// A registry download can select an entry directory that calls a sibling.
-	// Use the fetched root for the filename without reassigning the sibling's source.
-	if fetchedRoot != "" {
+	// Use the fetched root for siblings outside the checkout.
+	if fetchedRoot != "" && !pathWithinRoot(abs, repoPath) {
 		if rel, err := filepath.Rel(filepath.Clean(fetchedRoot), abs); err == nil {
 			return filepath.ToSlash(rel), modulePackage{}
 		}
