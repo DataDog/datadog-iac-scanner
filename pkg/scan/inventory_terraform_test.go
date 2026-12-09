@@ -394,7 +394,10 @@ resource "aws_s3_bucket" "nested" {}
 }
 
 func TestInventoryDefinitionPathForRegistrySibling(t *testing.T) {
-	const registrySource = "registry.terraform.io/example/buckets/aws"
+	const (
+		registrySource  = "registry.terraform.io/example/buckets/aws"
+		registryVersion = "1.0.0"
+	)
 	moduleFiles := map[string]string{
 		"entry/main.tf": `resource "aws_s3_bucket" "entry" { tags = { fixture = "entry" } }
 module "shared" { source = "../shared" }
@@ -407,9 +410,18 @@ resource "aws_sns_topic" "shared" {}
 		name              string
 		checkoutPackage   string
 		siblingDefinition string
+		source            string
+		sourceType        string
+		version           string
 	}{
-		{name: "external", siblingDefinition: "shared/main.tf"},
-		{name: "in checkout", checkoutPackage: "vendor/example", siblingDefinition: "vendor/example/shared/main.tf"},
+		{
+			name: "external", siblingDefinition: "shared/main.tf",
+			source: registrySource, sourceType: "registry", version: registryVersion,
+		},
+		{
+			name: "in checkout", checkoutPackage: "vendor/example", siblingDefinition: "vendor/example/shared/main.tf",
+			source: "vendor/example/shared", sourceType: "local",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := writeRepo(t, map[string]string{
@@ -426,7 +438,7 @@ resource "aws_sns_topic" "shared" {}
 			}
 			manifestPath := filepath.Join(t.TempDir(), "modules.json")
 			writeJSONFile(t, manifestPath, resolver.Manifest{Modules: map[string]resolver.ManifestEntry{
-				registrySource: {LocalPath: filepath.Join(pkg, "entry"), PackageRoot: pkg, ResolvedVersion: "1.0.0"},
+				registrySource: {LocalPath: filepath.Join(pkg, "entry"), PackageRoot: pkg, Version: registryVersion},
 			}})
 			generic := syntheticQuery("test-untagged", "terraform", "Terraform", `	some typ, resources in input.document[i].resource
 	some name, resource in resources
@@ -440,21 +452,41 @@ resource "aws_sns_topic" "shared" {}
 			inv, fingerprints := scanLinks(t, params, inventoryTestQuery, generic)
 			require.Len(t, inv.Resources, 3)
 			require.Len(t, fingerprints, 3)
-			requireModuleDefinitionParity(t, inv, params)
+			rows := rowsByPath(inv)
 			refs := linkedRefs(inv)
+			withInventory := readSARIFRun(t, params).Results
 			var linked [][]string
-			for _, fp := range fingerprints {
-				linked = append(linked, refs[fp])
+			for _, finding := range withInventory {
+				matching := refs[finding.PartialFingerprints.DatadogFingerprint]
+				require.Len(t, matching, 1)
+				linked = append(linked, matching)
+				_, address, ok := strings.Cut(matching[0], "|")
+				require.True(t, ok)
+				attr := decodeSARIFModule(t, finding.ResultProperties["module"])
+				require.Equal(t, attr.ModuleCodeLocation.Filename, rows[address].ModuleDefinitionPath, address)
 			}
 			require.ElementsMatch(t, [][]string{
 				{".|module.example.aws_s3_bucket.entry"},
 				{".|module.example.module.shared.aws_s3_bucket.shared"},
 				{".|module.example.module.shared.aws_sns_topic.shared"},
 			}, linked)
-			rows := rowsByPath(inv)
-			require.Equal(t, "main.tf", rows["module.example.aws_s3_bucket.entry"].ModuleDefinitionPath)
-			require.Equal(t, tc.siblingDefinition, rows["module.example.module.shared.aws_s3_bucket.shared"].ModuleDefinitionPath)
-			require.Equal(t, tc.siblingDefinition, rows["module.example.module.shared.aws_sns_topic.shared"].ModuleDefinitionPath)
+			entry := rows["module.example.aws_s3_bucket.entry"]
+			require.Equal(t, "main.tf", entry.ModuleDefinitionPath)
+			require.Equal(t, registryVersion, entry.ModuleVersion)
+			for _, address := range []string{
+				"module.example.module.shared.aws_s3_bucket.shared",
+				"module.example.module.shared.aws_sns_topic.shared",
+			} {
+				sibling := rows[address]
+				require.Equal(t, tc.siblingDefinition, sibling.ModuleDefinitionPath, address)
+				require.Equal(t, tc.source, sibling.ModuleSource, address)
+				require.Equal(t, tc.sourceType, sibling.ModuleSourceType, address)
+				require.Equal(t, tc.version, sibling.ModuleVersion, address)
+			}
+
+			params.InventoryPath = ""
+			scanWithRules(t, context.Background(), params, inventoryTestQuery, generic)
+			require.Equal(t, withInventory, readSARIFRun(t, params).Results)
 		})
 	}
 }

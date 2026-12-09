@@ -73,7 +73,7 @@ func (idx *moduleCallIndex) record(
 		if _, ok := idx.files[dir]; !ok {
 			continue
 		}
-		attr := callAttribution(instance.CallChain, dir, repoPath, lookup, cache)
+		attr, _ := callAttribution(instance.CallChain, dir, repoPath, lookup, cache)
 		if attr == nil {
 			continue
 		}
