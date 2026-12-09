@@ -2,157 +2,335 @@ package helm
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
+	"text/template/parse"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
+	"github.com/google/uuid"
+
 	"helm.sh/helm/v3/pkg/chart"
 )
 
-// notPrecededByVarOrField rejects matches that are variable references ($name) or
-// field accesses (.field). Quoted-string detection is handled separately by
-// helmaction.InQuote, which is more accurate than a single-byte check.
-func notPrecededByVarOrField(s string, pos int) bool {
-	if pos == 0 {
-		return true
-	}
-	prev := s[pos-1]
-	return prev != '$' && prev != '.'
+// Refuse unbounded source expansion from an untrusted chart.
+const (
+	maxRandomLength  = 4096
+	randomAlpha      = "randAlpha"
+	randomNumeric    = "randNumeric"
+	randomBytes      = "randBytes"
+	htpasswdFunction = "htpasswd"
+	bcryptFunction   = "bcrypt"
+	bcryptMaxInput   = 72
+)
+
+var deterministicFunctions = regexp.MustCompile(
+	`\b(rand\w+|shuffle|uuidv4|now|gen\w+|bcrypt|htpasswd)\b`,
+)
+
+type templateRewriter struct {
+	source, name string
+	edits        []replacement
 }
 
-// deterministicPattern represents a non-deterministic sprig function to replace.
-type deterministicPattern struct {
-	// keyword is a literal every match contains, checked before running re.
-	keyword string
-	re      *regexp.Regexp
-	replace func(lineNum int) string
-	// guard is an optional function that can reject a match. Returns true to accept, false to skip.
-	// If nil, all matches are accepted.
-	guard func(s string, matchStart int) bool
-}
-
-// deterministicPatterns maps each non-deterministic sprig function regex to a replacement generator.
-// The generator receives the line number of the match.
-// templateArgRE matches a Sprig function argument: a numeric literal, a .Values.foo
-// field path, or a $variable reference.
-const templateArgRE = `[\w$.]+`
-
-var deterministicPatterns = []deterministicPattern{
-	{
-		keyword: "randAlphaNum",
-		re:      regexp.MustCompile(`\brandAlphaNum\s+` + templateArgRE),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"ddscan%04d"`, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "randAlpha",
-		re:      regexp.MustCompile(`\brandAlpha\s+` + templateArgRE),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"ddscan%04d"`, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "randAscii",
-		re:      regexp.MustCompile(`\brandAscii\s+` + templateArgRE),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"ddscan%04d"`, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "randNumeric",
-		re:      regexp.MustCompile(`\brandNumeric\s+` + templateArgRE),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"%08d"`, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "randBytes",
-		re:      regexp.MustCompile(`\brandBytes\s+` + templateArgRE),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"ddscan%04d"`, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "uuidv4",
-		re:      regexp.MustCompile(`\buuidv4\b`),
-		replace: func(lineNum int) string { return fmt.Sprintf(`"00000000-0000-0000-%04d-%012d"`, lineNum, lineNum) },
-		guard:   notPrecededByVarOrField,
-	},
-	{
-		keyword: "now",
-		re:      regexp.MustCompile(`\bnow\b`),
-		replace: func(_ int) string { return `(toDate "2006-01-02" "2000-01-01")` },
-		guard:   notPrecededByVarOrField,
-	},
-}
-
-// applyDeterministicSubstitutions replaces non-deterministic sprig function calls in a Helm
-// template with stable, line-number-seeded stubs so that repeated renders produce identical output.
-func applyDeterministicSubstitutions(data []byte) []byte {
-	s := string(data)
-	patterns := make([]deterministicPattern, 0, len(deterministicPatterns))
-	for _, p := range deterministicPatterns {
-		if strings.Contains(s, p.keyword) {
-			patterns = append(patterns, p)
-		}
-	}
-	if len(patterns) == 0 {
+// applyDeterministicSubstitutions edits only supported calls in parsed chart source.
+// In particular, quoted strings, including templates evaluated dynamically by tpl,
+// are opaque. Preserve source line counts for Helm errors and finding attribution.
+func applyDeterministicSubstitutions(data []byte, name string) []byte {
+	source := string(data)
+	if !deterministicFunctions.MatchString(source) {
 		return data
 	}
-	var replacements []replacement
-
-	// Pre-compute the spans of all {{ ... }} action blocks so we only substitute
-	// inside them, not in literal text (e.g. shell scripts in ConfigMap data).
-	spans := helmaction.Code(s)
-
-	for _, p := range patterns {
-		matches := p.re.FindAllStringIndex(s, -1)
-		for _, m := range matches {
-			// Only substitute inside {{ ... }} action blocks.
-			if !helmaction.InAny(m[0], spans) {
-				continue
-			}
-
-			// Skip matches inside string literals within the action (e.g. printf "...now...").
-			if helmaction.InQuote(s, m[0], spans) {
-				continue
-			}
-
-			// Check guard if present (variable/field references).
-			if p.guard != nil && !p.guard(s, m[0]) {
-				continue
-			}
-
-			lineNum := strings.Count(s[:m[0]], "\n") + 1
-			replacements = append(replacements, replacement{
-				start: m[0],
-				end:   m[1],
-				text:  p.replace(lineNum),
-			})
-		}
+	trees := make(map[string]*parse.Tree)
+	tree := parse.New(name)
+	tree.Mode = parse.SkipFuncCheck
+	if _, err := tree.Parse(source, "", "", trees); err != nil {
+		return data
 	}
-
-	// Apply back-to-front so earlier offsets remain valid.
-	sort.Slice(replacements, func(i, j int) bool {
-		return replacements[i].start > replacements[j].start
-	})
-
-	b := []byte(s)
-	for _, r := range replacements {
-		b = append(b[:r.start], append([]byte(r.text), b[r.end:]...)...)
+	r := templateRewriter{source: source, name: name}
+	for _, t := range trees {
+		r.walk(t.Root)
 	}
-	return b
+	if len(r.edits) == 0 {
+		return data
+	}
+	slices.SortFunc(r.edits, func(a, b replacement) int { return a.start - b.start })
+	var output strings.Builder
+	end := 0
+	for _, edit := range r.edits {
+		output.WriteString(source[end:edit.start])
+		output.WriteString(edit.text)
+		end = edit.end
+	}
+	output.WriteString(source[end:])
+	return []byte(output.String())
 }
 
-// makeDeterministic replaces all non-deterministic sprig calls in every template of the chart
-// and its dependencies, making repeated renders produce identical manifests.
-func makeDeterministic(ch *chart.Chart) *chart.Chart {
-	for _, temp := range ch.Templates {
-		temp.Data = applyDeterministicSubstitutions(temp.Data)
+func (r *templateRewriter) walk(node parse.Node) {
+	switch n := node.(type) {
+	case *parse.ListNode:
+		if n != nil {
+			for _, child := range n.Nodes {
+				r.walk(child)
+			}
+		}
+	case *parse.ActionNode:
+		r.walk(n.Pipe)
+	case *parse.IfNode:
+		r.walkBranch(n.BranchNode)
+	case *parse.RangeNode:
+		r.walkBranch(n.BranchNode)
+	case *parse.WithNode:
+		r.walkBranch(n.BranchNode)
+	case *parse.TemplateNode:
+		r.walk(n.Pipe)
+	case *parse.PipeNode:
+		if n != nil {
+			for i, command := range n.Cmds {
+				r.walkCommand(command, i == 0)
+			}
+		}
+	case *parse.ChainNode:
+		r.walk(n.Node)
+	case *parse.IdentifierNode:
+		r.replace(n, nil)
+	}
+}
+
+func (r *templateRewriter) walkBranch(branch parse.BranchNode) {
+	r.walk(branch.Pipe)
+	r.walk(branch.List)
+	r.walk(branch.ElseList)
+}
+
+func (r *templateRewriter) walkCommand(cmd *parse.CommandNode, first bool) {
+	args := cmd.Args
+	if fn, ok := args[0].(*parse.IdentifierNode); ok {
+		// The preceding pipeline value is an implicit argument to subsequent commands.
+		args = args[1:]
+		if first && r.replace(fn, args) {
+			return
+		}
+	}
+	for _, arg := range args {
+		r.walk(arg)
+	}
+}
+
+func (r *templateRewriter) replace(fn *parse.IdentifierNode, args []parse.Node) bool {
+	start := int(fn.Position())
+	expr := r.expression(fn, args)
+	if expr == "" {
+		return false
+	}
+	end := start + len(fn.Ident)
+	if len(args) > 0 {
+		end = commandEnd(r.source, end)
+	}
+	newlines := strings.Count(r.source[start:end], "\n") - strings.Count(expr, "\n")
+	if newlines < 0 {
+		return false
+	}
+	r.edits = append(r.edits, replacement{start: start, end: end, text: expr + strings.Repeat("\n", newlines)})
+	return true
+}
+
+// commandEnd locates the end of an already parsed command, ignoring delimiters
+// inside parenthesised arguments and quoted literals.
+func commandEnd(source string, start int) int {
+	depth := 0
+	for i := start; i < len(source); i++ {
+		switch source[i] {
+		case '"', '\'', '`':
+			token, _ := strconv.QuotedPrefix(source[i:])
+			if token == "" {
+				return start
+			}
+			i += len(token) - 1
+		case '(':
+			depth++
+		case ')', '|', '}', '-':
+			if depth == 0 && (source[i] != '-' || strings.HasPrefix(source[i:], "-}}")) {
+				return start + len(strings.TrimRight(source[start:i], " \n\r\t"))
+			}
+			if source[i] == ')' {
+				depth--
+			}
+		}
+	}
+	return len(source)
+}
+
+func (r *templateRewriter) expression(fn *parse.IdentifierNode, args []parse.Node) string {
+	switch fn.Ident {
+	case "now":
+		if len(args) == 0 {
+			return `(toDate "2006-01-02" "2000-01-01")`
+		}
+	case "uuidv4":
+		if len(args) != 0 {
+			return ""
+		}
+		id, err := uuid.NewRandomFromReader(rand.NewChaCha8(r.seed(fn)))
+		if err != nil {
+			return ""
+		}
+		return strconv.Quote(id.String())
+	case "randInt":
+		return r.integer(fn, args)
+	case "randAlphaNum", randomAlpha, "randAscii", randomNumeric, randomBytes:
+		return r.randomString(fn, args)
+	case "shuffle":
+		if len(args) == 1 {
+			if value, ok := args[0].(*parse.StringNode); ok && len(value.Text) <= maxRandomLength {
+				runes := []rune(value.Text)
+				r.random(fn).Shuffle(len(runes), func(i, j int) { runes[i], runes[j] = runes[j], runes[i] })
+				return strconv.Quote(string(runes))
+			}
+		}
+	case bcryptFunction, htpasswdFunction:
+		return passwordHash(fn.Ident, args)
+	case generatePrivateKey, generateCA, generateCAWithKey, generateSelfSignedCert, generateSignedCert:
+		return r.certificate(fn.Ident, args)
+	}
+	return ""
+}
+
+func (r *templateRewriter) random(fn *parse.IdentifierNode) *rand.Rand {
+	return rand.New(rand.NewChaCha8(r.seed(fn))) //nolint:gosec // Scan placeholders must repeat across renders.
+}
+
+func (r *templateRewriter) seed(fn *parse.IdentifierNode) [sha256.Size]byte {
+	return sha256.Sum256([]byte(r.name + ":" + strconv.Itoa(int(fn.Position()))))
+}
+
+func (r *templateRewriter) integer(fn *parse.IdentifierNode, args []parse.Node) string {
+	if len(args) != 2 {
+		return ""
+	}
+	low, loOK := integerLiteral(args[0])
+	high, hiOK := integerLiteral(args[1])
+	width := uint64(high) - uint64(low)
+	if !loOK || !hiOK || low >= high || width > uint64(^uint(0)>>1) {
+		return ""
+	}
+	return strconv.FormatInt(low+r.random(fn).Int64N(int64(width)), 10)
+}
+
+func integerLiteral(node parse.Node) (int64, bool) {
+	number, ok := node.(*parse.NumberNode)
+	if !ok {
+		return 0, false
+	}
+	// Restrict rewrites to integer syntax, leaving other numeric forms to Helm.
+	n, err := strconv.ParseInt(number.Text, 0, strconv.IntSize)
+	return n, err == nil
+}
+
+func (r *templateRewriter) randomString(fn *parse.IdentifierNode, args []parse.Node) string {
+	if len(args) != 1 {
+		return ""
+	}
+	length, ok := integerLiteral(args[0])
+	if !ok {
+		// Keep the previous scan output for simple variable and field lengths.
+		switch args[0].(type) {
+		case *parse.FieldNode, *parse.VariableNode:
+			return r.legacyRandomString(fn)
+		}
+	}
+	if !ok || length < 0 {
+		return ""
+	}
+	if length > maxRandomLength {
+		// The old rewrite also avoided allocating arbitrary sizes from charts.
+		return r.legacyRandomString(fn)
+	}
+	random := r.random(fn)
+	output := make([]byte, length)
+	if fn.Ident == randomBytes {
+		for i := range output {
+			output[i] = byte(random.Uint64())
+		}
+		return strconv.Quote(base64.StdEncoding.EncodeToString(output))
+	}
+	alphabet := "abcdefghijklmnopqrstuvwxyz0123456789"
+	switch fn.Ident {
+	case randomAlpha:
+		alphabet = "abcdefghijklmnopqrstuvwxyz"
+	case randomNumeric:
+		alphabet = "0123456789"
+	}
+	for i := range output {
+		output[i] = alphabet[random.IntN(len(alphabet))]
+	}
+	return strconv.Quote(string(output))
+}
+
+func (r *templateRewriter) legacyRandomString(fn *parse.IdentifierNode) string {
+	line := strings.Count(r.source[:fn.Position()], "\n") + 1
+	if fn.Ident == randomNumeric {
+		return fmt.Sprintf(`"%08d"`, line)
+	}
+	return fmt.Sprintf(`"ddscan%04d"`, line)
+}
+
+// A bcrypt hash of the public scanner placeholder, with Sprig's cost of 10.
+// Using chart passwords to derive a predictable salt would expose a password
+// verifier in scan payloads, so the original password only controls the guard.
+//
+//nolint:gosec // This hash is for a fixed public scanner placeholder.
+const placeholderPasswordHash = "$2a$10$80BRbDTHNek2sqw0LkO5GeE9gq/nYG76lMWoM4ZF7rBYVZX1jjB8O"
+
+func passwordHash(fn string, args []parse.Node) string {
+	hash := placeholderPasswordHash
+	if fn == htpasswdFunction {
+		if len(args) != 2 {
+			return ""
+		}
+		user, ok := args[0].(*parse.StringNode)
+		if !ok || strings.Contains(user.Text, ":") {
+			return ""
+		}
+		hash = user.Text + ":" + hash
+	}
+	if len(args) == 0 || fn == bcryptFunction && len(args) != 1 {
+		return ""
+	}
+	switch password := args[len(args)-1].(type) {
+	case *parse.StringNode:
+		if len(password.Text) <= bcryptMaxInput {
+			return strconv.Quote(hash)
+		}
+	case *parse.VariableNode, *parse.FieldNode:
+		var original strings.Builder
+		writeArguments(&original, args)
+		return fmt.Sprintf("(or (and (kindIs \"string\" %[1]s) (le (len %[1]s) %[5]d) %[2]q) (%[3]s %[4]s))",
+			password, hash, fn, original.String(), bcryptMaxInput)
+	}
+	return ""
+}
+
+// makeDeterministic returns whether there is anything to retry without rewrites.
+func makeDeterministic(ch *chart.Chart) bool {
+	changed := false
+	for _, file := range ch.Templates {
+		data := applyDeterministicSubstitutions(file.Data, ch.ChartFullPath()+"/"+file.Name)
+		if len(data) != len(file.Data) || !bytes.Equal(data, file.Data) {
+			file.Data = data
+			changed = true
+		}
 	}
 	for _, dep := range ch.Dependencies() {
-		makeDeterministic(dep)
+		if makeDeterministic(dep) {
+			changed = true
+		}
 	}
-	return ch
+	return changed
 }
 
 // Helm loads sibling charts from a map. Order them before numbering templates
