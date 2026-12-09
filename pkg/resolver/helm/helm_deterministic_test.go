@@ -525,3 +525,11 @@ func TestHelmCertificateExpressionStopsAtExpansionLimit(t *testing.T) {
 	require.Less(t, expr.text.Len(), limit, "the nested argument must never be copied into the builder")
 	require.NotContains(t, expr.text.String(), strings.Repeat("a", 64))
 }
+
+func TestHelmOversizedCertificateSourceKeepsOriginalCall(t *testing.T) {
+	source := []byte(`{{ genCA "` + strings.Repeat("a", maxTemplateExpansion) + `" 365 }}`)
+	expansion := maxTemplateExpansion
+	got := applyDeterministicSubstitutions(source, "chart/templates/large.yaml", &expansion)
+	require.True(t, bytes.Equal(source, got), "oversized certificate calls stay on Helm's original path")
+	require.Equal(t, maxTemplateExpansion, expansion)
+}

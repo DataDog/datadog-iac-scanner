@@ -163,6 +163,11 @@ func (r *templateRewriter) replace(fn *parse.IdentifierNode, args []parse.Node, 
 		if len(args) > 0 {
 			end = commandEnd(r.source, end)
 		}
+		// The writer's limit includes the original command. Bound that
+		// span as well so a rejected candidate cannot copy a huge operand.
+		if end-start > maxTemplateExpansion {
+			return ""
+		}
 		expr = r.certificate(fn.Ident, args, end-start+available)
 	} else {
 		expr = r.expression(fn, args)
