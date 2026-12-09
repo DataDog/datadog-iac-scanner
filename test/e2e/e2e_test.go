@@ -289,6 +289,61 @@ func Test_E2EPlanDir(t *testing.T) {
 	}
 }
 
+// Test_E2EPlanDirOnlyPaths checks that global only-paths keep the PlanDir in scope, and ignore-paths still apply to it.
+func Test_E2EPlanDirOnlyPaths(t *testing.T) {
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+
+	repo := t.TempDir()
+	files := map[string][]byte{
+		filepath.Join("infra", "main.tf"):             []byte("resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n"),
+		filepath.Join("legacy", "main.tf"):            []byte("resource \"aws_s3_bucket\" \"l\" {\n  bucket = \"l\"\n}\n"),
+		filepath.Join("plans", "prod", "tfplan.json"): plan,
+		filepath.Join("plans", "dev", "tfplan.json"):  plan,
+		filepath.Join("other", "tfplan.json"):         plan,
+	}
+	for p, content := range files {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, p), content, 0o600))
+	}
+
+	for name, tc := range map[string]struct {
+		planDir     string
+		ignorePaths []string
+		files       int
+	}{
+		"no plan dir":                 {files: 1},
+		"plan dir":                    {planDir: "plans", files: 3},
+		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.QueriesPath = []string{mustAbs(t, filepath.Join("..", "..", "assets", "queries"))}
+			params.ShouldScanTfPlans = true
+			if tc.planDir != "" {
+				params.PlanDir = filepath.Join(repo, tc.planDir)
+			}
+			// The CLI resolves path filters against the repository root.
+			params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
+			for _, p := range tc.ignorePaths {
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+
+			metadata, err := executeScan(ctx, params)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
+		})
+	}
+}
+
 // Test_E2EPlanDirSARIFURI checks that SARIF locations and fingerprints drop the PlanDir prefix of its files.
 func Test_E2EPlanDirSARIFURI(t *testing.T) {
 	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
