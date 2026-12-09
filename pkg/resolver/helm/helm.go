@@ -174,7 +174,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	contextLogger.Debug().Msgf("Running helm chart with namespace: '%s', release name: '%s'", client.Namespace, client.ReleaseName)
 	expansion := maxTemplateExpansion
-	rewritten := makeDeterministic(chartRequested, &expansion)
+	rewritten := rewriteEnabledTemplates(chartRequested, vals, &expansion)
 	helmRelease, err := client.Run(chartRequested, vals)
 	if err != nil && rewritten {
 		contextLogger.Debug().Msgf("Rendering chart '%s' again with its original templates after deterministic substitutions failed", chartPath)

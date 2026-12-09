@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"text/template/parse"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
@@ -468,8 +469,59 @@ func TestHelmCertificateExpansionBudgetIsSharedWithDependencies(t *testing.T) {
 	root.AddDependency(&chart.Chart{Metadata: &chart.Metadata{Name: "child"}, Templates: []*chart.File{childFile}})
 
 	expansion := 8192
-	require.True(t, makeDeterministic(root, &expansion))
+	require.True(t, makeDeterministic(root, &expansion, nil))
 	require.Contains(t, string(file.Data), "buildCustomCert")
 	require.Equal(t, child, string(childFile.Data), "the second call must use Helm's original path")
 	require.LessOrEqual(t, len(file.Data)-len(first), 8192)
+}
+
+func TestHelmDisabledDependenciesDoNotUseExpansionBudget(t *testing.T) {
+	const original = `{{ $ca := genCA "issuer" 365 }}`
+	conditionFile := &chart.File{Name: "templates/_ca.tpl", Data: []byte(original)}
+	tagFile := &chart.File{Name: "templates/_ca.tpl", Data: []byte(original)}
+	enabledFile := &chart.File{Name: "templates/_ca.tpl", Data: []byte(original)}
+	decl := &chart.Dependency{Name: "active", Alias: "aliased", Version: "1.0.0"}
+	root := &chart.Chart{
+		Metadata: &chart.Metadata{Name: "root", Dependencies: []*chart.Dependency{
+			{Name: "conditional", Version: "1.0.0", Condition: "conditional.enabled"},
+			{Name: "tagged", Version: "1.0.0", Tags: []string{"optional"}},
+			decl,
+		}},
+		Values: map[string]interface{}{
+			"conditional": map[string]interface{}{"enabled": true},
+			"tags":        map[string]interface{}{"optional": true},
+		},
+	}
+	// The disabled charts would otherwise spend the budget before the active chart.
+	for _, dep := range []struct {
+		name string
+		file *chart.File
+	}{{"conditional", conditionFile}, {"tagged", tagFile}, {"active", enabledFile}} {
+		root.AddDependency(&chart.Chart{
+			Metadata:  &chart.Metadata{Name: dep.name, Version: "1.0.0"},
+			Templates: []*chart.File{dep.file},
+		})
+	}
+	expansion := 8192
+	require.True(t, rewriteEnabledTemplates(root, map[string]interface{}{
+		"conditional": map[string]interface{}{"enabled": false},
+		"tags":        map[string]interface{}{"optional": false},
+	}, &expansion))
+	require.Equal(t, original, string(conditionFile.Data))
+	require.Equal(t, original, string(tagFile.Data))
+	require.Contains(t, string(enabledFile.Data), "buildCustomCert")
+	require.Equal(t, "active", decl.Name)
+	require.Len(t, root.Dependencies(), 3, "Helm still needs the original graph")
+}
+
+func TestHelmCertificateExpressionStopsAtExpansionLimit(t *testing.T) {
+	const limit = 4096
+	expr := templateExpression{remaining: limit}
+	const largeArgument = 16 * limit
+	nested := parse.NewIdentifier(strings.Repeat("a", largeArgument))
+	expr.matchSigner(generateSignedCert, []parse.Node{nested}, parse.NewIdentifier("$ca"), true)
+	require.True(t, expr.exhausted)
+	require.Empty(t, expr.result())
+	require.Less(t, expr.text.Len(), limit, "the nested argument must never be copied into the builder")
+	require.NotContains(t, expr.text.String(), strings.Repeat("a", 64))
 }

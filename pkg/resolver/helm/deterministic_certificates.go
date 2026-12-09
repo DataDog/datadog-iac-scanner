@@ -6,7 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
-	"strings"
+	"strconv"
 	"text/template/parse"
 )
 
@@ -35,11 +35,21 @@ func parsePlaceholderPEM(data []byte) map[string]string {
 	return material
 }
 
-func placeholderCert(cert, key string) string {
-	return fmt.Sprintf("(buildCustomCert %q %q)",
-		base64.StdEncoding.EncodeToString([]byte(placeholderMaterial[cert])),
-		base64.StdEncoding.EncodeToString([]byte(placeholderMaterial[key])))
+type placeholderTemplate struct {
+	quoted, encoded, hash string
 }
+
+var placeholderTemplates = func() map[string]placeholderTemplate {
+	material := make(map[string]placeholderTemplate, len(placeholderMaterial))
+	for name, pem := range placeholderMaterial {
+		material[name] = placeholderTemplate{
+			quoted:  strconv.Quote(pem),
+			encoded: base64.StdEncoding.EncodeToString([]byte(pem)),
+			hash:    fmt.Sprintf("%x", sha256.Sum256([]byte(pem))),
+		}
+	}
+	return material
+}()
 
 const (
 	generatePrivateKey     = "genPrivateKey"
@@ -92,34 +102,37 @@ func privateKeyKind(args []parse.Node) string {
 	}
 }
 
-func (r *templateRewriter) certificate(fn string, args []parse.Node) string {
+func (r *templateRewriter) certificate(fn string, args []parse.Node, limit int) string {
+	expr := templateExpression{remaining: limit}
 	switch fn {
 	case generatePrivateKey:
 		if kind := privateKeyKind(args); kind != "" {
-			return fmt.Sprintf("%q", placeholderMaterial["key-"+kind])
+			expr.write(placeholderTemplates["key-"+kind].quoted)
 		}
 	case generateCA:
 		if len(args) == 2 && certificateArguments(args, 1) {
 			key := "key-" + defaultCAKind
-			validate := templateCall(generateCAWithKey, args, fmt.Sprintf("%q", placeholderMaterial[key]))
-			return validatedCertificate(validate, "ca-"+defaultCAKind, key)
+			expr.validatedCertificate("ca-"+defaultCAKind, key, generateCAWithKey, args, placeholderKey(key))
 		}
 	case generateSelfSignedCert:
 		if len(args) == 4 && certificateArguments(args, 3) {
 			const key = "key-leaf"
-			validate := templateCall("genSelfSignedCertWithKey", args, fmt.Sprintf("%q", placeholderMaterial[key]))
-			return validatedCertificate(validate, "self-signed", key)
+			expr.validatedCertificate("self-signed", key, "genSelfSignedCertWithKey", args, placeholderKey(key))
 		}
 	case generateCAWithKey:
 		if len(args) == 3 && certificateArguments(args[:2], 1) {
-			return r.certificateWithSigner(fn, args)
+			r.certificateWithSigner(&expr, fn, args)
 		}
 	case generateSignedCert:
 		if len(args) == 5 && certificateArguments(args[:4], 3) {
-			return r.certificateWithSigner(fn, args)
+			r.certificateWithSigner(&expr, fn, args)
 		}
 	}
-	return ""
+	return expr.result()
+}
+
+func placeholderKey(key string) *parse.IdentifierNode {
+	return parse.NewIdentifier(placeholderTemplates[key].quoted)
 }
 
 // Literal certificate durations must be positive integers. Field, variable,
@@ -151,38 +164,15 @@ func certificateArguments(args []parse.Node, days int) bool {
 // Use Sprig to check argument types, SANs, and key validity. Its with-key
 // variants perform the same validation without creating a fresh private key.
 // Discard the generated certificate so wall time and serials stay out of scans.
-func validatedCertificate(validate, cert, key string) string {
-	return fmt.Sprintf("(index (list %s %s) 1)", validate, placeholderCert(cert, key))
-}
-
-func templateCall(fn string, args []parse.Node, tail ...string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "(%s ", fn)
-	writeArguments(&b, args)
-	for _, value := range tail {
-		b.WriteByte(' ')
-		b.WriteString(value)
-	}
-	b.WriteByte(')')
-	return b.String()
-}
-
-func writeArguments(b *strings.Builder, args []parse.Node) {
-	for i, arg := range args {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		if pipe, ok := arg.(*parse.PipeNode); ok {
-			fmt.Fprintf(b, "(%s)", pipe)
-		} else {
-			b.WriteString(arg.String())
-		}
-	}
+func (e *templateExpression) validatedCertificate(cert, key, validation string, args []parse.Node, extra ...parse.Node) {
+	e.write("(index (list ")
+	e.call(validation, args, extra...)
+	e.write(` (buildCustomCert "`, placeholderTemplates[cert].encoded, `" "`, placeholderTemplates[key].encoded, `")) 1)`)
 }
 
 // Only sign with a scanner-provided key or CA. Helm's lazy or/and built-ins
 // keep chart-provided material on the original Sprig path.
-func (r *templateRewriter) certificateWithSigner(fn string, args []parse.Node) string {
+func (r *templateRewriter) certificateWithSigner(expr *templateExpression, fn string, args []parse.Node) {
 	signer := args[len(args)-1]
 	prefix := args[:len(args)-1]
 	signed := fn == generateSignedCert
@@ -192,39 +182,43 @@ func (r *templateRewriter) certificateWithSigner(fn string, args []parse.Node) s
 			kind := r.signers[arg.Cmds[0].Position()]
 			// The inline signer is evaluated once by the validation call.
 			if kind != "" && kind != dsaKeyKind {
-				return signerCertificate(prefix, fmt.Sprintf("(%s)", arg), kind, signed)
+				expr.signerCertificate(prefix, arg, kind, signed)
 			}
 		}
 	case *parse.FieldNode, *parse.VariableNode:
-		return matchSigner(fn, prefix, signer.String(), signed)
+		expr.matchSigner(fn, prefix, signer, signed)
 	}
-	return ""
 }
 
-func signerCertificate(args []parse.Node, signer, kind string, signed bool) string {
+func (e *templateExpression) signerCertificate(args []parse.Node, signer parse.Node, kind string, signed bool) {
 	if signed {
 		const key = "key-leaf"
-		validate := templateCall("genSignedCertWithKey", args, signer, fmt.Sprintf("%q", placeholderMaterial[key]))
-		return validatedCertificate(validate, "signed-"+kind, key)
+		e.validatedCertificate("signed-"+kind, key, "genSignedCertWithKey", args, signer, placeholderKey(key))
+		return
 	}
-	validate := templateCall(generateCAWithKey, args, signer)
-	return validatedCertificate(validate, "ca-"+kind, "key-"+kind)
+	e.validatedCertificate("ca-"+kind, "key-"+kind, generateCAWithKey, args, signer)
 }
 
-func matchSigner(fn string, args []parse.Node, signer string, signed bool) string {
-	identity, keyPrefix := signer, "key-"
+func (e *templateExpression) matchSigner(fn string, args []parse.Node, signer parse.Node, signed bool) {
+	keyPrefix, field := "key-", ""
 	if signed {
-		identity, keyPrefix = signer+".Cert", "ca-"
+		keyPrefix, field = "ca-", ".Cert"
 	}
-	var b strings.Builder
-	b.WriteString("(or")
+	e.write("(or")
 	for _, kind := range []string{defaultCAKind, rsaKeyKind, "ecdsa", "ed25519"} {
 		if !signed && kind == defaultCAKind {
 			continue
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(placeholderMaterial[keyPrefix+kind])))
-		fmt.Fprintf(&b, " (and (eq (sha256sum %s) %q) %s)", identity, hash, signerCertificate(args, signer, kind, signed))
+		e.write(" (and (eq (sha256sum ")
+		e.argument(signer)
+		e.write(field, `) "`, placeholderTemplates[keyPrefix+kind].hash, `") `)
+		e.signerCertificate(args, signer, kind, signed)
+		e.write(")")
+		if e.exhausted {
+			return
+		}
 	}
-	fmt.Fprintf(&b, " %s)", templateCall(fn, args, signer))
-	return b.String()
+	e.write(" ")
+	e.call(fn, args, signer)
+	e.write(")")
 }

@@ -151,39 +151,38 @@ func (r *templateRewriter) walkCommand(cmd *parse.CommandNode, first bool) {
 func (r *templateRewriter) replace(fn *parse.IdentifierNode, args []parse.Node, nestedStart int) string {
 	start := int(fn.Position())
 	end := start + len(fn.Ident)
-	certificate := isCertificateFunction(fn.Ident)
-	if certificate && len(args) > 0 {
-		end = commandEnd(r.source, end)
-		// A certificate guard can repeat its arguments in several branches.
-		if end-start > maxTemplateExpansion {
-			return ""
-		}
-	}
-	expr := r.expression(fn, args)
-	if expr == "" {
-		return ""
-	}
-	if !certificate && len(args) > 0 {
-		end = commandEnd(r.source, end)
-	}
-	newlines := strings.Count(r.source[start:end], "\n") - strings.Count(expr, "\n")
-	if newlines < 0 {
-		return ""
-	}
 	// A successful parent replacement incorporates its already rewritten children.
-	// Return their unused growth budget so it is counted only once.
+	// Credit their growth when budgeting the parent, so it is counted only once.
 	childGrowth := 0
 	for _, edit := range r.edits[nestedStart:] {
 		childGrowth += editGrowth(edit)
 	}
-	edit := replacement{start: start, end: end, text: expr + strings.Repeat("\n", newlines)}
-	growth := editGrowth(edit) - childGrowth
-	if growth > *r.expansion {
+	available := *r.expansion + childGrowth
+	var expr string
+	if isCertificateFunction(fn.Ident) {
+		if len(args) > 0 {
+			end = commandEnd(r.source, end)
+		}
+		expr = r.certificate(fn.Ident, args, end-start+available)
+	} else {
+		expr = r.expression(fn, args)
+		if expr != "" && len(args) > 0 {
+			end = commandEnd(r.source, end)
+		}
+	}
+	if expr == "" {
 		return ""
 	}
+	newlines := strings.Count(r.source[start:end], "\n") - strings.Count(expr, "\n")
+	if newlines < 0 || len(expr)+newlines > end-start+available {
+		return ""
+	}
+	growth := max(len(expr)+newlines-(end-start), 0) - childGrowth
 	*r.expansion -= growth
 	clear(r.edits[nestedStart:])
-	r.edits = append(r.edits[:nestedStart], edit)
+	r.edits = append(r.edits[:nestedStart], replacement{
+		start: start, end: end, text: expr + strings.Repeat("\n", newlines),
+	})
 	return expr
 }
 
@@ -246,8 +245,6 @@ func (r *templateRewriter) expression(fn *parse.IdentifierNode, args []parse.Nod
 		}
 	case bcryptFunction, htpasswdFunction:
 		return passwordHash(fn.Ident, args)
-	case generatePrivateKey, generateCA, generateCAWithKey, generateSelfSignedCert, generateSignedCert:
-		return r.certificate(fn.Ident, args)
 	}
 	return ""
 }
@@ -360,18 +357,23 @@ func passwordHash(fn string, args []parse.Node) string {
 			return strconv.Quote(hash)
 		}
 	case *parse.VariableNode, *parse.FieldNode:
-		var original strings.Builder
-		writeArguments(&original, args)
+		original := password.String()
+		if fn == htpasswdFunction {
+			original = args[0].String() + " " + original
+		}
 		return fmt.Sprintf("(or (and (kindIs \"string\" %[1]s) (le (len %[1]s) %[5]d) %[2]q) (%[3]s %[4]s))",
-			password, hash, fn, original.String(), bcryptMaxInput)
+			password, hash, fn, original, bcryptMaxInput)
 	}
 	return ""
 }
 
 // makeDeterministic returns whether there is anything to retry without rewrites.
-func makeDeterministic(ch *chart.Chart, expansion *int) bool {
+func makeDeterministic(ch *chart.Chart, expansion *int, enabled map[*chart.File]struct{}) bool {
 	changed := false
 	for _, file := range ch.Templates {
+		if _, active := enabled[file]; enabled != nil && !active {
+			continue
+		}
 		data := applyDeterministicSubstitutions(file.Data, ch.ChartFullPath()+"/"+file.Name, expansion)
 		if len(data) != len(file.Data) || !bytes.Equal(data, file.Data) {
 			file.Data = data
@@ -379,7 +381,7 @@ func makeDeterministic(ch *chart.Chart, expansion *int) bool {
 		}
 	}
 	for _, dep := range ch.Dependencies() {
-		if makeDeterministic(dep, expansion) {
+		if makeDeterministic(dep, expansion, enabled) {
 			changed = true
 		}
 	}
