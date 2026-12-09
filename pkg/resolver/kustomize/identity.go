@@ -32,8 +32,15 @@ func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource
 		}
 		d := &res.Documents[i]
 		name := rs.GetName()
-		if d.Kustomize.Generator != nil {
-			name = contentHashRemoved(rs, hashing[d.Kustomize.Generator.Kind])
+		// Whether the name carries a digest is proven from the object, not from
+		// where Kustomize says it came from: a patch that rewrites its
+		// annotations makes the patch its origin.
+		if kind := hashingKind(rs); kind != "" {
+			stripped := contentHashRemoved(rs, hashing[kind])
+			d.Kustomize.Hashed = stripped != name
+			if d.Kustomize.Generator != nil || d.Kustomize.Hashed {
+				name = stripped
+			}
 		}
 		if name == "" {
 			d.Kustomize.ResourceID = sourceResourceID(res.Root, d.FileName, d.SourceDocumentIndex)
@@ -67,6 +74,18 @@ func (r *Renderer) assignResourceIDs(res *Result, resources []*resource.Resource
 		}
 	}
 	return nil
+}
+
+// hashingKind returns the generator kind whose objects rs may be, or empty for
+// a kind no generator produces.
+func hashingKind(rs *resource.Resource) string {
+	switch rs.GetKind() {
+	case "ConfigMap":
+		return configMapGeneratorID
+	case "Secret":
+		return secretGeneratorID
+	}
+	return ""
 }
 
 func renderedResourceID(rs *resource.Resource, name string) string {

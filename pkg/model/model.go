@@ -1312,6 +1312,9 @@ type KustomizeAttribution struct {
 	// Writers says which fields the transformers above the source may have
 	// written; see KustomizeWriters. The zero value means none.
 	Writers KustomizeWriters `json:"-"`
+	// Hashed is set when RenderedName carries the content digest a generator
+	// appended.
+	Hashed bool `json:"-"`
 	// Generator is set for generated objects: the generator kind and name in the
 	// kustomization file (FileName).
 	Generator *KustomizeGenerator
@@ -1333,9 +1336,10 @@ type KustomizeObject struct {
 	// SourceName is the name written in the object's source, empty when
 	// unknown.
 	SourceName string
-	// Generated reports an object a Kustomize generator produced: its
-	// rendered name carries a digest of its data and is never reported.
-	Generated bool
+	// Hashed reports an object whose rendered name carries the digest of its
+	// data that a Kustomize generator appended, proven by recomputing it: that
+	// name is never reported.
+	Hashed bool
 }
 
 // KustomizeGenerator names the generator entry that produced an object.

@@ -1119,7 +1119,7 @@ func TestRenderObjectsMarkGeneratedNames(t *testing.T) {
 	var generated, plain int
 	for _, o := range res.Documents[0].Kustomize.Objects.Objects {
 		switch {
-		case o.Generated:
+		case o.Hashed:
 			generated++
 			if o.SourceName != "settings" || o.Name == "settings" {
 				t.Fatalf("generated object = %+v, want the rendered name with a digest and source name settings", o)
@@ -1134,6 +1134,55 @@ func TestRenderObjectsMarkGeneratedNames(t *testing.T) {
 	if generated != 1 || plain != 1 {
 		t.Fatalf("generated %d, plain %d", generated, plain)
 	}
+}
+
+// TestRenderObjectsMarkOnlyNamesWithADigest: an object is hashed when its name
+// carries the digest a generator appended, however a patch rewrote its
+// metadata, and a generated object whose hash is disabled has none.
+func TestRenderObjectsMarkOnlyNamesWithADigest(t *testing.T) {
+	removeOrigin := "patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: remove\n      path: /metadata/annotations/config.kubernetes.io~1origin\n"
+	replaceAnnotations := "patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: replace\n      path: /metadata/annotations\n      value: {a: b}\n"
+	for name, tc := range map[string]struct {
+		overlay string
+		hashed  bool
+	}{
+		"digest":                    {"", true},
+		"origin annotation removed": {removeOrigin, true},
+		"annotations replaced":      {replaceAnnotations, true},
+		"hash disabled":             {"generatorOptions: {disableNameSuffixHash: true}\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"o/kustomization.yaml": "buildMetadata: [originAnnotations]\nsecretGenerator:\n- name: cfg\n  literals: [A=b]\n" + tc.overlay,
+			})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			require.Len(t, res.Documents, 1)
+			objects := res.Documents[0].Kustomize.Objects.Objects
+			require.Len(t, objects, 1)
+			require.Equal(t, tc.hashed, objects[0].Hashed, objects[0].Name)
+			require.Equal(t, tc.hashed, objects[0].Name != "cfg", objects[0].Name)
+		})
+	}
+}
+
+// TestRenderPatchedGeneratedIdentityIgnoresContent: a patch that rewrites a
+// generated object's annotations makes the patch its origin, and its identity
+// still does not change with its data.
+func TestRenderPatchedGeneratedIdentityIgnoresContent(t *testing.T) {
+	idOf := func(literal string) string {
+		dir := writeTree(t, map[string]string{
+			"o/kustomization.yaml": "buildMetadata: [originAnnotations]\nsecretGenerator:\n- name: cfg\n  literals: [A=" + literal + "]\n" +
+				"patches:\n- target: {kind: Secret, name: cfg}\n  patch: |-\n    - op: replace\n      path: /metadata/annotations\n      value: {a: b}\n",
+		})
+		res, err := render(t, dir, "o")
+		require.NoError(t, err)
+		require.Len(t, res.Documents, 1)
+		return res.Documents[0].Kustomize.ResourceID
+	}
+	first, second := idOf("one"), idOf("two")
+	require.Equal(t, first, second)
+	require.Contains(t, first, "|cfg", "the identity is the generator's name, without the digest")
 }
 
 // TestRenderSerializationFailureFailsRoot fails the whole root when a
