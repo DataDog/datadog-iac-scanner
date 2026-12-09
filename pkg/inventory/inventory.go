@@ -166,6 +166,9 @@ type Resource struct {
 	CallSiteLineEnd      int    `json:"call_site_line_end,omitempty"`
 	// ModulePath is the JSON encoding of the module call hops, for display.
 	ModulePath string `json:"module_path,omitempty"`
+	// ModuleDefinitionPath is the Terraform declaration filename in SARIF
+	// path coordinates. A finding can point to an override of the declaration.
+	ModuleDefinitionPath string `json:"module_definition_path,omitempty"`
 
 	Completeness string `json:"completeness"`
 

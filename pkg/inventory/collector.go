@@ -322,6 +322,7 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.OriginChartVersion, b.OriginChartVersion),
 		strings.Compare(a.OriginTemplate, b.OriginTemplate),
 		compareRowOccurrences(a.occurrence, b.occurrence),
+		strings.Compare(a.ModuleDefinitionPath, b.ModuleDefinitionPath),
 	)
 }
 

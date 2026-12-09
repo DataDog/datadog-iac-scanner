@@ -290,6 +290,7 @@ func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *mo
 	row.ModuleSourceType = sarif.SourceType
 	row.ModuleVersion = sarif.Version
 	row.ModuleDependencyType = sarif.DependencyType
+	row.ModuleDefinitionPath = sarif.ModuleCodeLocation.Filename
 	callSite := hops[0].CodeLocation
 	row.CallSiteFile = callSite.Filename
 	row.CallSiteLineStart = callSite.LineStart

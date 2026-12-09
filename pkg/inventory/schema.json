@@ -145,6 +145,10 @@
           "description": "JSON encoding of the module call hops, for display.",
           "type": "string"
         },
+        "module_definition_path": {
+          "description": "Terraform resource declaration filename in SARIF path coordinates. Package-relative for fetched modules and repository-relative for local modules. A finding may point to an override file.",
+          "type": "string"
+        },
         "completeness": { "enum": ["complete", "instance_unresolved"] },
         "origin_generator": { "type": "string" },
         "origin_chart_path": { "type": "string" },
