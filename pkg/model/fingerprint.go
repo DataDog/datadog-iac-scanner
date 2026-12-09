@@ -17,8 +17,6 @@ import (
 const (
 	dockerfilePlatform = "Dockerfile"
 	terraformPlatform  = "Terraform"
-	// planDirFingerprintPrefix keeps a plan-dir file apart from a repository file at the same stripped path.
-	planDirFingerprintPrefix = "\x00plan-dir/"
 )
 
 // KustomizeIdentity identifies a logical object or rule subject within a

@@ -9,7 +9,6 @@ package scan
 
 import (
 	"context"
-	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
@@ -238,8 +237,10 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	// Files a scanned file references (env_file, extends, $ref, certificates)
 	// are read only from the repository.
 	ctx = vfs.WithReadRoot(ctx, c.ScanParams.RepoPath)
-	ctx = utils.WithSizeExemption(ctx, utils.NewSizeExemption(c.ScanParams.PlanDir))
-	c.ScanParams.Config.OnlyPaths = withPlanDirInScope(c.ScanParams.Config.OnlyPaths, c.ScanParams.PlanDir)
+	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
+	ctx = model.WithPlanDir(ctx, planDir)
+	c.ScanParams.SCIInfo.PlanDir = planDir
+	c.ScanParams.Config.OnlyPaths = planDir.Scope(c.ScanParams.Config.OnlyPaths)
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
 
@@ -426,7 +427,7 @@ func (c *Client) createService(
 				Resolver:           combinedResolver,
 				RenderedFileFilter: renderedFileFilter,
 				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
-				SizeExemption:      utils.SizeExemptionFromContext(ctx),
+				PlanDir:            model.PlanDirFromContext(ctx),
 				ScanRoot:           c.ScanParams.RepoPath,
 				Platforms:          types,
 				FilePlatform:       filePlatform,
@@ -436,15 +437,6 @@ func (c *Client) createService(
 		)
 	}
 	return services, nil
-}
-
-// withPlanDirInScope keeps the plan directory in scope when global only-paths are set.
-// Ignore-paths still apply to it.
-func withPlanDirInScope(onlyPaths []string, planDir string) []string {
-	if planDir == "" || len(onlyPaths) == 0 || slices.Contains(onlyPaths, planDir) {
-		return onlyPaths
-	}
-	return append(slices.Clip(onlyPaths), planDir)
 }
 
 func (c *Client) getFileSystemSourceProvider(

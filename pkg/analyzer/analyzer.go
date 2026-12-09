@@ -160,9 +160,9 @@ type Analyzer struct {
 	GitIgnoreFileName string
 	ExcludeGitIgnore  bool
 	MaxFileSize       int
-	// SizeExemption lists the files MaxFileSize does not apply to.
-	SizeExemption *utils.SizeExemption
-	NumWorkers    int
+	// PlanDir holds the files MaxFileSize does not apply to.
+	PlanDir    *model.PlanDir
+	NumWorkers int
 	// CollectKustomizeRoots records the directories holding a kustomization
 	// file in AnalyzedPaths.KustomizeRoots.
 	CollectKustomizeRoots bool
@@ -548,7 +548,7 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 				analyzerInfo := &analyzerInfo{
 					typesFlag:       typesFlag,
 					filePath:        filePath,
-					maxFileSize:     a.SizeExemption.MaxFileSize(filePath, a.MaxFileSize),
+					maxFileSize:     a.PlanDir.MaxFileSize(filePath, a.MaxFileSize),
 					filePlatformMap: &filePlatformMap,
 					tooLargeMap:     &tooLargeMap,
 					contentCache:    &contentCache,

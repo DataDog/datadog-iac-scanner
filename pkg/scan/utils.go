@@ -16,7 +16,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
 func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.ExtractedPath, map[string]string, error) {
@@ -46,7 +45,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		GitIgnoreFileName: ".gitignore",
 		ExcludeGitIgnore:  c.ScanParams.ExcludeGitIgnore,
 		MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
-		SizeExemption:     utils.SizeExemptionFromContext(ctx),
+		PlanDir:           model.PlanDirFromContext(ctx),
 		NumWorkers:        c.ScanParams.ParallelScanFlag,
 		Terragrunt:        c.ScanParams.ShouldScanTerragrunt,
 		// Payload export would write rendered content to disk.

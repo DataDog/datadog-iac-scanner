@@ -29,7 +29,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/jsonfilter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 )
 
@@ -98,8 +97,8 @@ type Service struct {
 	filesMu            sync.Mutex
 	ScanRoot           string
 	MaxFileSize        int
-	// SizeExemption lists the files MaxFileSize does not apply to.
-	SizeExemption *utils.SizeExemption
+	// PlanDir holds the files MaxFileSize does not apply to.
+	PlanDir *model.PlanDir
 	// Platforms is the scan's effective platform set, used to classify each
 	// parsed file's platform consistently with the analyzer so the engine can
 	// scope queries to their own platform's documents.
