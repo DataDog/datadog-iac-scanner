@@ -1902,6 +1902,16 @@ func TestRenderChainIntermediate(t *testing.T) {
 	}
 }
 
+// mustPlan plans without a deadline: the tests that expect a plan do not
+// exercise cancellation.
+func mustPlan(t testing.TB, dirs, charts []string, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) []PlannedRoot {
+	t.Helper()
+	roots, err := Plan(context.Background(), dirs, charts, read, canonical)
+	require.NoError(t, err)
+	return roots
+}
+
 func planTree(t *testing.T, files map[string]string, charts ...string) (string, []PlannedRoot) {
 	t.Helper()
 	dir := writeTree(t, files)
@@ -1916,7 +1926,7 @@ func planTree(t *testing.T, files map[string]string, charts ...string) (string, 
 	for _, c := range charts {
 		chartDirs = append(chartDirs, filepath.Join(dir, c))
 	}
-	return dir, Plan(dirs, chartDirs, r.BoundedRead(), r.Canonical)
+	return dir, mustPlan(t, dirs, chartDirs, r.BoundedRead(), r.Canonical)
 }
 
 func TestPlan(t *testing.T) {
@@ -2036,7 +2046,7 @@ func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
 				}
 				return r.Canonical(path)
 			}
-			roots := Plan(dirs, nil, read, canonical)
+			roots := mustPlan(t, dirs, nil, read, canonical)
 			if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "root") || roots[0].Skip != ReasonPlanSkip {
 				t.Fatalf("roots %+v", roots)
 			}
@@ -2062,7 +2072,7 @@ func TestPlanUnknownDependencySubsetSkipsOnlyThatRoot(t *testing.T) {
 	}
 	dir := writeTree(t, files)
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "root"), filepath.Join(dir, "base")}, nil,
+	roots := mustPlan(t, []string{filepath.Join(dir, "root"), filepath.Join(dir, "base")}, nil,
 		r.BoundedRead(), r.Canonical)
 	require.Len(t, roots, 2)
 	require.Equal(t, filepath.Join(dir, "base"), roots[0].Dir)
@@ -2079,7 +2089,7 @@ func TestPlanFollowsConfinedDependenciesOutsideCandidateSet(t *testing.T) {
 		"base/deployment.yaml":       "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
 	})
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}, nil,
+	roots := mustPlan(t, []string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}, nil,
 		r.BoundedRead(), r.Canonical)
 	require.Len(t, roots, 1, "only discovered candidate directories can become roots")
 	require.Equal(t, filepath.Join(dir, "overlay"), roots[0].Dir)
@@ -2111,7 +2121,7 @@ func TestPlanPreservesEdgesFromMultipleKustomizationFiles(t *testing.T) {
 			}
 			dir := writeTree(t, files)
 			r := NewRenderer(nil, dir, 5<<20)
-			roots := Plan([]string{
+			roots := mustPlan(t, []string{
 				filepath.Join(dir, "overlay"), filepath.Join(dir, "base-a"), filepath.Join(dir, "base-legacy"),
 				filepath.Join(dir, "base-b"), filepath.Join(dir, "component"),
 			}, nil, r.BoundedRead(), r.Canonical)
@@ -2172,7 +2182,7 @@ func TestPlanReadFailuresSkipTheUnreadableRoot(t *testing.T) {
 			}
 			fsys := planReadErrorFS{FS: vfs.DiskFS{}, path: path, statErr: tt.statErr, readErr: tt.readErr}
 			r := NewRenderer(fsys, dir, 5<<20)
-			roots := Plan([]string{
+			roots := mustPlan(t, []string{
 				filepath.Join(dir, "overlay"), filepath.Join(dir, "base"),
 			}, nil, r.BoundedRead(), r.Canonical)
 			require.Len(t, roots, 2, "the base is not known to be referenced, so it stays a root")
@@ -2206,7 +2216,7 @@ func TestPlanDiamond(t *testing.T) {
 		dirs = append(dirs, filepath.Join(dir, filepath.Dir(d)))
 	}
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan(dirs, nil, r.BoundedRead(), r.Canonical)
+	roots := mustPlan(t, dirs, nil, r.BoundedRead(), r.Canonical)
 	if len(roots) != 1 || roots[0].Skip != "" {
 		t.Fatalf("roots %+v", roots)
 	}
@@ -2248,7 +2258,7 @@ func TestPlanSymlinkedBase(t *testing.T) {
 		t.Skip(err)
 	}
 	r := NewRenderer(nil, dir, 5<<20)
-	roots := Plan([]string{filepath.Join(dir, "base"), filepath.Join(dir, "o")}, nil,
+	roots := mustPlan(t, []string{filepath.Join(dir, "base"), filepath.Join(dir, "o")}, nil,
 		r.BoundedRead(), r.Canonical)
 	if len(roots) != 1 || roots[0].Dir != filepath.Join(dir, "o") || roots[0].Skip != "" {
 		t.Fatalf("roots %+v", roots)
@@ -2290,7 +2300,7 @@ func TestPlanSymlinkConfined(t *testing.T) {
 	r := NewRenderer(nil, dir, 5<<20)
 	bounded := r.BoundedRead()
 	var attempted, read []string
-	roots := Plan([]string{filepath.Join(dir, "o"), filepath.Join(dir, "b")}, nil,
+	roots := mustPlan(t, []string{filepath.Join(dir, "o"), filepath.Join(dir, "b")}, nil,
 		func(p string) ([]byte, error) {
 			attempted = append(attempted, p)
 			b, err := bounded(p)
@@ -2352,7 +2362,7 @@ func BenchmarkPlan(b *testing.B) {
 	canonical := func(p string) (string, bool) { return filepath.Clean(p), true }
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		Plan(abs, nil, content, canonical)
+		_, _ = Plan(context.Background(), abs, nil, content, canonical)
 	}
 }
 
@@ -2707,7 +2717,9 @@ func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	for _, f := range files {
 		dirs = append(dirs, filepath.Dir(f))
 	}
-	for _, p := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+	planned, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
+	require.NoError(t, err)
+	for _, p := range planned {
 		if p.Dir == filepath.Join(dir, root) {
 			return p
 		}
@@ -3166,7 +3178,7 @@ func planDirs(t *testing.T, files map[string]string, names ...string) (roots map
 		dirs = append(dirs, filepath.Join(dir, n))
 	}
 	roots = map[string]PlannedRoot{}
-	for _, root := range Plan(dirs, nil, r.BoundedRead(), r.Canonical) {
+	for _, root := range mustPlan(t, dirs, nil, r.BoundedRead(), r.Canonical) {
 		rel, err := filepath.Rel(dir, root.Dir)
 		require.NoError(t, err)
 		roots[rel] = root
@@ -3394,4 +3406,100 @@ func TestRenderListHidesItsItemsFromDocumentMatching(t *testing.T) {
 		require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s is not provably any document of the file",
 			d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName)
 	}
+}
+
+func TestPlanStopsWhenItsContextEnds(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"overlay/kustomization.yaml": "resources:\n- ../base\n",
+		"base/kustomization.yaml":    "resources: []\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "overlay"), filepath.Join(dir, "base")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), r.Canonical)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, roots, "a partial graph cannot say which directories are top-level, so nothing is rendered")
+
+	roots, err = r.Plan(ctx, dirs, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, roots)
+	require.False(t, r.SafetyNetTripped(), "caller cancellation does not trip the safety net")
+}
+
+func TestRendererPlanSharesThePhaseBudget(t *testing.T) {
+	dir := writeTree(t, map[string]string{"app/kustomization.yaml": "resources: []\n"})
+	dirs := []string{filepath.Join(dir, "app")}
+
+	r := NewRenderer(nil, dir, 5<<20)
+	roots, err := r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	require.Len(t, roots, 1)
+	require.False(t, r.SafetyNetTripped())
+
+	r = NewRenderer(nil, dir, 5<<20)
+	r.deadline = time.Now().Add(-time.Second)
+	roots, err = r.Plan(context.Background(), dirs, nil)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, roots)
+	require.True(t, r.SafetyNetTripped(), "planning past the phase budget is reported like a render that timed out")
+}
+
+func TestPlanDoesNoFilesystemWorkAfterItsContextEnds(t *testing.T) {
+	files := map[string]string{}
+	var entries strings.Builder
+	entries.WriteString("resources:\n")
+	for i := 0; i < 9; i++ {
+		name := fmt.Sprintf("c%d", i)
+		files[name+"/kustomization.yaml"] = "resources: []\n"
+		entries.WriteString("- ../" + name + "\n")
+	}
+	files["app/kustomization.yaml"] = entries.String()
+	dir := writeTree(t, files)
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	canceled, after := false, 0
+	read := func(p string) ([]byte, error) {
+		if canceled {
+			after++
+		}
+		canceled = true
+		cancel()
+		return r.BoundedRead()(p)
+	}
+	_, err := Plan(ctx, dirs, nil, read, r.Canonical)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, after, "no read starts once the context has ended, however many entries remain")
+}
+
+func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n- deploy.yaml\n",
+		"app/deploy.yaml":        "kind: Pod\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+	calls := 0
+	count := func(p string) (string, bool) { calls++; return r.Canonical(p) }
+	_, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), count)
+	require.NoError(t, err)
+	total := calls
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls = 0
+	endsInLast := func(p string) (string, bool) {
+		calls++
+		if calls == total {
+			cancel()
+		}
+		return r.Canonical(p)
+	}
+	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), endsInLast)
+	require.ErrorIs(t, err, context.Canceled, "the last canonicalization ran while planning the final root")
+	require.Empty(t, roots)
 }

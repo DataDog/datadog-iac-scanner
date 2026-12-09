@@ -1,6 +1,7 @@
 package kustomize
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -61,7 +62,13 @@ type PlannedRoot struct {
 //
 // A kustomization whose edges cannot be read fails only the roots that reach
 // it: they come back with Skip set, and every other root is planned.
-func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonical func(string) (string, bool)) []PlannedRoot {
+//
+// Planning stops when ctx ends and returns its error with no roots: a partial
+// graph cannot tell which directories are top-level, so nothing is rendered
+// and every file is scanned as written.
+func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) ([]PlannedRoot, error) {
+	read, canonical = stoppable(ctx, read, canonical)
 	known := make(map[string]bool, len(dirs))
 	display := make(map[string]string, len(dirs))
 	for _, d := range dirs {
@@ -83,19 +90,48 @@ func Plan(dirs, chartRoots []string, read func(string) ([]byte, error), canonica
 	kusts := make(map[string]plannedKustomization, len(known))
 	queue := make([]string, 0, len(known))
 	for d := range known {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		kusts[d] = loadKustomization(d, read)
 		queue = append(queue, d)
 	}
-	discoverDependencies(kusts, queue, read, canonical)
-	return selectRoots(known, display, charts, kusts, canonical)
+	if err := discoverDependencies(ctx, kusts, queue, read, canonical); err != nil {
+		return nil, err
+	}
+	return selectRoots(ctx, known, display, charts, kusts, canonical)
+}
+
+// stoppable makes read and canonical do no filesystem work once ctx has ended.
+// The loops over a kustomization's entries call them once per path, so this
+// bounds the work after the end to the call in flight, whatever the width of
+// the graph. What they return after the end is discarded with the plan.
+func stoppable(ctx context.Context, read func(string) ([]byte, error),
+	canonical func(string) (string, bool)) (stopRead func(string) ([]byte, error), stopCanonical func(string) (string, bool)) {
+	stopRead = func(p string) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return read(p)
+	}
+	stopCanonical = func(p string) (string, bool) {
+		if ctx.Err() != nil {
+			return "", false
+		}
+		return canonical(p)
+	}
+	return stopRead, stopCanonical
 }
 
 // discoverDependencies follows confined local graph edges through directories
 // omitted from the scan walk. Only directories with a recognized
 // kustomization file enter the graph; ordinary resource files are ignored.
-func discoverDependencies(graph map[string]plannedKustomization, queue []string,
-	read func(string) ([]byte, error), canonical func(string) (string, bool)) {
+func discoverDependencies(ctx context.Context, graph map[string]plannedKustomization, queue []string,
+	read func(string) ([]byte, error), canonical func(string) (string, bool)) error {
 	for next := 0; next < len(queue); next++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		dir := queue[next]
 		for _, child := range canonicalChildren(dir, graph[dir], canonical) {
 			if _, seen := graph[child]; seen {
@@ -109,12 +145,13 @@ func discoverDependencies(graph map[string]plannedKustomization, queue []string,
 			queue = append(queue, child)
 		}
 	}
+	return nil
 }
 
 // selectRoots keeps the kustomization directories nothing references, that
 // are not components and that are not Helm charts, and plans each one.
-func selectRoots(known map[string]bool, display map[string]string, charts map[string]bool,
-	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) []PlannedRoot {
+func selectRoots(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) ([]PlannedRoot, error) {
 	referenced := referencedNodes(known, kusts, canonical)
 	var out []PlannedRoot
 	for node := range known {
@@ -122,10 +159,18 @@ func selectRoots(known map[string]bool, display map[string]string, charts map[st
 		if referenced[node] || charts[node] || isComponent(kustomization) {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		out = append(out, planRoot(node, display[node], kusts, canonical))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
-	return out
+	if err := ctx.Err(); err != nil {
+		// The context ended while the last root was planned: its closure may be
+		// cut short, and a skipped root is never rendered to report a timeout.
+		return nil, err
+	}
+	return out, nil
 }
 
 func referencedNodes(known map[string]bool, kusts map[string]plannedKustomization,
