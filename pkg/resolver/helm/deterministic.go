@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
@@ -17,15 +18,16 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 )
 
-// Refuse unbounded source expansion from an untrusted chart.
 const (
-	maxRandomLength  = 4096
-	randomAlpha      = "randAlpha"
-	randomNumeric    = "randNumeric"
-	randomBytes      = "randBytes"
-	htpasswdFunction = "htpasswd"
-	bcryptFunction   = "bcrypt"
-	bcryptMaxInput   = 72
+	// Share one budget across the chart and any subcharts in a render.
+	maxTemplateExpansion = 1 << 20
+	maxRandomLength      = 4096
+	randomAlpha          = "randAlpha"
+	randomNumeric        = "randNumeric"
+	randomBytes          = "randBytes"
+	htpasswdFunction     = "htpasswd"
+	bcryptFunction       = "bcrypt"
+	bcryptMaxInput       = 72
 )
 
 var deterministicFunctions = regexp.MustCompile(
@@ -35,12 +37,14 @@ var deterministicFunctions = regexp.MustCompile(
 type templateRewriter struct {
 	source, name string
 	edits        []replacement
+	expansion    *int
+	signers      map[parse.Pos]string
 }
 
 // applyDeterministicSubstitutions edits only supported calls in parsed chart source.
 // In particular, quoted strings, including templates evaluated dynamically by tpl,
 // are opaque. Preserve source line counts for Helm errors and finding attribution.
-func applyDeterministicSubstitutions(data []byte, name string) []byte {
+func applyDeterministicSubstitutions(data []byte, name string, expansion *int) []byte {
 	source := string(data)
 	if !deterministicFunctions.MatchString(source) {
 		return data
@@ -51,9 +55,10 @@ func applyDeterministicSubstitutions(data []byte, name string) []byte {
 	if _, err := tree.Parse(source, "", "", trees); err != nil {
 		return data
 	}
-	r := templateRewriter{source: source, name: name}
-	for _, t := range trees {
-		r.walk(t.Root)
+	r := templateRewriter{source: source, name: name, expansion: expansion}
+	// Definitions share the budget, so visit them in a stable order.
+	for _, name := range slices.Sorted(maps.Keys(trees)) {
+		r.walk(trees[name].Root)
 	}
 	if len(r.edits) == 0 {
 		return data
@@ -70,7 +75,7 @@ func applyDeterministicSubstitutions(data []byte, name string) []byte {
 	return []byte(output.String())
 }
 
-func (r *templateRewriter) walk(node parse.Node) {
+func (r *templateRewriter) walk(node parse.Node) parse.Node {
 	switch n := node.(type) {
 	case *parse.ListNode:
 		if n != nil {
@@ -95,10 +100,13 @@ func (r *templateRewriter) walk(node parse.Node) {
 			}
 		}
 	case *parse.ChainNode:
-		r.walk(n.Node)
+		n.Node = r.walk(n.Node)
 	case *parse.IdentifierNode:
-		r.replace(n, nil)
+		if text := r.replace(n, nil, len(r.edits)); text != "" {
+			return rewrittenOperand(n, text)
+		}
 	}
+	return node
 }
 
 func (r *templateRewriter) walkBranch(branch parse.BranchNode) {
@@ -107,36 +115,80 @@ func (r *templateRewriter) walkBranch(branch parse.BranchNode) {
 	r.walk(branch.ElseList)
 }
 
-func (r *templateRewriter) walkCommand(cmd *parse.CommandNode, first bool) {
-	args := cmd.Args
-	if fn, ok := args[0].(*parse.IdentifierNode); ok {
-		// The preceding pipeline value is an implicit argument to subsequent commands.
-		args = args[1:]
-		if first && r.replace(fn, args) {
-			return
-		}
-	}
-	for _, arg := range args {
-		r.walk(arg)
-	}
+// rewrittenOperand is used only to print an already rewritten child into a
+// parent expression. Helm parses the resulting source itself.
+func rewrittenOperand(fn *parse.IdentifierNode, text string) *parse.IdentifierNode {
+	return parse.NewIdentifier(text).SetPos(fn.Position())
 }
 
-func (r *templateRewriter) replace(fn *parse.IdentifierNode, args []parse.Node) bool {
+func (r *templateRewriter) walkCommand(cmd *parse.CommandNode, first bool) {
+	args := cmd.Args
+	fn, isCall := args[0].(*parse.IdentifierNode)
+	if isCall {
+		args = args[1:]
+	}
+	start := len(r.edits)
+	for i, arg := range args {
+		args[i] = r.walk(arg)
+	}
+	// Subsequent stages receive a pipeline value as an implicit argument.
+	if !isCall || !first {
+		return
+	}
+	text := r.replace(fn, args, start)
+	if text == "" {
+		return
+	}
+	if kind := scannerSignerKind(fn.Ident, args); kind != "" {
+		if r.signers == nil {
+			r.signers = make(map[parse.Pos]string)
+		}
+		r.signers[cmd.Position()] = kind
+	}
+	cmd.Args = []parse.Node{rewrittenOperand(fn, text)}
+}
+
+func (r *templateRewriter) replace(fn *parse.IdentifierNode, args []parse.Node, nestedStart int) string {
 	start := int(fn.Position())
+	end := start + len(fn.Ident)
+	certificate := isCertificateFunction(fn.Ident)
+	if certificate && len(args) > 0 {
+		end = commandEnd(r.source, end)
+		// A certificate guard can repeat its arguments in several branches.
+		if end-start > maxTemplateExpansion {
+			return ""
+		}
+	}
 	expr := r.expression(fn, args)
 	if expr == "" {
-		return false
+		return ""
 	}
-	end := start + len(fn.Ident)
-	if len(args) > 0 {
+	if !certificate && len(args) > 0 {
 		end = commandEnd(r.source, end)
 	}
 	newlines := strings.Count(r.source[start:end], "\n") - strings.Count(expr, "\n")
 	if newlines < 0 {
-		return false
+		return ""
 	}
-	r.edits = append(r.edits, replacement{start: start, end: end, text: expr + strings.Repeat("\n", newlines)})
-	return true
+	// A successful parent replacement incorporates its already rewritten children.
+	// Return their unused growth budget so it is counted only once.
+	childGrowth := 0
+	for _, edit := range r.edits[nestedStart:] {
+		childGrowth += editGrowth(edit)
+	}
+	edit := replacement{start: start, end: end, text: expr + strings.Repeat("\n", newlines)}
+	growth := editGrowth(edit) - childGrowth
+	if growth > *r.expansion {
+		return ""
+	}
+	*r.expansion -= growth
+	clear(r.edits[nestedStart:])
+	r.edits = append(r.edits[:nestedStart], edit)
+	return expr
+}
+
+func editGrowth(edit replacement) int {
+	return max(len(edit.text)-(edit.end-edit.start), 0)
 }
 
 // commandEnd locates the end of an already parsed command, ignoring delimiters
@@ -272,7 +324,8 @@ func (r *templateRewriter) randomString(fn *parse.IdentifierNode, args []parse.N
 }
 
 func (r *templateRewriter) legacyRandomString(fn *parse.IdentifierNode) string {
-	line := strings.Count(r.source[:fn.Position()], "\n") + 1
+	lines := sourceLines{source: r.source, line: 1}
+	line := lines.lineOf(int(fn.Position()))
 	if fn.Ident == randomNumeric {
 		return fmt.Sprintf(`"%08d"`, line)
 	}
@@ -316,17 +369,17 @@ func passwordHash(fn string, args []parse.Node) string {
 }
 
 // makeDeterministic returns whether there is anything to retry without rewrites.
-func makeDeterministic(ch *chart.Chart) bool {
+func makeDeterministic(ch *chart.Chart, expansion *int) bool {
 	changed := false
 	for _, file := range ch.Templates {
-		data := applyDeterministicSubstitutions(file.Data, ch.ChartFullPath()+"/"+file.Name)
+		data := applyDeterministicSubstitutions(file.Data, ch.ChartFullPath()+"/"+file.Name, expansion)
 		if len(data) != len(file.Data) || !bytes.Equal(data, file.Data) {
 			file.Data = data
 			changed = true
 		}
 	}
 	for _, dep := range ch.Dependencies() {
-		if makeDeterministic(dep) {
+		if makeDeterministic(dep, expansion) {
 			changed = true
 		}
 	}

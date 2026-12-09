@@ -45,36 +45,36 @@ const (
 	generatePrivateKey     = "genPrivateKey"
 	generateCA             = "genCA"
 	defaultCAKind          = "rsa2048"
+	rsaKeyKind             = "rsa"
+	dsaKeyKind             = "dsa"
 	generateCAWithKey      = "genCAWithKey"
 	generateSelfSignedCert = "genSelfSignedCert"
 	generateSignedCert     = "genSignedCert"
 )
 
-func (r *templateRewriter) certificate(fn string, args []parse.Node) string {
+func isCertificateFunction(fn string) bool {
 	switch fn {
-	case generatePrivateKey:
-		return privateKey(args)
-	case generateCA:
-		if len(args) == 2 && certificateArguments(args, 1) {
-			return evaluatedCertificate(args, placeholderCert("ca-"+defaultCAKind, "key-"+defaultCAKind))
-		}
-	case generateSelfSignedCert:
-		if len(args) == 4 && certificateArguments(args, 3) {
-			return evaluatedCertificate(args, placeholderCert("self-signed", "key-leaf"))
-		}
-	case generateCAWithKey:
-		if len(args) == 3 && certificateArguments(args[:2], 1) {
-			return r.certificateWithSigner(fn, args, false)
-		}
-	case generateSignedCert:
-		if len(args) == 5 && certificateArguments(args[:4], 3) {
-			return r.certificateWithSigner(fn, args, true)
-		}
+	case generatePrivateKey, generateCA, generateSelfSignedCert, generateCAWithKey, generateSignedCert:
+		return true
+	default:
+		return false
 	}
-	return ""
 }
 
-func privateKey(args []parse.Node) string {
+// scannerSignerKind returns the exact key or CA kind produced by a rewritten
+// command that can be used as an inline signer.
+func scannerSignerKind(fn string, args []parse.Node) string {
+	switch fn {
+	case generateCA:
+		return defaultCAKind
+	case generatePrivateKey:
+		return privateKeyKind(args)
+	default:
+		return ""
+	}
+}
+
+func privateKeyKind(args []parse.Node) string {
 	if len(args) != 1 {
 		return ""
 	}
@@ -84,12 +84,42 @@ func privateKey(args []parse.Node) string {
 	}
 	switch kind.Text {
 	case "":
-		return fmt.Sprintf("%q", placeholderMaterial["key-rsa"])
-	case "rsa", "ecdsa", "ed25519", "dsa":
-		return fmt.Sprintf("%q", placeholderMaterial["key-"+kind.Text])
+		return rsaKeyKind
+	case rsaKeyKind, "ecdsa", "ed25519", dsaKeyKind:
+		return kind.Text
 	default:
 		return ""
 	}
+}
+
+func (r *templateRewriter) certificate(fn string, args []parse.Node) string {
+	switch fn {
+	case generatePrivateKey:
+		if kind := privateKeyKind(args); kind != "" {
+			return fmt.Sprintf("%q", placeholderMaterial["key-"+kind])
+		}
+	case generateCA:
+		if len(args) == 2 && certificateArguments(args, 1) {
+			key := "key-" + defaultCAKind
+			validate := templateCall(generateCAWithKey, args, fmt.Sprintf("%q", placeholderMaterial[key]))
+			return validatedCertificate(validate, "ca-"+defaultCAKind, key)
+		}
+	case generateSelfSignedCert:
+		if len(args) == 4 && certificateArguments(args, 3) {
+			const key = "key-leaf"
+			validate := templateCall("genSelfSignedCertWithKey", args, fmt.Sprintf("%q", placeholderMaterial[key]))
+			return validatedCertificate(validate, "self-signed", key)
+		}
+	case generateCAWithKey:
+		if len(args) == 3 && certificateArguments(args[:2], 1) {
+			return r.certificateWithSigner(fn, args)
+		}
+	case generateSignedCert:
+		if len(args) == 5 && certificateArguments(args[:4], 3) {
+			return r.certificateWithSigner(fn, args)
+		}
+	}
+	return ""
 }
 
 // Literal certificate durations must be positive integers. Field, variable,
@@ -118,11 +148,22 @@ func certificateArguments(args []parse.Node, days int) bool {
 	return true
 }
 
-func evaluatedCertificate(args []parse.Node, cert string) string {
+// Use Sprig to check argument types, SANs, and key validity. Its with-key
+// variants perform the same validation without creating a fresh private key.
+// Discard the generated certificate so wall time and serials stay out of scans.
+func validatedCertificate(validate, cert, key string) string {
+	return fmt.Sprintf("(index (list %s %s) 1)", validate, placeholderCert(cert, key))
+}
+
+func templateCall(fn string, args []parse.Node, tail ...string) string {
 	var b strings.Builder
-	b.WriteString("(index (list ")
+	fmt.Fprintf(&b, "(%s ", fn)
 	writeArguments(&b, args)
-	fmt.Fprintf(&b, " %s) %d)", cert, len(args))
+	for _, value := range tail {
+		b.WriteByte(' ')
+		b.WriteString(value)
+	}
+	b.WriteByte(')')
 	return b.String()
 }
 
@@ -139,53 +180,51 @@ func writeArguments(b *strings.Builder, args []parse.Node) {
 	}
 }
 
-func (r *templateRewriter) signerExpression(signer parse.Node, signed bool) string {
-	switch value := signer.(type) {
-	case *parse.FieldNode, *parse.VariableNode:
-		return value.String()
+// Only sign with a scanner-provided key or CA. Helm's lazy or/and built-ins
+// keep chart-provided material on the original Sprig path.
+func (r *templateRewriter) certificateWithSigner(fn string, args []parse.Node) string {
+	signer := args[len(args)-1]
+	prefix := args[:len(args)-1]
+	signed := fn == generateSignedCert
+	switch arg := signer.(type) {
 	case *parse.PipeNode:
-		if len(value.Cmds) != 1 || len(value.Decl) != 0 {
-			return ""
+		if len(arg.Cmds) == 1 && len(arg.Decl) == 0 {
+			kind := r.signers[arg.Cmds[0].Position()]
+			// The inline signer is evaluated once by the validation call.
+			if kind != "" && kind != dsaKeyKind {
+				return signerCertificate(prefix, fmt.Sprintf("(%s)", arg), kind, signed)
+			}
 		}
-		call := value.Cmds[0]
-		name := generatePrivateKey
-		if signed {
-			name = generateCA
-		}
-		if ident, ok := call.Args[0].(*parse.IdentifierNode); ok && ident.Ident == name {
-			return r.certificate(name, call.Args[1:])
-		}
+	case *parse.FieldNode, *parse.VariableNode:
+		return matchSigner(fn, prefix, signer.String(), signed)
 	}
 	return ""
 }
 
-// Only sign with a scanner-provided key or CA. Helm's lazy or/and built-ins
-// keep chart-provided material on the original Sprig path.
-func (r *templateRewriter) certificateWithSigner(fn string, args []parse.Node, signed bool) string {
-	argument := r.signerExpression(args[len(args)-1], signed)
-	if argument == "" {
-		return ""
-	}
-	identity := argument
+func signerCertificate(args []parse.Node, signer, kind string, signed bool) string {
 	if signed {
-		identity += ".Cert"
+		const key = "key-leaf"
+		validate := templateCall("genSignedCertWithKey", args, signer, fmt.Sprintf("%q", placeholderMaterial[key]))
+		return validatedCertificate(validate, "signed-"+kind, key)
+	}
+	validate := templateCall(generateCAWithKey, args, signer)
+	return validatedCertificate(validate, "ca-"+kind, "key-"+kind)
+}
+
+func matchSigner(fn string, args []parse.Node, signer string, signed bool) string {
+	identity, keyPrefix := signer, "key-"
+	if signed {
+		identity, keyPrefix = signer+".Cert", "ca-"
 	}
 	var b strings.Builder
 	b.WriteString("(or")
-	for _, kind := range []string{defaultCAKind, "rsa", "ecdsa", "ed25519"} {
+	for _, kind := range []string{defaultCAKind, rsaKeyKind, "ecdsa", "ed25519"} {
 		if !signed && kind == defaultCAKind {
 			continue
 		}
-		input, cert, key := "key-"+kind, "ca-"+kind, "key-"+kind
-		if signed {
-			input, cert, key = "ca-"+kind, "signed-"+kind, "key-leaf"
-		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(placeholderMaterial[input])))
-		fmt.Fprintf(&b, " (and (eq (sha256sum %s) %q) %s)", identity, hash,
-			evaluatedCertificate(args[:len(args)-1], placeholderCert(cert, key)))
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(placeholderMaterial[keyPrefix+kind])))
+		fmt.Fprintf(&b, " (and (eq (sha256sum %s) %q) %s)", identity, hash, signerCertificate(args, signer, kind, signed))
 	}
-	fmt.Fprintf(&b, " (%s ", fn)
-	writeArguments(&b, args[:len(args)-1])
-	fmt.Fprintf(&b, " %s))", argument)
+	fmt.Fprintf(&b, " %s)", templateCall(fn, args, signer))
 	return b.String()
 }

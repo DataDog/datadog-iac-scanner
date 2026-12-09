@@ -11,12 +11,14 @@ import (
 	"encoding/pem"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
+	"helm.sh/helm/v3/pkg/chart"
 )
 
 func TestApplyDeterministicSubstitutions(t *testing.T) {
@@ -166,7 +168,8 @@ func TestApplyDeterministicSubstitutions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out := string(applyDeterministicSubstitutions([]byte(tt.input), "chart/templates/test.yaml"))
+			expansion := maxTemplateExpansion
+			out := string(applyDeterministicSubstitutions([]byte(tt.input), "chart/templates/test.yaml", &expansion))
 			require.Contains(t, out, tt.contains)
 			if tt.match != "" {
 				require.Regexp(t, tt.match, out)
@@ -189,7 +192,8 @@ hyphenated: {{- randAlphaNum
 variable-field: {{ $values.now }}
 inline: {{ printf "prefix-%s-%s" (randAlphaNum 8) (randAlphaNum 8) }}
 `
-	out := string(applyDeterministicSubstitutions([]byte(source), "chart/templates/test.yaml"))
+	expansion := maxTemplateExpansion
+	out := string(applyDeterministicSubstitutions([]byte(source), "chart/templates/test.yaml", &expansion))
 	for _, keep := range []string{`tpl "{{ randAlphaNum 12 }}" .`, "5 | randAlphaNum",
 		"randAlphaNum (add 1 2)", "randAlphaNum 4 5", "$values.now"} {
 		require.Contains(t, out, keep)
@@ -379,4 +383,93 @@ stringData:
 		require.Contains(t, content, "hash: "+fmt.Sprintf("%q", placeholderPasswordHash))
 		require.Contains(t, content, "login: "+fmt.Sprintf("%q", "example:"+placeholderPasswordHash))
 	}
+}
+
+func TestHelmLegacyRandomLengthIgnoresSourceStamps(t *testing.T) {
+	const source = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sample-{{ randAlphaNum .Values.length }}
+data:
+  oversized: {{ randAlphaNum 5000 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: other-{{ randAlphaNum .Values.length }}
+`
+	result, err := deterministicTestChart(source).Resolve(context.Background(), "app")
+	require.NoError(t, err)
+	require.NotEmpty(t, result.File)
+	var content strings.Builder
+	for _, file := range result.File {
+		content.Write(file.Content)
+	}
+	require.Contains(t, content.String(), "name: sample-ddscan0004")
+	require.Contains(t, content.String(), "oversized: ddscan0006")
+	require.Contains(t, content.String(), "name: other-ddscan0011")
+}
+
+func TestHelmCertificateRewritesPreserveSprigValidation(t *testing.T) {
+	const manifest = `apiVersion: v1
+kind: Secret
+metadata:
+  name: tls
+stringData:
+  cert: {{ $cert.Cert | quote }}
+`
+	tests := []struct {
+		name, action, message string
+	}{
+		{"CA duration type", `{{ $cert := genCA "issuer" (list 365) }}`, "expected int"},
+		{"self-signed IP", `{{ $cert := genSelfSignedCert "leaf" (list "invalid-ip") nil 365 }}`, "error parsing ip"},
+		{"CA with key common name type", `{{ $key := genPrivateKey "ed25519" }}{{ $cert := genCAWithKey (list "issuer") 365 $key }}`, "expected string"},
+		{"signed DNS type", `{{ $ca := genCA "issuer" 365 }}{{ $cert := genSignedCert "leaf" nil (list 42) 365 $ca }}`, "error processing alternate dns name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			ctx := zerolog.New(&logs).WithContext(context.Background())
+			_, err := deterministicTestChart(tt.action+"\n"+manifest).Resolve(ctx, "app")
+			require.ErrorContains(t, err, tt.message)
+			require.Contains(t, logs.String(), "again with its original templates")
+		})
+	}
+}
+
+func TestHelmCertificateArgumentsRetainNestedRewrites(t *testing.T) {
+	const source = `{{ $values := dict }}
+{{ $cert := genSignedCert "leaf" nil nil 365 (genCA (get (set $values "name" (randAlphaNum 8)) "name") 365) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: nested-{{ get $values "name" }}
+stringData:
+  cert: {{ $cert.Cert | quote }}
+`
+	resolver := deterministicTestChart(source)
+	first, err := resolver.Resolve(context.Background(), "app")
+	require.NoError(t, err)
+	require.Len(t, first.File, 1)
+	require.Regexp(t, `name: nested-[a-z0-9]{8}\b`, string(first.File[0].Content))
+	for range 2 {
+		got, err := resolver.Resolve(context.Background(), "app")
+		require.NoError(t, err)
+		require.Equal(t, first.File, got.File)
+	}
+}
+
+func TestHelmCertificateExpansionBudgetIsSharedWithDependencies(t *testing.T) {
+	const first = `{{ $ca := genCA "issuer" 365 }}`
+	const child = `{{ $ca := genCA "child" 365 }}`
+	file := &chart.File{Name: "templates/_ca.tpl", Data: []byte(first)}
+	childFile := &chart.File{Name: "templates/_ca.tpl", Data: []byte(child)}
+	root := &chart.Chart{Metadata: &chart.Metadata{Name: "root"}, Templates: []*chart.File{file}}
+	root.AddDependency(&chart.Chart{Metadata: &chart.Metadata{Name: "child"}, Templates: []*chart.File{childFile}})
+
+	expansion := 8192
+	require.True(t, makeDeterministic(root, &expansion))
+	require.Contains(t, string(file.Data), "buildCustomCert")
+	require.Equal(t, child, string(childFile.Data), "the second call must use Helm's original path")
+	require.LessOrEqual(t, len(file.Data)-len(first), 8192)
 }
