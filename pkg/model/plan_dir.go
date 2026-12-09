@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,8 +29,9 @@ type PlanDir struct {
 	// walked is where the repository walk finds the files when dir is a symlink inside the
 	// repository; "" otherwise.
 	walked string
-	// rel is the repository-relative slash path, for reports; "" when outside the repository.
-	rel string
+	// rel and walkedRel are the repository-relative slash paths of abs and walked, for reports;
+	// "" when unset or outside the repository.
+	rel, walkedRel string
 	// parents caches each file directory's real path.
 	parents sync.Map
 }
@@ -62,7 +64,7 @@ func NewPlanDir(repoDir, dir string) *PlanDir {
 	if realRepo, err := filepath.EvalSymlinks(absRepo); err == nil {
 		if rel, err := filepath.Rel(realRepo, realDir); err == nil && rel != "." && filepath.IsLocal(rel) {
 			if walked := filepath.Join(absRepo, rel); walked != abs {
-				d.walked = walked
+				d.walked, d.walkedRel = walked, filepath.ToSlash(rel)
 			}
 		}
 	}
@@ -121,14 +123,35 @@ func (d *PlanDir) Scope(onlyPaths []string) []string {
 	return out
 }
 
-// ReportedPath strips the plan directory from a repository-relative slash path inside it.
-// Other paths, and every path when the plan directory is unset or the root, come back unchanged.
+// CheckScope reports a plan directory that Scope could not keep in scope: path filters
+// expand glob characters, so its paths below the repository must hold none.
+func (d *PlanDir) CheckScope(onlyPaths []string) error {
+	if d == nil || len(onlyPaths) == 0 {
+		return nil
+	}
+	for _, rel := range []string{d.rel, d.walkedRel} {
+		if strings.ContainsAny(rel, "*?[") {
+			return fmt.Errorf("plan directory %q contains a glob character (*, ? or [), "+
+				"which only-paths cannot keep in scope", rel)
+		}
+	}
+	return nil
+}
+
+// ReportedPath strips the plan directory, or the target it is walked at, from a
+// repository-relative slash path inside it. Other paths, and every path when the plan
+// directory is unset or the root, come back unchanged.
 func (d *PlanDir) ReportedPath(p string) string {
-	if d == nil || d.rel == "" || d.rel == "." {
+	if d == nil {
 		return p
 	}
-	if rest, ok := strings.CutPrefix(p, d.rel+"/"); ok && rest != "" {
-		return rest
+	for _, rel := range []string{d.rel, d.walkedRel} {
+		if rel == "" || rel == "." {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(p, rel+"/"); ok && rest != "" {
+			return rest
+		}
 	}
 	return p
 }

@@ -340,7 +340,10 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	cfg.OnlyPaths = onlyPaths
 	cfg.IgnoreRules = append(c.StringSlice("exclude-queries"), cfg.IgnoreRules...)
 
-	planDir, err := getPlanDir(repoDir, c.String("plan-dir"))
+	planDir, err := getRepoDir(repoDir, c.String("plan-dir"))
+	if err == nil {
+		err = model.NewPlanDir(repoDir, planDir).CheckScope(cfg.OnlyPaths)
+	}
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("invalid --plan-dir: %w", err), constants.InvalidConfigErrorCode)
 	}
@@ -789,19 +792,6 @@ func getAbsolutePaths(paths []string) ([]string, error) {
 }
 
 // getRepoDir anchors dir to the repository root and checks that its real path is a directory inside it.
-// getPlanDir validates --plan-dir. Path filters expand glob characters, so a plan directory
-// named with one could not be kept in scope.
-func getPlanDir(repoDir, dir string) (string, error) {
-	planDir, err := getRepoDir(repoDir, dir)
-	if err != nil || planDir == "" {
-		return planDir, err
-	}
-	if rel, err := filepath.Rel(repoDir, planDir); err == nil && strings.ContainsAny(rel, "*?[") {
-		return "", fmt.Errorf("%q contains a glob character (*, ? or [)", dir)
-	}
-	return planDir, nil
-}
-
 func getRepoDir(repoDir, dir string) (string, error) {
 	if dir == "" {
 		return "", nil

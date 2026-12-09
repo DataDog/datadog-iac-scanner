@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -312,30 +311,6 @@ func TestGetRepoDir(t *testing.T) {
 			_, err := getRepoDir(repo, dir)
 			require.Error(t, err)
 		})
-	}
-}
-
-func TestGetPlanDir(t *testing.T) {
-	repo := t.TempDir()
-	globbed := []string{"plans[prod]", filepath.Join(repo, "plans[prod]")}
-	if runtime.GOOS != "windows" {
-		// Windows file names cannot hold * or ?.
-		globbed = append(globbed, "plans*", "plans?")
-	}
-	for _, dir := range append([]string{"plans"}, globbed...) {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, strings.TrimPrefix(dir, repo)), 0o755))
-	}
-	got, err := getPlanDir(repo, "plans")
-	require.NoError(t, err)
-	assert.Equal(t, filepath.Join(repo, "plans"), got)
-	got, err = getPlanDir(repo, "")
-	require.NoError(t, err)
-	assert.Empty(t, got)
-	_, err = getPlanDir(repo, "nope")
-	require.Error(t, err, "getRepoDir errors are kept")
-	for _, dir := range globbed {
-		_, err := getPlanDir(repo, dir)
-		require.ErrorContains(t, err, "glob character", dir)
 	}
 }
 

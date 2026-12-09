@@ -110,6 +110,29 @@ func TestPlanDirScopeSymlink(t *testing.T) {
 	require.Equal(t, []string{infra, filepath.Join(repo, "self")},
 		NewPlanDir(repo, filepath.Join(repo, "self")).Scope([]string{infra}),
 		"a link to the repository root does not bring the whole repository in scope")
+
+	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+	for _, p := range []string{"plans/prod/tfplan.json", "generated/plans/prod/tfplan.json"} {
+		require.Equal(t, "prod/tfplan.json", d.ReportedPath(p), p)
+		require.Equal(t, planDirFingerprintPrefix+filepath.Join("prod", "tfplan.json"), d.FingerprintPath(filepath.FromSlash(p)), p)
+	}
+}
+
+func TestPlanDirCheckScope(t *testing.T) {
+	repo := t.TempDir()
+	for _, dir := range []string{"plans", "plans[prod]", "generated[prod]"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, dir), 0o755))
+	}
+	require.NoError(t, os.Symlink("generated[prod]", filepath.Join(repo, "linked")))
+	only := []string{filepath.Join(repo, "infra")}
+
+	require.NoError(t, NewPlanDir(repo, filepath.Join(repo, "plans")).CheckScope(only))
+	require.NoError(t, NewPlanDir(repo, "").CheckScope(only))
+	for _, dir := range []string{"plans[prod]", "linked", "plans*"} {
+		d := NewPlanDir(repo, filepath.Join(repo, dir))
+		require.ErrorContains(t, d.CheckScope(only), "glob character", dir)
+		require.NoError(t, d.CheckScope(nil), "without only-paths the directory is never a filter: %s", dir)
+	}
 }
 
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
