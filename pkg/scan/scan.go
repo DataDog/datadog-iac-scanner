@@ -237,7 +237,10 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	// Files a scanned file references (env_file, extends, $ref, certificates)
 	// are read only from the repository.
 	ctx = vfs.WithReadRoot(ctx, c.ScanParams.RepoPath)
-	ctx = utils.WithSizeExemption(ctx, utils.NewSizeExemption(c.ScanParams.PlanDir))
+	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
+	ctx = model.WithPlanDir(ctx, planDir)
+	c.ScanParams.SCIInfo.PlanDir = planDir
+	c.ScanParams.Config.OnlyPaths = planDir.Scope(c.ScanParams.Config.OnlyPaths)
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
 
@@ -424,7 +427,7 @@ func (c *Client) createService(
 				Resolver:           combinedResolver,
 				RenderedFileFilter: renderedFileFilter,
 				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
-				SizeExemption:      utils.SizeExemptionFromContext(ctx),
+				PlanDir:            model.PlanDirFromContext(ctx),
 				ScanRoot:           c.ScanParams.RepoPath,
 				Platforms:          types,
 				FilePlatform:       filePlatform,

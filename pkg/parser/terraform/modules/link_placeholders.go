@@ -17,8 +17,8 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
 
@@ -309,7 +309,7 @@ func resolveConfigContent(
 	if err != nil {
 		return nil, skippedPlaceholder(ctx, path, err)
 	}
-	exempt := utils.SizeExemptionFromContext(ctx).Exempt(resolved)
+	exempt := model.PlanDirFromContext(ctx).SizeExempt(resolved)
 	if !exempt && ConfigFileTooLarge(vfs.DiskFS{}, resolved, MaxConfigFileBytesFromContext(ctx)) {
 		return nil, skippedPlaceholder(ctx, path, errors.New("target exceeds configuration size limit"))
 	}

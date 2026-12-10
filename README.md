@@ -85,7 +85,7 @@ iac:
   use-rules:
     - A
   global-config:
-    # Only analyze the following paths/files.
+    # Only analyze the following paths/files. Files under --plan-dir are always analyzed.
     only-paths:
       - "infra/"
     # Do not analyze the following paths/files.

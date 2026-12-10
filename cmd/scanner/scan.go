@@ -341,6 +341,9 @@ func runScan(ctx context.Context, c *cli.Command) error {
 	cfg.IgnoreRules = append(c.StringSlice("exclude-queries"), cfg.IgnoreRules...)
 
 	planDir, err := getRepoDir(repoDir, c.String("plan-dir"))
+	if err == nil {
+		err = model.NewPlanDir(repoDir, planDir).CheckScope(cfg.OnlyPaths)
+	}
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("invalid --plan-dir: %w", err), constants.InvalidConfigErrorCode)
 	}

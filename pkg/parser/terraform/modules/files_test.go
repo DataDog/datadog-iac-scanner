@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 )
@@ -347,7 +347,7 @@ func TestLoadTFFilesFromDirSizeExemption(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, files)
 
-	ctx := utils.WithSizeExemption(t.Context(), utils.NewSizeExemption(dir))
+	ctx := model.WithPlanDir(t.Context(), model.NewPlanDir(dir, dir))
 	files, err = LoadTFFilesFromDir(ctx, vfs.DiskFS{}, dir, limit)
 	require.NoError(t, err)
 	require.Len(t, files, 1)
@@ -371,7 +371,7 @@ func TestConfigPlaceholderTargetSizeExemption(t *testing.T) {
 	_, err := ReadConfigFile(limited, vfs.DiskFS{}, inPlans, repo)
 	require.ErrorIs(t, err, ErrSkippedLinkPlaceholder)
 
-	ctx := utils.WithSizeExemption(limited, utils.NewSizeExemption(filepath.Join(repo, "plans")))
+	ctx := model.WithPlanDir(limited, model.NewPlanDir(repo, filepath.Join(repo, "plans")))
 	data, err := ReadConfigFile(ctx, vfs.DiskFS{}, inPlans, repo)
 	require.NoError(t, err)
 	require.Equal(t, "inside = true", string(data))

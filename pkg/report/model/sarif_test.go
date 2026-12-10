@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -398,7 +399,11 @@ func TestBuildSarifIssue_PlanDirIsStripped(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			sciInfo := model.SCIInfo{PlanDir: tc.planDir}
+			sciInfo := model.SCIInfo{}
+			if tc.planDir != "" {
+				repo := t.TempDir()
+				sciInfo.PlanDir = model.NewPlanDir(repo, filepath.Join(repo, filepath.FromSlash(tc.planDir)))
+			}
 			issue := model.QueryResult{
 				QueryName: "rule",
 				QueryID:   "rule",
@@ -433,7 +438,7 @@ func TestBuildSarifIssue_PlanDirKeepsRoutedLocation(t *testing.T) {
 		}},
 	}
 	report := NewSarifReport().(*sarifReport)
-	require.NoError(t, report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{PlanDir: "plans"}))
+	require.NoError(t, report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{PlanDir: model.NewPlanDir("repo", filepath.Join("repo", "plans"))}))
 	require.Equal(t, "plans/stack/main.tf", report.Runs[0].Results[0].ResultLocations[0].PhysicalLocation.ArtifactLocation.ArtifactURI)
 }
 
