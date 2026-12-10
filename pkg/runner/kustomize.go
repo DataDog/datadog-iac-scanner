@@ -49,13 +49,12 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	// The planner reads through the renderer's confined, regular-file-only,
 	// bounded reader and canonicalizes every path through it: no repository
 	// read bypasses the render's bounds and nothing outside is matched.
-	plan, fragments, planErr := renderer.Plan(ctx, dirs, charts)
+	plan, planErr := renderer.Plan(ctx, dirs, charts)
 	if planErr != nil {
 		contextLogger.Debug().Msgf("Kustomize planning stopped, scanning as written: %v", planErr)
 	}
 
-	consumed := newConsumption()
-	consumed.fragmentInputs(services, listed, fragments)
+	consumed := newConsumption(services)
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
@@ -91,7 +90,12 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			s.storeResolvedFiles(ctx, resFiles, model.KindKUSTOMIZE, scanID, maxResolverDepth)
 		}
 		stats.storeNs += time.Since(storeStart)
-		consumed.rendered(services, listed, renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
+		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
+	}
+	// After the renders, which it must not delay: it only decides what the raw scan drops.
+	consumed.fragments = renderer.Fragments(ctx, dirs)
+	if consumed.fragments == nil {
+		contextLogger.Debug().Msg("Kustomize fragments unknown: patch files stay in the raw scan")
 	}
 	safetyNetTripped := renderer.SafetyNetTripped()
 	for _, s := range k8s {
@@ -226,35 +230,29 @@ func droppedSources(produced, stored []model.ResolvedHelm) map[string]struct{} {
 }
 
 // consumption tracks which inventory files the renders replace in the raw scan.
+// It records canonical files; whether an inventory entry naming one leaves the
+// raw scan depends on that entry's own platform, so a link classified as
+// another platform keeps its own scan.
 type consumption struct {
+	services []*Service
 	// read holds the files a successful render read and that stand for
 	// themselves in it; delivered those of them a stored document came from.
 	read, delivered map[string]struct{}
 	// shared holds the directories of the roots that were not rendered, and
 	// sharedFiles the manifests they list directly.
 	shared, sharedFiles map[string]struct{}
-	// fragments holds the Kubernetes files kustomizations load only as
-	// patches, replacements or transformer configurations.
+	// fragments holds the files kustomizations load only as patches,
+	// replacements or transformer configurations (see Renderer.Fragments).
 	fragments map[string]struct{}
 }
 
-func newConsumption() *consumption {
+func newConsumption(services []*Service) *consumption {
 	return &consumption{
+		services:    services,
 		read:        map[string]struct{}{},
 		delivered:   map[string]struct{}{},
 		shared:      map[string]struct{}{},
 		sharedFiles: map[string]struct{}{},
-		fragments:   map[string]struct{}{},
-	}
-}
-
-// fragmentInputs records the planned fragments the scan lists as Kubernetes
-// files: the raw scan reads such a file as a manifest, which it is not.
-func (c *consumption) fragmentInputs(services []*Service, listed map[string]string, fragments map[string]struct{}) {
-	for p := range fragments {
-		if name, ok := listed[p]; ok && isKubernetesPlatform(sharedFilePlatform(services, name)) {
-			c.fragments[p] = struct{}{}
-		}
 	}
 }
 
@@ -270,11 +268,10 @@ func (c *consumption) unrendered(root kustomize.PlannedRoot) {
 	}
 }
 
-// rendered records the files a successful render replaces: the kustomizations
-// and the Kubernetes files it read, except those it drops by scope and those a
-// generator embeds without any document of the render standing for them.
-func (c *consumption) rendered(services []*Service, listed map[string]string, generated map[string]struct{},
-	reads []string, produced, stored []model.ResolvedHelm) {
+// rendered records the files a successful render replaces: the files it read,
+// except those it drops by scope and those a generator embeds without any
+// document of the render standing for them.
+func (c *consumption) rendered(generated map[string]struct{}, reads []string, produced, stored []model.ResolvedHelm) {
 	dropped := droppedSources(produced, stored)
 	embedded := sourceFiles(produced)
 	delivered := sourceFiles(stored)
@@ -287,20 +284,21 @@ func (c *consumption) rendered(services []*Service, listed map[string]string, ge
 				continue
 			}
 		}
-		if kustomize.IsKustomizationFile(filepath.Base(p)) || isKubernetesPlatform(sharedFilePlatform(services, listed[p])) {
-			c.read[p] = struct{}{}
-			if _, ok := delivered[p]; ok {
-				c.delivered[p] = struct{}{}
-			}
+		c.read[p] = struct{}{}
+		if _, ok := delivered[p]; ok {
+			c.delivered[p] = struct{}{}
 		}
 	}
 }
 
-// without drops the files the renders replace and the fragments. A file in a
-// directory an unrendered root reaches is dropped only when a document of a
-// render stands for it: otherwise that root has no render to fall back on, and
-// a render that removed its objects or fields would hide what the scan without
-// rendering reports.
+// without drops the entries the renders replace and the fragments: an entry
+// named as a kustomization whose file a render read, or an entry classified
+// Kubernetes whose file a render read or is a fragment. Each entry is judged
+// by its own name and platform, not by those of the file it links to. The raw scan reads such an entry as a
+// manifest, which a fragment is not. A file in a directory an unrendered root
+// reaches is dropped only when a document of a render stands for it: otherwise
+// that root has no render to fall back on, and a render that removed its
+// objects or fields would hide what the scan without rendering reports.
 func (c *consumption) without(files []provider.InventoryFile) []provider.InventoryFile {
 	if len(c.read) == 0 && len(c.fragments) == 0 {
 		return files
@@ -308,16 +306,19 @@ func (c *consumption) without(files []provider.InventoryFile) []provider.Invento
 	kept := files[:0]
 	for _, f := range files {
 		p := absPath(f.Path)
-		if _, fragment := c.fragments[p]; fragment {
+		kubernetes := isKubernetesPlatform(sharedFilePlatform(c.services, f.Path))
+		kustomization := kustomize.IsKustomizationFile(filepath.Base(f.Path))
+		if _, fragment := c.fragments[p]; fragment && kubernetes {
 			continue
 		}
 		_, read := c.read[p]
+		read = read && (kubernetes || kustomization)
 		_, delivered := c.delivered[p]
 		_, shared := c.shared[filepath.Dir(p)]
 		if _, listed := c.sharedFiles[p]; listed {
 			shared = true
 		}
-		if !read || shared && !delivered && !kustomize.IsKustomizationFile(filepath.Base(p)) {
+		if !read || shared && !delivered && !kustomization {
 			kept = append(kept, f)
 		}
 	}

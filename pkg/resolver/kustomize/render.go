@@ -24,6 +24,9 @@ const (
 	rootTimeout = 30 * time.Second
 	// PhaseTimeout bounds all the renders of a scan.
 	PhaseTimeout = 60 * time.Second
+	// fragmentsTimeout bounds Fragments, which has its own budget: it decides
+	// only what the raw scan drops, never what renders.
+	fragmentsTimeout = 30 * time.Second
 )
 
 // runLock serializes renders: krusty.Run resets process-wide OpenAPI state.
@@ -176,21 +179,20 @@ func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 
 // Plan plans the roots among dirs within the renderer's phase budget, which
 // planning shares with the renders. When the budget or ctx ends first it
-// returns no roots and the error: nothing is rendered, everything else is
-// scanned as written. The fragments, when the graph was read in full, are
-// returned either way. Only the budget tripping, not caller cancellation, trips
-// the safety net.
-func (r *Renderer) Plan(ctx context.Context, dirs, chartRoots []string) ([]PlannedRoot, map[string]struct{}, error) {
+// returns no roots and the error: nothing is rendered, everything is scanned
+// as written. Only the budget tripping, not caller cancellation, trips the
+// safety net.
+func (r *Renderer) Plan(ctx context.Context, dirs, chartRoots []string) ([]PlannedRoot, error) {
 	r.mu.Lock()
 	phase := r.deadline
 	r.mu.Unlock()
 	planCtx, cancel := context.WithDeadline(ctx, phase)
 	defer cancel()
-	roots, fragments, err := Plan(planCtx, dirs, chartRoots, r.BoundedRead(), r.Canonical)
+	roots, err := Plan(planCtx, dirs, chartRoots, r.BoundedRead(), r.Canonical)
 	if err != nil && ctx.Err() == nil {
 		r.tripSafetyNet()
 	}
-	return roots, fragments, err
+	return roots, err
 }
 
 // Canonical returns the absolute, symlink-free form of p when it lies inside

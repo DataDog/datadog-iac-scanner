@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"gopkg.in/yaml.v3"
@@ -262,7 +261,7 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 	}
 	info, err := a.fsys.Stat(lookup)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		if isAbsent(err) {
 			return nil, fs.ErrNotExist
 		}
 		return nil, err

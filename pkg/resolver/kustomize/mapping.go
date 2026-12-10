@@ -429,7 +429,7 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 // siblings: the affixes then come from the same walk as in a scan. A plan that
 // ends early has no closure, so the attribution fails closed to file level.
 func (r *Renderer) planClosure(ctx context.Context, root string) map[string]Affixes {
-	roots, _, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
+	roots, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
 	if err != nil {
 		return nil
 	}
