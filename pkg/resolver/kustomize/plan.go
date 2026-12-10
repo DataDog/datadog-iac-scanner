@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,13 +21,34 @@ type plannedKustomization struct {
 	// dependencies are the local graph edges when k could not be decoded for
 	// rendering.
 	dependencies []string
-	// fragments are the entries k loads only as patches, replacements or
-	// transformer configurations, as written.
-	fragments []string
+	// inputs are the entries k loads as files outside its graph edges, as
+	// written; generatedKnown is false when its generator inputs could not be
+	// read.
+	inputs         []fileInput
+	generatedKnown bool
 	// edgesKnown is false when the edges could not be read at all; every root
 	// whose closure includes the node is then skipped.
 	edgesKnown bool
 	found      bool
+}
+
+// fileInput is an entry a kustomization loads as a file: into a
+// configMapGenerator or secretGenerator when generated is set, otherwise only
+// as a patch, replacement or transformer configuration.
+type fileInput struct {
+	entry     string
+	generated bool
+}
+
+func fileInputs(fragments, generated []string) []fileInput {
+	inputs := make([]fileInput, 0, len(fragments)+len(generated))
+	for _, entry := range fragments {
+		inputs = append(inputs, fileInput{entry: entry})
+	}
+	for _, entry := range generated {
+		inputs = append(inputs, fileInput{entry: entry, generated: true})
+	}
+	return inputs
 }
 
 // Affixes are the name prefix and suffix the kustomizations from a render
@@ -118,38 +140,98 @@ func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]b
 
 // fragmentInputs returns the files the kustomizations of the graph load only
 // as patches, replacements or transformer configurations, and none of them
-// as a resource, base or component. Kustomize reads such a file into a
-// transformer, never into the output. It is nil when the entries of a
-// kustomization could not be read, or when a directory the scan found a
+// as a resource, base, component or generator input. Kustomize reads such a
+// file into a transformer, never into the output. It is nil when the entries
+// of a kustomization could not be read, or when a directory the scan found a
 // kustomization in has none the planner may read, as when it links outside
-// the repository: that one might list a file as a resource. Resources match
-// without regard to case, so on a case-insensitive filesystem two spellings
-// of one file never make it a fragment; elsewhere the fold only keeps more.
+// the repository: that one might list a file as a resource. Those other roles
+// match without regard to case, so on a case-insensitive filesystem two
+// spellings of one file never make it a fragment; elsewhere the fold only
+// keeps more.
 func fragmentInputs(kusts map[string]plannedKustomization, canonical func(string) (string, bool)) map[string]struct{} {
 	fragments := map[string]struct{}{}
-	resources := map[string]struct{}{}
+	kept := keptFiles{}
 	for dir, node := range kusts {
-		if !node.edgesKnown || !node.found {
+		if !node.edgesKnown || !node.found || !node.generatedKnown {
 			return nil
 		}
-		for _, child := range canonicalChildren(dir, node, canonical) {
-			resources[strings.ToLower(child)] = struct{}{}
+		for _, entry := range node.dependencies {
+			if !kept.add(dir, entry, canonical) {
+				return nil
+			}
 		}
-		for _, entry := range node.fragments {
-			if !isPlainLocalPath(entry) {
+		for _, input := range node.inputs {
+			if input.generated {
+				if !kept.add(dir, input.entry, canonical) {
+					return nil
+				}
 				continue
 			}
-			if p, ok := canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok && !IsKustomizationFile(filepath.Base(p)) {
+			if !isPlainLocalPath(input.entry) {
+				continue
+			}
+			if p, ok := canonical(filepath.Join(dir, filepath.FromSlash(input.entry))); ok && !IsKustomizationFile(filepath.Base(p)) {
 				fragments[p] = struct{}{}
 			}
 		}
 	}
 	for p := range fragments {
-		if _, ok := resources[strings.ToLower(p)]; ok {
+		if kept.has(p) {
 			delete(fragments, p)
 		}
 	}
 	return fragments
+}
+
+// keptFiles holds the canonical paths, case-folded, that kustomizations list
+// in a role that keeps a file out of the fragments.
+type keptFiles map[string]struct{}
+
+// add records entry, listed by the kustomization in dir, and reports false
+// when the file it names cannot be known. Kustomize's file loader fetches an
+// HTTP URL, reads an absolute path as is and joins anything else to dir
+// before it tries the entry as a remote, so a remote-looking entry such as
+// github.com/org/repo/deploy.yaml still loads a local file of that path. An
+// HTTP URL is remote; any other entry is resolved when it stays below dir, and
+// is unknown when absolute, escaping or a file: URL, which clones a local
+// repository. Only plain entries are graph edges, and none is read here.
+func (k keptFiles) add(dir, entry string, canonical func(string) (string, bool)) bool {
+	if strings.Contains(strings.ToLower(entry), "file:/") {
+		return false
+	}
+	if isRemoteFile(entry) {
+		return true
+	}
+	p := filepath.FromSlash(entry)
+	if strings.HasPrefix(entry, "/") || filepath.IsAbs(p) || filepath.VolumeName(p) != "" {
+		return false
+	}
+	p = filepath.Join(dir, p)
+	if !isPlainLocalPath(entry) && !below(dir, p) {
+		return false
+	}
+	if c, ok := canonical(p); ok {
+		k[strings.ToLower(c)] = struct{}{}
+	}
+	return true
+}
+
+// isRemoteFile reports whether Kustomize's file loader fetches entry over
+// HTTP instead of reading a local file (IsRemoteFile in its loader).
+func isRemoteFile(entry string) bool {
+	u, err := url.Parse(entry)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+// below reports whether the cleaned path p is dir or lies inside it.
+func below(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (k keptFiles) has(p string) bool {
+	_, ok := k[strings.ToLower(p)]
+	return ok
 }
 
 // stoppable makes read and canonical do no filesystem work once ctx has ended.
@@ -269,7 +351,8 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if k != nil {
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, dependencies: kustomizationDependencies(k),
-				fragments: kustomizationFragments(k), edgesKnown: true, found: true,
+				inputs: fileInputs(kustomizationFragments(k), kustomizationGeneratorInputs(k)), generatedKnown: true,
+				edgesKnown: true, found: true,
 			})
 			continue
 		}
@@ -277,8 +360,10 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if !ok {
 			return unknown
 		}
+		generated, generatedKnown := decodePlanGeneratorInputs(content)
 		files = append(files, plannedKustomization{
-			refused: true, dependencies: dependencies, fragments: decodePlanFragments(content), edgesKnown: true, found: true,
+			refused: true, dependencies: dependencies, inputs: fileInputs(decodePlanFragments(content), generated),
+			generatedKnown: generatedKnown, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -287,10 +372,11 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	case 1:
 		return files[0]
 	}
-	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
+	combined := plannedKustomization{refused: true, generatedKnown: true, edgesKnown: true, found: true}
 	for _, file := range files {
 		combined.dependencies = append(combined.dependencies, file.dependencies...)
-		combined.fragments = append(combined.fragments, file.fragments...)
+		combined.inputs = append(combined.inputs, file.inputs...)
+		combined.generatedKnown = combined.generatedKnown && file.generatedKnown
 	}
 	return combined
 }
@@ -322,6 +408,56 @@ func kustomizationFragments(k *types.Kustomization) []string {
 		}
 	}
 	return paths
+}
+
+// kustomizationGeneratorInputs lists the files k hands to a configMapGenerator
+// or secretGenerator, an entry being "path" or "key=path" as in Kustomize's
+// ParseFileSource.
+func kustomizationGeneratorInputs(k *types.Kustomization) []string {
+	var paths []string
+	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
+		args := generatorArgs(k, kind)
+		for i := range args {
+			for _, source := range args[i].FileSources {
+				if _, file, found := strings.Cut(source, "="); found {
+					source = file
+				}
+				paths = append(paths, source)
+			}
+		}
+	}
+	return paths
+}
+
+// decodePlanGeneratorInputs reads the generator inputs of a kustomization
+// Kustomize refuses to decode, keys matched as decodePlanDependencies matches
+// them. It reports false when they cannot be read: such a kustomization might
+// embed any file.
+func decodePlanGeneratorInputs(content []byte) ([]string, bool) {
+	raw, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, false
+	}
+	type generator struct {
+		Files []string `json:"files"`
+	}
+	var g struct {
+		ConfigMapGenerator []generator `json:"configMapGenerator"`
+		SecretGenerator    []generator `json:"secretGenerator"`
+	}
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return nil, false
+	}
+	var k types.Kustomization
+	for _, c := range g.ConfigMapGenerator {
+		k.ConfigMapGenerator = append(k.ConfigMapGenerator, types.ConfigMapArgs{
+			GeneratorArgs: types.GeneratorArgs{KvPairSources: types.KvPairSources{FileSources: c.Files}}})
+	}
+	for _, s := range g.SecretGenerator {
+		k.SecretGenerator = append(k.SecretGenerator, types.SecretArgs{
+			GeneratorArgs: types.GeneratorArgs{KvPairSources: types.KvPairSources{FileSources: s.Files}}})
+	}
+	return kustomizationGeneratorInputs(&k), true
 }
 
 // decodePlanFragments reads the fragment entries of a kustomization Kustomize

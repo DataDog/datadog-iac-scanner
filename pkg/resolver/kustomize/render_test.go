@@ -2041,7 +2041,11 @@ func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
 				return bounded(path)
 			}
 			canonical := func(path string) (string, bool) {
-				if strings.Contains(path, "https:") || strings.Contains(path, "git::") || strings.Contains(path, "passwd") {
+				// The fragment check resolves a non-plain entry Kustomize may load
+				// as a local file, below its kustomization only: never an HTTP URL,
+				// which Kustomize only fetches.
+				httpURL := strings.Contains(path, "https:") && !strings.Contains(path, "git::")
+				if !strings.HasPrefix(path, dir+string(filepath.Separator)) || httpURL || strings.Contains(path, "passwd") {
 					nonLocal = append(nonLocal, path)
 				}
 				return r.Canonical(path)
@@ -2060,7 +2064,7 @@ func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
 			want := append([]string(nil), tt.wantDirs...)
 			sort.Strings(want)
 			require.Equal(t, want, got)
-			require.Empty(t, nonLocal, "non-plain entries must not be joined, read, or canonicalized")
+			require.Empty(t, nonLocal, "non-plain entries must not be read, nor anything outside the tree canonicalized")
 		})
 	}
 }
@@ -3552,6 +3556,51 @@ func TestPlanFragments(t *testing.T) {
 			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
 			"other/kustomization.yaml": "resources: {not: a list}\n",
 		}},
+		{name: "a resource listed by an absolute path drops no fragment", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - {repo}/app/link.yaml\npatches:\n  - path: replicas.yaml\n",
+		}},
+		{name: "a remote-looking resource Kustomize loads as a local file is not a fragment", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - github.com/org/repo/deploy.yaml\n  - ~deploy.yaml\n  - x/deploy@v1:a.yaml\n" +
+				"patches:\n  - path: ./github.com/org/repo/deploy.yaml\n  - path: ./~deploy.yaml\n  - path: replicas.yaml\n",
+			"app/github.com/org/repo/deploy.yaml": deployment,
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "a resource the planner never resolves outside its directory drops no fragment", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - ../x@v1/deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		}},
+		{name: "a resource cloned from a file URL drops no fragment", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n  - git::file:///srv/repo//app?ref=main\npatches:\n  - path: replicas.yaml\n",
+		}},
+		{name: "a generator input listed by an absolute path drops no fragment", files: map[string]string{
+			"app/kustomization.yaml": "configMapGenerator:\n  - name: c\n    files: [{repo}/app/cm.yaml]\npatches:\n  - path: replicas.yaml\n",
+		}},
+		{name: "remote resources keep the fragments", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n  - HTTPS://example.invalid/replicas.yaml\n  - https:replicas.yaml\n" +
+				"  - github.com/example/repo//replicas.yaml?ref=v1\n  - github.com:example/repo//replicas.yaml?ref=v1\n" +
+				"  - git@github.com:example/repo.git//replicas.yaml\n  - ssh://git@example.invalid/repo.git//replicas.yaml\n" +
+				"  - git::example.invalid/repo.git//replicas.yaml\n  - ''\npatches:\n  - path: replicas.yaml\n",
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "a generator input is not a fragment", files: map[string]string{
+			"app/kustomization.yaml": "configMapGenerator:\n  - name: c\n    files: [a.yaml, key=b.yaml, ~d.yaml]\n" +
+				"secretGenerator:\n  - name: s\n    files: [c.yaml]\n" +
+				"patches:\n  - path: a.yaml\n  - path: b.yaml\n  - path: c.yaml\n  - path: ./~d.yaml\n  - path: replicas.yaml\n",
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "a generator input of an undecodable kustomization is not a fragment", files: map[string]string{
+			"app/kustomization.yaml": "unknownField: x\nConfigMapGenerator:\n  - name: c\n    Files: [a.yaml]\n" +
+				"SECRETGENERATOR:\n  - name: s\n    files: [b.yaml]\n" +
+				"patches:\n  - path: a.yaml\n  - path: b.yaml\n  - path: replicas.yaml\n",
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "a generator input of another kustomization file of the directory is not a fragment", files: map[string]string{
+			"app/kustomization.yaml": "patches:\n  - path: a.yaml\n  - path: replicas.yaml\n",
+			"app/kustomization.yml":  "configMapGenerator:\n  - name: c\n    files: [a.yaml]\n",
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "unreadable generator inputs of another kustomization file of the directory drop no fragment", files: map[string]string{
+			"app/kustomization.yaml": "patches:\n  - path: replicas.yaml\n",
+			"app/kustomization.yml":  "unknownField: x\nconfigMapGenerator: {not: a list}\n",
+		}},
+		{name: "unreadable generator inputs anywhere drop no fragment", files: map[string]string{
+			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+			"other/kustomization.yaml": "unknownField: x\nconfigMapGenerator: {not: a list}\n",
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3561,6 +3610,7 @@ func TestPlanFragments(t *testing.T) {
 			for p, c := range tt.files {
 				full := filepath.Join(repo, filepath.FromSlash(p))
 				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				c = strings.ReplaceAll(c, "{repo}", filepath.ToSlash(repo))
 				require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
 				if IsKustomizationFile(filepath.Base(full)) {
 					dirs = append(dirs, filepath.Dir(full))
@@ -3598,6 +3648,39 @@ func TestPlanFragmentsThroughSymlink(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]struct{}{filepath.Join(dir, "patches", "replicas.yaml"): {}}, fragments,
 		"a patch reached through a symlink is its target")
+}
+
+func TestPlanFragmentsKeepAResourceThroughASymlink(t *testing.T) {
+	const remote = "  - https://example.invalid/extra.yaml\n"
+	for name, tt := range map[string]struct {
+		kustomization, file, link, target string
+	}{
+		"a link spelled as a non-plain entry": {
+			kustomization: "resources:\n  - ~link.yaml\n" + remote + "patches:\n  - path: deploy.yaml\n  - path: replicas.yaml\n",
+			file:          "deploy.yaml", link: "~link.yaml", target: "deploy.yaml",
+		},
+		// Kustomize joins any scheme but HTTP to the root; a plain patch
+		// cannot spell the ':' of that directory, so it goes through a link.
+		"an entry with a scheme other than HTTP": {
+			kustomization: "resources:\n  - ssh://x/deploy.yaml\n" + remote + "patches:\n  - path: x/deploy.yaml\n  - path: replicas.yaml\n",
+			file:          "ssh:/x/deploy.yaml", link: "x", target: "ssh:/x",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"app/kustomization.yaml": tt.kustomization,
+				"app/" + tt.file:         deployment,
+			})
+			if err := os.Symlink(tt.target, filepath.Join(dir, "app", tt.link)); err != nil {
+				t.Skipf("symlinks unsupported: %v", err)
+			}
+			r := NewRenderer(nil, dir, 5<<20)
+			_, fragments, err := Plan(context.Background(), []string{filepath.Join(dir, "app")}, nil, r.BoundedRead(), r.Canonical)
+			require.NoError(t, err)
+			require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}, fragments,
+				"Kustomize deploys the file the resource names")
+		})
+	}
 }
 
 func TestPlanFragmentsNeedEveryScannedKustomization(t *testing.T) {
