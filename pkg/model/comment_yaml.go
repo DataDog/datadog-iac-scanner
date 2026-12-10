@@ -234,12 +234,6 @@ func getNodeLastLine(node *yaml.Node) (lastLine int) {
 	return
 }
 
-// YAMLCommentCommand returns the command a YAML comment carries, as the YAML
-// ignore logic reads it: the first ignore command it names.
-func YAMLCommentCommand(text string) CommentCommand {
-	return (*comment)(&text).value()
-}
-
 // value returns the value of the comment
 func (c *comment) value() (value CommentCommand) {
 	comment := strings.ToLower(string(*c))

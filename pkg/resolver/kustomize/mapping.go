@@ -507,7 +507,7 @@ type loadGraph struct {
 	// entrySites indexes, once needed, where each root entry is written; see
 	// callSite. rootReported is the root kustomization as the render root
 	// names it, which differs from rootKust when it is linked.
-	entrySites   map[string]entrySite
+	entrySites   []entrySite
 	rootReported string
 	// linked is set when an entry names a path through a symlink. Kustomize
 	// records origins lexically under the link while the walk follows its

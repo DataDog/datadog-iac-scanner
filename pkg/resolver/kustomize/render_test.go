@@ -3654,6 +3654,13 @@ func TestRenderReportsAtTheRootEntry(t *testing.T) {
 		}), "a")
 		require.Equal(t, firstLineOf("a/kustomization.yaml"), got["ConfigMap/base"])
 	})
+	t.Run("a root kustomization linked in its own directory names the entry in the file holding it", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"a/current.yaml":       "resources:\n- ../base\n",
+			"a/kustomization.yaml": "symlink:current.yaml",
+		}), "a")
+		require.Equal(t, entryAt("a/current.yaml", 2, 3, len("../base")), got["ConfigMap/base"])
+	})
 	t.Run("two root entries reaching one base fall back to the first line", func(t *testing.T) {
 		got := callSitesOf(t, with(map[string]string{
 			"o/kustomization.yaml":  "resources: [../o1, ../o2]\n",
@@ -3703,6 +3710,13 @@ func TestEntryIgnoredByItsOwnComment(t *testing.T) {
 		"after a one-line list":          {"resources: [../base] # dd-iac-scan ignore-line\n", false},
 		"a plain comment":                {"resources:\n# keep\n- ../base\n", false},
 		"a disable directive":            {"resources:\n# dd-iac-scan disable=rule\n- ../base\n", false},
+		"a longer marker":                {"resources:\n# dd-iac-scan-docs describes ignore-line\n- ../base\n", false},
+		"the marker as prose":            {"resources:\n- ../base # dd-iac-scan: do not ignore-line this one\n", false},
+		"prose after the marker":         {"resources:\n# dd-iac-scan do not ignore-line this one\n- ../base\n", false},
+		"a reason after the command":     {"resources:\n# dd-iac-scan ignore-block kept for staging\n- ../base\n", true},
+		"a punctuated marker":            {"resources:\n# dd-iac-scan: ignore-line\n- ../base\n", false},
+		"no space after the hash":        {"resources:\n#dd-iac-scan ignore-line\n- ../base\n", true},
+		"upper case":                     {"resources:\n# DD-IAC-SCAN IGNORE-LINE\n- ../base\n", true},
 		"after a note":                   {"resources:\n# why we keep it\n# dd-iac-scan ignore-line\n- ../base\n", true},
 		"before a note":                  {"resources:\n# dd-iac-scan ignore-line\n# why we keep it\n- ../base\n", true},
 		"in a sentence":                  {"resources:\n# drop the dd-iac-scan ignore-line\n- ../base\n", false},

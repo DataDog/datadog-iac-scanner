@@ -21,8 +21,10 @@ import (
 // through a symlink, and no unproven kustomization lies on the way. Otherwise
 // the root kustomization's first line stands for the render, under the name
 // the render root knows it by: overlays linking one shared file stay apart.
-// ignored tells that the location is the entry and an ignore comment is
-// written on it.
+// An entry is named in the file that holds it, which is the target when the
+// root kustomization links a file of its own directory, since that is where
+// its line is; a link from another directory falls back. ignored
+// tells that the location is the entry and an ignore comment is written on it.
 func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocation, ignored bool) {
 	if file == g.rootKust || g.rootListed[file] {
 		return nil, false
@@ -37,28 +39,36 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 		return fallback, false
 	}
 	if g.entrySites == nil {
-		g.entrySites = r.rootEntryPositions(g.rootKust)
+		g.entrySites = r.rootEntrySites(g.rootKust)
 	}
 	var at entrySite
-	if k, decoded := r.Kustomization(g.rootKust); decoded && i < len(entries(k)) {
-		at = g.entrySites[entries(k)[i]]
+	if i < len(g.entrySites) {
+		at = g.entrySites[i]
 	}
-	if at.location == nil {
+	held, ok := r.repositoryName(g.rootKust)
+	if at.location == nil || !ok {
 		return fallback, false
 	}
 	located := *at.location
-	located.Filename = name
+	located.Filename = held
 	return &located, at.ignored
 }
 
-// rootEntryPositions indexes where the entries of the root kustomization are
-// written, read once per render; see entryPositions.
-func (r *Renderer) rootEntryPositions(rootKust string) map[string]entrySite {
+// rootEntrySites returns where each entry of the root kustomization is
+// written, in entries order, read once per render; see entryPositions.
+func (r *Renderer) rootEntrySites(rootKust string) []entrySite {
+	k, decoded := r.Kustomization(rootKust)
 	src, served := r.Source(rootKust)
-	if !served {
-		return map[string]entrySite{}
+	if !decoded || !served {
+		return []entrySite{}
 	}
-	return entryPositions(src)
+	listed := entries(k)
+	positions := entryPositions(src)
+	sites := make([]entrySite, len(listed))
+	for i, e := range listed {
+		sites[i] = positions[e]
+	}
+	return sites
 }
 
 // repositoryName returns path relative to the renderer's root, in slash form.
@@ -138,10 +148,17 @@ func ignoredItem(n *yaml.Node) bool {
 	return isIgnoreDirective(n.LineComment)
 }
 
-// isIgnoreDirective reports whether comment carries an ignore command.
+// isIgnoreDirective reports whether comment is an ignore directive: its first
+// two words, past the comment marker, are dd-iac-scan and ignore-line or
+// ignore-block, in any case. Prose that only mentions them is not one, even
+// where the scanner's comment reader would take it for one.
 func isIgnoreDirective(comment string) bool {
-	command := model.YAMLCommentCommand(comment)
-	return comment != "" && (command == model.IgnoreLine || command == model.IgnoreBlock)
+	fields := strings.Fields(strings.TrimLeft(strings.TrimSpace(comment), "#;/"))
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "dd-iac-scan") {
+		return false
+	}
+	command := model.CommentCommand(strings.ToLower(fields[1]))
+	return command == model.IgnoreLine || command == model.IgnoreBlock
 }
 
 type scalarItem struct {
