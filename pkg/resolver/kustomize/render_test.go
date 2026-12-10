@@ -3514,6 +3514,8 @@ func TestPlanFragments(t *testing.T) {
 		name  string
 		files map[string]string
 		want  []string
+		// failsClosed is set when the plan cannot tell fragments apart.
+		failsClosed bool
 	}{
 		{name: "patches of a refused root", files: map[string]string{
 			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n" + remote +
@@ -3555,10 +3557,10 @@ func TestPlanFragments(t *testing.T) {
 		{name: "unreadable entries anywhere drop no fragment", files: map[string]string{
 			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
 			"other/kustomization.yaml": "resources: {not: a list}\n",
-		}},
+		}, failsClosed: true},
 		{name: "a resource listed by an absolute path drops no fragment", files: map[string]string{
 			"app/kustomization.yaml": "resources:\n  - {repo}/app/link.yaml\npatches:\n  - path: replicas.yaml\n",
-		}},
+		}, failsClosed: true},
 		{name: "a remote-looking resource Kustomize loads as a local file is not a fragment", files: map[string]string{
 			"app/kustomization.yaml": "resources:\n  - github.com/org/repo/deploy.yaml\n  - ~deploy.yaml\n  - x/deploy@v1:a.yaml\n" +
 				"patches:\n  - path: ./github.com/org/repo/deploy.yaml\n  - path: ./~deploy.yaml\n  - path: replicas.yaml\n",
@@ -3566,15 +3568,15 @@ func TestPlanFragments(t *testing.T) {
 		}, want: []string{"app/replicas.yaml"}},
 		{name: "a resource the planner never resolves outside its directory drops no fragment", files: map[string]string{
 			"app/kustomization.yaml": "resources:\n  - ../x@v1/deploy.yaml\npatches:\n  - path: replicas.yaml\n",
-		}},
+		}, failsClosed: true},
 		{name: "a resource cloned from a file URL drops no fragment", files: map[string]string{
 			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n  - git::file:///srv/repo//app?ref=main\npatches:\n  - path: replicas.yaml\n",
-		}},
+		}, failsClosed: true},
 		{name: "a generator input listed by an absolute path drops no fragment", files: map[string]string{
 			"app/kustomization.yaml": "configMapGenerator:\n  - name: c\n    files: [{repo}/app/cm.yaml]\npatches:\n  - path: replicas.yaml\n",
-		}},
+		}, failsClosed: true},
 		{name: "remote resources keep the fragments", files: map[string]string{
-			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n  - HTTPS://example.invalid/replicas.yaml\n  - https:replicas.yaml\n" +
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n  - HTTPS://example.invalid/replicas.yaml\n  - https:replicas.yaml\n  - profile:/x.yaml\n" +
 				"  - github.com/example/repo//replicas.yaml?ref=v1\n  - github.com:example/repo//replicas.yaml?ref=v1\n" +
 				"  - git@github.com:example/repo.git//replicas.yaml\n  - ssh://git@example.invalid/repo.git//replicas.yaml\n" +
 				"  - git::example.invalid/repo.git//replicas.yaml\n  - ''\npatches:\n  - path: replicas.yaml\n",
@@ -3596,11 +3598,11 @@ func TestPlanFragments(t *testing.T) {
 		{name: "unreadable generator inputs of another kustomization file of the directory drop no fragment", files: map[string]string{
 			"app/kustomization.yaml": "patches:\n  - path: replicas.yaml\n",
 			"app/kustomization.yml":  "unknownField: x\nconfigMapGenerator: {not: a list}\n",
-		}},
+		}, failsClosed: true},
 		{name: "unreadable generator inputs anywhere drop no fragment", files: map[string]string{
 			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
 			"other/kustomization.yaml": "unknownField: x\nconfigMapGenerator: {not: a list}\n",
-		}},
+		}, failsClosed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3619,6 +3621,11 @@ func TestPlanFragments(t *testing.T) {
 			r := NewRenderer(nil, repo, 5<<20)
 			_, fragments, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
 			require.NoError(t, err)
+			if tt.failsClosed {
+				require.Nil(t, fragments)
+				return
+			}
+			require.NotNil(t, fragments)
 			got := []string{}
 			for p := range fragments {
 				rel, err := filepath.Rel(repo, p)

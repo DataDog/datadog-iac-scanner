@@ -192,11 +192,12 @@ type keptFiles map[string]struct{}
 // HTTP URL, reads an absolute path as is and joins anything else to dir
 // before it tries the entry as a remote, so a remote-looking entry such as
 // github.com/org/repo/deploy.yaml still loads a local file of that path. An
-// HTTP URL is remote; any other entry is resolved when it stays below dir, and
-// is unknown when absolute, escaping or a file: URL, which clones a local
-// repository. Only plain entries are graph edges, and none is read here.
+// HTTP URL is remote. A plain entry is resolved as a graph edge is; any other
+// is resolved when it stays below dir, and is unknown when it leaves dir, is
+// absolute or starts with file: after any git:: prefix, as a repository spec
+// that clones a local repository does. None is read.
 func (k keptFiles) add(dir, entry string, canonical func(string) (string, bool)) bool {
-	if strings.Contains(strings.ToLower(entry), "file:/") {
+	if strings.HasPrefix(strings.TrimPrefix(strings.ToLower(entry), "git::"), "file:") {
 		return false
 	}
 	if isRemoteFile(entry) {
