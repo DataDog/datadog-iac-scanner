@@ -885,9 +885,9 @@ func TestBuildModuleAttributionTransitiveBeyondOneHop(t *testing.T) {
 func TestModuleFileNameCollapsesPathsOutsideRepository(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	outside := filepath.Join(filepath.Dir(repo), "shared", "main.tf")
-	name, _ := moduleFileName(outside, repo, nil)
+	name, _, _ := moduleFileName(outside, repo, nil)
 	require.Equal(t, "main.tf", name)
-	name, _ = moduleFileName(filepath.Join(repo, "modules", "a", "main.tf"), repo, nil)
+	name, _, _ = moduleFileName(filepath.Join(repo, "modules", "a", "main.tf"), repo, nil)
 	require.Equal(t, "modules/a/main.tf", name)
 }
 

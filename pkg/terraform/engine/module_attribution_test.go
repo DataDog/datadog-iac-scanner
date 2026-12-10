@@ -524,7 +524,8 @@ func TestCallAttribution_RequiresRepositoryRootCaller(t *testing.T) {
 	repo := t.TempDir()
 	for _, caller := range []string{filepath.Join(t.TempDir(), "main.tf"), "../cache/main.tf", ""} {
 		chain := []tfeval.CallSite{{CalledFrom: caller, ModuleName: "child", Source: "./child"}}
-		require.Nil(t, callAttribution(chain, "/cache/child/main.tf", repo, nil, nil))
+		attr, _ := callAttribution(chain, "/cache/child/main.tf", repo, nil, nil)
+		require.Nil(t, attr)
 	}
 }
 
