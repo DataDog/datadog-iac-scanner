@@ -109,15 +109,55 @@ func linkedRefs(inv *inventory.Inventory) map[string][]string {
 	return refs
 }
 
+func requireModuleDefinitionParity(t *testing.T, inv *inventory.Inventory, params *Parameters) {
+	t.Helper()
+	rows := make(map[string]inventory.Resource, len(inv.Resources))
+	for _, row := range inv.Resources {
+		rows[row.ResourceRef] = row
+	}
+	refs := linkedRefs(inv)
+	for _, finding := range readSARIFRun(t, params).Results {
+		fp := finding.PartialFingerprints.DatadogFingerprint
+		require.NotEmpty(t, refs[fp], "finding %s must link to an inventory row", fp)
+		for _, ref := range refs[fp] {
+			row, ok := rows[ref]
+			require.True(t, ok, "missing inventory row %s", ref)
+			module, ok := finding.ResultProperties["module"]
+			if !ok {
+				require.Empty(t, row.ModuleDefinitionPath, "root resource %s", ref)
+				continue
+			}
+			attr := decodeSARIFModule(t, module)
+			require.NotEmpty(t, attr.ModuleCodeLocation.Filename, "missing SARIF filename for %s", ref)
+			require.Equal(t, attr.ModuleCodeLocation.Filename, row.ModuleDefinitionPath, ref)
+			require.Equal(t, attr.Version, row.ModuleVersion, ref)
+			if attr.Source != "" {
+				require.Equal(t, attr.Source, row.ModuleSource, ref)
+			}
+		}
+	}
+}
+
+func decodeSARIFModule(t *testing.T, module any) model.ModuleAttributionSARIF {
+	t.Helper()
+	data, err := json.Marshal(module)
+	require.NoError(t, err)
+	var attr model.ModuleAttributionSARIF
+	require.NoError(t, json.Unmarshal(data, &attr))
+	return attr
+}
+
 func TestInventoryLinksTerraformFindings(t *testing.T) {
 	rootTF := inventoryRootTF + "\nresource \"aws_s3_bucket\" \"pair\" {\n  count  = 2\n  bucket = \"pair-${count.index}\"\n}\n"
 	root := writeRepo(t, map[string]string{
 		"infra/main.tf":                 rootTF,
 		"infra/modules/logging/main.tf": inventoryModuleTF,
 	})
-	inv, fingerprints := scanLinks(t, terraformParams(root), inventoryTestQuery)
+	params := terraformParams(root)
+	inv, fingerprints := scanLinks(t, params, inventoryTestQuery)
 	require.NotEmpty(t, fingerprints)
 	require.Zero(t, inv.Stats.FindingsUnlinked, "every bucket finding belongs to a row")
+	requireModuleDefinitionParity(t, inv, params)
 
 	refs := linkedRefs(inv)
 	for _, fp := range fingerprints {
@@ -917,6 +957,37 @@ variable "base_name" {}
 	require.Len(t, attribution.ModulePath, 1)
 	require.Equal(t, "child", attribution.ModulePath[0].Name)
 	require.Equal(t, "local", attribution.ModulePath[0].SourceType)
+}
+
+func TestInventoryModuleDefinitionPathWithOverride(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"main.tf": `module "child" { source = "./child" }`,
+		"child/main.tf": `resource "aws_s3_bucket" "example" {
+  bucket = "example"
+  acl    = "private"
+}
+`,
+		"child/override.tf": `resource "aws_s3_bucket" "example" {
+  acl = "public-read"
+}
+`,
+	})
+	bucketRule := syntheticQuery("test-bucket-name", "terraform", "Terraform", `	input.document[i].resource.aws_s3_bucket[name].bucket == "example"
+	typ := "aws_s3_bucket"
+	key := sprintf("aws_s3_bucket.%s.bucket", [name])`)
+	params := terraformParams(root)
+	inv, fingerprints := scanLinks(t, params, bucketRule, terraformPublicACLRule)
+	require.Len(t, inv.Resources, 1)
+	require.Len(t, fingerprints, 2)
+	require.Equal(t, "child/main.tf", inv.Resources[0].ModuleDefinitionPath)
+	refs := linkedRefs(inv)
+	var filenames []string
+	for _, result := range readSARIFRun(t, params).Results {
+		require.Equal(t, []string{inv.Resources[0].ResourceRef}, refs[result.PartialFingerprints.DatadogFingerprint])
+		attr := decodeSARIFModule(t, result.ResultProperties["module"])
+		filenames = append(filenames, attr.ModuleCodeLocation.Filename)
+	}
+	require.ElementsMatch(t, []string{"child/main.tf", "child/override.tf"}, filenames)
 }
 
 func TestTerraformZeroInstancesWithoutOverrides(t *testing.T) {
