@@ -498,20 +498,22 @@ type loadGraph struct {
 	// renamesKnown; see renderRenames.
 	renames      model.KustomizeWriters
 	renamesKnown bool
-	// rootListed are the entries of the root kustomization, and entryOf maps
-	// every kustomization and file the walk reaches past them to the index,
-	// in entries order, of the only root entry it is reached through, or
-	// severalEntries.
-	rootListed map[string]bool
-	entryOf    map[string]int
+	// listed are the files and directories each kustomization's entries name,
+	// and entryOf maps every kustomization and file the walk reaches past the
+	// root's entries to the only root entry, as written, it is reached
+	// through, or severalEntries.
+	listed  map[string][]string
+	entryOf map[string]entryRef
 	// entrySites indexes, once needed, where each root entry is written; see
 	// callSite. rootReported is the root kustomization as the render root
 	// names it, which differs from rootKust when it is linked.
-	entrySites   []entrySite
+	entrySites   map[string]entrySite
 	rootReported string
-	// linked is set when an entry names a path through a symlink. Kustomize
-	// records origins lexically under the link while the walk follows its
-	// target, so a "../" past the link names another file than the one read.
+	// linked is set when an entry names a kustomization directory through a
+	// symlink. Kustomize records the origins of what it loads lexically under
+	// the link while the walk follows its target, so a "../" past the link
+	// names another file than the one read. A linked file is read and named
+	// by its own path, which the canonical path resolves.
 	linked bool
 }
 
@@ -526,29 +528,54 @@ func (r *Renderer) rootAsNamed(root, rootKust string) string {
 	return rootKust
 }
 
-// severalEntries marks a file reached through more than one root entry.
-const severalEntries = -1
-
-// recordEntry records what entry i of kust names: whether it names p through a
-// symlink, when lexical is the path as written, and for the root that p is
-// one of its entries, reached through entry i.
-func (g *loadGraph) recordEntry(kust, lexical, p string, i int) {
-	g.linked = g.linked || lexical != "" && p != lexical
-	if kust != g.rootKust {
-		return
-	}
-	if lexical != "" {
-		g.rootListed[p] = true
-	}
-	g.reachedThrough(p, i)
+// entryRef is the root entry, as written, a file is reached through, unless
+// it is reached through several.
+type entryRef struct {
+	entry   string
+	several bool
 }
 
-// reachedThrough records that node is reached through root entry i.
-func (g *loadGraph) reachedThrough(node string, i int) {
-	if j, ok := g.entryOf[node]; ok && j != i {
-		i = severalEntries
+// listEntry records that entry e of kust names p.
+func (g *loadGraph) listEntry(kust, e, p string) {
+	g.listed[kust] = append(g.listed[kust], p)
+	g.reachedFromRoot(kust, p, e)
+}
+
+// reachedFromRoot records, when kust is the root kustomization, that node is
+// reached through its entry e.
+func (g *loadGraph) reachedFromRoot(kust, node, e string) {
+	if kust == g.rootKust {
+		g.reachedThrough(node, e)
 	}
-	g.entryOf[node] = i
+}
+
+// reachedThrough records that node is reached through root entry e.
+func (g *loadGraph) reachedThrough(node, e string) {
+	g.reachedAs(node, entryRef{entry: e})
+}
+
+// reachedAs records that node is reached as ref is: through its entry, or
+// through several.
+func (g *loadGraph) reachedAs(node string, ref entryRef) {
+	if seen, ok := g.entryOf[node]; ok && (seen.several || seen.entry != ref.entry) {
+		ref.several = true
+	}
+	g.entryOf[node] = ref
+}
+
+// rootLists reports whether the root kustomization lists file itself.
+func (g *loadGraph) rootLists(file string) bool {
+	return slices.Contains(g.listed[g.rootKust], file)
+}
+
+// trusted reports whether the walk resolves the entries reaching file as
+// Kustomize does: the root kustomization is not linked from another
+// directory, no entry names a kustomization directory through a symlink, and
+// no unproven kustomization lies on the way. Kustomize records origins lexically, so past
+// a link or an unproven kustomization the file an origin names may not be the
+// one read, nor the chain the walk found the one taken.
+func (g *loadGraph) trusted(file string) bool {
+	return !g.rootLinked && !g.linked && !g.pastUnproven(file)
 }
 
 // loadGraph walks the kustomizations rootKust loads once, depth first in
@@ -560,9 +587,9 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	}
 	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
-		kusts: map[string]bool{}, past: map[string]bool{}, rootListed: map[string]bool{}, entryOf: map[string]int{},
+		kusts: map[string]bool{}, past: map[string]bool{}, listed: map[string][]string{}, entryOf: map[string]entryRef{},
 		rootReported: r.rootAsNamed(root, rootKust)}
-	children, listed := g.children, map[string][]string{}
+	children := g.children
 	const visiting, visited = 1, 2
 	state := map[string]int{}
 	var order []string
@@ -579,12 +606,11 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 			return
 		}
 		dir := filepath.Dir(kust)
-		for i, e := range entries(k) {
+		for _, e := range entries(k) {
 			g.steps++
 			lexical := filepath.Join(dir, filepath.FromSlash(e))
 			p := r.canonical(lexical)
-			listed[kust] = append(listed[kust], p)
-			g.recordEntry(kust, lexical, p, i)
+			g.listEntry(kust, e, p)
 			if _, ok := g.chains[p]; !ok {
 				g.chains[p] = slices.Clone(g.chains[kust])
 			}
@@ -605,7 +631,8 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 					g.unproven[kust] = true
 				}
 				children[kust] = append(children[kust], child)
-				g.recordEntry(kust, "", child, i)
+				g.linked = g.linked || p != lexical
+				g.reachedFromRoot(kust, child, e)
 				if _, ok := g.chains[child]; !ok {
 					g.chains[child] = append(slices.Clone(g.chains[kust]), child)
 				}
@@ -619,27 +646,27 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 		}
 	}
 	walk(rootKust)
-	g.countPaths(order, children, listed)
+	g.countPaths(order, children, g.listed)
 	g.markPast(order)
-	g.propagateEntries(order, listed)
+	g.propagateEntries(order)
 	return g
 }
 
 // propagateEntries records, in topological order, the root entry every
 // kustomization below the root and every file each lists is reached through.
 // The root's own entries were recorded by the walk.
-func (g *loadGraph) propagateEntries(order []string, listed map[string][]string) {
+func (g *loadGraph) propagateEntries(order []string) {
 	for i := len(order) - 1; i >= 0; i-- {
 		kust := order[i]
-		e, ok := g.entryOf[kust]
+		ref, ok := g.entryOf[kust]
 		if kust == g.rootKust || !ok {
 			continue
 		}
 		for _, c := range g.children[kust] {
-			g.reachedThrough(c, e)
+			g.reachedAs(c, ref)
 		}
-		for _, p := range listed[kust] {
-			g.reachedThrough(p, e)
+		for _, p := range g.listed[kust] {
+			g.reachedAs(p, ref)
 		}
 	}
 }
@@ -673,10 +700,9 @@ func (g *loadGraph) record(attr *model.KustomizeAttribution, file string) []stri
 	return c
 }
 
-// count is the paths count to file: 2 when the walk from the root to it,
-// stopping at file, passes an unproven kustomization.
+// count is the paths count to file: 2 when the walk to it is not trusted.
 func (g *loadGraph) count(file string) int {
-	if g.rootLinked || g.pastUnproven(file) {
+	if !g.trusted(file) {
 		return 2
 	}
 	return g.paths[file]

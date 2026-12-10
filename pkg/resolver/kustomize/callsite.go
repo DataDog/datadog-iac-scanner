@@ -17,9 +17,10 @@ import (
 // reported: nil when the root kustomization lists file itself or is file,
 // otherwise the root entry the walk reaches file through, as a module finding
 // is reported at its call. The entry is claimed only when it is the only one
-// reaching file and the walk resolves entries as Kustomize does: the root
-// kustomization is not linked from another directory, no entry names a path
-// through a symlink, and no unproven kustomization lies on the way; without
+// reaching file and the walk resolves entries as Kustomize does (trusted):
+// the root kustomization is not linked from another directory, no entry names
+// a kustomization directory through a symlink, and no unproven kustomization
+// lies on the way; without
 // those, a file the root lists is not proven to be loaded by it either. Otherwise
 // the root kustomization's first line stands for the render, under the name
 // the render root knows it by: overlays linking one shared file stay apart.
@@ -39,23 +40,20 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 	// Where the walk may resolve entries otherwise than Kustomize, a path it
 	// records, even one the root lists itself, does not tell how the object
 	// was loaded.
-	if g.rootLinked || g.linked || g.pastUnproven(file) {
+	if !g.trusted(file) {
 		return fallback, false
 	}
-	if g.rootListed[file] {
+	if g.rootLists(file) {
 		return nil, false
 	}
-	i, reached := g.entryOf[file]
-	if !reached || i < 0 {
+	ref, reached := g.entryOf[file]
+	if !reached || ref.several {
 		return fallback, false
 	}
 	if g.entrySites == nil {
 		g.entrySites = r.rootEntrySites(g.rootKust)
 	}
-	var at entrySite
-	if i < len(g.entrySites) {
-		at = g.entrySites[i]
-	}
+	at := g.entrySites[ref.entry]
 	held, ok := r.repositoryName(g.rootKust)
 	if at.location == nil || !ok {
 		return fallback, false
@@ -65,21 +63,13 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 	return &located, at.ignored
 }
 
-// rootEntrySites returns where each entry of the root kustomization is
-// written, in entries order, read once per render; see entryPositions.
-func (r *Renderer) rootEntrySites(rootKust string) []entrySite {
-	k, decoded := r.Kustomization(rootKust)
-	src, served := r.Source(rootKust)
-	if !decoded || !served {
-		return []entrySite{}
+// rootEntrySites indexes where the entries of the root kustomization are
+// written, read once per render; see entryPositions.
+func (r *Renderer) rootEntrySites(rootKust string) map[string]entrySite {
+	if src, served := r.Source(rootKust); served {
+		return entryPositions(src)
 	}
-	listed := entries(k)
-	positions := entryPositions(src)
-	sites := make([]entrySite, len(listed))
-	for i, e := range listed {
-		sites[i] = positions[e]
-	}
-	return sites
+	return map[string]entrySite{}
 }
 
 // repositoryName returns path relative to the renderer's root, in slash form.
@@ -158,24 +148,11 @@ func entryPositions(src []byte) map[string]entrySite {
 // head comment there too.
 func ignoredItem(n *yaml.Node) bool {
 	for _, line := range strings.Split(n.HeadComment, "\n") {
-		if isIgnoreDirective(strings.TrimSpace(line)) {
+		if model.IsIgnoreDirective(strings.TrimSpace(line)) {
 			return true
 		}
 	}
-	return isIgnoreDirective(n.LineComment)
-}
-
-// isIgnoreDirective reports whether comment is an ignore directive: its first
-// two words, past the comment marker, are dd-iac-scan and ignore-line or
-// ignore-block, in any case. Prose that only mentions them is not one, even
-// where the scanner's comment reader would take it for one.
-func isIgnoreDirective(comment string) bool {
-	fields := strings.Fields(strings.TrimLeft(strings.TrimSpace(comment), "#;/"))
-	if len(fields) < 2 || !strings.EqualFold(fields[0], "dd-iac-scan") {
-		return false
-	}
-	command := model.CommentCommand(strings.ToLower(fields[1]))
-	return command == model.IgnoreLine || command == model.IgnoreBlock
+	return model.IsIgnoreDirective(n.LineComment)
 }
 
 type scalarItem struct {

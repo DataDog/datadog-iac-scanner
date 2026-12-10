@@ -69,13 +69,6 @@ func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulne
 	} else {
 		routed = s.routing.Route(ctx, c.ruleConfigs, []model.Vulnerability{*v})
 	}
-	// After routing, which owns the location of the platform's own findings.
-	for i := range routed {
-		if call := routed[i].KustomizeCallSite; call != nil {
-			location := *call
-			routed[i].ReportLocation = &location
-		}
-	}
 	if s.kept == nil {
 		s.out = append(s.out, routed...)
 		return
