@@ -17,7 +17,10 @@ import (
 
 // renderKustomizeRoots renders the top-level kustomizations of a disk scan,
 // stores their documents for the Kubernetes parsers and returns files without
-// those the successful renders consumed. Anything not rendered is scanned raw.
+// those the successful renders consumed. Anything not rendered is scanned raw,
+// except the Kubernetes files kustomizations load only as patches,
+// replacements or transformer configurations: whatever the render outcome,
+// none of them is an object anything deploys.
 //
 // A root that is not rendered, because it failed, exceeded its time budget or
 // the phase's, is scanned as written and its findings are not bound to a
@@ -46,12 +49,13 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	// The planner reads through the renderer's confined, regular-file-only,
 	// bounded reader and canonicalizes every path through it: no repository
 	// read bypasses the render's bounds and nothing outside is matched.
-	plan, planErr := renderer.Plan(ctx, dirs, charts)
+	plan, fragments, planErr := renderer.Plan(ctx, dirs, charts)
 	if planErr != nil {
 		contextLogger.Debug().Msgf("Kustomize planning stopped, scanning as written: %v", planErr)
 	}
 
 	consumed := newConsumption()
+	consumed.fragmentInputs(services, listed, fragments)
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
@@ -229,6 +233,9 @@ type consumption struct {
 	// shared holds the directories of the roots that were not rendered, and
 	// sharedFiles the manifests they list directly.
 	shared, sharedFiles map[string]struct{}
+	// fragments holds the Kubernetes files kustomizations load only as
+	// patches, replacements or transformer configurations.
+	fragments map[string]struct{}
 }
 
 func newConsumption() *consumption {
@@ -237,6 +244,17 @@ func newConsumption() *consumption {
 		delivered:   map[string]struct{}{},
 		shared:      map[string]struct{}{},
 		sharedFiles: map[string]struct{}{},
+		fragments:   map[string]struct{}{},
+	}
+}
+
+// fragmentInputs records the planned fragments the scan lists as Kubernetes
+// files: the raw scan reads such a file as a manifest, which it is not.
+func (c *consumption) fragmentInputs(services []*Service, listed map[string]string, fragments map[string]struct{}) {
+	for p := range fragments {
+		if name, ok := listed[p]; ok && isKubernetesPlatform(sharedFilePlatform(services, name)) {
+			c.fragments[p] = struct{}{}
+		}
 	}
 }
 
@@ -278,18 +296,21 @@ func (c *consumption) rendered(services []*Service, listed map[string]string, ge
 	}
 }
 
-// without drops the files the renders replace. A file in a directory an
-// unrendered root reaches is dropped only when a document of a render stands for
-// it: otherwise that root has no render to fall back on, and a render that
-// removed its objects or fields would hide what the scan without rendering
-// reports.
+// without drops the files the renders replace and the fragments. A file in a
+// directory an unrendered root reaches is dropped only when a document of a
+// render stands for it: otherwise that root has no render to fall back on, and
+// a render that removed its objects or fields would hide what the scan without
+// rendering reports.
 func (c *consumption) without(files []provider.InventoryFile) []provider.InventoryFile {
-	if len(c.read) == 0 {
+	if len(c.read) == 0 && len(c.fragments) == 0 {
 		return files
 	}
 	kept := files[:0]
 	for _, f := range files {
 		p := absPath(f.Path)
+		if _, fragment := c.fragments[p]; fragment {
+			continue
+		}
 		_, read := c.read[p]
 		_, delivered := c.delivered[p]
 		_, shared := c.shared[filepath.Dir(p)]

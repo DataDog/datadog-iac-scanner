@@ -1000,6 +1000,23 @@ func Test_E2EKustomize(t *testing.T) {
 		})
 	}
 
+	privilegedPatch := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n" +
+		"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+	for name, extra := range map[string]string{
+		"refused by the planner": "  - https://example.invalid/extra.yaml\n",
+		"failing to render":      "  - missing.yaml\n",
+	} {
+		t.Run("a patch of a root "+name+" is not scanned as a manifest", func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":              privilegedDeployment,
+				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\n" + extra + "patches:\n  - path: privileged.yaml\n",
+				"overlays/stage/privileged.yaml":    privilegedPatch,
+			}, true, nil)
+			require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "", 12}}, got)
+		})
+	}
+
 	t.Run("a failed root does not duplicate manifests it lists outside its directories", func(t *testing.T) {
 		got, _ := scanKustomize(t, tree(map[string]string{
 			"base/kustomization.yaml":          "resources:\n  - deployment.yaml\n  - ../shared/side.yaml\n",

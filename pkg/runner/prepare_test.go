@@ -133,6 +133,50 @@ func TestRenderKustomizeCanceledPlanningScansEverythingRaw(t *testing.T) {
 	require.Equal(t, files, got, "a scan whose planning was stopped keeps every file for the raw scan")
 }
 
+func TestRenderKustomizeNeverScansPatchFilesAsManifests(t *testing.T) {
+	const remote = "  - https://example.invalid/extra.yaml\n"
+	for name, extra := range map[string]string{
+		"refused root":           remote,
+		"root failing to render": "  - missing.yaml\n",
+		"rendered root":          "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			app := filepath.Join(root, "overlays", "stage")
+			kust := filepath.Join(app, "kustomization.yaml")
+			deploy := filepath.Join(app, "deploy.yaml")
+			replicas := filepath.Join(app, "replicas.yaml")
+			shared := filepath.Join(app, "shared.yaml")
+			config := filepath.Join(app, "config.yaml")
+			otherKust := filepath.Join(root, "other", "kustomization.yaml")
+			writeFile(t, kust, "resources:\n  - deploy.yaml\n"+extra+
+				"patches:\n  - path: replicas.yaml\n  - path: shared.yaml\nconfigurations:\n  - config.yaml\n")
+			writeFile(t, deploy, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n")
+			writeFile(t, replicas, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n")
+			writeFile(t, shared, "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n")
+			writeFile(t, config, "nameReference: []\n")
+			writeFile(t, otherKust, "resources:\n  - ../overlays/stage/shared.yaml\n"+remote)
+			// config.yaml is not classified as Kubernetes: the raw scan never reads it as a manifest.
+			services := kustomizeTestServices(t, root, kust, deploy, replicas, shared, otherKust)
+			files := []provider.InventoryFile{
+				{Path: kust, Ext: ".yaml"}, {Path: deploy, Ext: ".yaml"}, {Path: replicas, Ext: ".yaml"},
+				{Path: shared, Ext: ".yaml"}, {Path: config, Ext: ".yaml"}, {Path: otherKust, Ext: ".yaml"},
+			}
+			got := renderKustomizeRoots(t.Context(), &provider.KustomizeSettings{
+				Roots: []string{app, filepath.Dir(otherKust)}, RepoPath: root, MaxFileBytes: 5 << 20,
+			}, nil, services, slices.Clone(files), "fragments", 15)
+			paths := map[string]bool{}
+			for _, f := range got {
+				paths[f.Path] = true
+			}
+			require.False(t, paths[replicas], "a file loaded only as a patch is not a manifest")
+			require.True(t, paths[shared], "a patch another kustomization lists as a resource stays as today")
+			require.True(t, paths[config], "only Kubernetes files are taken from the raw scan")
+			require.Equal(t, extra != "", paths[deploy], "a resource leaves the raw scan only when rendered")
+		})
+	}
+}
+
 func TestPrepareDiskSourcesStableDocumentIDs(t *testing.T) {
 	ctx := t.Context()
 	const multi = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n" +

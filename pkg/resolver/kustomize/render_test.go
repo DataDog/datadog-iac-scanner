@@ -1907,7 +1907,7 @@ func TestRenderChainIntermediate(t *testing.T) {
 func mustPlan(t testing.TB, dirs, charts []string, read func(string) ([]byte, error),
 	canonical func(string) (string, bool)) []PlannedRoot {
 	t.Helper()
-	roots, err := Plan(context.Background(), dirs, charts, read, canonical)
+	roots, _, err := Plan(context.Background(), dirs, charts, read, canonical)
 	require.NoError(t, err)
 	return roots
 }
@@ -2362,7 +2362,7 @@ func BenchmarkPlan(b *testing.B) {
 	canonical := func(p string) (string, bool) { return filepath.Clean(p), true }
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = Plan(context.Background(), abs, nil, content, canonical)
+		_, _, _ = Plan(context.Background(), abs, nil, content, canonical)
 	}
 }
 
@@ -2717,7 +2717,7 @@ func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	for _, f := range files {
 		dirs = append(dirs, filepath.Dir(f))
 	}
-	planned, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
+	planned, _, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
 	require.NoError(t, err)
 	for _, p := range planned {
 		if p.Dir == filepath.Join(dir, root) {
@@ -3418,11 +3418,11 @@ func TestPlanStopsWhenItsContextEnds(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), r.Canonical)
+	roots, _, err := Plan(ctx, dirs, nil, r.BoundedRead(), r.Canonical)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, roots, "a partial graph cannot say which directories are top-level, so nothing is rendered")
 
-	roots, err = r.Plan(ctx, dirs, nil)
+	roots, _, err = r.Plan(ctx, dirs, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, roots)
 	require.False(t, r.SafetyNetTripped(), "caller cancellation does not trip the safety net")
@@ -3433,14 +3433,14 @@ func TestRendererPlanSharesThePhaseBudget(t *testing.T) {
 	dirs := []string{filepath.Join(dir, "app")}
 
 	r := NewRenderer(nil, dir, 5<<20)
-	roots, err := r.Plan(context.Background(), dirs, nil)
+	roots, _, err := r.Plan(context.Background(), dirs, nil)
 	require.NoError(t, err)
 	require.Len(t, roots, 1)
 	require.False(t, r.SafetyNetTripped())
 
 	r = NewRenderer(nil, dir, 5<<20)
 	r.deadline = time.Now().Add(-time.Second)
-	roots, err = r.Plan(context.Background(), dirs, nil)
+	roots, _, err = r.Plan(context.Background(), dirs, nil)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Empty(t, roots)
 	require.True(t, r.SafetyNetTripped(), "planning past the phase budget is reported like a render that timed out")
@@ -3471,7 +3471,7 @@ func TestPlanDoesNoFilesystemWorkAfterItsContextEnds(t *testing.T) {
 		cancel()
 		return r.BoundedRead()(p)
 	}
-	_, err := Plan(ctx, dirs, nil, read, r.Canonical)
+	_, _, err := Plan(ctx, dirs, nil, read, r.Canonical)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, after, "no read starts once the context has ended, however many entries remain")
 }
@@ -3485,7 +3485,7 @@ func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
 	dirs := []string{filepath.Join(dir, "app")}
 	calls := 0
 	count := func(p string) (string, bool) { calls++; return r.Canonical(p) }
-	_, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), count)
+	_, _, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), count)
 	require.NoError(t, err)
 	total := calls
 
@@ -3499,7 +3499,169 @@ func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
 		}
 		return r.Canonical(p)
 	}
-	roots, err := Plan(ctx, dirs, nil, r.BoundedRead(), endsInLast)
+	roots, _, err := Plan(ctx, dirs, nil, r.BoundedRead(), endsInLast)
 	require.ErrorIs(t, err, context.Canceled, "the last canonicalization ran while planning the final root")
 	require.Empty(t, roots)
+}
+
+func TestPlanFragments(t *testing.T) {
+	const remote = "  - https://example.invalid/extra.yaml\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{name: "patches of a refused root", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\n" + remote +
+				"patches:\n  - path: replicas.yaml\n  - patch: '{}'\n    target: {kind: Deployment}\n",
+		}, want: []string{"app/replicas.yaml"}},
+		{name: "legacy patch files but not inline patches", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatchesStrategicMerge:\n  - smp.yaml\n  - '{}'\n" +
+				"  - |-\n    apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: web\n" +
+				"patchesJson6902:\n  - path: ops.yaml\n    target: {kind: Deployment, name: web}\n",
+		}, want: []string{"app/ops.yaml", "app/smp.yaml"}},
+		{name: "replacement and configuration files", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\nreplacements:\n  - path: repl.yaml\nconfigurations:\n  - config.yaml\n",
+		}, want: []string{"app/config.yaml", "app/repl.yaml"}},
+		{name: "capitalised and duplicate keys of an undecodable kustomization", files: map[string]string{
+			"app/kustomization.yaml": "unknownField: x\nPatches:\n  - path: first.yaml\npatches:\n  - Path: second.yaml\n" +
+				"PATCHESSTRATEGICMERGE:\n  - smp.yaml\n",
+		}, want: []string{"app/second.yaml", "app/smp.yaml"}},
+		{name: "a file another kustomization lists as a resource is not a fragment", files: map[string]string{
+			"app/kustomization.yaml":   "resources:\n  - ../other\n" + remote + "patches:\n  - path: ../shared/deploy.yaml\n",
+			"other/kustomization.yaml": "resources:\n  - ../shared/deploy.yaml\n",
+			"shared/deploy.yaml":       deployment,
+		}},
+		{name: "a resource spelled in another case is not a fragment", files: map[string]string{
+			"app/kustomization.yaml":   "resources:\n  - ../other\n" + remote + "patches:\n  - path: ../shared/deploy.yaml\n",
+			"other/kustomization.yaml": "resources:\n  - ../shared/Deploy.yaml\n",
+			"shared/deploy.yaml":       deployment,
+		}},
+		{name: "a kustomization file is never a fragment", files: map[string]string{
+			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: ../other/kustomization.yaml\n",
+			"other/kustomization.yaml": "resources: []\n",
+		}},
+		{name: "every kustomization file of a directory", files: map[string]string{
+			"app/kustomization.yaml": "patches:\n  - path: a.yaml\n",
+			"app/kustomization.yml":  "patches:\n  - path: b.yaml\n",
+		}, want: []string{"app/a.yaml", "app/b.yaml"}},
+		{name: "a patch outside the repository is ignored", files: map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: ../../outside.yaml\n",
+		}},
+		{name: "unreadable entries anywhere drop no fragment", files: map[string]string{
+			"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+			"other/kustomization.yaml": "resources: {not: a list}\n",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"outside.yaml": deployment})
+			repo := filepath.Join(dir, "repo")
+			var dirs []string
+			for p, c := range tt.files {
+				full := filepath.Join(repo, filepath.FromSlash(p))
+				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+				require.NoError(t, os.WriteFile(full, []byte(c), 0o600))
+				if IsKustomizationFile(filepath.Base(full)) {
+					dirs = append(dirs, filepath.Dir(full))
+				}
+			}
+			r := NewRenderer(nil, repo, 5<<20)
+			_, fragments, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), r.Canonical)
+			require.NoError(t, err)
+			got := []string{}
+			for p := range fragments {
+				rel, err := filepath.Rel(repo, p)
+				require.NoError(t, err)
+				got = append(got, filepath.ToSlash(rel))
+			}
+			sort.Strings(got)
+			want := tt.want
+			if want == nil {
+				want = []string{}
+			}
+			require.Equal(t, want, got)
+		})
+	}
+}
+
+func TestPlanFragmentsThroughSymlink(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: link.yaml\n",
+		"patches/replicas.yaml":  "kind: Deployment\n",
+	})
+	if err := os.Symlink(filepath.Join("..", "patches", "replicas.yaml"), filepath.Join(dir, "app", "link.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	r := NewRenderer(nil, dir, 5<<20)
+	_, fragments, err := Plan(context.Background(), []string{filepath.Join(dir, "app")}, nil, r.BoundedRead(), r.Canonical)
+	require.NoError(t, err)
+	require.Equal(t, map[string]struct{}{filepath.Join(dir, "patches", "replicas.yaml"): {}}, fragments,
+		"a patch reached through a symlink is its target")
+}
+
+func TestPlanFragmentsNeedEveryScannedKustomization(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"outside/kustomization.yaml": "resources:\n  - deploy.yaml\n",
+		"repo/app/deploy.yaml":       deployment,
+		"repo/other/kustomization.yaml": "resources:\n  - https://example.invalid/extra.yaml\n" +
+			"patches:\n  - path: ../app/deploy.yaml\n",
+	})
+	repo := filepath.Join(dir, "repo")
+	if err := os.Symlink(filepath.Join("..", "..", "outside", "kustomization.yaml"), filepath.Join(repo, "app", "kustomization.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	r := NewRenderer(nil, repo, 5<<20)
+	_, fragments, err := Plan(context.Background(), []string{filepath.Join(repo, "app"), filepath.Join(repo, "other")},
+		nil, r.BoundedRead(), r.Canonical)
+	require.NoError(t, err)
+	require.Nil(t, fragments, "a kustomization the planner may not read might list the patch as a resource")
+}
+
+func TestPlanFragmentsSurviveAStopOnceTheGraphIsRead(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+	want := map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}
+
+	calls := 0
+	count := func(p string) (string, bool) { calls++; return r.Canonical(p) }
+	_, _, err := Plan(context.Background(), dirs, nil, r.BoundedRead(), count)
+	require.NoError(t, err)
+	total := calls
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls = 0
+	endsInLast := func(p string) (string, bool) {
+		calls++
+		if calls == total {
+			cancel() // the last canonicalization plans the last root, after the graph is read
+		}
+		return r.Canonical(p)
+	}
+	roots, fragments, err := Plan(ctx, dirs, nil, r.BoundedRead(), endsInLast)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, roots)
+	require.Equal(t, want, fragments, "the fragments of a fully read graph do not depend on root selection")
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	inFragments := func(p string) (string, bool) {
+		if filepath.Base(p) == "replicas.yaml" {
+			cancel() // only fragmentInputs canonicalizes a patch path
+		}
+		return r.Canonical(p)
+	}
+	_, fragments, err = Plan(ctx, dirs, nil, r.BoundedRead(), inFragments)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, fragments, "an entry skipped after the end could be a resource")
+
+	canceled, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	_, fragments, err = Plan(canceled, dirs, nil, r.BoundedRead(), r.Canonical)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, fragments, "a graph not read in full cannot prove a file is never a resource")
 }

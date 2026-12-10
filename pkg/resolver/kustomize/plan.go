@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 
 	"sigs.k8s.io/kustomize/api/types"
@@ -19,6 +20,9 @@ type plannedKustomization struct {
 	// dependencies are the local graph edges when k could not be decoded for
 	// rendering.
 	dependencies []string
+	// fragments are the entries k loads only as patches, replacements or
+	// transformer configurations, as written.
+	fragments []string
 	// edgesKnown is false when the edges could not be read at all; every root
 	// whose closure includes the node is then skipped.
 	edgesKnown bool
@@ -63,11 +67,15 @@ type PlannedRoot struct {
 // A kustomization whose edges cannot be read fails only the roots that reach
 // it: they come back with Skip set, and every other root is planned.
 //
+// Fragments are the files the graph's kustomizations load only as patches,
+// replacements or transformer configurations; see fragmentInputs.
+//
 // Planning stops when ctx ends and returns its error with no roots: a partial
 // graph cannot tell which directories are top-level, so nothing is rendered
-// and every file is scanned as written.
+// and every file is scanned as written. Fragments survive a stop once the
+// whole graph was read, and are nil when it was not.
 func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]byte, error),
-	canonical func(string) (string, bool)) ([]PlannedRoot, error) {
+	canonical func(string) (string, bool)) (roots []PlannedRoot, fragments map[string]struct{}, err error) {
 	read, canonical = stoppable(ctx, read, canonical)
 	known := make(map[string]bool, len(dirs))
 	display := make(map[string]string, len(dirs))
@@ -91,15 +99,57 @@ func Plan(ctx context.Context, dirs, chartRoots []string, read func(string) ([]b
 	queue := make([]string, 0, len(known))
 	for d := range known {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		kusts[d] = loadKustomization(d, read)
 		queue = append(queue, d)
 	}
 	if err := discoverDependencies(ctx, kusts, queue, read, canonical); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return selectRoots(ctx, known, display, charts, kusts, canonical)
+	fragments = fragmentInputs(kusts, canonical)
+	if ctx.Err() != nil {
+		// A canonicalization skipped after the end could hide a resource entry.
+		fragments = nil
+	}
+	roots, err = selectRoots(ctx, known, display, charts, kusts, canonical)
+	return roots, fragments, err
+}
+
+// fragmentInputs returns the files the kustomizations of the graph load only
+// as patches, replacements or transformer configurations, and none of them
+// as a resource, base or component. Kustomize reads such a file into a
+// transformer, never into the output. It is nil when the entries of a
+// kustomization could not be read, or when a directory the scan found a
+// kustomization in has none the planner may read, as when it links outside
+// the repository: that one might list a file as a resource. Resources match
+// without regard to case, so on a case-insensitive filesystem two spellings
+// of one file never make it a fragment; elsewhere the fold only keeps more.
+func fragmentInputs(kusts map[string]plannedKustomization, canonical func(string) (string, bool)) map[string]struct{} {
+	fragments := map[string]struct{}{}
+	resources := map[string]struct{}{}
+	for dir, node := range kusts {
+		if !node.edgesKnown || !node.found {
+			return nil
+		}
+		for _, child := range canonicalChildren(dir, node, canonical) {
+			resources[strings.ToLower(child)] = struct{}{}
+		}
+		for _, entry := range node.fragments {
+			if !isPlainLocalPath(entry) {
+				continue
+			}
+			if p, ok := canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok && !IsKustomizationFile(filepath.Base(p)) {
+				fragments[p] = struct{}{}
+			}
+		}
+	}
+	for p := range fragments {
+		if _, ok := resources[strings.ToLower(p)]; ok {
+			delete(fragments, p)
+		}
+	}
+	return fragments
 }
 
 // stoppable makes read and canonical do no filesystem work once ctx has ended.
@@ -218,7 +268,8 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		k, refused := decodeKustomizationForPlan(content)
 		if k != nil {
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, dependencies: kustomizationDependencies(k), edgesKnown: true, found: true,
+				k: k, refused: refused, dependencies: kustomizationDependencies(k),
+				fragments: kustomizationFragments(k), edgesKnown: true, found: true,
 			})
 			continue
 		}
@@ -227,7 +278,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 			return unknown
 		}
 		files = append(files, plannedKustomization{
-			refused: true, dependencies: dependencies, edgesKnown: true, found: true,
+			refused: true, dependencies: dependencies, fragments: decodePlanFragments(content), edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -239,6 +290,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
 	for _, file := range files {
 		combined.dependencies = append(combined.dependencies, file.dependencies...)
+		combined.fragments = append(combined.fragments, file.fragments...)
 	}
 	return combined
 }
@@ -248,6 +300,66 @@ func kustomizationDependencies(k *types.Kustomization) []string {
 	paths = append(paths, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
 	paths = append(paths, k.Components...)
 	return paths
+}
+
+// kustomizationFragments lists the files k loads only into transformers: the
+// paths of patches, patchesJson6902 and replacements, the patchesStrategicMerge
+// entries that are not patch content, and configurations.
+func kustomizationFragments(k *types.Kustomization) []string {
+	paths := append([]string(nil), k.Configurations...)
+	for _, p := range k.Patches {
+		paths = append(paths, p.Path)
+	}
+	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
+		paths = append(paths, p.Path)
+	}
+	for _, r := range k.Replacements {
+		paths = append(paths, r.Path)
+	}
+	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
+		if !IsInlinePatch(string(p)) {
+			paths = append(paths, string(p))
+		}
+	}
+	return paths
+}
+
+// decodePlanFragments reads the fragment entries of a kustomization Kustomize
+// refuses to decode, keys matched as decodePlanDependencies matches them. It
+// decodes on its own so a malformed patch list never hides the graph edges;
+// such a list yields no fragment and its files stay in the raw scan.
+func decodePlanFragments(content []byte) []string {
+	raw, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil
+	}
+	type pathEntry struct {
+		Path string `json:"path"`
+	}
+	var f struct {
+		Patches               []pathEntry `json:"patches"`
+		PatchesJSON6902       []pathEntry `json:"patchesJson6902"`
+		Replacements          []pathEntry `json:"replacements"`
+		PatchesStrategicMerge []string    `json:"patchesStrategicMerge"`
+		Configurations        []string    `json:"configurations"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil
+	}
+	k := types.Kustomization{Configurations: f.Configurations}
+	for _, p := range f.Patches {
+		k.Patches = append(k.Patches, types.Patch{Path: p.Path})
+	}
+	for _, p := range f.PatchesJSON6902 {
+		k.PatchesJson6902 = append(k.PatchesJson6902, types.Patch{Path: p.Path}) //nolint:staticcheck // legacy field
+	}
+	for _, r := range f.Replacements {
+		k.Replacements = append(k.Replacements, types.ReplacementField{Path: r.Path})
+	}
+	for _, p := range f.PatchesStrategicMerge {
+		k.PatchesStrategicMerge = append(k.PatchesStrategicMerge, types.PatchStrategicMerge(p)) //nolint:staticcheck // legacy field
+	}
+	return kustomizationFragments(&k)
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that
