@@ -61,7 +61,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
 	}
-	mode := r.renameMode(res.Reads)
+	mode := r.renameMode(res.Reads, res.LoadedDirs)
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
@@ -165,7 +165,7 @@ var affixSkipped = map[string]bool{"CustomResourceDefinition": true, "APIService
 // (generatorEntries) for either. Reads are symlink-resolved: a kustomization
 // is known by its decoded entry whatever the target file is named, and one
 // named as a kustomization without an entry is unproven.
-func (r *Renderer) renameMode(reads []string) renameMode {
+func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) renameMode {
 	mode := renameNone
 	var gens generatorEntries
 	for _, p := range reads {
@@ -179,8 +179,8 @@ func (r *Renderer) renameMode(reads []string) renameMode {
 		switch {
 		case !ok || !gens.add(k):
 			return renameAny
-		case !renames(k, nil):
-		case !renames(k, affixFields) && k.Kind != types.ComponentKind:
+		case !r.renames(kustomizationDirs(p, loadedDirs), k, nil):
+		case !r.renames(kustomizationDirs(p, loadedDirs), k, affixFields) && k.Kind != types.ComponentKind:
 			mode = renameAffix
 		default:
 			return renameAny
@@ -230,13 +230,38 @@ var identitySafe = map[string]bool{
 	"SortOptions": true, "BuildMetadata": true,
 }
 
-// renames reports whether k sets a field that can rename an object: one
-// outside identitySafe and also, labels with their own field specs, which can target
-// metadata/name.
-func renames(k *types.Kustomization, also map[string]bool) bool {
+// kustomizationDirs returns the directories the kustomization file at path
+// was loaded from, which Kustomize resolves its entries from: its own, unless
+// it is linked from others.
+func kustomizationDirs(path string, loadedDirs map[string][]string) []string {
+	if dirs := loadedDirs[path]; len(dirs) > 0 {
+		return dirs
+	}
+	return []string{filepath.Dir(path)}
+}
+
+// renames reports whether k, loaded from dirs, sets a field that can rename an
+// object: one outside identitySafe and also, patches and replacements unless
+// keepsIdentity proves they cannot from each of dirs, and labels with their
+// own field specs, which can target metadata/name.
+func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[string]bool) bool {
 	v := reflect.ValueOf(k).Elem()
+	patchesSafe := -1
 	for i := 0; i < v.NumField(); i++ {
-		if n := v.Type().Field(i).Name; !v.Field(i).IsZero() && !identitySafe[n] && !also[n] {
+		n := v.Type().Field(i).Name
+		if v.Field(i).IsZero() || identitySafe[n] || also[n] {
+			continue
+		}
+		if !patchFields[n] {
+			return true
+		}
+		if patchesSafe < 0 {
+			patchesSafe = 0
+			if r.keepsIdentity(dirs, k) {
+				patchesSafe = 1
+			}
+		}
+		if patchesSafe == 0 {
 			return true
 		}
 	}
