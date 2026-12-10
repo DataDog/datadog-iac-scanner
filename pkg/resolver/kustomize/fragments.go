@@ -29,7 +29,7 @@ func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]stru
 		return nil
 	}
 	read, canonical := stoppable(ctx, r.BoundedRead(), r.Canonical)
-	fragments := findFragments(append(append([]string(nil), dirs...), others...), read, canonical, r.fsys.Stat)
+	fragments := findFragments(ctx, append(append([]string(nil), dirs...), others...), read, canonical, r.fsys.Stat)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
 		return nil
@@ -100,10 +100,10 @@ func isKustomizationName(name string) bool {
 // which the planner never probes; a repository cloned from a file:// URL; an
 // entry that leaves the repository; a kustomization that cannot be read, whose
 // generator inputs cannot be read or that runs plugins; a kustomization file
-// name that resolves outside the repository, as a link out of it does; or a
-// kept file it cannot stat or compare. A file is kept when the path of an
+// name that resolves outside the repository, as a link out of it does; a
+// kept file it cannot stat or compare; or ctx ending first. A file is kept when the path of an
 // entry names it, by whatever spelling, link or case: stat tells.
-func findFragments(dirs []string, read func(string) ([]byte, error),
+func findFragments(ctx context.Context, dirs []string, read func(string) ([]byte, error),
 	canonical func(string) (string, bool), stat func(string) (fs.FileInfo, error)) map[string]struct{} {
 	f := &fragmentFinder{
 		read: read, canonical: canonical, nodes: map[string]plannedKustomization{},
@@ -123,7 +123,7 @@ func findFragments(dirs []string, read func(string) ([]byte, error),
 			return nil
 		}
 	}
-	return f.fragments(stat)
+	return f.fragments(ctx, stat)
 }
 
 type fragmentFinder struct {
@@ -217,10 +217,16 @@ func (f *fragmentFinder) keep(path string) {
 // one file when they are equal or stat as the same file, as a hard link, a
 // case-insensitive or a normalization-insensitive filesystem allows. It
 // returns nil when a kept file cannot be compared: a filesystem that does not
-// serve the operating system's file information cannot tell a hard link.
-func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error)) map[string]struct{} {
+// serve the operating system's file information cannot tell a hard link. It
+// also returns nil once ctx ends, checked before every stat and comparison:
+// either can take long on a slow filesystem, and on Windows a comparison
+// opens the files.
+func (f *fragmentFinder) fragments(ctx context.Context, stat func(string) (fs.FileInfo, error)) map[string]struct{} {
 	bySize := map[int64][]fs.FileInfo{}
 	for p := range f.kept {
+		if ctx.Err() != nil {
+			return nil
+		}
 		info, err := stat(p)
 		if err != nil {
 			if isAbsent(err) {
@@ -228,33 +234,45 @@ func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error)) map[s
 			}
 			return nil
 		}
-		if !os.SameFile(info, info) {
+		if ctx.Err() != nil || !sameFile(info, info) {
 			return nil
 		}
 		bySize[info.Size()] = append(bySize[info.Size()], info)
 	}
 	out := map[string]struct{}{}
 	for p := range f.candidates {
+		if ctx.Err() != nil {
+			return nil
+		}
 		if _, kept := f.kept[p]; kept {
 			continue
 		}
 		info, err := stat(p)
-		if err != nil || !info.Mode().IsRegular() || sameAsAny(info, bySize[info.Size()]) {
+		if err != nil || !info.Mode().IsRegular() || sameAsAny(ctx, info, bySize[info.Size()]) {
 			continue
 		}
 		out[p] = struct{}{}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	return out
 }
 
-func sameAsAny(info fs.FileInfo, others []fs.FileInfo) bool {
+// sameAsAny reports whether info is the same file as one of others. It
+// compares nothing once ctx ends and reports true, so the caller keeps the
+// file; the caller then returns nil.
+func sameAsAny(ctx context.Context, info fs.FileInfo, others []fs.FileInfo) bool {
 	for _, o := range others {
-		if os.SameFile(info, o) {
+		if ctx.Err() != nil || sameFile(info, o) {
 			return true
 		}
 	}
 	return false
 }
+
+// sameFile is os.SameFile; tests count the comparisons through it.
+var sameFile = os.SameFile
 
 // isAbsoluteEntry reports whether Kustomize does not join entry to its
 // directory: an absolute path, or on Windows one with a volume. The planner

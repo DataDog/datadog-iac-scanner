@@ -3884,7 +3884,7 @@ func TestFragmentsNeedEveryKustomization(t *testing.T) {
 			r := NewRenderer(nil, repo, 5<<20)
 			require.Nil(t, r.Fragments(context.Background(), dirs),
 				"a kustomization the planner may not read might list the patch as a resource")
-			require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat),
+			require.Nil(t, findFragments(context.Background(), dirs, r.BoundedRead(), r.Canonical, os.Stat),
 				"whether or not the repository walk reaches it first")
 		})
 	}
@@ -3914,7 +3914,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 	r := NewRenderer(nil, dir, 5<<20)
 	dirs := []string{filepath.Join(dir, "app")}
 	replicas := map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}
-	require.Equal(t, replicas, findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat))
+	require.Equal(t, replicas, findFragments(context.Background(), dirs, r.BoundedRead(), r.Canonical, os.Stat))
 
 	// An info os.SameFile cannot compare cannot tell the link from another file.
 	opaque := func(p string) (fs.FileInfo, error) {
@@ -3924,7 +3924,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 		}
 		return struct{ fs.FileInfo }{info}, nil
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, opaque), "a kept file that cannot be compared")
+	require.Nil(t, findFragments(context.Background(), dirs, r.BoundedRead(), r.Canonical, opaque), "a kept file that cannot be compared")
 
 	denied := func(p string) (fs.FileInfo, error) {
 		if filepath.Base(p) == "deploy.yaml" {
@@ -3932,7 +3932,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 		}
 		return os.Stat(p)
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, denied), "a kept file that cannot be compared")
+	require.Nil(t, findFragments(context.Background(), dirs, r.BoundedRead(), r.Canonical, denied), "a kept file that cannot be compared")
 }
 
 func TestFragmentsNeedEveryDirectoryListed(t *testing.T) {
@@ -3973,7 +3973,7 @@ func TestFragmentsStopWithTheirContext(t *testing.T) {
 		}
 		return r.Canonical(p)
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), refuseLast, os.Stat))
+	require.Nil(t, findFragments(context.Background(), dirs, r.BoundedRead(), refuseLast, os.Stat))
 	require.Positive(t, calls)
 
 	// The context ends once the graph is walked: what was skipped is unknown.
@@ -3984,6 +3984,74 @@ func TestFragmentsStopWithTheirContext(t *testing.T) {
 
 	require.Nil(t, r.Fragments(context.Background(), []string{filepath.Dir(dir)}), "a scanned directory outside the repository")
 	require.Nil(t, NewRenderer(nil, dir, 8).Fragments(context.Background(), dirs), "a kustomization the reader refuses")
+}
+
+func TestFragmentsStopComparingWhenTheirContextEnds(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n  - a.yaml\n  - b.yaml\npatches:\n  - path: p.yaml\n  - path: q.yaml\n",
+		"app/a.yaml":             deployment,
+		"app/b.yaml":             deployment,
+		"app/p.yaml":             deployment,
+		"app/q.yaml":             deployment,
+	})
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+	candidate := func(p string) bool {
+		return strings.HasPrefix(filepath.Base(p), "p.") || strings.HasPrefix(filepath.Base(p), "q.")
+	}
+	resource := func(p string) bool {
+		return strings.HasPrefix(filepath.Base(p), "a.") || strings.HasPrefix(filepath.Base(p), "b.")
+	}
+	// The context ends at the nth stat of a kept file that exists, or of a
+	// candidate, or before the first when n is 0.
+	for name, tt := range map[string]struct {
+		candidates bool
+		n          int
+	}{
+		"before the comparisons": {n: 0},
+		"on a kept file":         {n: 1},
+		"on the first candidate": {candidates: true, n: 1},
+		"on the last candidate":  {candidates: true, n: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.n == 0 {
+				cancel()
+			}
+			seen, after, compared := 0, 0, 0
+			stat := func(p string) (fs.FileInfo, error) {
+				if ctx.Err() != nil {
+					after++
+				}
+				if tt.candidates && candidate(p) || !tt.candidates && resource(p) {
+					if seen++; seen == tt.n {
+						cancel()
+					}
+				}
+				return os.Stat(p)
+			}
+			sameFile = func(a, b fs.FileInfo) bool {
+				if ctx.Err() != nil {
+					compared++
+				}
+				return os.SameFile(a, b)
+			}
+			t.Cleanup(func() { sameFile = os.SameFile })
+			require.Nil(t, findFragments(ctx, dirs, r.BoundedRead(), r.Canonical, stat), "the end drops nothing")
+			require.Zero(t, after, "no stat after the end")
+			require.Zero(t, compared, "no comparison after the end")
+		})
+	}
+
+	a, err := os.Stat(filepath.Join(dir, "app", "a.yaml"))
+	require.NoError(t, err)
+	b, err := os.Stat(filepath.Join(dir, "app", "b.yaml"))
+	require.NoError(t, err)
+	require.False(t, sameAsAny(context.Background(), a, []fs.FileInfo{b}))
+	ended, end := context.WithCancel(context.Background())
+	end()
+	require.True(t, sameAsAny(ended, a, []fs.FileInfo{b}), "no comparison after the end: the file stays kept")
 }
 
 // cancelOnStat ends a context when a file named base is stat'ed.
