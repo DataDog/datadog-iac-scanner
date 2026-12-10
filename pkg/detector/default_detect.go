@@ -23,6 +23,10 @@ const (
 	// injected into the remapped plan document (see pkg/parser/json/tfplan.go),
 	// so a bare resource-level searchKey can resolve structurally too.
 	tfPlanMinAttributePathLen = 3
+	// planResourcesSection is the plan section line detection roots plan search keys at.
+	planResourcesSection = "resource"
+	// planChangesSection is the plan's change list.
+	planChangesSection = "resource_changes"
 )
 
 type defaultDetectLine struct {
@@ -62,18 +66,7 @@ func (d defaultDetectLine) detect(ctx context.Context, file *model.FileMetadata,
 		return result, nil
 	}
 
-	// Terraform plan JSON is remapped under a top-level "resource" key, so the
-	// resource block has no source text to match. Resolve the searchKey path
-	// structurally (mirroring the legacy searchLine) before any text matching.
-	if file.Kind == model.KindTerraformPlan {
-		if result := detectTerraformPlanLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
-			return *result, nil
-		}
-	}
-
-	// Deep anchored keys (e.g. Ansible's "name={{task}}.{{module}}.policy.Statement[0].Principal")
-	// resolve structurally: the text matcher cannot advance through bracket indices.
-	if result := detectAnchoredLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
+	if result := structuralLine(searchKey, file, detector.ResolvedFile, outputLines, lines); result != nil {
 		return *result, nil
 	}
 
@@ -144,6 +137,36 @@ func (d defaultDetectLine) detect(ctx context.Context, file *model.FileMetadata,
 	}, unmatched
 }
 
+// structuralLine returns the lines of searchKey in file resolved from its line-info document, as a
+// Terraform plan's resource paths and deep anchored keys are, without text matching: nil for a key
+// the text matcher locates.
+func structuralLine(searchKey string, file *model.FileMetadata, resolvedFile string, outputLines int,
+	lines []string) *model.VulnerabilityLines {
+	// Terraform plan JSON is remapped under a top-level "resource" key, so the
+	// resource block has no source text to match. Resolve the searchKey path
+	// structurally (mirroring the legacy searchLine) before any text matching.
+	if file.Kind == model.KindTerraformPlan {
+		if result := detectTerraformPlanLine(searchKey, file, resolvedFile, outputLines, lines); result != nil {
+			return result
+		}
+	}
+	// Deep anchored keys (e.g. Ansible's "name={{task}}.{{module}}.policy.Statement[0].Principal")
+	// resolve structurally: the text matcher cannot advance through bracket indices.
+	return detectAnchoredLine(searchKey, file, resolvedFile, outputLines, lines)
+}
+
+// DetectedColumns returns the columns line detection gives searchKey on line of file, whose line-info
+// document it reads: none (0) for a key it resolves from that document, else, as for a line its
+// text matcher matches, the line's indent and its length.
+func DetectedColumns(file *model.FileMetadata, searchKey string, line int) (start, end int) {
+	lines := file.Lines()
+	if line < 1 || line > len(lines) || structuralLine(searchKey, file, file.FilePath, 0, lines) != nil {
+		return 0, 0
+	}
+	text := lines[line-1]
+	return strings.Index(text, strings.TrimSpace(text)), len(text)
+}
+
 // detectTerraformPlanLine resolves a plan searchKey (e.g. "type[name].attr")
 // against the remapped "resource.type.name" document. Returns nil when the path
 // cannot be resolved so the caller can fall back to text matching.
@@ -188,7 +211,7 @@ func detectTerraformPlanLine(
 
 // LineInfoSections returns the sections of a file's line-info document, beyond
 // the ones it always holds, that line detection reads to locate searchKey:
-// for a Terraform plan, prior-state data or changes under an explicit path,
+// for a Terraform plan, data sources or changes under an explicit path,
 // and both sections for deep anchors, which search the document as a whole.
 func LineInfoSections(kind model.FileKind, searchKey string) []string {
 	if kind != model.KindTerraformPlan {
@@ -200,15 +223,16 @@ func LineInfoSections(kind model.FileKind, searchKey string) []string {
 	segments, extracted := splitSearchKeySegments(searchKey)
 	if _, rest, anchored := parseAnchoredPrefix(segments, extracted); anchored {
 		if hasNumericIndex(expandKeyPath(rest, extracted)) {
-			return []string{"data", "resource_changes"}
+			return []string{"data", planChangesSection}
 		}
 		return nil
 	}
-	if comps := expandSearchKeyPath(searchKey); len(comps) > 0 {
-		switch comps[0] {
-		case "resource_changes", "data":
-			return []string{comps[0]}
-		}
+	comps := expandSearchKeyPath(searchKey)
+	if _, ok := changeListPath(comps); ok {
+		return []string{planChangesSection}
+	}
+	if len(comps) > 0 && comps[0] == "data" {
+		return []string{"data"}
 	}
 	return nil
 }
@@ -274,14 +298,29 @@ func encodedAttributePath(path []string, doc map[string]interface{}) ([]string, 
 
 // terraformPlanPath turns a plan searchKey into structural path components for
 // GetLineBySearchLine, rooted at the plan's top-level "resource" key; see
-// expandSearchKeyPath for the expansion rules.
+// expandSearchKeyPath for the expansion rules. A key rooted at the change list
+// (see changeListPath) is a path from the plan's root instead.
 func terraformPlanPath(searchKey string) ([]string, bool) {
 	comps := expandSearchKeyPath(searchKey)
-	explicitResourcePath := len(comps) > 0 && comps[0] == "resource"
+	if path, ok := changeListPath(comps); ok {
+		return path, true
+	}
+	explicitResourcePath := len(comps) > 0 && comps[0] == planResourcesSection
 	if explicitResourcePath {
 		comps = comps[1:]
 	}
-	return append([]string{"resource"}, comps...), explicitResourcePath
+	return append([]string{planResourcesSection}, comps...), explicitResourcePath
+}
+
+// changeListPath returns the plan path of a key rooted at resource_changes,
+// with or without the explicit "resource" root: one naming a change by its
+// position, as a finding on a deposed object or on a resource only the change
+// list holds does.
+func changeListPath(comps []string) ([]string, bool) {
+	if len(comps) > 1 && comps[0] == planResourcesSection && comps[1] == planChangesSection {
+		comps = comps[1:]
+	}
+	return comps, len(comps) > 0 && comps[0] == planChangesSection
 }
 
 // handleArrayIndex handles paths that contain numeric segments. It first attempts a

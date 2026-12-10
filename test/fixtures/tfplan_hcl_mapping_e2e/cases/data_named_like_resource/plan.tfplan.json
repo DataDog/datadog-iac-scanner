@@ -1,0 +1,28 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.5.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0, "values": {"acl": "public-read"},
+     "sensitive_values": {}},
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "schema_version": 0, "values": {}, "sensitive_values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"acl": "public-read"},
+                "after_unknown": {"bucket": true, "id": true}, "before_sensitive": false, "after_sensitive": {}}},
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "action_reason": "read_because_config_unknown",
+     "change": {"actions": ["read"], "before": null, "after": {},
+                "after_unknown": {"bucket": true, "id": true}, "before_sensitive": false, "after_sensitive": {}}}
+  ],
+  "configuration": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "provider_config_key": "aws", "expressions": {"acl": {"constant_value": "public-read"}}, "schema_version": 0},
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "provider_config_key": "aws", "expressions": {"bucket": {"references": ["aws_s3_bucket.this.id", "aws_s3_bucket.this"]}},
+     "schema_version": 0}
+  ]}}
+}

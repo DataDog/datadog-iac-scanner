@@ -30,7 +30,9 @@ type FindingLocator interface {
 	LineInfoSections(file *model.FileMetadata) []string
 	// Locate returns the lines of a finding of a platform's rule on file, with the search key,
 	// resource type and resource name the rule reported, in the source file declaring it, d
-	// detecting its lines; ok is false when the finding stays on file.
+	// detecting its lines. A finding no other source declares can be returned on file with what
+	// the locator knows of it, such as its plan resource. ok is false when the locator has nothing
+	// to add: the caller detects the finding in file as usual.
 	Locate(ctx context.Context, file *model.FileMetadata, platform, searchKey, resourceType, resourceName string,
 		d *detector.DetectLine) (lines model.VulnerabilityLines, ok bool)
 }

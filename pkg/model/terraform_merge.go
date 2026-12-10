@@ -17,8 +17,10 @@ import (
 // both HCL and plan findings are among them, which happens once plan-to-HCL mapping gives the plan
 // findings the HCL finding's identity, the finding is reported as the HCL scan reports it
 // (location, module attribution, fix, value): the first HCL finding in CompareFindings order, marked
-// TerraformSourceTFPlanHCL. The result depends neither on the order of findings nor on how they are
-// grouped when merged in steps.
+// TerraformSourceTFPlanHCL. Either way, a finding standing for plan findings carries the change
+// action that matters most among them, such as for the instances of a counted resource, and is
+// importing when any of them is. The result depends neither on the order of findings nor on how
+// they are grouped when merged in steps.
 func MergeDuplicates(findings ...*Vulnerability) Vulnerability {
 	first := firstFinding(findings, nil)
 	if firstFinding(findings, hasPlanSource) == nil {
@@ -26,10 +28,13 @@ func MergeDuplicates(findings ...*Vulnerability) Vulnerability {
 	}
 	base := firstFinding(findings, hasHCLSource)
 	if base == nil {
-		return *first
+		out := *first
+		out.ChangeAction, out.ChangeImporting = mostSignificantChangeAction(findings), anyImporting(findings)
+		return out
 	}
 	out := *base
 	out.TerraformSource = TerraformSourceTFPlanHCL
+	out.ChangeAction, out.ChangeImporting = mostSignificantChangeAction(findings), anyImporting(findings)
 	return out
 }
 
@@ -46,6 +51,33 @@ func firstFinding(findings []*Vulnerability, source func(string) bool) *Vulnerab
 		}
 	}
 	return first
+}
+
+// mostSignificantChangeAction returns the change action that matters most among the plan findings of
+// findings (see MostSignificantChangeAction).
+func mostSignificantChangeAction(findings []*Vulnerability) string {
+	action, found := "", false
+	for _, v := range findings {
+		if !hasPlanSource(v.TerraformSource) {
+			continue
+		}
+		if !found {
+			action, found = v.ChangeAction, true
+			continue
+		}
+		action = MostSignificantChangeAction(action, v.ChangeAction)
+	}
+	return action
+}
+
+// anyImporting tells whether any plan finding of findings imports its resource.
+func anyImporting(findings []*Vulnerability) bool {
+	for _, v := range findings {
+		if hasPlanSource(v.TerraformSource) && v.ChangeImporting {
+			return true
+		}
+	}
+	return false
 }
 
 // alignUnresolvedModuleInstances gives a plan finding mapped into a module instance the HCL scan

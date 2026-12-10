@@ -180,6 +180,7 @@ func TestJson_parseTFPlan(t *testing.T) {
 									"references": []interface{}{"random_id.suffix"},
 								},
 							},
+							"plan_action": "create",
 						},
 					},
 				},
@@ -2502,6 +2503,11 @@ func TestParseTFPlanMetaLineInfoRepeatedChangeKeys(t *testing.T) {
 		"delete then unknown": `"change":{"actions":["delete"]},"change":{"after_unknown":{"id":true}}`,
 		"unknown then delete": `"change":{"after_unknown":{"id":true}},"change":{"actions":["delete"]}`,
 		"read then unknown":   `"change":{"actions":["read"],"after_unknown":{"id":true}},"change":{"after_unknown":null}`,
+		"import":              `"change":{"actions":["no-op"],"importing":{"id":"x"}}`,
+		"null import":         `"change":{"actions":["no-op"],"importing":null}`,
+		"import then none":    `"change":{"actions":["no-op"],"importing":{"id":"x"}},"change":{"actions":["no-op"]}`,
+		"none then import":    `"change":{"actions":["update"]},"change":{"actions":["no-op"],"importing":{}}`,
+		"import then null":    `"change":{"actions":["no-op"],"importing":{"id":"x"},"importing":null}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := []byte(`{"format_version":"1.2",
@@ -2516,6 +2522,62 @@ func TestParseTFPlanMetaLineInfoRepeatedChangeKeys(t *testing.T) {
 			require.Equal(t, whole[TfplanMetaKey], got)
 		})
 	}
+}
+
+// A deposed object left by an interrupted replacement shares the live resource's address: the
+// metadata-only parse keeps the live resource's action, as the whole parse does, and the parse
+// rules read reports that action, not the deposed object's own change.
+func TestParseTFPlanMetaLineInfoDeposedChange(t *testing.T) {
+	for name, tc := range map[string]struct{ changes, action string }{
+		"deposed first": {`{"address":"aws_s3_bucket.b","deposed":"00000001","change":{"actions":["delete"]}},{"address":"aws_s3_bucket.b","change":{"actions":["create"]}}`, "create"},
+		"deposed last":  {`{"address":"aws_s3_bucket.b","change":{"actions":["update"]}},{"address":"aws_s3_bucket.b","deposed":"00000001","change":{"actions":["delete"]}}`, "update"},
+		"null deposed":  {`{"address":"aws_s3_bucket.b","deposed":null,"change":{"actions":["delete","create"]}}`, "replace"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := []byte(`{"format_version":"1.2",
+  "planned_values":{"root_module":{"resources":[{"address":"aws_s3_bucket.b","mode":"managed","type":"aws_s3_bucket","name":"b","values":{}}]}},
+  "resource_changes":[` + tc.changes + `]}`)
+			whole, ok := parseTFPlanContent(content)
+			require.True(t, ok)
+			got, ok := parseTFPlanMetaLineInfo(content)
+			require.True(t, ok)
+			require.Equal(t, whole[TfplanMetaKey], got)
+			require.Equal(t, tc.action, got.(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})["b"].(map[string]interface{})["plan_action"])
+
+			_, docs, _, _, err := (&Parser{}).Parse(context.Background(), content, "plan.json", 1)
+			require.NoError(t, err)
+			require.Len(t, docs, 1)
+			meta := docs[0][TfplanMetaKey].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})
+			require.Equal(t, tc.action, meta["b"].(map[string]interface{})["plan_action"])
+		})
+	}
+}
+
+// The changes of a plan are read in order with their change object, action and import, a deposed
+// object told apart from the current object at its address.
+func TestReadPlanChanges(t *testing.T) {
+	changes, ok := ReadPlanChanges([]byte(`{"format_version":"1.2","resource_changes":[
+  {"address":"aws_s3_bucket.b","change":{"actions":["update"],"before":{"acl":"private"}}},
+  {"address":"aws_s3_bucket.b","deposed":"00000001","change":{"actions":["delete"]}},
+  {"address":"aws_s3_bucket.c","deposed":null,"change":{"actions":["update","create"]}},
+  {"address":"aws_s3_bucket.d","deposed":"","change":null},
+  {"address":"aws_s3_bucket.e","change":{"actions":["no-op"],"importing":{"id":"e"}}},
+  {"address":"aws_s3_bucket.f","change":{"actions":["create"],"importing":null}}]}`))
+	require.True(t, ok)
+	require.Equal(t, []PlanChange{
+		{Address: "aws_s3_bucket.b", Action: "update"},
+		{Address: "aws_s3_bucket.b", Deposed: "00000001", Action: "delete"},
+		{Address: "aws_s3_bucket.c"},
+		{Address: "aws_s3_bucket.d", Deposed: invalidDeposedKey},
+		{Address: "aws_s3_bucket.e", Action: "no_op", Importing: true},
+		{Address: "aws_s3_bucket.f", Action: "create"},
+	}, changes)
+
+	changes, ok = ReadPlanChanges([]byte(`{"format_version":"1.2"}`))
+	require.True(t, ok)
+	require.Empty(t, changes)
+	_, ok = ReadPlanChanges([]byte(`{"resource_changes":[],"resource_changes":[]}`))
+	require.False(t, ok)
 }
 
 func TestParseLineInfo_tfplanMatchesParseResourceSection(t *testing.T) {
@@ -3152,6 +3214,54 @@ func TestOriginHints_NestedBlocks(t *testing.T) {
 	require.Equal(t, "call", httpTokensHint["origin"])
 }
 
+func TestPlanAction(t *testing.T) {
+	tests := map[string]string{
+		`["create"]`:          "create",
+		`["update"]`:          "update",
+		`["delete","create"]`: "replace",
+		`["create","delete"]`: "replace",
+		`["delete"]`:          "delete",
+		`["read"]`:            "read",
+		`["no-op"]`:           "no_op",
+		`[]`:                  "",
+		`["update","create"]`: "",
+		`["forget"]`:          "forget",
+		`["create","forget"]`: "replace",
+		`["forget","create"]`: "",
+		`["delete","forget"]`: "",
+		`null`:                "",
+	}
+	for actions, want := range tests {
+		var decoded any
+		require.NoError(t, json.Unmarshal([]byte(actions), &decoded))
+		list, _ := decoded.([]any)
+		require.Equal(t, want, planAction(list), actions)
+	}
+}
+
+func TestParseTFPlan_PlanActionInMeta(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "index": 0, "values": {}},
+    {"address": "aws_s3_bucket.c", "mode": "managed", "type": "aws_s3_bucket", "name": "c", "values": {}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b[0]", "type": "aws_s3_bucket", "name": "b", "index": 0,
+     "change": {"actions": ["delete", "create"]}},
+    {"address": "aws_s3_bucket.c", "type": "aws_s3_bucket", "name": "c", "change": {"actions": ["no-op"], "importing": {"id": "c"}}}
+  ]
+}`
+	_, docs, _, _, err := (&Parser{}).Parse(context.Background(), []byte(plan), "plan.json", 1)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	meta := docs[0]["_dd_tfplan_meta"].(map[string]interface{})["aws_s3_bucket"].(map[string]interface{})
+	require.Equal(t, "replace", meta["b[0]"].(map[string]interface{})["plan_action"])
+	require.Equal(t, "no_op", meta["c"].(map[string]interface{})["plan_action"])
+	require.Equal(t, true, meta["c"].(map[string]interface{})["plan_importing"], "an unchanged resource can be imported")
+	require.NotContains(t, meta["b[0]"], "plan_importing")
+}
+
 // TestClassifyExpression_ObjectVariable verifies that an attribute reading a member of an object
 // variable is classified by the variable itself, which is what a module call sets.
 func TestClassifyExpression_ObjectVariable(t *testing.T) {
@@ -3267,4 +3377,81 @@ func TestClassifyExpression_SeveralVariables(t *testing.T) {
 	origin, variable = classifyExpression(same, call)
 	require.Equal(t, "call", origin)
 	require.Equal(t, "kms_key", variable)
+}
+
+// applyReadPlan plans a bucket and reads a data source of its type and name at apply, as Terraform
+// writes them: planned_values lists both, sorted by address, the data source after the bucket, and
+// prior_state the data source's earlier read.
+const applyReadPlan = `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "values": {"acl": "public-read-write"}},
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "values": {"bucket": "planned"}}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "change": {"actions": ["create"], "before": null, "after": {"acl": "public-read-write"}}},
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "action_reason": "read_because_dependency_pending",
+     "change": {"actions": ["read"], "before": null, "after": {"bucket": "planned"}, "after_unknown": {"arn": true}}}
+  ],
+  "prior_state": {"format_version": "1.0", "values": {"root_module": {"resources": [
+    {"address": "data.aws_s3_bucket.this", "mode": "data", "type": "aws_s3_bucket", "name": "this",
+     "values": {"bucket": "earlier", "arn": "arn:aws:s3:::earlier"}}
+  ]}}}
+}`
+
+// A data source the plan reads at apply is under data.<type>, with its planned values, change and
+// metadata: not under resource.<type>, where it overwrote the managed resource of its type and name.
+// Every parse path gives the sections the whole parse gives.
+func TestParseTFPlan_DataSourceReadAtApply(t *testing.T) {
+	for name, content := range map[string][]byte{
+		"indented": []byte(applyReadPlan),
+		"minified": func() []byte {
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, []byte(applyReadPlan)))
+			return compact.Bytes()
+		}(),
+		"without prior state": func() []byte {
+			var plan map[string]interface{}
+			require.NoError(t, json.Unmarshal([]byte(applyReadPlan), &plan))
+			delete(plan, "prior_state")
+			b, err := json.MarshalIndent(plan, "", "  ")
+			require.NoError(t, err)
+			return b
+		}(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &Parser{}
+			_, whole, _, _, err := p.Parse(context.Background(), content, "plan.json", 15)
+			require.NoError(t, err)
+			require.Len(t, whole, 1)
+			doc := whole[0]
+			require.JSONEq(t, `{"this": {"acl": "public-read-write"}}`, withoutLineMarkers(t, doc["resource"].(map[string]interface{})["aws_s3_bucket"]))
+			require.JSONEq(t, `{"this": {"bucket": "planned"}}`, withoutLineMarkers(t, doc["data"].(map[string]interface{})["aws_s3_bucket"]))
+			meta := doc[TfplanMetaKey].(map[string]interface{})
+			managed := meta["aws_s3_bucket"].(map[string]interface{})["this"].(map[string]interface{})
+			require.Equal(t, "aws_s3_bucket.this", managed[planAddressKey])
+			require.Equal(t, "create", managed["plan_action"])
+			read := meta["data.aws_s3_bucket"].(map[string]interface{})["this"].(map[string]interface{})
+			require.Equal(t, "data.aws_s3_bucket.this", read[planAddressKey])
+			require.Equal(t, "read", read["plan_action"], "the planned metadata is kept over the prior state's")
+			require.JSONEq(t, `{"arn": true}`, withoutLineMarkers(t, read["after_unknown"]))
+
+			light, ok := p.ParseUnannotated(content, "plan.json")
+			require.True(t, ok)
+			require.JSONEq(t, withoutLineMarkers(t, doc), mustJSON(t, light[0]))
+			lineInfo, ok := p.ParseLineInfo(content, "plan.json")
+			require.True(t, ok)
+			require.JSONEq(t, mustJSON(t, doc["resource"]), mustJSON(t, lineInfo[0]["resource"]))
+			data, ok := p.ParseLineInfoSection(content, "plan.json", "data")
+			require.True(t, ok)
+			require.JSONEq(t, mustJSON(t, doc["data"]), mustJSON(t, data))
+			metaLineInfo, ok := p.ParseLineInfoSection(content, "plan.json", TfplanMetaKey)
+			require.True(t, ok)
+			require.JSONEq(t, withoutLineMarkers(t, meta), mustJSON(t, metaLineInfo))
+		})
+	}
 }

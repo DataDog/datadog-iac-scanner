@@ -1,0 +1,1 @@
+{"id":"review-s3_changed_acl","legacyId":"review-s3_changed_acl","queryName":"Review s3_changed_acl","severity":"HIGH","category":"Insecure Configurations","descriptionText":"review","descriptionUrl":"https://example.com","platform":"Terraform","descriptionID":"5a0c3e71","cloudProvider":"aws","cwe":"693"}

@@ -1131,6 +1131,160 @@ func TestMapper_RepeatedBlocksUnderIndexedSingleBlock(t *testing.T) {
 	}
 }
 
+// priorValuesBlock declares a security group with two ingress blocks, the first under an ignore
+// comment.
+func priorValuesBlock(name string) string {
+	return `resource "aws_security_group" "` + name + `" {
+  ingress {
+    # dd-iac-scan ignore-line
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+  }
+  ingress {
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+  }
+}
+`
+}
+
+// Three security groups whose prior values list their ingress blocks in another order than their
+// HCL and planned values: one with a deposed object, one the plan deletes and one it updates.
+var (
+	priorValuesHCL = priorValuesBlock("live") + priorValuesBlock("gone") + priorValuesBlock("moved")
+	// The prior values list the 8080 block first.
+	priorValuesPrior = `{"name": "x", "ingress": [{"from_port": 8080, "to_port": 8080, "protocol": "tcp"},
+    {"from_port": 22, "to_port": 22, "protocol": "tcp"}]}`
+	priorValuesCurrent = `{"name": "x", "ingress": [{"from_port": 22, "to_port": 22, "protocol": "tcp"},
+    {"from_port": 8080, "to_port": 8080, "protocol": "tcp"}]}`
+	priorValuesExpressions = `{"ingress": [
+    {"from_port": {"constant_value": 22}, "to_port": {"constant_value": 22}, "protocol": {"constant_value": "tcp"}},
+    {"from_port": {"constant_value": 8080}, "to_port": {"constant_value": 8080}, "protocol": {"constant_value": "tcp"}}]}`
+	priorValuesPlan = `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_security_group.live", "mode": "managed", "type": "aws_security_group", "name": "live", "values": ` + priorValuesCurrent + `},
+    {"address": "aws_security_group.moved", "mode": "managed", "type": "aws_security_group", "name": "moved", "values": ` + priorValuesCurrent + `}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_security_group.live", "mode": "managed", "type": "aws_security_group", "name": "live",
+     "change": {"actions": ["update"], "before": ` + priorValuesCurrent + `, "after": ` + priorValuesCurrent + `}},
+    {"address": "aws_security_group.live", "mode": "managed", "type": "aws_security_group", "name": "live",
+     "deposed": "00000001", "change": {"actions": ["delete"], "before": ` + priorValuesPrior + `, "after": null}},
+    {"address": "aws_security_group.gone", "mode": "managed", "type": "aws_security_group", "name": "gone",
+     "change": {"actions": ["delete"], "before": ` + priorValuesPrior + `, "after": null}},
+    {"address": "aws_security_group.moved", "mode": "managed", "type": "aws_security_group", "name": "moved",
+     "change": {"actions": ["update"], "before": ` + priorValuesPrior + `, "after": ` + priorValuesCurrent + `}}
+  ],
+  "prior_state": {"format_version": "1.0", "values": {"root_module": {"resources": [
+    {"address": "aws_security_group.live", "mode": "managed", "type": "aws_security_group", "name": "live", "values": ` + priorValuesCurrent + `},
+    {"address": "aws_security_group.gone", "mode": "managed", "type": "aws_security_group", "name": "gone", "values": ` + priorValuesPrior + `},
+    {"address": "aws_security_group.moved", "mode": "managed", "type": "aws_security_group", "name": "moved", "values": ` + priorValuesPrior + `}
+  ]}}},
+  "configuration": {"root_module": {"resources": [
+    {"address": "aws_security_group.live", "mode": "managed", "type": "aws_security_group", "name": "live",
+     "expressions": ` + priorValuesExpressions + `},
+    {"address": "aws_security_group.gone", "mode": "managed", "type": "aws_security_group", "name": "gone",
+     "expressions": ` + priorValuesExpressions + `},
+    {"address": "aws_security_group.moved", "mode": "managed", "type": "aws_security_group", "name": "moved",
+     "expressions": ` + priorValuesExpressions + `}
+  ]}}
+}`
+)
+
+// A finding on the repeated blocks of a change object without planned values, a deposed object or
+// a resource the plan deletes, is in an element of the object's prior values, which the current
+// HCL blocks need not follow. It is reported on the resource block's own line, not on the block at
+// that element's index and under its ignore comment. So is a finding on the prior values of an
+// object the plan updates, whose planned values can list the blocks in another order; a finding on
+// its planned values (change.after) is matched to its HCL block.
+func TestMapper_RepeatedBlocksOfPriorValues(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.FromSlash("/repo/main.tf")
+	content := priorValuesHCL
+	reg := newTestRegistry()
+	_, _, _, _, err := parserFor(reg).Parse(ctx, []byte(content), path, 1)
+	require.NoError(t, err)
+	plan := priorValuesPlan
+	var indented bytes.Buffer
+	require.NoError(t, json.Indent(&indented, []byte(plan), "", "  "))
+	// With its keys sorted, as a JSON serializer sorting them writes it, the plan lists prior_state
+	// before resource_changes.
+	var sorted map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(plan), &sorted))
+	sortedPlan, err := json.MarshalIndent(sorted, "", "  ")
+	require.NoError(t, err)
+	planPath := filepath.FromSlash("/repo/plan.json")
+	planFile := func(plan string) *model.FileMetadata {
+		_, docs, _, _, err := (&jsonParser.Parser{}).Parse(ctx, []byte(plan), planPath, 1)
+		require.NoError(t, err)
+		return &model.FileMetadata{
+			FilePath: planPath, Kind: model.KindTerraformPlan, OriginalData: plan,
+			LineInfoDocument: docs[0], LinesOriginalData: utils.SplitLines(plan),
+		}
+	}
+	hcl := detector.NewDetectLine(3).Add(&terraform.DetectKindLine{}, model.KindTerraform)
+	fsys := vfs.NewMemFS(map[string][]byte{path: []byte(content)})
+	tests := map[string]struct {
+		searchKey, address, action string
+		line                       int
+		// ignored is set for a finding on the block the ignore comment is in.
+		ignored bool
+		// sorted is set for a finding on the plan with its keys sorted.
+		sorted bool
+	}{
+		"deposed object":   {"resource_changes[1].change.before.ingress[0].from_port", "aws_security_group.live", "delete", 1, false, false},
+		"deleted resource": {"resource_changes[2].change.before.ingress[0].from_port", "aws_security_group.gone", "delete", 14, false, false},
+		// A key naming no element is in the one enclosing its plan line, one of the prior values too.
+		"deposed object, no index":   {"resource_changes[1].change.before.ingress.from_port", "aws_security_group.live", "delete", 1, false, false},
+		"deleted resource, no index": {"resource_changes[2].change.before.ingress.from_port", "aws_security_group.gone", "delete", 14, false, false},
+		// The 8080 block is first in the prior values of the updated resource, the 22 one in its planned
+		// values, as in its HCL: the prior element at index 0 is not the ignored block.
+		"updated resource, prior values": {
+			"address={{aws_security_group.moved}}.change.before.ingress[0].from_port", "aws_security_group.moved", "update", 27, false, false,
+		},
+		"updated resource, prior values by position": {
+			"resource_changes[3].change.before.ingress[0].from_port", "aws_security_group.moved", "update", 27, false, false,
+		},
+		"updated resource, planned values": {
+			"address={{aws_security_group.moved}}.change.after.ingress[1].from_port", "aws_security_group.moved", "update", 35, false, false,
+		},
+		"updated resource, planned values of the ignored block": {
+			"address={{aws_security_group.moved}}.change.after.ingress[0].from_port", "aws_security_group.moved", "update", 30, true, false,
+		},
+		// Without an index, the element is the one enclosing the finding's plan line, in the prior
+		// values of the change object, not in the planned values listed before it.
+		"updated resource, prior values, no index": {
+			"address={{aws_security_group.moved}}.change.before.ingress.from_port", "aws_security_group.moved", "update", 27, false, false,
+		},
+		// The prior_state object of the deleted resource, listed before its change object, holds no change.
+		"deleted resource by its address, keys sorted": {
+			"address={{aws_security_group.gone}}.change.before.ingress.from_port", "aws_security_group.gone", "delete", 14, false, true,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			file := planFile(indented.String())
+			if tc.sorted {
+				file = planFile(string(sortedPlan))
+			}
+			got := reg.mapping(fsys, hcl).locate(ctx, file, tc.searchKey)
+			require.Equal(t, path, got.ResolvedFile)
+			require.NotNil(t, got.TFPlanResource)
+			require.Equal(t, tc.address, got.TFPlanResource.Address)
+			require.Equal(t, tc.action, got.TFPlanResource.PlanAction)
+			require.Equal(t, tc.line, got.Line)
+			if tc.ignored {
+				require.Contains(t, got.ReportedComments.IgnoreLines, got.Line, "the block's own ignore comment applies")
+				return
+			}
+			require.NotContains(t, got.ReportedComments.IgnoreLines, got.Line, "another block's ignore comment does not apply")
+		})
+	}
+}
+
 // An address declared in several primary files (one per cloud, say) is reported in the one whose
 // constants the plan's configuration agrees with, under that file's comments, not in the first
 // by file name: a module call's argument, a root resource, a module variable's default. The
@@ -1245,4 +1399,183 @@ func TestMapper_DuplicateDeclarationsFollowThePlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A plan finding located on a plan resource carries the resource's change action and import, mapped
+// to HCL or not; a finding of another file or platform is not located.
+func TestMapper_ChangeAction(t *testing.T) {
+	ctx := context.Background()
+	d := detector.NewDetectLine(3)
+	mapping := newTestRegistry().mapping(nil, d)
+	hclDoc := map[string]interface{}{
+		"resource": map[string]interface{}{"aws_s3_bucket": map[string]interface{}{"logs": map[string]interface{}{}}},
+	}
+	hcl := &model.FileMetadata{Kind: model.KindTerraform, LineInfoDocument: hclDoc}
+	_, ok := mapping.mapper.Locate(ctx, hcl, "terraform", "aws_s3_bucket[logs].acl", "", "", d)
+	require.False(t, ok)
+
+	planDoc := map[string]interface{}{
+		"resource": map[string]interface{}{"aws_s3_bucket": map[string]interface{}{"logs[0]": map[string]interface{}{}}},
+		"_dd_tfplan_meta": map[string]interface{}{"aws_s3_bucket": map[string]interface{}{
+			"logs[0]": map[string]interface{}{"address": "aws_s3_bucket.logs[0]", "plan_action": "replace", "plan_importing": true},
+		}},
+	}
+	plan := &model.FileMetadata{FilePath: "/repo/plan.json", Kind: model.KindTerraformPlan, LineInfoDocument: planDoc,
+		LinesOriginalData: &[]string{"{}"}}
+	_, ok = mapping.mapper.Locate(ctx, plan, "kubernetes", "aws_s3_bucket[logs[0]].acl", "", "", d)
+	require.False(t, ok)
+	lines, ok := mapping.mapper.Locate(ctx, plan, "terraform", "aws_s3_bucket[logs[0]].acl", "", "", d)
+	require.True(t, ok)
+	require.Equal(t, "/repo/plan.json", lines.ResolvedFile, "no HCL declares the resource: it stays on the plan")
+	require.NotNil(t, lines.TFPlanResource)
+	require.Equal(t, "replace", lines.TFPlanResource.PlanAction, "a plan finding not mapped to HCL still carries its change action")
+	require.True(t, lines.TFPlanResource.PlanImporting, "and its import")
+
+	res := PlanResource{Address: "aws_s3_bucket.logs[0]", Type: "aws_s3_bucket", AttributePath: []string{"acl"}}
+	unmapped, mapped := mapping.mapper.MapResource(ctx, plan, &res, "aws_s3_bucket[logs[0]].acl", d)
+	require.False(t, mapped, "no HCL declares the resource")
+	require.Equal(t, lines, unmapped)
+}
+
+// changeObjectsPlan holds, at the address of live resources, deposed objects, and resources only
+// resource_changes lists, one sharing its name with a root resource the plan leaves unchanged.
+const changeObjectsPlan = `{
+  "format_version": "1.2",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept", "values": {"acl": "private"}},
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this", "values": {"acl": "private"}}
+  ], "child_modules": [{"address": "module.audit", "resources": [{"address": "module.audit.aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this", "values": {"acl": "private"}}]}]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept",
+     "change": {"actions": ["update"], "before": {"acl": "public-read"}, "after": {"acl": "private"}}},
+    {"address": "aws_s3_bucket.kept", "mode": "managed", "type": "aws_s3_bucket", "name": "kept", "deposed": "00000002",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read"}, "after": null}},
+    {"address": "aws_s3_bucket.gone", "mode": "managed", "type": "aws_s3_bucket", "name": "gone",
+     "deposed": "00000001", "change": {"actions": ["update"]}},
+    {"address": "aws_s3_bucket.gone", "mode": "managed", "type": "aws_s3_bucket", "name": "gone",
+     "change": {"actions": ["delete"], "before": {"acl": "public-read"}, "after": null}},
+    {"address": "aws_s3_bucket.forgotten", "mode": "managed", "type": "aws_s3_bucket", "name": "forgotten",
+     "change": {"actions": ["forget"], "before": {"acl": "public-read"}, "after": null}},
+    {"address": "aws_s3_bucket.this", "mode": "managed", "type": "aws_s3_bucket", "name": "this",
+     "change": {"actions": ["no-op"], "before": {"acl": "private"}, "after": {"acl": "private"}}},
+    {"address": "module.logs.aws_s3_bucket.this", "module_address": "module.logs", "mode": "managed", "type": "aws_s3_bucket",
+     "name": "this", "deposed": "00000003", "change": {"actions": ["update"], "before": {"acl": "public-read"}}},
+    {"address": "module.logs.aws_s3_bucket.this", "module_address": "module.logs", "mode": "managed", "type": "aws_s3_bucket",
+     "name": "this", "change": {"actions": ["delete"], "before": {"acl": "public-read"}, "after": null}},
+    {"address": "module.audit.aws_s3_bucket.this", "module_address": "module.audit", "mode": "managed", "type": "aws_s3_bucket",
+     "name": "this", "change": {"actions": ["update"], "before": {"acl": "public-read"}, "after": {"acl": "private"}}}
+  ]
+}`
+
+// A finding keeps the action of the change object it is on when line info is loaded lazily: a
+// resource the plan deletes has no metadata, and resource_changes, a lazy section a shallow
+// anchored key does not request, is not built for it: the change is read from the raw plan. A
+// finding on a deposed object, at the address of a live resource, has the deposed object's action,
+// and a finding on the live resource the live resource's action. A finding on a change object is on
+// that object even when the name the rule reports is another resource's.
+func TestMapper_ChangeActionOfChangeOnlyResource(t *testing.T) {
+	ctx := context.Background()
+	plan := changeObjectsPlan
+	tests := map[string]struct {
+		searchKey, name, address, action string
+		// line is the finding's plan line, -1 for an attribute its change does not hold.
+		line int
+	}{
+		"change-only resource":                  {"address={{aws_s3_bucket.gone}}.change.before.acl", "gone", "aws_s3_bucket.gone", "delete", 15},
+		"forgotten resource":                    {"address={{aws_s3_bucket.forgotten}}.change.before.acl", "forgotten", "aws_s3_bucket.forgotten", "forget", 17},
+		"current object":                        {"aws_s3_bucket[kept].acl", "kept", "aws_s3_bucket.kept", "update", 4},
+		"current object's change":               {"resource_changes[0].change.before.acl", "kept", "aws_s3_bucket.kept", "update", 9},
+		"deposed object's change":               {"resource_changes[1].change.before.acl", "kept", "aws_s3_bucket.kept", "delete", 11},
+		"change-only resource's change":         {"resource_changes[3].change.before.acl", "gone", "aws_s3_bucket.gone", "delete", 15},
+		"change-only resource's deposed change": {"resource_changes[2].change.before.acl", "gone", "aws_s3_bucket.gone", "update", -1},
+		// The reported name "this" also names the root bucket: the change object the key selects wins.
+		"module change under a root name":         {"resource_changes[7].change.before.acl", "this", "module.logs.aws_s3_bucket.this", "delete", 23},
+		"module deposed change under a root name": {"resource_changes[6].change.before.acl", "this", "module.logs.aws_s3_bucket.this", "update", 21},
+		// A position the plan has no change object at is located by the reported name, and reported on
+		// the attribute in that resource's change.
+		"no change object at the position": {"resource_changes[99].change.before.acl", "this", "aws_s3_bucket.this", "no_op", 19},
+		// A key anchored on a change object's deposed key is on that object, not on the current one the
+		// reported name gives.
+		"deposed object by its key":               {"deposed={{00000002}}.change.before.acl", "kept", "aws_s3_bucket.kept", "delete", 11},
+		"module deposed object under a root name": {"deposed={{00000003}}.change.before.acl", "this", "module.logs.aws_s3_bucket.this", "update", 21},
+		"current object by its address":           {"address={{aws_s3_bucket.kept}}.change.before.acl", "kept", "aws_s3_bucket.kept", "update", 9},
+		// The reported name "this" also names the root bucket, which the plan leaves unchanged: the address
+		// the key is anchored on wins.
+		"module object by its address under a root name": {
+			"address={{module.audit.aws_s3_bucket.this}}.change.after.acl", "this", "module.audit.aws_s3_bucket.this", "update", 25,
+		},
+		// An anchor on an ordinary attribute whose value is the address of the bucket the plan leaves
+		// unchanged is not on that bucket's change: the finding stays on the updated bucket reported, on its
+		// own line, not on the other bucket's the text matcher found.
+		"attribute anchor on another resource's address": {"address={{aws_s3_bucket.this}}.acl", "kept", "aws_s3_bucket.kept", "update", 4},
+		// With its keys sorted, a change object lists its change before its deposed key: the text matcher,
+		// searching forward from the anchor, lands in a later object. The anchor still selects the deposed
+		// object, reported on its attribute.
+		"deposed object by its key, keys sorted": {"deposed={{00000002}}.change.before.acl", "kept", "aws_s3_bucket.kept", "delete", 69},
+		// The text matcher lands past the change-only resource the key names, in a later object: the name
+		// the rule reports gives the one current change object it names, reported on its attribute.
+		"change-only resource by a text key, keys sorted": {"aws_s3_bucket.forgotten.acl", "forgotten", "aws_s3_bucket.forgotten", "forget", 112},
+		// The name the rule reports is a value, neither a resource's nor a change object's: the finding is on
+		// the object its detected line is in, here the deposed one.
+		"deposed object by a text key": {"aws_s3_bucket.deposed.acl", "00000002", "aws_s3_bucket.kept", "delete", 11},
+	}
+	// The rows reading the plan with its keys sorted, as a JSON serializer sorting them writes it.
+	sorted := map[string]bool{"deposed object by its key, keys sorted": true, "change-only resource by a text key, keys sorted": true}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := &jsonParser.Parser{}
+			plan := plan
+			if sorted[name] {
+				plan = sortedKeysPlan(t, plan)
+			}
+			file := &model.FileMetadata{FilePath: "plan.json", Kind: model.KindTerraformPlan, OriginalData: plan}
+			file.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+				docs, ok := p.ParseLineInfo([]byte(plan), "plan.json")
+				require.True(t, ok)
+				return docs[0], nil
+			})
+			var loaded []string
+			file.SetLineInfoSectionLoader(func(_ context.Context, f *model.FileMetadata, name string) (interface{}, bool) {
+				loaded = append(loaded, name)
+				return p.ParseLineInfoSection([]byte(f.OriginalData), "plan.json", name)
+			})
+
+			d := detector.NewDetectLine(3)
+			mapper := newTestRegistry().mapping(nil, d).mapper
+			sections := append(detector.LineInfoSections(file.Kind, tc.searchKey), mapper.LineInfoSections(file)...)
+			var lines model.VulnerabilityLines
+			require.NoError(t, file.UseLineInfoDocumentSections(ctx, sections, func(map[string]interface{}) error {
+				var ok bool
+				lines, ok = mapper.Locate(ctx, file, "terraform", tc.searchKey, "aws_s3_bucket", tc.name, d)
+				require.True(t, ok)
+				return nil
+			}))
+			require.NotNil(t, lines.TFPlanResource)
+			require.Equal(t, tc.address, lines.TFPlanResource.Address)
+			require.Equal(t, tc.action, lines.TFPlanResource.PlanAction)
+			require.Equal(t, tc.line, lines.Line)
+			if !strings.HasPrefix(tc.searchKey, "resource_changes") {
+				require.NotContains(t, loaded, "resource_changes", "the change list is not built")
+			}
+		})
+	}
+}
+
+// sortedKeysPlan returns plan with its keys sorted, as a JSON serializer sorting them writes it,
+// and another change appended, so a change object's deposed key is followed by other changes.
+func sortedKeysPlan(t *testing.T, plan string) string {
+	t.Helper()
+	var doc map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(plan), &doc))
+	changes, _ := doc["resource_changes"].([]interface{})
+	doc["resource_changes"] = append(changes, map[string]interface{}{
+		"address": "aws_s3_bucket.later", "mode": "managed", "type": "aws_s3_bucket", "name": "later",
+		"change": map[string]interface{}{
+			"actions": []interface{}{"update"}, "before": map[string]interface{}{"acl": "public-read"},
+			"after": map[string]interface{}{"acl": "private"},
+		},
+	})
+	sorted, err := json.MarshalIndent(doc, "", "  ")
+	require.NoError(t, err)
+	return string(sorted)
 }

@@ -64,6 +64,14 @@ type resourceChangeCorrelation struct {
 	afterUnknownByAddress map[string]any
 	expressionsByAddress  map[string]any
 	provisionersByAddress map[string]any
+	planChangeByAddress   map[string]planChangeMeta
+}
+
+// planChangeMeta is what the _dd_tfplan_meta entry of a resource says of its change: its normalized
+// action (see planAction) and whether the change also imports the resource into the state.
+type planChangeMeta struct {
+	action    string
+	importing bool
 }
 
 // buildResourceChangeCorrelation uses the sections already decoded for the
@@ -75,6 +83,7 @@ func buildResourceChangeCorrelation(resourceChanges, configuration any) resource
 		afterUnknownByAddress: make(map[string]any),
 		expressionsByAddress:  make(map[string]any),
 		provisionersByAddress: make(map[string]any),
+		planChangeByAddress:   make(map[string]planChangeMeta),
 	}
 
 	changes, _ := resourceChanges.([]any)
@@ -87,6 +96,10 @@ func buildResourceChangeCorrelation(resourceChanges, configuration any) resource
 		change, _ := resource["change"].(map[string]any)
 		if afterUnknown, ok := change["after_unknown"]; ok {
 			c.afterUnknownByAddress[address] = afterUnknown
+		}
+		// A deposed object shares the live resource's address but not its change.
+		if action := resourceChangeAction(resource); action != "" && DeposedKey(resource["deposed"]) == "" {
+			c.planChangeByAddress[address] = planChangeMeta{action: action, importing: isImporting(change["importing"])}
 		}
 	}
 
@@ -308,6 +321,12 @@ func varReferenceName(ref string) (string, bool) {
 // resourceMetaFor returns the _dd_tfplan_meta entry of the resource at address.
 func resourceMetaFor(address string, c *resourceChangeCorrelation) map[string]interface{} {
 	meta := map[string]interface{}{planAddressKey: address}
+	if change := c.planChangeByAddress[address]; change.action != "" {
+		meta["plan_action"] = change.action
+		if change.importing {
+			meta["plan_importing"] = true
+		}
+	}
 	if afterUnknown := c.afterUnknownByAddress[address]; afterUnknown != nil {
 		meta["after_unknown"] = afterUnknown
 	}
@@ -577,13 +596,15 @@ func decodeSectionInto(rawPlan []byte, key string, v any) error {
 // lineInfoSections are the sections of a plan other than its resources that
 // the line-info document holds, annotated: line detection resolves paths
 // under "resource" (see the detector's terraformPlanPath) and
-// "configuration" (outputs, variables). The change list, which only anchored
-// search keys read, is a lazy section (see lazyLineInfoSections).
+// "configuration" (outputs, variables). The change list, which anchored
+// search keys and keys naming a change by position read, is a lazy section
+// (see lazyLineInfoSections).
 var lineInfoSections = []string{"configuration"}
 
 // lazyLineInfoSections are the sections built only for the findings that need
-// them: resource_changes and prior-state data are searched by deep anchored
-// keys, while ordinary resource findings need neither, and the plan's
+// them: resource_changes is searched by deep anchored keys and keys naming a
+// change by position, data sources (read at apply or during the plan) by deep
+// anchored keys and keys rooted at them, while ordinary resource findings need neither, and the plan's
 // resource metadata is read by plan-to-HCL mapping (see parseTFPlanMetaLineInfo).
 var lazyLineInfoSections = []string{"resource_changes", "data", TfplanMetaKey}
 
@@ -641,17 +662,21 @@ func (m *metaModuleView) stateModule() *hcl_plan.StateModule {
 // resourceChangeMetaView is a resource change without its values.
 type resourceChangeMetaView struct {
 	Address string            `json:"address"`
+	Deposed any               `json:"deposed"`
 	Change  changeActionsMeta `json:"change"`
 }
 
 // changeActionsMeta is the actions and after_unknown value of a change, kept
 // encoded so a null value is told apart from none. Of a repeated "change" key,
 // the actions are read as resourceChangeView reads them, and the unknown
-// values from the last one, as the decoded document holds it. A null change
-// has neither.
+// values from the last one, as the decoded document holds it, and so are the
+// normalized action (see planAction) and import (see isImporting) of the last
+// one. A null change has none of them.
 type changeActionsMeta struct {
 	actions      hcl_plan.Actions
 	afterUnknown json.RawMessage
+	planAction   string
+	importing    bool
 }
 
 func (c *changeActionsMeta) UnmarshalJSON(data []byte) error {
@@ -662,6 +687,7 @@ func (c *changeActionsMeta) UnmarshalJSON(data []byte) error {
 	var change struct {
 		Actions      *hcl_plan.Actions `json:"actions"`
 		AfterUnknown json.RawMessage   `json:"after_unknown"`
+		Importing    any               `json:"importing"`
 	}
 	if err := json.Unmarshal(data, &change); err != nil {
 		return err
@@ -670,6 +696,15 @@ func (c *changeActionsMeta) UnmarshalJSON(data []byte) error {
 		c.actions = *change.Actions
 	}
 	c.afterUnknown = change.AfterUnknown
+	c.importing = isImporting(change.Importing)
+	c.planAction = ""
+	if change.Actions != nil {
+		actions := make([]any, len(*change.Actions))
+		for i, action := range *change.Actions {
+			actions[i] = string(action)
+		}
+		c.planAction = planAction(actions)
+	}
 	return nil
 }
 
@@ -710,6 +745,10 @@ func readPlanMeta(content []byte, sections map[string]planSection) (map[string]i
 			Actions hcl_plan.Actions `json:"actions"`
 		}{Actions: change.Change.actions}
 		plan.ResourceChanges = append(plan.ResourceChanges, view)
+		// A deposed object shares the live resource's address but not its change.
+		if change.Address != "" && change.Change.planAction != "" && DeposedKey(change.Deposed) == "" {
+			correlation.planChangeByAddress[change.Address] = planChangeMeta{action: change.Change.planAction, importing: change.Change.importing}
+		}
 		if change.Address == "" || change.Change.afterUnknown == nil {
 			continue
 		}
@@ -799,25 +838,35 @@ func parseTFPlanLineInfo(content []byte) (doc model.Document, ok bool) {
 	return doc, true
 }
 
-// parseTFPlanDataLineInfo restores the prior-state data section for anchored
-// lookups without annotating managed resources or retaining prior_state itself.
+// parseTFPlanDataLineInfo restores the data section for anchored lookups
+// without annotating managed resources or retaining prior_state itself: the
+// data sources of planned_values, which the plan reads at apply, and those of
+// prior_state it read during the plan, as readPlan gives them.
 func parseTFPlanDataLineInfo(content []byte, sections map[string]planSection) (interface{}, bool) {
-	prior, exists := sections["prior_state"]
-	if !exists || !prior.IsObject() ||
-		(&hcl_plan.State{FormatVersion: prior.Get("format_version").String()}).Validate() != nil {
-		return nil, false
+	var entries []dataLineInfoEntry
+	if planned := sections["planned_values"].Get("root_module"); planned.IsObject() {
+		entries = dataLineInfoEntries(&planned, nil)
 	}
-	changes, err := decodeResourceChangeViews(content)
-	if err != nil {
-		return nil, false
+	if prior, exists := sections["prior_state"]; exists {
+		if !prior.IsObject() || (&hcl_plan.State{FormatVersion: prior.Get("format_version").String()}).Validate() != nil {
+			return nil, false
+		}
+		changes, err := decodeResourceChangeViews(content)
+		if err != nil {
+			return nil, false
+		}
+		if root := prior.Get("values.root_module"); root.IsObject() {
+			planned := make(map[[2]string]bool, len(entries))
+			for _, e := range entries {
+				planned[[2]string{e.typ, e.key}] = true
+			}
+			for _, e := range dataLineInfoEntries(&root, deletedAddresses(changes)) {
+				if !planned[[2]string{e.typ, e.key}] {
+					entries = append(entries, e)
+				}
+			}
+		}
 	}
-	deleted := deletedAddresses(changes)
-	root := prior.Get("values.root_module")
-	if !root.IsObject() {
-		return nil, false
-	}
-
-	entries := priorDataLineInfoEntries(&root, deleted)
 	// Modules need not appear in any particular JSON field order. Annotate
 	// selected values in source order, counting each intervening newline once.
 	sort.Slice(entries, func(i, j int) bool { return entries[i].values.keyIndex < entries[j].values.keyIndex })
@@ -849,15 +898,16 @@ func parseTFPlanDataLineInfo(content []byte, sections map[string]planSection) (i
 	return d.data, len(d.data) > 0
 }
 
-type priorDataLineInfoEntry struct {
+type dataLineInfoEntry struct {
 	typ, key string
 	values   planSection
 }
 
-// priorDataLineInfoEntries selects data resources using the same deletion,
-// module and instance-key rules as readPriorStateData.
-func priorDataLineInfoEntries(root *gjson.Result, deleted map[string]bool) []priorDataLineInfoEntry {
-	var entries []priorDataLineInfoEntry
+// dataLineInfoEntries selects the data resources of a planned_values or
+// prior_state root module using the same deletion, module and instance-key
+// rules as readModule and readPriorStateData.
+func dataLineInfoEntries(root *gjson.Result, deleted map[string]bool) []dataLineInfoEntry {
+	var entries []dataLineInfoEntry
 	modules := []gjson.Result{*root}
 	for len(modules) > 0 {
 		module := modules[len(modules)-1]
@@ -879,7 +929,7 @@ func priorDataLineInfoEntries(root *gjson.Result, deleted map[string]bool) []pri
 			}
 			// gjson strings may reference the whole input buffer. The returned
 			// tree must not retain that temporary copy of the plan.
-			e := priorDataLineInfoEntry{typ: strings.Clone(resource.Get("type").String()), key: strings.Clone(key)}
+			e := dataLineInfoEntry{typ: strings.Clone(resource.Get("type").String()), key: strings.Clone(key)}
 			resource.ForEach(func(key, value gjson.Result) bool {
 				if key.String() == "values" {
 					e.values = planSection{Result: value, keyIndex: key.Index}
@@ -1196,7 +1246,9 @@ func configBlock(r *hcl_plan.ConfigResource) tfaddress.Block {
 }
 
 // readModule recursively accumulates resources from every module into the
-// same flat resource.<type>.<name> map. moduleAddress is "" for the root module.
+// same flat resource.<type>.<name> map, and data sources, which the plan reads
+// at apply, into data.<type>.<name>, where readPriorStateData puts those it
+// read during the plan. moduleAddress is "" for the root module.
 func (d *planDocument) readModule(
 	module *hcl_plan.StateModule,
 	moduleAddress string,
@@ -1213,7 +1265,11 @@ func (d *planDocument) readModule(
 		if resource.Index != nil {
 			resourceKey = formatResourceKeyWithIndex(resourceKey, resource.Index)
 		}
-		d.add(d.resource, resource.Type, resource.Type, resourceKey, resource.AttributeValues,
+		section, metaSection := d.resource, resource.Type
+		if resource.Mode == hcl_plan.DataResourceMode {
+			section, metaSection = d.data, "data."+resource.Type
+		}
+		d.add(section, resource.Type, metaSection, resourceKey, resource.AttributeValues,
 			resourceLines[resource.Address], resourceMetaFor(resource.Address, correlation))
 	}
 
@@ -1223,7 +1279,8 @@ func (d *planDocument) readModule(
 }
 
 // readLineInfoModule is readModule for a line-annotated, decoded module.
-// moduleLines is its line map (see walkModule). ok is false for a module
+// moduleLines is its line map (see walkModule). Its data sources are left to the
+// lazy data section (see parseTFPlanDataLineInfo). ok is false for a module
 // that does not decode as a planned module.
 func (d *planDocument) readLineInfoModule(module map[string]interface{}, moduleLines map[string]*model.LineObject,
 	moduleAddress string) bool {
@@ -1237,13 +1294,14 @@ func (d *planDocument) readLineInfoModule(module map[string]interface{}, moduleL
 		if !typeOK || !nameOK || (!valuesOK && resource["values"] != nil) {
 			return false
 		}
+		if mode, _ := resource["mode"].(string); mode == string(hcl_plan.DataResourceMode) {
+			continue
+		}
 		key := name
 		if moduleAddress != "" {
 			key = moduleAddress + "." + name
 		}
-		if index, ok := resource["index"]; ok && index != nil {
-			key = formatResourceKeyWithIndex(key, index)
-		}
+		key = formatResourceKeyWithIndex(key, resource["index"])
 		line := 0
 		if i < len(resourceLines) && resourceLines[i]["_dd_values"] != nil {
 			line = resourceLines[i]["_dd_values"].Line
@@ -1293,6 +1351,8 @@ func deletedAddresses(resourceChanges []resourceChangeView) map[string]bool {
 // moduleAddress is "" for the root module. prior_state predates the plan's
 // diff, so a data source being deleted by this plan is skipped rather than
 // republished as if it were still part of the proposed infrastructure.
+// A data source the plan reads again at apply keeps its planned values and
+// metadata, read by readModule.
 func (d *planDocument) readPriorStateData(
 	module *hcl_plan.StateModule,
 	moduleAddress string,
@@ -1316,6 +1376,11 @@ func (d *planDocument) readPriorStateData(
 		}
 		if resource.Index != nil {
 			dataKey = formatResourceKeyWithIndex(dataKey, resource.Index)
+		}
+		if entries, _ := d.data[resource.Type].(map[string]interface{}); entries != nil {
+			if _, planned := entries[dataKey]; planned {
+				continue
+			}
 		}
 		// Keep plan-native addresses beside prior-state data values, just as
 		// readModule does for planned resources. The scanner's flattened data
@@ -1341,4 +1406,106 @@ func formatResourceKeyWithIndex(baseName string, index any) string {
 	default:
 		return baseName
 	}
+}
+
+// Normalized plan change actions of a resource (see planAction). Single actions keep the name
+// Terraform gives them.
+const (
+	planActionCreate  = "create"
+	planActionUpdate  = "update"
+	planActionReplace = "replace"
+	planActionDelete  = "delete"
+	planActionRead    = "read"
+	planActionNoOp    = "no_op"
+	// planActionForget removes the object from the state and leaves its infrastructure in place.
+	planActionForget = "forget"
+)
+
+// resourceChangeAction returns the normalized action of a resource_changes entry (see planAction).
+func resourceChangeAction(resource map[string]any) string {
+	change, _ := resource["change"].(map[string]any)
+	actions, _ := change["actions"].([]any)
+	return planAction(actions)
+}
+
+// invalidDeposedKey stands for a deposed value Terraform does not write (not a non-empty string):
+// it still marks a deposed object.
+const invalidDeposedKey = "?"
+
+// DeposedKey returns the deposed key of a resource_changes entry whose "deposed" value is v, "" for
+// an entry changing the current object of its resource (no or a null value). Terraform identifies
+// a change object by its address and deposed key: an object left by an interrupted replacement
+// shares the address of the current one.
+func DeposedKey(v any) string {
+	if v == nil {
+		return ""
+	}
+	if key, _ := v.(string); key != "" {
+		return key
+	}
+	return invalidDeposedKey
+}
+
+// PlanChange is a resource_changes entry without its values: the address and deposed key (see
+// DeposedKey) of the change object, its normalized action (see planAction), "" when unknown, and
+// whether it also imports the object (see isImporting).
+type PlanChange struct {
+	Address, Deposed, Action string
+	Importing                bool
+}
+
+// isImporting tells whether a change whose "importing" value is v also imports its object into the
+// state: Terraform writes the import's metadata there, whatever the change's actions (an imported
+// object can be left unchanged), and null or nothing for a change importing nothing.
+func isImporting(v any) bool {
+	return v != nil
+}
+
+// ReadPlanChanges returns the resource_changes entries of a JSON-encoded plan in order, read as
+// the metadata-only parse reads them (see readPlanMeta): their values are skipped. ok is false for
+// content that is not a JSON object with unique top-level keys, or whose changes do not decode.
+func ReadPlanChanges(content []byte) (changes []PlanChange, ok bool) {
+	sections, ok := topLevelSections(content)
+	if !ok {
+		return nil, false
+	}
+	section, ok := sections["resource_changes"]
+	if !ok {
+		return nil, true
+	}
+	var views []resourceChangeMetaView
+	if err := json.Unmarshal(content[section.Index:section.Index+len(section.Raw)], &views); err != nil {
+		return nil, false
+	}
+	changes = make([]PlanChange, len(views))
+	for i := range views {
+		changes[i] = PlanChange{Address: views[i].Address, Deposed: DeposedKey(views[i].Deposed), Action: views[i].Change.planAction,
+			Importing: views[i].Change.importing}
+	}
+	return changes, true
+}
+
+// planAction normalizes a resource_changes[].change.actions list into one action: create, update,
+// replace (delete then create, create then delete, or create then forget), delete, forget, read or
+// no_op. "" when the list is missing or not one Terraform plans.
+func planAction(actions []any) string {
+	switch len(actions) {
+	case 1:
+		action, _ := actions[0].(string)
+		switch action {
+		case planActionCreate, planActionUpdate, planActionDelete, planActionForget, planActionRead:
+			return action
+		case "no-op":
+			return planActionNoOp
+		}
+	case 2:
+		first, _ := actions[0].(string)
+		second, _ := actions[1].(string)
+		// A replacement can forget the object it replaces instead of deleting it.
+		if first == planActionDelete && second == planActionCreate ||
+			first == planActionCreate && (second == planActionDelete || second == planActionForget) {
+			return planActionReplace
+		}
+	}
+	return ""
 }

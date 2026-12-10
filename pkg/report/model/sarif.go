@@ -433,6 +433,11 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 			if modulePayload := model.ModuleAttributionForSARIF(moduleAttribution); modulePayload != nil {
 				resultProperties["module"] = modulePayload
 			}
+			if resourcePayload := model.IaCResourceForSARIF(
+				vulnerability.ChangeAction, vulnerability.ChangeImporting, vulnerability.TerraformSource,
+			); resourcePayload != nil {
+				resultProperties["iac_resource"] = resourcePayload
+			}
 
 			primaryURI = filepath.ToSlash(primaryURI)
 			// Only the finding's own file is renamed; a routed HCL location keeps its path.
