@@ -8,6 +8,7 @@ package model
 import (
 	"cmp"
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -111,7 +112,7 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 // WalkRoots returns the directories to walk for the plan directory's files: the plan
 // directory, or the target it is walked at, when it lies within one of the scanned paths,
 // and the scanned paths that lie within it, by either spelling. A plan directory outside
-// them is not scanned.
+// them is not scanned. A root that another one covers is dropped, so no plan is walked twice.
 func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 	if d == nil {
 		return nil
@@ -125,19 +126,49 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		}
 		root := ""
 		switch {
-		case abs == d.abs:
-			// The walk does not follow a link it starts at.
-			root = base
 		case pathWithin(base, abs), pathWithin(d.abs, abs):
 			root = abs
 		case pathWithin(abs, base):
 			root = base
 		}
-		if root != "" && !slices.Contains(roots, root) {
+		if root == "" {
+			continue
+		}
+		// The walk does not follow a link it starts at, as for the scanned paths.
+		if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if !slices.Contains(roots, root) {
 			roots = append(roots, root)
 		}
 	}
-	return roots
+	return dropCoveredRoots(roots)
+}
+
+// dropCoveredRoots drops the roots whose real location lies within another root's.
+func dropCoveredRoots(roots []string) []string {
+	reals := make([]string, len(roots))
+	for i, r := range roots {
+		reals[i] = r
+		if resolved, err := filepath.EvalSymlinks(r); err == nil {
+			reals[i] = resolved
+		}
+	}
+	var out []string
+	for i, r := range roots {
+		covered := false
+		for j := range roots {
+			// Of two roots at the same real location, the first is kept.
+			if j != i && pathWithin(reals[j], reals[i]) && (reals[j] != reals[i] || j < i) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // pathWithin reports whether path is base or lies below it.

@@ -365,16 +365,17 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		onlyPaths, ignorePaths       []string
 		files                        int
 	}{
-		"only-paths without plan dir":    {onlyPaths: infra, files: 1},
-		"only-paths":                     {onlyPaths: infra, planDir: "plans", files: 3},
-		"only-paths and ignored plan":    {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
-		"only-paths and symlinked plans": {onlyPaths: infra, planDir: "linked", files: 2},
-		"ignore-paths without plan dir":  {ignorePaths: []string{"**/*.json"}, files: 3},
-		"ignore-paths":                   {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
-		"gitignore without plan dir":     {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
-		"gitignore":                      {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
-		"plan dir outside scanned path":  {scanPath: "infra", planDir: "plans", files: 1},
-		"repository as plan dir":         {onlyPaths: infra, planDir: ".", files: 5},
+		"only-paths without plan dir":      {onlyPaths: infra, files: 1},
+		"only-paths":                       {onlyPaths: infra, planDir: "plans", files: 3},
+		"only-paths and ignored plan":      {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
+		"only-paths and symlinked plans":   {onlyPaths: infra, planDir: "linked", files: 2},
+		"ignore-paths without plan dir":    {ignorePaths: []string{"**/*.json"}, files: 3},
+		"ignore-paths":                     {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
+		"gitignore without plan dir":       {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
+		"gitignore":                        {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
+		"plan dir outside scanned path":    {scanPath: "infra", planDir: "plans", files: 1},
+		"repository as plan dir":           {onlyPaths: infra, planDir: ".", files: 5},
+		"ignore through the plan dir link": {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.gitignore != "" {

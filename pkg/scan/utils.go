@@ -66,12 +66,12 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		return provider.ExtractedPath{}, nil, errAnalyze
 	}
 	if c.analyzerOverride == nil {
-		planPaths, err := c.analyzePlanDir(ctx, a, allPaths.Path, pathTypes.Inventory)
+		planPaths, exempt, err := c.analyzePlanDir(ctx, a, allPaths.Path, &pathTypes)
 		if err != nil {
 			return provider.ExtractedPath{}, nil, err
 		}
 		mergePlanDirPaths(&pathTypes, &planPaths)
-		c.planDirFiles = planPaths.Inventory
+		c.planDirFiles = exempt
 	}
 
 	// A repository whose Kubernetes objects exist only rendered (generators,
@@ -111,20 +111,31 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	return allPaths, pathTypes.FilePlatform, nil
 }
 
+// planExtension is the extension of the Terraform plans the plan pass looks for.
+const planExtension = ".json"
+
 // analyzePlanDir analyzes the Terraform plans under --plan-dir that main left out: no path
 // filter or .gitignore drops them. Files main lists and the scan's own outputs are skipped.
+// exempt also holds the plans main lists there, which the file provider may still match by
+// another spelling.
 func (c *Client) analyzePlanDir(
-	ctx context.Context, main *analyzer.Analyzer, paths []string, listed []string,
-) (model.AnalyzedPaths, error) {
+	ctx context.Context, main *analyzer.Analyzer, paths []string, mainPaths *model.AnalyzedPaths,
+) (plans model.AnalyzedPaths, exempt []string, err error) {
 	roots := main.PlanDir.WalkRoots(paths)
 	if len(roots) == 0 {
-		return model.AnalyzedPaths{}, nil
-	}
-	known := make(map[string]struct{}, len(listed))
-	for _, p := range listed {
-		known[p] = struct{}{}
+		return model.AnalyzedPaths{}, nil, nil
 	}
 	outputs := sameFileSet(c.outputPaths())
+	isPlan := func(path, platform string) bool {
+		return platform == platforms.Terraform && utils.ExtensionFromPath(path) == planExtension
+	}
+	known := make(map[string]struct{}, len(mainPaths.Inventory))
+	for _, p := range mainPaths.Inventory {
+		known[p] = struct{}{}
+		if isPlan(p, mainPaths.FilePlatform[p]) && withinAny(roots, p) && !outputs(p) {
+			exempt = append(exempt, p)
+		}
+	}
 	plan, err := analyzer.Analyze(ctx, &analyzer.Analyzer{
 		RepoPath:         main.RepoPath,
 		Paths:            roots,
@@ -134,18 +145,18 @@ func (c *Client) analyzePlanDir(
 		PlanDir:          main.PlanDir,
 		NumWorkers:       main.NumWorkers,
 		Skip: func(path string) bool {
-			if _, ok := known[filepath.ToSlash(path)]; ok || utils.ExtensionFromPath(path) != ".json" {
+			if _, ok := known[filepath.ToSlash(path)]; ok || utils.ExtensionFromPath(path) != planExtension {
 				return true
 			}
 			return outputs(path)
 		},
 	})
 	if err != nil {
-		return model.AnalyzedPaths{}, err
+		return model.AnalyzedPaths{}, nil, err
 	}
-	plans := model.AnalyzedPaths{FilePlatform: map[string]string{}, ContentCache: map[string][]byte{}}
+	plans = model.AnalyzedPaths{FilePlatform: map[string]string{}, ContentCache: map[string][]byte{}}
 	for _, p := range plan.Inventory {
-		if plan.FilePlatform[p] != platforms.Terraform {
+		if !isPlan(p, plan.FilePlatform[p]) {
 			continue
 		}
 		plans.Inventory = append(plans.Inventory, p)
@@ -157,7 +168,15 @@ func (c *Client) analyzePlanDir(
 	if len(plans.Inventory) > 0 {
 		plans.Types = []string{platforms.Terraform}
 	}
-	return plans, nil
+	return plans, append(exempt, plans.Inventory...), nil
+}
+
+// withinAny reports whether the slash path p lies within one of roots.
+func withinAny(roots []string, p string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		rel, err := filepath.Rel(root, filepath.FromSlash(p))
+		return err == nil && filepath.IsLocal(rel)
+	})
 }
 
 // sameFileSet reports whether a path names the same file as one of paths, by any spelling.
