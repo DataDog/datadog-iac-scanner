@@ -79,59 +79,34 @@ func TestPlanDirRepositoryPath(t *testing.T) {
 	}
 }
 
-func TestPlanDirScope(t *testing.T) {
+func TestPlanDirWalkRoots(t *testing.T) {
 	repo := t.TempDir()
 	plans := filepath.Join(repo, "plans")
-	infra := filepath.Join(repo, "infra")
 	d := NewPlanDir(repo, plans)
 
-	require.Equal(t, []string{infra, plans}, d.Scope([]string{infra}))
-	require.Equal(t, []string{plans}, d.Scope([]string{plans}), "already in scope")
-	require.Empty(t, d.Scope(nil), "no only-paths keeps everything in scope")
-	require.Equal(t, []string{infra}, NewPlanDir(repo, "").Scope([]string{infra}))
-
-	only := make([]string, 1, 2)
-	only[0] = infra
-	require.Equal(t, []string{infra, plans}, d.Scope(only))
-	require.Empty(t, only[:2][1], "the caller's spare capacity is not written")
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{repo}), "plan dir inside the scanned path")
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{plans, repo}), "deduplicated")
+	prod := filepath.Join(plans, "prod")
+	require.Equal(t, []string{prod}, d.WalkRoots([]string{prod}), "scanned path inside the plan dir")
+	require.Empty(t, d.WalkRoots([]string{filepath.Join(repo, "infra")}), "plan dir outside the scanned paths")
+	require.Empty(t, NewPlanDir(repo, "").WalkRoots([]string{repo}))
 }
 
-func TestPlanDirScopeSymlink(t *testing.T) {
+func TestPlanDirSymlink(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans"), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join("generated", "plans"), filepath.Join(repo, "plans")))
 	require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
-	infra := filepath.Join(repo, "infra")
-
-	require.Equal(t,
-		[]string{infra, filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
-		NewPlanDir(repo, filepath.Join(repo, "plans")).Scope([]string{infra}),
-		"the walk finds the files at the link's target")
-	require.Equal(t, []string{infra, filepath.Join(repo, "self")},
-		NewPlanDir(repo, filepath.Join(repo, "self")).Scope([]string{infra}),
-		"a link to the repository root does not bring the whole repository in scope")
 
 	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo}),
+		"the walk does not follow links: the target is walked")
+	require.Equal(t, []string{filepath.Join(repo, "self")}, NewPlanDir(repo, filepath.Join(repo, "self")).WalkRoots([]string{repo}),
+		"a link to the repository root is not resolved to the whole repository")
+
 	for _, p := range []string{"plans/prod/tfplan.json", "generated/plans/prod/tfplan.json"} {
 		require.Equal(t, "prod/tfplan.json", d.ReportedPath(p), p)
 		require.Equal(t, planDirFingerprintPrefix+filepath.Join("prod", "tfplan.json"), d.FingerprintPath(filepath.FromSlash(p)), p)
-	}
-}
-
-func TestPlanDirCheckScope(t *testing.T) {
-	repo := t.TempDir()
-	for _, dir := range []string{"plans", "plans[prod]", "generated[prod]"} {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, dir), 0o755))
-	}
-	require.NoError(t, os.Symlink("generated[prod]", filepath.Join(repo, "linked")))
-	only := []string{filepath.Join(repo, "infra")}
-
-	require.NoError(t, NewPlanDir(repo, filepath.Join(repo, "plans")).CheckScope(only))
-	require.NoError(t, NewPlanDir(repo, "").CheckScope(only))
-	for _, dir := range []string{"plans[prod]", "linked", "plans*"} {
-		d := NewPlanDir(repo, filepath.Join(repo, dir))
-		require.ErrorContains(t, d.CheckScope(only), "glob character", dir)
-		require.NoError(t, d.CheckScope(nil), "without only-paths the directory is never a filter: %s", dir)
 	}
 }
 

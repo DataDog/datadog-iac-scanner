@@ -7,6 +7,7 @@ package scan
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,6 +63,14 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	if errAnalyze != nil {
 		return provider.ExtractedPath{}, nil, errAnalyze
 	}
+	if c.analyzerOverride == nil {
+		planPaths, err := c.analyzePlanDir(ctx, a, allPaths.Path)
+		if err != nil {
+			return provider.ExtractedPath{}, nil, err
+		}
+		mergePlanDirPaths(&pathTypes, &planPaths)
+		c.planDirFiles = planPaths.Inventory
+	}
 
 	// A repository whose Kubernetes objects exist only rendered (generators,
 	// overlays without manifests) discovers no Kubernetes platform of its
@@ -98,6 +107,58 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.contentCache = pathTypes.ContentCache
 
 	return allPaths, pathTypes.FilePlatform, nil
+}
+
+// analyzePlanDir analyzes the files under --plan-dir as main does, without its path filters
+// or .gitignore: they are always scanned. The scan's own output files are still left out.
+func (c *Client) analyzePlanDir(ctx context.Context, main *analyzer.Analyzer, paths []string) (model.AnalyzedPaths, error) {
+	roots := main.PlanDir.WalkRoots(paths)
+	if len(roots) == 0 {
+		return model.AnalyzedPaths{}, nil
+	}
+	return analyzer.Analyze(ctx, &analyzer.Analyzer{
+		RepoPath:         main.RepoPath,
+		Paths:            roots,
+		Types:            main.Types,
+		Exc:              c.outputPaths(),
+		ExcludeGitIgnore: true,
+		MaxFileSize:      main.MaxFileSize,
+		PlanDir:          main.PlanDir,
+		NumWorkers:       main.NumWorkers,
+		Terragrunt:       main.Terragrunt,
+	})
+}
+
+// mergePlanDirPaths adds the plan directory's analysis to the main one.
+func mergePlanDirPaths(main, plan *model.AnalyzedPaths) {
+	for _, t := range plan.Types {
+		if !slices.Contains(main.Types, t) {
+			main.Types = append(main.Types, t)
+		}
+	}
+	listed := make(map[string]struct{}, len(main.Inventory))
+	for _, p := range main.Inventory {
+		listed[p] = struct{}{}
+	}
+	for _, p := range plan.Inventory {
+		if _, ok := listed[p]; !ok {
+			main.Inventory = append(main.Inventory, p)
+		}
+	}
+	main.FilePlatform = mergeMap(main.FilePlatform, plan.FilePlatform)
+	main.ContentCache = mergeMap(main.ContentCache, plan.ContentCache)
+	main.TooLarge = mergeMap(main.TooLarge, plan.TooLarge)
+}
+
+func mergeMap[V any](dst, src map[string]V) map[string]V {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]V, len(src))
+	}
+	maps.Copy(dst, src)
+	return dst
 }
 
 func (c *Client) preparePaths(ctx context.Context) error {

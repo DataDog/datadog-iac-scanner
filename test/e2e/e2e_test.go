@@ -334,8 +334,9 @@ func Test_E2EPlanDir(t *testing.T) {
 	}
 }
 
-// Test_E2EPlanDirOnlyPaths checks that global only-paths keep the PlanDir in scope, and ignore-paths still apply to it.
-func Test_E2EPlanDirOnlyPaths(t *testing.T) {
+// Test_E2EPlanDirFilters checks that the files under PlanDir are scanned whatever only-paths, ignore-paths
+// and .gitignore say, and that the filters still apply elsewhere.
+func Test_E2EPlanDirFilters(t *testing.T) {
 	rules := planDirRules(t)
 	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
 	require.NoError(t, err)
@@ -356,19 +357,30 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 	// The walk does not follow links: it finds the plans of linked at generated/.
 	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "linked")))
 
+	infra := []string{"infra"}
 	for name, tc := range map[string]struct {
-		planDir     string
-		ignorePaths []string
-		files       int
+		scanPath, planDir, gitignore string
+		onlyPaths, ignorePaths       []string
+		files                        int
 	}{
-		"no plan dir":                 {files: 1},
-		"plan dir":                    {planDir: "plans", files: 3},
-		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
-		"symlinked plan dir":          {planDir: "linked", files: 2},
+		"only-paths without plan dir":    {onlyPaths: infra, files: 1},
+		"only-paths":                     {onlyPaths: infra, planDir: "plans", files: 3},
+		"only-paths and ignored plan":    {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
+		"only-paths and symlinked plans": {onlyPaths: infra, planDir: "linked", files: 2},
+		"ignore-paths without plan dir":  {ignorePaths: []string{"**/*.json"}, files: 2},
+		"ignore-paths":                   {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 4},
+		"gitignore without plan dir":     {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
+		"gitignore":                      {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
+		"plan dir outside scanned path":  {scanPath: "infra", planDir: "plans", files: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.gitignore != "" {
+				gitignore := filepath.Join(repo, ".gitignore")
+				require.NoError(t, os.WriteFile(gitignore, []byte(tc.gitignore), 0o600))
+				t.Cleanup(func() { require.NoError(t, os.Remove(gitignore)) })
+			}
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
-			params.Path = []string{repo}
+			params.Path = []string{filepath.Join(repo, tc.scanPath)}
 			params.RepoPath = repo
 			params.OutputPath = t.TempDir()
 			params.ShouldScanTfPlans = true
@@ -376,9 +388,11 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 				params.PlanDir = filepath.Join(repo, tc.planDir)
 			}
 			// The CLI resolves path filters against the repository root.
-			params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
+			for _, p := range tc.onlyPaths {
+				params.Config.OnlyPaths = append(params.Config.OnlyPaths, filepath.Join(repo, filepath.FromSlash(p)))
+			}
 			for _, p := range tc.ignorePaths {
-				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, filepath.FromSlash(p)))
 			}
 			params.Platform = []string{"terraform"}
 			params.FlagEvaluator = featureflags.NewLocalEvaluator()

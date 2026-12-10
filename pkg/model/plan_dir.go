@@ -6,8 +6,8 @@
 package model
 
 import (
+	"cmp"
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,7 +22,7 @@ const planDirFingerprintPrefix = "\x00plan-dir/"
 // PlanDir is the --plan-dir of a scan and holds every special treatment of its files.
 // A nil *PlanDir means the scan has no plan directory.
 type PlanDir struct {
-	// abs is the cleaned absolute path, matched lexically like the other path filters.
+	// abs is the cleaned absolute path.
 	abs string
 	// realDir is dir with symlinks resolved, for the file size limit.
 	realDir string
@@ -108,34 +108,38 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 	return maxFileSize
 }
 
-// Scope adds the plan directory, and the target it is walked at, to non-empty global
-// only-paths given as absolute paths. Ignore-paths still apply to it.
-func (d *PlanDir) Scope(onlyPaths []string) []string {
-	if d == nil || len(onlyPaths) == 0 {
-		return onlyPaths
-	}
-	out := slices.Clip(onlyPaths)
-	for _, p := range []string{d.abs, d.walked} {
-		if p != "" && !slices.Contains(out, p) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// CheckScope reports a plan directory that Scope could not keep in scope: path filters
-// expand glob characters, so its paths below the repository must hold none.
-func (d *PlanDir) CheckScope(onlyPaths []string) error {
-	if d == nil || len(onlyPaths) == 0 {
+// WalkRoots returns the directories to walk for the plan directory's files: the plan
+// directory, or the target it is walked at, when it lies within one of the scanned paths,
+// and the scanned paths that lie within it. A plan directory outside them is not scanned.
+func (d *PlanDir) WalkRoots(scanPaths []string) []string {
+	if d == nil {
 		return nil
 	}
-	for _, rel := range []string{d.rel, d.walkedRel} {
-		if strings.ContainsAny(rel, "*?[") {
-			return fmt.Errorf("plan directory %q contains a glob character (*, ? or [), "+
-				"which only-paths cannot keep in scope", rel)
+	base := cmp.Or(d.walked, d.abs)
+	var roots []string
+	for _, p := range scanPaths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		root := ""
+		switch {
+		case pathWithin(base, abs):
+			root = abs
+		case pathWithin(abs, base):
+			root = base
+		}
+		if root != "" && !slices.Contains(roots, root) {
+			roots = append(roots, root)
 		}
 	}
-	return nil
+	return roots
+}
+
+// pathWithin reports whether path is base or lies below it.
+func pathWithin(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // ReportedPath strips the plan directory, or the target it is walked at, from a
