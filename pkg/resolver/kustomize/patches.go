@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
+	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	kyamlutils "sigs.k8s.io/kustomize/kyaml/utils"
@@ -144,14 +145,16 @@ func jsonPatchFromBytes(text string) (jsonpatch.Patch, error) {
 }
 
 // mergePatchesKeepIdentity reports whether strategic merge patches keep the
-// origin annotation too: none sets it, and none carries a directive or a null
-// that can drop it. That is any directive or null within metadata, and any
+// origin annotation too, and leave Kustomize's own build annotations alone:
+// none sets one, and none carries a directive or a null that can drop it. That is any directive or null within metadata, and any
 // directive at the top level but $patch: delete, which removes the object
 // whole. Kustomize refuses a null metadata.
 func mergePatchesKeepIdentity(patches []*resource.Resource) bool {
 	for _, p := range patches {
-		if _, set := p.GetAnnotations()[originAnnotation]; set {
-			return false
+		for key := range p.GetAnnotations() {
+			if steersIdentity(key) {
+				return false
+			}
 		}
 		m, err := p.Map()
 		if err != nil {
@@ -189,13 +192,25 @@ func holdsDirective(v interface{}) bool {
 	return false
 }
 
+// steersIdentity reports whether an annotation is the origin, or one of the
+// build annotations Kustomize reads from an object or a patch to rename it:
+// allowNameChange, allowKindChange, needsHashSuffix, prefixes, suffixes,
+// previousNames and the others of its internal domain.
+func steersIdentity(annotation string) bool {
+	return annotation == originAnnotation || strings.HasPrefix(annotation, konfig.ConfigAnnoDomain+"/")
+}
+
 // identityPointers are the JSON pointer paths, as token lists, whose writing
 // can change an object's kind, name, namespace or origin annotation: those
-// fields and every object holding one.
+// fields and every object holding one. Writing an annotation that
+// steersIdentity can too.
 var identityPointers = [][]string{
-	{}, {"kind"}, {"metadata"}, {"metadata", "name"}, {"metadata", "namespace"},
-	{"metadata", "annotations"}, {"metadata", "annotations", originAnnotation},
+	{}, {"kind"}, {"metadata"}, {"metadata", "name"}, {"metadata", "namespace"}, annotationsPointer,
 }
+
+// annotationsPointer is the JSON pointer path, as a token list, of an
+// object's annotations.
+var annotationsPointer = []string{"metadata", "annotations"}
 
 // opsKeepIdentity reports whether no operation of a JSON 6902 patch writes,
 // or moves away, one of identityPointers.
@@ -211,21 +226,22 @@ func opsKeepIdentity(ops jsonpatch.Patch) bool {
 }
 
 // writesIdentity reports whether the JSON pointer path is one of
-// identityPointers, its tokens decoded as RFC 6901 says.
+// identityPointers or an annotation that steersIdentity, split as the JSON
+// patch library Kustomize uses splits it: its first segment is dropped,
+// whether the path starts with a slash or not, and each token is decoded as
+// RFC 6901 says.
 func writesIdentity(path string) bool {
-	var tokens []string
-	if path != "" {
-		unescape := strings.NewReplacer("~1", "/", "~0", "~")
-		for _, t := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
-			tokens = append(tokens, unescape.Replace(t))
-		}
+	unescape := strings.NewReplacer("~1", "/", "~0", "~")
+	tokens := strings.Split(path, "/")[1:]
+	for i := range tokens {
+		tokens[i] = unescape.Replace(tokens[i])
 	}
 	for _, identity := range identityPointers {
 		if slices.Equal(tokens, identity) {
 			return true
 		}
 	}
-	return false
+	return len(tokens) == 3 && slices.Equal(tokens[:2], annotationsPointer) && steersIdentity(tokens[2])
 }
 
 // replacements returns the replacements of a replacements entry as
