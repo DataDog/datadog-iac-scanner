@@ -806,6 +806,100 @@ func TestMapper_UnmappedIndexOnlyWhenNeeded(t *testing.T) {
 	}
 }
 
+// resourceLevelPlan holds managed resources (one of them with a deposed object), counted and
+// for_each instances, a module instance, and data sources read at apply and during the plan.
+const resourceLevelPlan = `{"format_version": "1.2",
+ "planned_values": {"root_module": {"resources": [
+  {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a", "values": {"acl": "private"}},
+  {"address": "aws_s3_bucket.c[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "c", "index": 0, "values": {"acl": "private"}},
+  {"address": "aws_s3_bucket.e[\"x\"]", "mode": "managed", "type": "aws_s3_bucket", "name": "e", "index": "x", "values": {"acl": "private"}},
+  {"address": "data.aws_s3_bucket.apply", "mode": "data", "type": "aws_s3_bucket", "name": "apply", "values": {"bucket": "b"}}],
+  "child_modules": [{"address": "module.m[\"k\"]", "resources": [
+   {"address": "module.m[\"k\"].aws_s3_bucket.l[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "l", "index": 0,
+    "values": {"acl": "private"}}]}]}},
+ "resource_changes": [
+  {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a",
+   "change": {"actions": ["create"], "before": null, "after": {"acl": "private"}}},
+  {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a", "deposed": "00000001",
+   "change": {"actions": ["delete"], "before": {"acl": "public-read"}, "after": null}},
+  {"address": "aws_s3_bucket.c[0]", "mode": "managed", "type": "aws_s3_bucket", "name": "c", "index": 0,
+   "change": {"actions": ["create"], "before": null, "after": {"acl": "private"}}},
+  {"address": "aws_s3_bucket.e[\"x\"]", "mode": "managed", "type": "aws_s3_bucket", "name": "e", "index": "x",
+   "change": {"actions": ["create"], "before": null, "after": {"acl": "private"}}},
+  {"address": "data.aws_s3_bucket.apply", "mode": "data", "type": "aws_s3_bucket", "name": "apply",
+   "change": {"actions": ["read"], "before": null, "after": {"bucket": "b"}}},
+  {"address": "module.m[\"k\"].aws_s3_bucket.l[0]", "module_address": "module.m[\"k\"]", "mode": "managed", "type": "aws_s3_bucket",
+   "name": "l", "index": 0, "change": {"actions": ["create"], "before": null, "after": {"acl": "private"}}}],
+ "prior_state": {"format_version": "1.0", "values": {"root_module": {"resources": [
+  {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a", "deposed_key": "00000001",
+   "values": {"acl": "public-read"}},
+  {"address": "data.aws_s3_bucket.plan", "mode": "data", "type": "aws_s3_bucket", "name": "plan", "values": {"bucket": "p"}}]}}}}`
+
+// valuesNamedPlan has a resource named values before another: the line annotator queues that name
+// with the "values" keys of the resources, so the header line marked for the next one is the first's.
+const valuesNamedPlan = `{"format_version": "1.2",
+ "planned_values": {"root_module": {"resources": [
+  {"address": "aws_s3_bucket.values", "mode": "managed", "type": "aws_s3_bucket", "name": "values", "values": {"acl": "private"}},
+  {"address": "aws_s3_bucket.z", "mode": "managed", "type": "aws_s3_bucket", "name": "z", "values": {"acl": "private"}}]}}}`
+
+// A resource-level finding not mapped to HCL is reported where the raw plan index reports it,
+// columns included: the plan is indexed only when the line is not detected on the header line of
+// the current object, which the plan document gives, as for a key naming several instances, a
+// data source (the text matcher lands in another of its objects), a deposed object, or a change.
+func TestMapper_UnmappedResourceLevelIndexOnlyWhenNeeded(t *testing.T) {
+	tests := map[string]struct {
+		plan, key, typ, name, address string
+		indexed                       bool
+	}{
+		"managed resource":       {"", "aws_s3_bucket[a]", "aws_s3_bucket", "a", "aws_s3_bucket.a", false},
+		"count instance":         {"", "aws_s3_bucket[c[0]]", "aws_s3_bucket", "c[0]", "aws_s3_bucket.c[0]", false},
+		"for_each instance":      {"", `aws_s3_bucket[e["x"]]`, "aws_s3_bucket", `e["x"]`, `aws_s3_bucket.e["x"]`, false},
+		"module instance":        {"", `aws_s3_bucket[module.m["k"].l[0]]`, "aws_s3_bucket", `module.m["k"].l[0]`, `module.m["k"].aws_s3_bucket.l[0]`, false},
+		"name of an instance":    {"", "aws_s3_bucket[c]", "aws_s3_bucket", "c", "aws_s3_bucket.c[0]", true},
+		"data read at apply":     {"", "data.aws_s3_bucket[apply]", "aws_s3_bucket", "apply", "data.aws_s3_bucket.apply", true},
+		"data read in plan":      {"", "data.aws_s3_bucket[plan]", "aws_s3_bucket", "plan", "data.aws_s3_bucket.plan", true},
+		"data without section":   {"", "aws_s3_bucket[apply]", "data.aws_s3_bucket", "apply", "data.aws_s3_bucket.apply", true},
+		"deposed object":         {"", "resource_changes[1]", "aws_s3_bucket", "a", "aws_s3_bucket.a", true},
+		"change":                 {"", "resource_changes[0]", "aws_s3_bucket", "a", "aws_s3_bucket.a", true},
+		"named values":           {valuesNamedPlan, "aws_s3_bucket[values]", "aws_s3_bucket", "values", "aws_s3_bucket.values", true},
+		"after one named values": {valuesNamedPlan, "aws_s3_bucket[z]", "aws_s3_bucket", "z", "aws_s3_bucket.z", true},
+	}
+	d := detector.NewDetectLine(0)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.plan == "" {
+				tc.plan = resourceLevelPlan
+			}
+			file := scanPlanFile(t, "/repo/plan.json", []byte(tc.plan))
+			mapper := newTestRegistry().mapping(nil, d).mapper
+			var lines, want model.VulnerabilityLines
+			var ok bool
+			sections := append(detector.LineInfoSections(file.Kind, tc.key), mapper.LineInfoSections(file)...)
+			require.NoError(t, file.UseLineInfoDocumentSections(ctx, sections, func(map[string]interface{}) error {
+				lines, ok = mapper.Locate(ctx, file, "terraform", tc.key, tc.typ, tc.name, d)
+				// What the raw plan index gives: the detected lines, moved to the object's first line
+				// when not in one of its objects.
+				res, located := LocatePlanResource(ctx, file, tc.key, tc.typ, tc.name, d, nil)
+				require.True(t, located)
+				res.readsChange = readsChange(tc.key)
+				want = d.DetectLine(ctx, file, tc.key)
+				if line := NewPlanResourceIndex(file.Lines()).objectLine(want.Line, &res); line != want.Line {
+					relocate(file, &want, line, outputLines(d), tc.key)
+				}
+				return nil
+			}))
+			require.True(t, ok)
+			require.Equal(t, tc.address, lines.TFPlanResource.Address)
+			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
+			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
+			require.Equal(t, want.Line, lines.Line)
+			require.Equal(t, want.VulnerablilityLocation, lines.VulnerablilityLocation)
+			require.Equal(t, want.VulnLines, lines.VulnLines)
+		})
+	}
+}
+
 // A key anchored on an address of the plan is on the current object at that address, whatever name
 // the rule reported, with the attribute path the key gives below its change: the plan is neither
 // indexed nor the line detected for an address without a deposed object, unless the key anchors
@@ -1052,4 +1146,67 @@ func TestResourceValues_DataSection(t *testing.T) {
 	}
 	_, held := planResourceValues(lazy, &PlanResource{Address: "data.aws_s3_bucket.logs", Type: "aws_s3_bucket"})
 	require.False(t, held)
+}
+
+// A header line beginning in another object, or holding another object's values, as two objects on
+// one line, is not taken for the object's own: the line it begins with is the one objectLine looks up.
+func TestHeaderLines_LineInObject(t *testing.T) {
+	const plan = `{"format_version": "1.2",
+ "planned_values": {"root_module": {"resources": [
+  {"address": "aws_s3_bucket.a", "mode": "managed", "type": "aws_s3_bucket", "name": "a",
+   "values": {"acl": "private"}}, {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b", "values": {"acl": "private"}},
+  {"address": "aws_s3_bucket.c", "mode": "managed", "type": "aws_s3_bucket", "name": "c",
+   "values": {"acl": "private"}}]}}}`
+	file := planFileMetadata(t, plan)
+	// Each object is detected on its own header line, so only the guards can reject a and b.
+	for name, tc := range map[string]struct {
+		line int
+		want bool
+	}{
+		"a": {line: 4, want: false},
+		"b": {line: 4, want: false},
+		"c": {line: 6, want: true},
+	} {
+		res := &PlanResource{Address: "aws_s3_bucket." + name, Type: "aws_s3_bucket"}
+		_, ok := headerLines(file, res, func() model.VulnerabilityLines { return model.VulnerabilityLines{Line: tc.line} })
+		require.Equal(t, tc.want, ok, name)
+	}
+}
+
+// A header line is the object's at an address when the object's "address" member above it, or its
+// opening line, holds that address, escaped or not; never across the object's first line.
+func TestHeaderOwnedBy(t *testing.T) {
+	lines := utils.SplitLines(`[
+  {
+    "address": "aws_s3_bucket.values",
+    "name": "values",
+    "values": {}
+  },
+  {
+    "address": "aws_s3_bucket.e[\"x<\"]",
+    "index": "x<",
+    "values": {}
+  },
+  {
+    "name": "z",
+    "values": {}
+  },
+  {"address": "aws_s3_bucket.w",
+   "values": {}}
+]`)
+	tests := map[string]struct {
+		header  int
+		address string
+		want    bool
+	}{
+		"own address":           {5, "aws_s3_bucket.values", true},
+		"another address":       {5, "aws_s3_bucket.z", false},
+		"escaped address":       {10, `aws_s3_bucket.e["x<"]`, true},
+		"no address in object":  {14, "aws_s3_bucket.z", false},
+		"on the opening line":   {17, "aws_s3_bucket.w", true},
+		"opening line, another": {17, "aws_s3_bucket.values", false},
+	}
+	for name, tc := range tests {
+		require.Equal(t, tc.want, headerOwnedBy(*lines, tc.header, tc.address), name)
+	}
 }
