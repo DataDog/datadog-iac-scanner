@@ -110,7 +110,8 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 
 // WalkRoots returns the directories to walk for the plan directory's files: the plan
 // directory, or the target it is walked at, when it lies within one of the scanned paths,
-// and the scanned paths that lie within it. A plan directory outside them is not scanned.
+// and the scanned paths that lie within it, by either spelling. A plan directory outside
+// them is not scanned.
 func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 	if d == nil {
 		return nil
@@ -124,7 +125,10 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		}
 		root := ""
 		switch {
-		case pathWithin(base, abs):
+		case abs == d.abs:
+			// The walk does not follow a link it starts at.
+			root = base
+		case pathWithin(base, abs), pathWithin(d.abs, abs):
 			root = abs
 		case pathWithin(abs, base):
 			root = base

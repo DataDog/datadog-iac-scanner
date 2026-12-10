@@ -349,6 +349,8 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		filepath.Join("plans", "dev", "tfplan.json"):  plan,
 		filepath.Join("other", "tfplan.json"):         plan,
 		filepath.Join("generated", "tfplan.json"):     plan,
+		// Only Terraform plans are exempt: other files under the plan dir keep the filters.
+		filepath.Join("plans", "extra.tf"): []byte("resource \"aws_s3_bucket\" \"e\" {\n  bucket = \"e\"\n}\n"),
 	}
 	for p, content := range files {
 		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
@@ -367,11 +369,12 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		"only-paths":                     {onlyPaths: infra, planDir: "plans", files: 3},
 		"only-paths and ignored plan":    {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
 		"only-paths and symlinked plans": {onlyPaths: infra, planDir: "linked", files: 2},
-		"ignore-paths without plan dir":  {ignorePaths: []string{"**/*.json"}, files: 2},
-		"ignore-paths":                   {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 4},
+		"ignore-paths without plan dir":  {ignorePaths: []string{"**/*.json"}, files: 3},
+		"ignore-paths":                   {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
 		"gitignore without plan dir":     {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
 		"gitignore":                      {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
 		"plan dir outside scanned path":  {scanPath: "infra", planDir: "plans", files: 1},
+		"repository as plan dir":         {onlyPaths: infra, planDir: ".", files: 5},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.gitignore != "" {

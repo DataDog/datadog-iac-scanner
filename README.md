@@ -100,7 +100,7 @@ iac:
       - "Best Practices"
 ```
 
-Files under the directory given to `--plan-dir` are always analyzed: `only-paths`, `ignore-paths` and `.gitignore` do not apply to them.
+Terraform plans under the directory given to `--plan-dir` are always analyzed: `only-paths`, `ignore-paths` and `.gitignore` do not apply to them. Other files there keep these filters.
 
 Replace placeholders such as `A` and `B` with Code Security rule IDs. For the full schema, see the [IaC Security configuration documentation](https://docs.datadoghq.com/security/code_security/iac_security/configuration/).
 
