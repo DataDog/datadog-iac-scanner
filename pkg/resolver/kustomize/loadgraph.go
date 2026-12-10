@@ -28,8 +28,12 @@ type loadGraph struct {
 	rootLinked bool
 	// unproven are the kustomizations whose loads are unproven: one they load
 	// is linked from another directory than the one Kustomize resolves its
-	// entries from, is served but undecoded, or cycles back. A file reached
-	// from the root past one of them counts 2.
+	// entries from, sits in a directory they name through a symlink, is
+	// served but undecoded, or cycles back. A file reached from the root past
+	// one of them counts 2. Through a linked directory, Kustomize records what
+	// it loads lexically under the link while the walk follows the target, so
+	// a "../" past the link names another file than the one read; a linked
+	// file, read and named by its own path, proves nothing wrong.
 	unproven map[string]bool
 	// kusts are the kustomizations the walk visited, children those each
 	// loads, and past answers pastUnproven for a kustomization.
@@ -47,17 +51,13 @@ type loadGraph struct {
 	// through, or severalEntries.
 	listed  map[string][]string
 	entryOf map[string]entryRef
+	// rootListed indexes listed[rootKust], once needed; see rootLists.
+	rootListed map[string]bool
 	// entrySites indexes, once needed, where each root entry is written; see
 	// callSite. rootReported is the root kustomization as the render root
 	// names it, which differs from rootKust when it is linked.
 	entrySites   map[string]entrySite
 	rootReported string
-	// linked is set when an entry names a kustomization directory through a
-	// symlink. Kustomize records the origins of what it loads lexically under
-	// the link while the walk follows its target, so a "../" past the link
-	// names another file than the one read. A linked file is read and named
-	// by its own path, which the canonical path resolves.
-	linked bool
 }
 
 // rootAsNamed returns the kustomization file of the render root dir that
@@ -106,19 +106,25 @@ func (g *loadGraph) reachedAs(node string, ref entryRef) {
 	g.entryOf[node] = ref
 }
 
-// rootLists reports whether the root kustomization lists file itself.
+// rootLists reports whether the root kustomization lists file itself, from a
+// set built once per render.
 func (g *loadGraph) rootLists(file string) bool {
-	return slices.Contains(g.listed[g.rootKust], file)
+	if g.rootListed == nil {
+		g.rootListed = make(map[string]bool, len(g.listed[g.rootKust]))
+		for _, p := range g.listed[g.rootKust] {
+			g.rootListed[p] = true
+		}
+	}
+	return g.rootListed[file]
 }
 
 // trusted reports whether the walk resolves the entries reaching file as
 // Kustomize does: the root kustomization is not linked from another
-// directory, no entry names a kustomization directory through a symlink, and
-// no unproven kustomization lies on the way. Kustomize records origins lexically, so past
-// a link or an unproven kustomization the file an origin names may not be the
-// one read, nor the chain the walk found the one taken.
+// directory, and no unproven kustomization lies on the way. Kustomize records
+// origins lexically, so past an unproven kustomization the file an origin
+// names may not be the one read, nor the chain the walk found the one taken.
 func (g *loadGraph) trusted(file string) bool {
-	return !g.rootLinked && !g.linked && !g.pastUnproven(file)
+	return !g.rootLinked && !g.pastUnproven(file)
 }
 
 // loadGraph walks the kustomizations rootKust loads once, depth first in
@@ -168,13 +174,13 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 					}
 					continue
 				}
-				// Linked from another directory: Kustomize resolves its
-				// entries from p, the chain walk from the target's.
-				if filepath.Dir(child) != p {
+				// Linked from another directory, or in a directory named
+				// through a symlink: Kustomize resolves its entries from the
+				// path as written, the chain walk from the target's.
+				if filepath.Dir(child) != p || p != lexical {
 					g.unproven[kust] = true
 				}
 				children[kust] = append(children[kust], child)
-				g.linked = g.linked || p != lexical
 				g.reachedFromRoot(kust, child, e)
 				if _, ok := g.chains[child]; !ok {
 					g.chains[child] = append(slices.Clone(g.chains[kust]), child)

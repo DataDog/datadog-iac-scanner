@@ -3686,6 +3686,32 @@ func TestRenderReportsAtTheRootEntry(t *testing.T) {
 		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/f"])
 		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/g"])
 	})
+	t.Run("the root's own generator keeps its attribution beside a linked base", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{
+			"root/kustomization.yaml":      "namePrefix: dev-\nresources: [base]\nconfigMapGenerator:\n- name: gen\n  literals: [A=b]\n",
+			"real/base/kustomization.yaml": "resources: [cm.yaml]\n",
+			"real/base/cm.yaml":            cm("base"),
+		})
+		if err := os.Symlink(filepath.Join("..", "real", "base"), filepath.Join(dir, "root", "base")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		res, err := render(t, dir, "root")
+		require.NoError(t, err)
+		found := 0
+		for _, d := range res.Documents {
+			a := d.Kustomize
+			switch {
+			case a.Generator != nil:
+				found++
+				require.Equal(t, "gen", a.Generator.Name, "nothing below the root renames what the root generates")
+				require.Nil(t, a.CallSite)
+			case a.RenderedName == "dev-base":
+				found++
+				require.Equal(t, firstLineOf("root/kustomization.yaml"), a.CallSite, "past the link the origin is not proven")
+			}
+		}
+		require.Equal(t, 2, found)
+	})
 	t.Run("a file the root lists falls back too when an entry goes through a symlink", func(t *testing.T) {
 		// Through the link, Kustomize names src/x.yaml root/x.yaml, the file
 		// the root lists itself: neither origin is proven.

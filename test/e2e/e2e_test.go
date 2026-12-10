@@ -1292,6 +1292,20 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, map[string]bool{"app/deploy.yaml": true}, suppressedByURI(t, raw))
 	})
 
+	t.Run("the root's own generator keeps its line and ignore beside a symlinked base", func(t *testing.T) {
+		// Nothing a linked base does can change where the root's own
+		// generator comes from.
+		got, raw := scanKustomize(t, map[string]string{
+			"overlay/kustomization.yaml": "namePrefix: dev-\nresources:\n  - link\nsecretGenerator:\n" +
+				"  # dd-iac-scan ignore-line\n  - name: creds\n    literals:\n      - PASSWORD=canary-e2e-literal\n",
+			"overlay/link":                 "symlink:../real/base",
+			"real/base/kustomization.yaml": "resources:\n  - cm.yaml\n",
+			"real/base/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlay", ResourceID: "/Secret||dev-creds"}}, "k8s_secret")
+		require.Equal(t, []kustomizeFinding{{"overlay/kustomization.yaml", "overlay", 6}}, got)
+		require.Equal(t, map[string]bool{"overlay/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
 	t.Run("a root kustomization's disable directive reaches the findings reported in it", func(t *testing.T) {
 		// As a caller's disable reaches the module findings reported at its
 		// call: at an entry, and at the first line a render falls back to.
@@ -1310,9 +1324,11 @@ func Test_E2EKustomize(t *testing.T) {
 			}
 			return files
 		}
-		_, raw := scanKustomize(t, with(map[string]string{"app/kustomization.yaml": disable + "resources:\n  - ../base\n"}),
-			true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
-		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+		for _, bom := range []string{"", "\xef\xbb\xbf"} {
+			_, raw := scanKustomize(t, with(map[string]string{"app/kustomization.yaml": bom + disable + "resources:\n  - ../base\n"}),
+				true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+			require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw), "BOM %q", bom)
+		}
 		// Two entries reach the base, so no single one is proven: both
 		// findings fall back to the first line.
 		got, raw := scanKustomize(t, with(map[string]string{

@@ -158,7 +158,8 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 		if !read {
 			read = true
 			if src, ok := renderer.Source(a.Chain[0]); ok {
-				commands = s.Parser.CommentsCommandsFromContent(ctx, string(src))
+				// A leading byte order mark would hide the first comment.
+				commands = s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(src), "\uFEFF"))
 			}
 		}
 		a.CallSiteCommands = commands

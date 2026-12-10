@@ -18,11 +18,11 @@ import (
 // otherwise the root entry the walk reaches file through, as a module finding
 // is reported at its call. The entry is claimed only when it is the only one
 // reaching file and the walk resolves entries as Kustomize does (trusted):
-// the root kustomization is not linked from another directory, no entry names
-// a kustomization directory through a symlink, and no unproven kustomization
-// lies on the way; without
-// those, a file the root lists is not proven to be loaded by it either. Otherwise
-// the root kustomization's first line stands for the render, under the name
+// the root kustomization is not linked from another directory, and no
+// unproven kustomization, one entered through a symlinked directory say, lies
+// on the way; without those, a file the root lists is not proven to be loaded
+// by it either. Otherwise the root kustomization's first line stands for the
+// render, under the name
 // the render root knows it by: overlays linking one shared file stay apart.
 // An entry is named in the file that holds it, which is the target when the
 // root kustomization links a file of its own directory, since that is where
