@@ -362,6 +362,7 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 	infra := []string{"infra"}
 	for name, tc := range map[string]struct {
 		scanPath, planDir, gitignore string
+		fileLink                     bool
 		onlyPaths, ignorePaths       []string
 		files                        int
 	}{
@@ -376,12 +377,20 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		"plan dir outside scanned path":    {scanPath: "infra", planDir: "plans", files: 1},
 		"repository as plan dir":           {onlyPaths: infra, planDir: ".", files: 5},
 		"ignore through the plan dir link": {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
+		"ignored file link as scanned path": {
+			scanPath: "plans/latest.json", fileLink: true, ignorePaths: []string{"plans/latest.json"}, planDir: "plans", files: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.gitignore != "" {
 				gitignore := filepath.Join(repo, ".gitignore")
 				require.NoError(t, os.WriteFile(gitignore, []byte(tc.gitignore), 0o600))
 				t.Cleanup(func() { require.NoError(t, os.Remove(gitignore)) })
+			}
+			if tc.fileLink {
+				link := filepath.Join(repo, "plans", "latest.json")
+				require.NoError(t, os.Symlink(filepath.Join("prod", "tfplan.json"), link))
+				t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
 			}
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
 			params.Path = []string{filepath.Join(repo, tc.scanPath)}

@@ -110,6 +110,10 @@ func TestPlanDirSymlink(t *testing.T) {
 	require.Equal(t, []string{linkedProd}, d.WalkRoots([]string{linkedProd}), "a scan through the link keeps its spelling")
 	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo, linkedProd}),
 		"a root covered by another one is not walked twice")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "generated", "plans", "prod", "tfplan.json"), []byte("{}"), 0o600))
+	latest := filepath.Join(repo, "plans", "latest.json")
+	require.NoError(t, os.Symlink(filepath.Join("prod", "tfplan.json"), latest))
+	require.Equal(t, []string{latest}, d.WalkRoots([]string{latest}), "a scan starting at a file link reads it, as the main walk")
 
 	for _, p := range []string{"plans/prod/tfplan.json", "generated/plans/prod/tfplan.json"} {
 		require.Equal(t, "prod/tfplan.json", d.ReportedPath(p), p)

@@ -134,9 +134,11 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		if root == "" {
 			continue
 		}
-		// The walk does not follow a link it starts at, as for the scanned paths.
+		// As for the scanned paths, the walk reads a file link it starts at but not a directory link.
 		if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			continue
+			if target, err := os.Stat(root); err != nil || target.IsDir() {
+				continue
+			}
 		}
 		if !slices.Contains(roots, root) {
 			roots = append(roots, root)
