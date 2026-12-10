@@ -5,6 +5,8 @@
  */
 package model
 
+import "strings"
+
 // RemoveDuplicates removes duplicate lines from a slice of lines.
 func RemoveDuplicates(lines []int) []int {
 	seen := make(map[int]bool)
@@ -41,4 +43,18 @@ func Range(start, end int) (lines []int) {
 		lines[i] = start + i
 	}
 	return
+}
+
+// IsIgnoreDirective reports whether comment is an ignore directive: its first
+// two words, past the comment marker, are dd-iac-scan and ignore-line or
+// ignore-block, in any case. Prose that only mentions them is not one. The
+// comment readers of the platforms are looser: they take ignore-line from any
+// word after a dd-iac-scan prefix, even dd-iac-scan-docs.
+func IsIgnoreDirective(comment string) bool {
+	fields := strings.Fields(strings.TrimLeft(strings.TrimSpace(comment), "#;/"))
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "dd-iac-scan") {
+		return false
+	}
+	command := CommentCommand(strings.ToLower(fields[1]))
+	return command == IgnoreLine || command == IgnoreBlock
 }

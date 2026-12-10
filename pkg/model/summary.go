@@ -57,7 +57,7 @@ type VulnerableFile struct {
 	ChangeImporting bool `json:"-"`
 	// ModuleAttribution: declaration and body locations for instantiated module findings.
 	ModuleAttribution *ModuleAttribution `json:"-"`
-	// ReportLocation is the resolved location, copied from finding routing.
+	// ReportLocation is the resolved location, copied from the finding.
 	ReportLocation *SourceLocation `json:"-"`
 	// FileID is the document the finding was raised on (Vulnerability.FileID).
 	FileID string `json:"-"`

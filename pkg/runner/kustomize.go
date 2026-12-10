@@ -70,6 +70,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			continue
 		}
 		stats.rendered++
+		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -149,6 +150,28 @@ func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root k
 	res = *r
 	files = rootFileList(&res, rel, listed, scope)
 	return res, files, r.Reads, ""
+}
+
+// setCallSiteCommands gives the documents reported in their root
+// kustomization its dd-iac-scan commands, read once per root as the commands
+// of a rendered document's source are.
+func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Renderer, docs []model.ResolvedHelm) {
+	var commands model.CommentsCommands
+	read := false
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || a.CallSite == nil || len(a.Chain) == 0 {
+			continue
+		}
+		if !read {
+			read = true
+			if src, ok := renderer.Source(a.Chain[0]); ok {
+				// A leading byte order mark would hide the first comment.
+				commands = s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(src), "\uFEFF"))
+			}
+		}
+		a.CallSiteCommands = commands
+	}
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope

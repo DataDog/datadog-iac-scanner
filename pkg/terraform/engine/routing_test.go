@@ -73,12 +73,20 @@ func TestFindingRouting_ResolvesOnlyScannedRepositoryCallSites(t *testing.T) {
 			})
 		}
 	}
-	// A cache inside the checkout still cannot act as a scanned caller.
+	// A finding without module attribution keeps the location its platform
+	// gave it, a Kustomize root entry say.
 	routing := newFindingRouting(nil, nil, files, repo, external)
+	entry := &model.SourceLocation{Filename: "overlays/dev/kustomization.yaml", LineStart: 4}
+	kept := model.Vulnerability{FileName: filepath.Join(repo, caller), ReportLocation: entry}
+	_, ok := routing.resolveLocation(&kept)
+	require.True(t, ok)
+	require.Same(t, entry, kept.ReportLocation)
+
+	// A cache inside the checkout still cannot act as a scanned caller.
 	v := model.Vulnerability{ModuleAttribution: &model.ModuleAttribution{
 		CallSite: model.SourceLocation{Filename: ".cache/modules/main.tf"},
 	}}
-	_, ok := routing.resolveLocation(&v)
+	_, ok = routing.resolveLocation(&v)
 	require.False(t, ok)
 }
 
