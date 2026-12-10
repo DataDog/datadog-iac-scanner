@@ -251,6 +251,7 @@ func TestSchemaAcceptsAFullRow(t *testing.T) {
 		CallSiteLineStart:    16,
 		CallSiteLineEnd:      20,
 		ModulePath:           `[{"name":"logging","source":"infra/modules/logging","source_type":"local"}]`,
+		ModuleDefinitionPath: "infra/modules/logging/main.tf",
 		Completeness:         CompletenessComplete,
 	})
 	c.AddResource(&Resource{

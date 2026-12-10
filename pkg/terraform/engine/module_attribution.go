@@ -96,8 +96,9 @@ type modulePathEntry struct {
 // names the directory root, which file names inside the package are relative
 // to.
 type modulePackage struct {
-	root    string
-	address string
+	root        string
+	fetchedRoot string
+	address     string
 	// declared is address as the call spells it.
 	declared   string
 	sourceType string
@@ -201,7 +202,7 @@ func buildModuleAttribution(
 		return nil
 	}
 	bodyPath := absPath(r.DefinedIn, repoPath)
-	attr := callAttribution(r.CallChain, bodyPath, repoPath, lookup, cache)
+	attr, _ := callAttribution(r.CallChain, bodyPath, repoPath, lookup, cache)
 	if attr == nil {
 		return nil
 	}
@@ -222,28 +223,29 @@ func buildModuleAttribution(
 
 // callAttribution attributes path, a file or directory of the module the last
 // call of chain loads, to the root call of chain. ModuleCodeLocation only
-// names path.
+// names path. The second result identifies a fetched package when the file
+// belongs to an external sibling of its selected module.
 func callAttribution(
 	chain []tfeval.CallSite,
 	path, repoPath string,
 	lookup moduleProvenanceLookup,
 	cache *moduleAttributionCache,
-) *model.ModuleAttribution {
+) (*model.ModuleAttribution, modulePackage) {
 	if len(chain) == 0 {
-		return nil
+		return nil, modulePackage{}
 	}
 	if _, ok := repositoryFileName(chain[0].CalledFrom, repoPath); !ok {
-		return nil
+		return nil, modulePackage{}
 	}
 	entry := cache.modulePath(chain, repoPath, lookup)
 	if len(entry.path) == 0 {
-		return nil
+		return nil, modulePackage{}
 	}
 	dependencyType := moduleDependencyDirect
 	if len(entry.path) > 1 {
 		dependencyType = moduleDependencyTransitive
 	}
-	name, pkg := moduleFileName(path, repoPath, entry.packages)
+	name, pkg, externalSibling := moduleFileName(path, repoPath, entry.packages)
 	attr := &model.ModuleAttribution{
 		SourceType:         moduleSourceTypeLocal,
 		DependencyType:     dependencyType,
@@ -251,10 +253,13 @@ func callAttribution(
 		ModuleCodeLocation: model.SourceLocation{Filename: name},
 		ModulePath:         entry.path,
 	}
+	if externalSibling {
+		return attr, pkg
+	}
 	if pkg.root != "" {
 		attr.Source, attr.SourceType, attr.Version = pkg.address, pkg.sourceType, pkg.version
 	}
-	return attr
+	return attr, modulePackage{}
 }
 
 // rootCallAnchor is where a finding not set by a call argument points: the
@@ -294,25 +299,17 @@ func buildModulePath(
 			repoPath,
 		)
 		if i > 0 {
-			location.Filename, _ = moduleFileName(site.CalledFrom, repoPath, entry.packages)
+			location.Filename, _, _ = moduleFileName(site.CalledFrom, repoPath, entry.packages)
 		}
 		hop := model.ModulePathHop{
 			Name:         site.ModuleName,
 			CodeLocation: location,
 		}
 		callerRoot := moduleCallerRoot(site.CalledFrom, repoPath)
-		root, address, declared := enrichModuleHop(&hop, callerRoot, repoPath, site, lookup)
-		var called modulePackage
+		called := enrichModuleHop(&hop, callerRoot, repoPath, site, lookup)
 		switch {
 		case hop.SourceType != moduleSourceTypeLocal:
-			pkg = modulePackage{
-				root:       root,
-				address:    address,
-				declared:   declared,
-				sourceType: hop.SourceType,
-				version:    hop.Version,
-			}
-			called = pkg
+			pkg = called
 		case pkg.root != "":
 			pkg.describe(&hop, site.Source, callerRoot)
 		}
@@ -368,17 +365,15 @@ func joinModuleSubdir(address, rel string) string {
 }
 
 // enrichModuleHop fills the hop's source as the call declares it and returns
-// the root of a resolved remote module with the address naming it, in its
-// normalized and declared spellings, or empty values when the call has no
-// resolved package. A git module's version is the ref its source
-// declares, falling back to the resolved commit when it declares none.
+// the resolved remote package, if any. A git module's version is the declared
+// ref, falling back to the resolved commit.
 func enrichModuleHop(
 	hop *model.ModulePathHop,
 	callerRoot string,
 	repoPath string,
 	site *tfeval.CallSite,
 	lookup moduleProvenanceLookup,
-) (root, address, declared string) {
+) modulePackage {
 	sourceType, _ := tfmodules.DetectModuleSourceType(site.Source)
 	hop.SourceType = sourceType
 	hop.Source = declaredModuleSource(site.Source, sourceType, callerRoot, repoPath)
@@ -404,14 +399,21 @@ func enrichModuleHop(
 				hop.Version = firstNonEmpty(declaredRef, prov.ResolvedRef)
 			}
 			if hop.SourceType == moduleSourceTypeLocal {
-				return "", "", ""
+				return modulePackage{}
 			}
-			root, address = moduleRootAddress(&prov, normalizedModuleSource(source, hop.SourceType, callerRoot, repoPath))
-			_, declared = moduleRootAddress(&prov, hop.Source)
-			return root, address, declared
+			root, address := moduleRootAddress(&prov, normalizedModuleSource(source, hop.SourceType, callerRoot, repoPath))
+			_, declared := moduleRootAddress(&prov, hop.Source)
+			return modulePackage{
+				root:        root,
+				fetchedRoot: prov.PackageRoot,
+				address:     address,
+				declared:    declared,
+				sourceType:  hop.SourceType,
+				version:     hop.Version,
+			}
 		}
 	}
-	return "", "", ""
+	return modulePackage{}
 }
 
 // moduleRootAddress returns the directory module files are named from and the
@@ -703,23 +705,34 @@ func moduleCallerRoot(calledFrom, repoPath string) string {
 
 // moduleFileName names a module file relative to the directory holding it:
 // the innermost resolved package containing it, returned alongside, or the
-// scanned repository.
-func moduleFileName(filePath, repoPath string, packages []modulePackage) (string, modulePackage) {
+// scanned repository. The last result marks the package-root fallback for
+// external siblings.
+func moduleFileName(filePath, repoPath string, packages []modulePackage) (string, modulePackage, bool) {
 	abs := absPath(filePath, repoPath)
+	var fetched modulePackage
 	for i := len(packages) - 1; i >= 0; i-- {
-		root := packages[i].root
-		if root == "" || !pathWithinRoot(abs, root) {
-			continue
+		pkg := packages[i]
+		if pathWithinRoot(abs, pkg.root) {
+			if rel, err := filepath.Rel(filepath.Clean(pkg.root), abs); err == nil {
+				return filepath.ToSlash(rel), pkg, false
+			}
 		}
-		if rel, err := filepath.Rel(filepath.Clean(root), abs); err == nil {
-			return filepath.ToSlash(rel), packages[i]
+		if fetched.fetchedRoot == "" && pathWithinRoot(abs, pkg.fetchedRoot) {
+			fetched = pkg
+		}
+	}
+	// A registry download can select an entry directory that calls a sibling.
+	// Use the fetched root for siblings outside the checkout.
+	if fetched.fetchedRoot != "" && !pathWithinRoot(abs, repoPath) {
+		if rel, err := filepath.Rel(filepath.Clean(fetched.fetchedRoot), abs); err == nil {
+			return filepath.ToSlash(rel), fetched, true
 		}
 	}
 	name := repoRelativeFile(abs, repoPath)
 	if name == parentDirectoryPath || strings.HasPrefix(name, parentDirectoryPath+"/") {
-		return pathpkg.Base(name), modulePackage{}
+		return pathpkg.Base(name), modulePackage{}, false
 	}
-	return name, modulePackage{}
+	return name, modulePackage{}, false
 }
 
 func firstNonEmpty(values ...string) string {

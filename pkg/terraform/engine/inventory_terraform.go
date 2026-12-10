@@ -154,9 +154,9 @@ func (inv *terraformInventory) addRoot(
 			continue
 		}
 		seen[address] = true
-		occurrence := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
+		occurrence, siblingPackage := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
 		row := engine.ProjectInventoryResource(occurrence)
-		inv.addModuleFields(&row, occurrence.Terraform.Attribution)
+		inv.addModuleFields(&row, occurrence.Terraform.Attribution, &siblingPackage)
 		inv.sink.AddResource(&row)
 		if inv.documents == nil {
 			continue
@@ -197,8 +197,9 @@ func (inv *terraformInventory) associateWrittenOccurrence(r *tfeval.ResolvedReso
 func (inv *terraformInventory) occurrence(
 	root string, r *tfeval.ResolvedResource, moduleCall, address string, complete bool,
 	attributions *moduleAttributionCache,
-) *model.ResourceOccurrence {
+) (*model.ResourceOccurrence, modulePackage) {
 	file := absPath(r.DefinedIn, inv.repoPath)
+	attr, siblingPackage := callAttribution(r.CallChain, file, inv.repoPath, inv.lookup, attributions)
 	kind, name := terraformResourceBlock, tfeval.ResourceBaseName(r.Name)
 	if r.Data {
 		kind = dataRoot
@@ -216,7 +217,7 @@ func (inv *terraformInventory) occurrence(
 			ModuleCall:  moduleCall,
 			Complete:    complete,
 			CallChain:   occurrenceCallChain(r.CallChain),
-			Attribution: callAttribution(r.CallChain, file, inv.repoPath, inv.lookup, attributions),
+			Attribution: attr,
 		},
 	}
 	if document := inv.files[file]; document != nil {
@@ -229,7 +230,7 @@ func (inv *terraformInventory) occurrence(
 		start, end = model.ResourceLine{Line: first}, model.ResourceLine{Line: last}
 	}
 	o.Source = model.ResourceLocation{Start: start, End: end}
-	return o
+	return o, siblingPackage
 }
 
 func occurrenceCallChain(chain []tfeval.CallSite) []model.TerraformCallSite {
@@ -274,9 +275,9 @@ func jsonBlockLines(r *tfeval.ResolvedResource) (start, end int) {
 	return start, end
 }
 
-// addModuleFields fills the module fields of a module resource from the
-// attribution its findings carry in SARIF.
-func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *model.ModuleAttribution) {
+// addModuleFields uses the finding attribution for locations. External
+// registry siblings inherit the source and resolved version of their package.
+func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *model.ModuleAttribution, siblingPackage *modulePackage) {
 	sarif := model.ModuleAttributionForSARIF(attr)
 	if sarif == nil || len(sarif.ModulePath) == 0 {
 		return
@@ -289,7 +290,13 @@ func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *mo
 	row.ModuleSource = inventory.SanitizeSource(cmp.Or(sarif.Source, hops[len(hops)-1].Source))
 	row.ModuleSourceType = sarif.SourceType
 	row.ModuleVersion = sarif.Version
+	if siblingPackage.sourceType == moduleSourceTypeRegistry {
+		row.ModuleSource = inventory.SanitizeSource(siblingPackage.address)
+		row.ModuleSourceType = siblingPackage.sourceType
+		row.ModuleVersion = siblingPackage.version
+	}
 	row.ModuleDependencyType = sarif.DependencyType
+	row.ModuleDefinitionPath = sarif.ModuleCodeLocation.Filename
 	callSite := hops[0].CodeLocation
 	row.CallSiteFile = callSite.Filename
 	row.CallSiteLineStart = callSite.LineStart
