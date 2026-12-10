@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -18,7 +19,8 @@ import (
 // is reported at its call. The entry is claimed only when it is the only one
 // reaching file and the walk resolves entries as Kustomize does: the root
 // kustomization is not linked from another directory, no entry names a path
-// through a symlink, and no unproven kustomization lies on the way. Otherwise
+// through a symlink, and no unproven kustomization lies on the way; without
+// those, a file the root lists is not proven to be loaded by it either. Otherwise
 // the root kustomization's first line stands for the render, under the name
 // the render root knows it by: overlays linking one shared file stay apart.
 // An entry is named in the file that holds it, which is the target when the
@@ -26,7 +28,7 @@ import (
 // its line is; a link from another directory falls back. ignored
 // tells that the location is the entry and an ignore comment is written on it.
 func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocation, ignored bool) {
-	if file == g.rootKust || g.rootListed[file] {
+	if file == g.rootKust {
 		return nil, false
 	}
 	name, ok := r.repositoryName(g.rootReported)
@@ -34,8 +36,17 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 		return nil, false
 	}
 	fallback := &model.SourceLocation{Filename: name, LineStart: 1, LineEnd: 1, ColumnStart: 1, ColumnEnd: 2}
+	// Where the walk may resolve entries otherwise than Kustomize, a path it
+	// records, even one the root lists itself, does not tell how the object
+	// was loaded.
+	if g.rootLinked || g.linked || g.pastUnproven(file) {
+		return fallback, false
+	}
+	if g.rootListed[file] {
+		return nil, false
+	}
 	i, reached := g.entryOf[file]
-	if g.rootLinked || g.linked || g.pastUnproven(file) || !reached || i < 0 {
+	if !reached || i < 0 {
 		return fallback, false
 	}
 	if g.entrySites == nil {
@@ -82,9 +93,15 @@ func (r *Renderer) repositoryName(path string) (string, bool) {
 }
 
 // entryPositionKeys are the kustomization fields whose items entries come
-// from: Kustomize decodes keys without regard to case and appends bases to
-// resources.
-var entryPositionKeys = map[string]bool{"resources": true, "bases": true, "components": true}
+// from: Kustomize appends bases to resources.
+var entryPositionKeys = []string{"resources", "bases", "components"}
+
+// isEntryKey reports whether key names one of entryPositionKeys as
+// Kustomize's decoder, encoding/json, matches keys: with Unicode case folding,
+// so the long s in reſources and the Kelvin sign match too.
+func isEntryKey(key string) bool {
+	return slices.ContainsFunc(entryPositionKeys, func(name string) bool { return strings.EqualFold(name, key) })
+}
 
 // entrySite is where an entry is written, and whether an ignore directive is
 // written on its item: right above it or on its line. No other comment of the
@@ -116,7 +133,7 @@ func entryPositions(src []byte) map[string]entrySite {
 	m := doc.Content[0].Content
 	for i := 0; i+1 < len(m); i += 2 {
 		key, value := m[i], m[i+1]
-		entryKey := entryPositionKeys[strings.ToLower(key.Value)]
+		entryKey := isEntryKey(key.Value)
 		if key.Kind != yaml.ScalarNode || key.Tag == "!!merge" || entryKey && value.Kind == yaml.AliasNode {
 			return out
 		}

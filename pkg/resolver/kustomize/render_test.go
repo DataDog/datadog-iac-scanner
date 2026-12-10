@@ -3686,6 +3686,29 @@ func TestRenderReportsAtTheRootEntry(t *testing.T) {
 		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/f"])
 		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/g"])
 	})
+	t.Run("a file the root lists falls back too when an entry goes through a symlink", func(t *testing.T) {
+		// Through the link, Kustomize names src/x.yaml root/x.yaml, the file
+		// the root lists itself: neither origin is proven.
+		got := callSitesOf(t, map[string]string{
+			"root/kustomization.yaml":  "resources: [x.yaml, c]\n",
+			"root/x.yaml":              cm("g"),
+			"root/c":                   "symlink:../src/c",
+			"src/c/kustomization.yaml": "resources: [../x.yaml]\n",
+			"src/x.yaml":               cm("f"),
+		}, "root")
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/f"])
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/g"])
+	})
+}
+
+// TestEntryKeysFoldAsKustomizeDecodes: Kustomize's decoder takes the long s
+// for an s in a key, as the entry index does.
+func TestEntryKeysFoldAsKustomizeDecodes(t *testing.T) {
+	var k types.Kustomization
+	require.NoError(t, k.Unmarshal([]byte("re\u017fources: [../base]\n")))
+	require.Equal(t, []string{"../base"}, k.Resources)
+	require.True(t, isEntryKey("re\u017fources"))
+	require.False(t, isEntryKey("resource"))
 }
 
 // TestEntryIgnoredByItsOwnComment: an entry is ignored by an ignore comment
@@ -3773,6 +3796,8 @@ func TestEntryPosition(t *testing.T) {
 		"nested, not a field": {"patches:\n- path: ../base\n", nil},
 		"not a mapping":       {"- ../base\n", nil},
 		"another entry twice": {"resources:\n- ../base\n- x\ncomponents:\n- x\n", entryAt("", 2, 3, 7)},
+		"long s key":          {"re\u017fources:\n- ../base\n", entryAt("", 2, 3, 7)},
+		"long s and plain":    {"Resources:\n- ../base\nre\u017fources:\n- ../base\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, tc.want, entryPositions([]byte(tc.src))["../base"].location)
