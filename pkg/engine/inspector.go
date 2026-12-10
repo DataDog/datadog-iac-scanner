@@ -2729,15 +2729,12 @@ func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerabili
 	}
 }
 
-// suppressAtKustomizeEntry honors an ignore comment on the root kustomization
-// entry a finding is reported at. The root kustomization's file-wide directives
-// do not apply: they would reach every object of every other entry as well.
+// suppressAtKustomizeEntry honors an ignore comment written on the root
+// kustomization entry a finding is reported at. The root kustomization's
+// other directives do not apply: they would reach every object of every other
+// entry as well.
 func suppressAtKustomizeEntry(vulnerability *model.Vulnerability, a *model.KustomizeAttribution) {
-	call := vulnerability.KustomizeCallSite
-	if call == nil || a == nil || !a.CallSiteEntry {
-		return
-	}
-	if CheckComment(call.LineStart, a.CallSiteIgnoreLines) {
+	if vulnerability.KustomizeCallSite != nil && a != nil && a.CallSiteIgnored {
 		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 	}
 }

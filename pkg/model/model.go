@@ -1343,10 +1343,9 @@ type KustomizeAttribution struct {
 	// entry provably does. Its file name is repository-relative. Nil for a
 	// source the root kustomization lists itself, reported where it is.
 	CallSite *SourceLocation `json:"-"`
-	// CallSiteEntry is set when CallSite is that entry, and CallSiteIgnoreLines
-	// are then the lines of the root kustomization an ignore comment covers.
-	CallSiteEntry       bool  `json:"-"`
-	CallSiteIgnoreLines []int `json:"-"`
+	// CallSiteIgnored is set when CallSite is that entry and an ignore comment
+	// is written on it, above it or on its line, as on a module call.
+	CallSiteIgnored bool `json:"-"`
 }
 
 // KustomizeObjects indexes the objects emitted by one render.

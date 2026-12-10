@@ -272,7 +272,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 		res.MappingFailures++
 	}
 	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
-	attr.CallSite, attr.CallSiteEntry = r.callSite(g, doc.FileName)
+	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
 }
@@ -504,13 +504,26 @@ type loadGraph struct {
 	// severalEntries.
 	rootListed map[string]bool
 	entryOf    map[string]int
-	// entrySites caches where each root entry is written, nil when it is not
-	// found; see callSite.
-	entrySites map[int]*model.SourceLocation
+	// entrySites indexes, once needed, where each root entry is written; see
+	// callSite. rootReported is the root kustomization as the render root
+	// names it, which differs from rootKust when it is linked.
+	entrySites   map[string]entrySite
+	rootReported string
 	// linked is set when an entry names a path through a symlink. Kustomize
 	// records origins lexically under the link while the walk follows its
 	// target, so a "../" past the link names another file than the one read.
 	linked bool
+}
+
+// rootAsNamed returns the kustomization file of the render root dir that
+// resolves to rootKust, under the name root lists it by, or rootKust.
+func (r *Renderer) rootAsNamed(root, rootKust string) string {
+	for _, n := range KustomizationFileNames {
+		if p := filepath.Join(root, n); r.canonical(p) == rootKust {
+			return p
+		}
+	}
+	return rootKust
 }
 
 // severalEntries marks a file reached through more than one root entry.
@@ -548,7 +561,7 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
 		kusts: map[string]bool{}, past: map[string]bool{}, rootListed: map[string]bool{}, entryOf: map[string]int{},
-		entrySites: map[int]*model.SourceLocation{}}
+		rootReported: r.rootAsNamed(root, rootKust)}
 	children, listed := g.children, map[string][]string{}
 	const visiting, visited = 1, 2
 	state := map[string]int{}

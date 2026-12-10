@@ -1156,13 +1156,50 @@ func Test_E2EKustomize(t *testing.T) {
 			suppressedByURI(t, raw))
 	})
 
-	t.Run("a root kustomization's file-wide directive does not reach the objects of its entries", func(t *testing.T) {
-		_, raw := scanKustomize(t, map[string]string{
-			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
-			"base/deployment.yaml":    privilegedDeployment,
-			"app/kustomization.yaml":  "# dd-iac-scan disable=kubernetes-container-is-privileged\nresources:\n  - ../base\n",
-		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
-		require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
+	t.Run("a root kustomization's directives outside its entries do not reach their objects", func(t *testing.T) {
+		for name, root := range map[string]string{
+			"disable":                          "# dd-iac-scan disable=kubernetes-container-is-privileged\nresources:\n  - ../base\n",
+			"document ignore-block":            "# dd-iac-scan ignore-block\nnamePrefix: app-\nresources:\n  - ../base\n",
+			"ignore-block on its only key":     "# dd-iac-scan ignore-block\nresources:\n  - ../base\n",
+			"document ignore-block with a BOM": "\xef\xbb\xbf# dd-iac-scan ignore-block\nresources:\n  - ../base\n",
+			"document ignore-block above ---":  "# dd-iac-scan ignore-block\n---\nresources:\n  - ../base\n",
+			"document ignore-block, flow":      "# dd-iac-scan ignore-block\n{resources: [../base]}\n",
+			"key-level ignore-block":           "namePrefix: app-\n# dd-iac-scan ignore-block\nresources:\n  - ../base\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				resourceID := "apps/Deployment||web"
+				if strings.Contains(root, "namePrefix") {
+					resourceID = "apps/Deployment||app-web"
+				}
+				_, raw := scanKustomize(t, map[string]string{
+					"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+					"base/deployment.yaml":    privilegedDeployment,
+					"app/kustomization.yaml":  root,
+				}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: resourceID}})
+				require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
+			})
+		}
+	})
+
+	t.Run("an ignore comment written on a root kustomization entry suppresses its objects", func(t *testing.T) {
+		for name, root := range map[string]string{
+			"ignore-line on its line":         "resources:\n  - ../base # dd-iac-scan ignore-line\n",
+			"ignore-line naming ignore-block": "resources:\n  # dd-iac-scan ignore-line ignore-block\n  - ../base\n",
+			"under a whole-document block":    "# dd-iac-scan ignore-block\nnamePrefix: app-\nresources:\n  # dd-iac-scan ignore-line\n  - ../base\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				resourceID := "apps/Deployment||web"
+				if strings.Contains(root, "namePrefix") {
+					resourceID = "apps/Deployment||app-web"
+				}
+				_, raw := scanKustomize(t, map[string]string{
+					"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+					"base/deployment.yaml":    privilegedDeployment,
+					"app/kustomization.yaml":  root,
+				}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: resourceID}})
+				require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+			})
+		}
 	})
 
 	t.Run("a gitignored dependency stays out of the rendered scan", func(t *testing.T) {

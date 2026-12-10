@@ -3530,9 +3530,8 @@ func callSitesOf(t *testing.T, files map[string]string, root string) map[string]
 	out := map[string]*model.SourceLocation{}
 	for _, d := range res.Documents {
 		a := d.Kustomize
-		if a.CallSite != nil {
-			require.Equal(t, *firstLineOf(a.CallSite.Filename) != *a.CallSite, a.CallSiteEntry,
-				"only an entry's location is marked as one")
+		if a.CallSiteIgnored {
+			require.NotEqual(t, *firstLineOf(a.CallSite.Filename), *a.CallSite, "only an entry is ignored")
 		}
 		out[a.Kind+"/"+a.RenderedName] = a.CallSite
 	}
@@ -3648,6 +3647,13 @@ func TestRenderReportsAtTheRootEntry(t *testing.T) {
 		}
 		t.Fatal("base not rendered")
 	})
+	t.Run("a linked root kustomization falls back under the name its root gives it", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"shared/kustomization.yaml": "resources:\n- ../base\n",
+			"a/kustomization.yaml":      "symlink:../shared/kustomization.yaml",
+		}), "a")
+		require.Equal(t, firstLineOf("a/kustomization.yaml"), got["ConfigMap/base"])
+	})
 	t.Run("two root entries reaching one base fall back to the first line", func(t *testing.T) {
 		got := callSitesOf(t, with(map[string]string{
 			"o/kustomization.yaml":  "resources: [../o1, ../o2]\n",
@@ -3675,6 +3681,46 @@ func TestRenderReportsAtTheRootEntry(t *testing.T) {
 	})
 }
 
+// TestEntryIgnoredByItsOwnComment: an entry is ignored by an ignore comment
+// written on its item, above it or on its line, and by no other comment of the
+// kustomization: not a whole-document or key-level directive.
+func TestEntryIgnoredByItsOwnComment(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src     string
+		ignored bool
+	}{
+		"above":                          {"resources:\n  # dd-iac-scan ignore-line\n  - ../base\n", true},
+		"on its line":                    {"resources:\n- ../base # dd-iac-scan ignore-line\n", true},
+		"ignore-block above":             {"resources:\n# dd-iac-scan ignore-block\n- ../base\n", true},
+		"naming ignore-line first":       {"resources:\n# dd-iac-scan ignore-line ignore-block\n- ../base\n", true},
+		"below another entry":            {"resources:\n- a\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"lone CR":                        {"resources:\r# dd-iac-scan ignore-line\r- ../base\r", true},
+		"CRLF":                           {"resources:\r\n# dd-iac-scan ignore-line\r\n- ../base\r\n", true},
+		"under a whole-document block":   {"# dd-iac-scan ignore-block\nnamePrefix: a-\nresources:\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"whole-document block":           {"# dd-iac-scan ignore-block\nresources:\n- ../base\n", false},
+		"key-level block":                {"namePrefix: a-\n# dd-iac-scan ignore-block\nresources:\n- ../base\n", false},
+		"on another entry":               {"resources:\n# dd-iac-scan ignore-line\n- a\n- ../base\n", false},
+		"after a one-line list":          {"resources: [../base] # dd-iac-scan ignore-line\n", false},
+		"a plain comment":                {"resources:\n# keep\n- ../base\n", false},
+		"a disable directive":            {"resources:\n# dd-iac-scan disable=rule\n- ../base\n", false},
+		"after a note":                   {"resources:\n# why we keep it\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"before a note":                  {"resources:\n# dd-iac-scan ignore-line\n# why we keep it\n- ../base\n", true},
+		"in a sentence":                  {"resources:\n# drop the dd-iac-scan ignore-line\n- ../base\n", false},
+		"indented under the entry above": {"resources:\n- a\n  # dd-iac-scan ignore-line\n- ../base\n", true}, // yaml.v3 gives it to the next item, as in any YAML scan
+		"at the dash, indented list":     {"resources:\n  - a\n  # dd-iac-scan ignore-line\n  - ../base\n", true},
+		"after a blank line":             {"resources:\n- a\n# dd-iac-scan ignore-line\n\n- ../base\n", false},
+		"in a flow list over lines":      {"resources: [\n  a,\n  # dd-iac-scan ignore-line\n  ../base\n]\n", true},
+		"a quoted value over lines":      {"resources:\n- \"a\n  # dd-iac-scan ignore-line\n  z\"\n# real\n- ../base\n", false},
+		"a line separator before":        {"commonAnnotations:\n  note: \"x\u2028y\u2028z\"\nresources:\n# real\n- a\n# dd-iac-scan ignore-line\n- ../base\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			site := entryPositions([]byte(tc.src))["../base"]
+			require.NotNil(t, site.location)
+			require.Equal(t, tc.ignored, site.ignored)
+		})
+	}
+}
+
 // genHash returns the name suffix Kustomize gives a generated ConfigMap with
 // one literal.
 func genHash(t *testing.T, name, key, value string) string {
@@ -3688,7 +3734,8 @@ func genHash(t *testing.T, name, key, value string) string {
 }
 
 // TestEntryPosition: an entry is found by value among the items of the
-// sequences its keys hold, and only when exactly one item holds it.
+// sequences its keys hold, and only when exactly one item holds it, whatever
+// another entry does.
 func TestEntryPosition(t *testing.T) {
 	for name, tc := range map[string]struct {
 		src  string
@@ -3711,15 +3758,10 @@ func TestEntryPosition(t *testing.T) {
 		"other key only":      {"configurations:\n- ../base\n", nil},
 		"nested, not a field": {"patches:\n- path: ../base\n", nil},
 		"not a mapping":       {"- ../base\n", nil},
+		"another entry twice": {"resources:\n- ../base\n- x\ncomponents:\n- x\n", entryAt("", 2, 3, 7)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, ok := entryPosition([]byte(tc.src), "../base")
-			if tc.want == nil {
-				require.False(t, ok)
-				return
-			}
-			require.True(t, ok)
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.want, entryPositions([]byte(tc.src))["../base"].location)
 		})
 	}
 }

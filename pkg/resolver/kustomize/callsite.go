@@ -19,13 +19,15 @@ import (
 // reaching file and the walk resolves entries as Kustomize does: the root
 // kustomization is not linked from another directory, no entry names a path
 // through a symlink, and no unproven kustomization lies on the way. Otherwise
-// the root kustomization's first line stands for the render. entry tells
-// which of the two the location is.
-func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocation, entry bool) {
+// the root kustomization's first line stands for the render, under the name
+// the render root knows it by: overlays linking one shared file stay apart.
+// ignored tells that the location is the entry and an ignore comment is
+// written on it.
+func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocation, ignored bool) {
 	if file == g.rootKust || g.rootListed[file] {
 		return nil, false
 	}
-	name, ok := r.repositoryName(g.rootKust)
+	name, ok := r.repositoryName(g.rootReported)
 	if !ok {
 		return nil, false
 	}
@@ -34,29 +36,29 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 	if g.rootLinked || g.linked || g.pastUnproven(file) || !reached || i < 0 {
 		return fallback, false
 	}
-	at, known := g.entrySites[i]
-	if !known {
-		at = r.rootEntryPosition(g.rootKust, i)
-		g.entrySites[i] = at
+	if g.entrySites == nil {
+		g.entrySites = r.rootEntryPositions(g.rootKust)
 	}
-	if at == nil {
+	var at entrySite
+	if k, decoded := r.Kustomization(g.rootKust); decoded && i < len(entries(k)) {
+		at = g.entrySites[entries(k)[i]]
+	}
+	if at.location == nil {
 		return fallback, false
 	}
-	located := *at
+	located := *at.location
 	located.Filename = name
-	return &located, true
+	return &located, at.ignored
 }
 
-// rootEntryPosition returns where entry i of the root kustomization is written,
-// nil when no single item holds it.
-func (r *Renderer) rootEntryPosition(rootKust string, i int) *model.SourceLocation {
-	k, ok := r.Kustomization(rootKust)
+// rootEntryPositions indexes where the entries of the root kustomization are
+// written, read once per render; see entryPositions.
+func (r *Renderer) rootEntryPositions(rootKust string) map[string]entrySite {
 	src, served := r.Source(rootKust)
-	if !ok || !served || i >= len(entries(k)) {
-		return nil
+	if !served {
+		return map[string]entrySite{}
 	}
-	at, _ := entryPosition(src, entries(k)[i])
-	return at
+	return entryPositions(src)
 }
 
 // repositoryName returns path relative to the renderer's root, in slash form.
@@ -74,53 +76,93 @@ func (r *Renderer) repositoryName(path string) (string, bool) {
 // resources.
 var entryPositionKeys = map[string]bool{"resources": true, "bases": true, "components": true}
 
-// entryPosition finds entry in the kustomization src as written, by value: the
-// only scalar item equal to it among the sequences of the top-level keys
-// entries come from, whatever their case. Matching values rather than
-// re-deriving which key Kustomize kept leaves nothing to agree on: a duplicate
-// key, or the entry under two keys, gives several items and no position, and
-// so do a second document, a merge key and a sequence aliased from elsewhere.
-func entryPosition(src []byte, entry string) (*model.SourceLocation, bool) {
+// entrySite is where an entry is written, and whether an ignore directive is
+// written on its item: right above it or on its line. No other comment of the
+// kustomization counts, whatever it covers: file-wide or key-wide directives
+// do not reach the objects of its entries.
+type entrySite struct {
+	location *model.SourceLocation
+	ignored  bool
+}
+
+// entryPositions maps each entry of the kustomization src to where it is
+// written, by value: the only scalar item equal to it among the sequences of
+// the top-level keys entries come from, whatever their case. Matching values
+// rather than re-deriving which key Kustomize kept leaves nothing to agree
+// on: a duplicate key, or the entry under two keys, gives several items and no
+// position. A second document, a merge key or a sequence aliased from
+// elsewhere gives no position to any entry.
+func entryPositions(src []byte) map[string]entrySite {
+	out := map[string]entrySite{}
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 	var doc, next yaml.Node
 	if dec.Decode(&doc) != nil || !errors.Is(dec.Decode(&next), io.EOF) {
-		return nil, false
+		return out
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, false
+		return out
 	}
-	var found []*yaml.Node
+	found := map[string][]*yaml.Node{}
 	m := doc.Content[0].Content
 	for i := 0; i+1 < len(m); i += 2 {
 		key, value := m[i], m[i+1]
-		if key.Kind != yaml.ScalarNode || key.Tag == "!!merge" ||
-			entryPositionKeys[strings.ToLower(key.Value)] && value.Kind == yaml.AliasNode {
-			return nil, false
+		entryKey := entryPositionKeys[strings.ToLower(key.Value)]
+		if key.Kind != yaml.ScalarNode || key.Tag == "!!merge" || entryKey && value.Kind == yaml.AliasNode {
+			return out
 		}
-		if entryPositionKeys[strings.ToLower(key.Value)] {
-			found = append(found, itemsEqualTo(value, entry)...)
+		if entryKey {
+			for _, item := range scalarItems(value) {
+				found[item.value] = append(found[item.value], item.node)
+			}
 		}
 	}
-	if len(found) != 1 {
-		return nil, false
+	for entry, nodes := range found {
+		if len(nodes) == 1 {
+			out[entry] = entrySite{location: locationOf(nodes[0]), ignored: ignoredItem(nodes[0])}
+		}
 	}
-	return locationOf(found[0]), true
+	return out
 }
 
-// itemsEqualTo returns the items of the sequence seq whose scalar value,
-// aliases resolved, is entry. Any other node holds none.
-func itemsEqualTo(seq *yaml.Node, entry string) []*yaml.Node {
+// ignoredItem reports whether an ignore directive is written on the item n
+// itself: on one of the lines of its head comment, right above it, or on its
+// line, as yaml.v3 gives the scanner's YAML ignore logic its comments. A
+// comment written under the previous item with no blank line before n is n's
+// head comment there too.
+func ignoredItem(n *yaml.Node) bool {
+	for _, line := range strings.Split(n.HeadComment, "\n") {
+		if isIgnoreDirective(strings.TrimSpace(line)) {
+			return true
+		}
+	}
+	return isIgnoreDirective(n.LineComment)
+}
+
+// isIgnoreDirective reports whether comment carries an ignore command.
+func isIgnoreDirective(comment string) bool {
+	command := model.YAMLCommentCommand(comment)
+	return comment != "" && (command == model.IgnoreLine || command == model.IgnoreBlock)
+}
+
+type scalarItem struct {
+	value string
+	node  *yaml.Node
+}
+
+// scalarItems returns the scalar items of the sequence seq, aliases resolved,
+// each with the node written. Any other node holds none.
+func scalarItems(seq *yaml.Node) []scalarItem {
 	if seq.Kind != yaml.SequenceNode {
 		return nil
 	}
-	var out []*yaml.Node
+	var out []scalarItem
 	for _, item := range seq.Content {
 		n := item
 		if n.Kind == yaml.AliasNode {
 			n = n.Alias
 		}
-		if n != nil && n.Kind == yaml.ScalarNode && n.Value == entry {
-			out = append(out, item)
+		if n != nil && n.Kind == yaml.ScalarNode {
+			out = append(out, scalarItem{value: n.Value, node: item})
 		}
 	}
 	return out

@@ -704,9 +704,8 @@ func TestFindingSet_ReportsKustomizeFindingsAtTheirCallSite(t *testing.T) {
 	}
 }
 
-// An ignore comment on the root kustomization entry suppresses the findings
-// reported there, and nothing else: not a finding reported at the root's
-// first line for want of a single entry, and not one at another entry.
+// An ignore comment written on the root kustomization entry suppresses the
+// findings reported there, and nothing else.
 func TestSuppressAtKustomizeEntry(t *testing.T) {
 	at := func(line int) *model.SourceLocation {
 		return &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: line, LineEnd: line, ColumnStart: 3, ColumnEnd: 10}
@@ -716,10 +715,9 @@ func TestSuppressAtKustomizeEntry(t *testing.T) {
 		attr       *model.KustomizeAttribution
 		suppressed bool
 	}{
-		"ignored entry":        {at(3), &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, true},
-		"other entry":          {at(4), &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, false},
-		"first-line fallback":  {at(1), &model.KustomizeAttribution{CallSiteIgnoreLines: []int{1}}, false},
-		"reported where it is": {nil, &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, false},
+		"ignored entry":        {at(3), &model.KustomizeAttribution{CallSiteIgnored: true}, true},
+		"entry":                {at(3), &model.KustomizeAttribution{}, false},
+		"reported where it is": {nil, &model.KustomizeAttribution{CallSiteIgnored: true}, false},
 		"not rendered":         {at(3), nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
