@@ -7,6 +7,7 @@ package planmap
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -537,12 +538,19 @@ func (index configBlockIndex) expressions(doc map[string]interface{}, address st
 // resource.<type>. held is false when the document does not hold the section, as the data section,
 // built only for the findings whose search key reads it (see detector.LineInfoSections).
 func planResourceValues(doc map[string]interface{}, res *PlanResource) (values map[string]interface{}, held bool) {
+	entries, held := planResourceEntries(doc, res)
+	return documentMap(entries[PlanDocumentKey(res.Address)]), held
+}
+
+// planResourceEntries returns the plan document entries of the type of the resource instance res,
+// with their header lines (see planResourceValues).
+func planResourceEntries(doc map[string]interface{}, res *PlanResource) (entries map[string]interface{}, held bool) {
 	section := resourceKeyword
 	if typeSection, _, ok := addressType(res.Address); ok && typeSection != res.Type {
 		section = dataKeyword
 	}
 	types, held := doc[section]
-	return documentMap(documentMap(documentMap(types)[res.Type])[PlanDocumentKey(res.Address)]), held
+	return documentMap(documentMap(types)[res.Type]), held
 }
 
 // resourceValues returns the values planResourceValues gives res, read from the raw plan when the
@@ -1066,15 +1074,18 @@ func (m *Mapper) hclSource(ctx context.Context, scope *PlanScope, path string) *
 // unmappedLines detects a finding located in the plan but not mapped to HCL in the plan file,
 // keeping the plan resource it was located on, and on a line of its object (see objectLine). A
 // finding on an attribute of the planned values the plan document holds is reported on that
-// attribute's line, which the document gives (see plannedAttributeLine): the raw plan is indexed
-// only for any other, as a finding on a deposed object, on prior values or on a change, or on an
-// attribute the planned values lack.
+// attribute's line, which the document gives (see plannedAttributeLine), and a resource-level one
+// detected on its header line keeps it (see headerLines): the raw plan is indexed only for any
+// other, as a finding on a deposed object, on prior values or on a change, on an attribute the
+// planned values lack, or detected elsewhere.
 func (m *Mapper) unmappedLines(
 	scope *PlanScope, file *model.FileMetadata, res *PlanResource, detect func() model.VulnerabilityLines, d *detector.DetectLine,
 ) model.VulnerabilityLines {
 	var lines model.VulnerabilityLines
 	if line, ok := plannedAttributeLine(file.LineInfoDocument, res); ok {
 		lines = planLineAt(file, line, outputLines(d), res.searchKey)()
+	} else if header, ok := headerLines(file, res, detect); ok {
+		lines = header
 	} else {
 		index := planResourceIndex(scope, file)()
 		if line, ok := index.attributeLineOf(res); ok {
@@ -1396,6 +1407,90 @@ func plannedAttributeLine(doc map[string]interface{}, res *PlanResource) (int, b
 		return 0, false
 	}
 	return documentLine(node["_dd_lines"], "_dd_"+res.AttributePath[last])
+}
+
+// headerLines returns the lines detected for a resource-level finding on the current object of res
+// when they are on its header line, the line of the "values" key of the object the plan document
+// reads its values from, as for a managed resource key (type[name]): that line is in res's own
+// object, so objectLine keeps the lines, columns included, and the raw plan need not be indexed to
+// tell. The line must begin with that key and hold no other, so its first character, which
+// objectLine looks up, is in the object, and that object must be res's (see headerOwnedBy): the
+// marker can be another object's, as the line annotator queues a string value with the keys it
+// spells. ok is false for any other finding, as one on a data source the text matcher detects in its
+// change object.
+func headerLines(file *model.FileMetadata, res *PlanResource, detect func() model.VulnerabilityLines) (model.VulnerabilityLines, bool) {
+	if res.Deposed != "" || res.Prior || res.readsChange || len(res.AttributePath) != 0 {
+		return model.VulnerabilityLines{}, false
+	}
+	entries, _ := planResourceEntries(file.LineInfoDocument, res)
+	header, ok := documentLine(entries["_dd_lines"], "_dd_"+PlanDocumentKey(res.Address))
+	lines := file.Lines()
+	if !ok || header <= 1 || header > len(lines) {
+		return model.VulnerabilityLines{}, false
+	}
+	const valuesKey = `"` + planValuesKey + `"`
+	if text := lines[header-1]; !strings.HasPrefix(strings.TrimLeft(text, " \t"), valuesKey) || strings.Count(text, valuesKey) != 1 ||
+		!headerOwnedBy(lines, header, res.Address) {
+		return model.VulnerabilityLines{}, false
+	}
+	detected := detect()
+	return detected, detected.Line == header
+}
+
+// headerSearchLines bounds how far above a header line headerOwnedBy looks for its object's
+// address: Terraform writes the address first, a few members before "values".
+const headerSearchLines = 16
+
+// headerOwnedBy reports whether the "values" key on line header (1-based) of lines is a member of
+// the object at address: its "address" member, a line of the object above it at the same
+// indentation, or on the object's opening line, holds address. A member at the same indentation
+// naming another address, the object's first line without it, or no address within
+// headerSearchLines lines, is not ownership.
+func headerOwnedBy(lines []string, header int, address string) bool {
+	const addressKey = `"` + addressField + `":`
+	indent := len(lines[header-1]) - len(strings.TrimLeft(lines[header-1], " \t"))
+	for line := header - 1; line >= 1 && line >= header-headerSearchLines; line-- {
+		text := strings.TrimLeft(lines[line-1], " \t")
+		lineIndent := len(lines[line-1]) - len(text)
+		if lineIndent > indent {
+			// A line of the value of a member above.
+			continue
+		}
+		opening := lineIndent < indent
+		if opening {
+			text = strings.TrimLeft(strings.TrimPrefix(text, "{"), " \t")
+		}
+		if value, ok := strings.CutPrefix(text, addressKey); ok {
+			return jsonStringIs(strings.TrimLeft(value, " \t"), address)
+		}
+		if opening {
+			return false
+		}
+	}
+	return false
+}
+
+// jsonStringIs reports whether text begins with a JSON string whose value is s. The string is
+// decoded only when it holds an escape.
+func jsonStringIs(text, s string) bool {
+	if !strings.HasPrefix(text, `"`) {
+		return false
+	}
+	escaped := false
+	for i := 1; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			escaped = true
+			i++
+		case '"':
+			if !escaped {
+				return text[1:i] == s
+			}
+			var value string
+			return json.Unmarshal([]byte(text[:i+1]), &value) == nil && value == s
+		}
+	}
+	return false
 }
 
 // documentLine returns the line a document node's line markers, lines, give its key marked key.

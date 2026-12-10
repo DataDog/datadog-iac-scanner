@@ -73,18 +73,24 @@ linters:
       rules:
         - name: package-comments
           disabled: true
+  # golangci-lint v2 replaced `issues.exclude-dirs` with per-section exclusions.
+  # Paths are regular expressions matched against the path from the repository root.
+  exclusions:
+    paths:
+      - ^assets(/|$)
+      - ^vendor(/|$)
+      - ^pkg/parser/jsonfilter/parser(/|$)
+      - ^pkg/parser/bicep/antlr(/|$)
 formatters:
   enable:
     - gofmt
     - goimports
-
-issues:
-  # Excluding configuration per-path, per-linter, per-text and per-source
-  exclude-dirs:
-    - assets
-    - vendor
-    - pkg/parser/jsonfilter/parser
-    - pkg/parser/bicep/antlr
+  exclusions:
+    paths:
+      - ^assets(/|$)
+      - ^vendor(/|$)
+      - ^pkg/parser/jsonfilter/parser(/|$)
+      - ^pkg/parser/bicep/antlr(/|$)
 run:
   timeout: 5m
   tests: false

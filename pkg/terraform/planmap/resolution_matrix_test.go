@@ -729,6 +729,7 @@ func BenchmarkTFPlanLocateKeyShapes(b *testing.B) {
 		{"nested value anchor", "acl={{deposed-%[1]d}}", "kept%[1]d", true},
 		{"attribute anchor named address", "address={{aws_s3_bucket.kept%[1]d}}.acl", "kept%[1]d", false},
 		{"document walk", "aws_s3_bucket[kept%[1]d].acl", "kept%[1]d", false},
+		{"resource level", "aws_s3_bucket[kept%[1]d]", "kept%[1]d", false},
 		{"text key", "aws_s3_bucket.gone%[1]d.acl", "gone%[1]d", false},
 	}
 	const findings = 1000

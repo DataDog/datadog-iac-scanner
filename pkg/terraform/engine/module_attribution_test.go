@@ -511,20 +511,21 @@ func TestEnrichModuleHopKeepsDeclaredSourceWhenCanonicalSourceDiffers(t *testing
 		}, true
 	}
 	var hop model.ModulePathHop
-	root, address, declared := enrichModuleHop(&hop, repo, repo, &tfeval.CallSite{Source: declaredSource}, lookup)
+	resolved := enrichModuleHop(&hop, repo, repo, &tfeval.CallSite{Source: declaredSource}, lookup)
 
 	require.Equal(t, "https://mirror.example.com/Org/Repo//mod", hop.Source)
 	require.Equal(t, "v1", hop.Version)
-	require.Equal(t, pkg, root)
-	require.Equal(t, "https://github.com/upstream/repo", address)
-	require.Equal(t, "https://mirror.example.com/Org/Repo", declared)
+	require.Equal(t, pkg, resolved.root)
+	require.Equal(t, "https://github.com/upstream/repo", resolved.address)
+	require.Equal(t, "https://mirror.example.com/Org/Repo", resolved.declared)
 }
 
 func TestCallAttribution_RequiresRepositoryRootCaller(t *testing.T) {
 	repo := t.TempDir()
 	for _, caller := range []string{filepath.Join(t.TempDir(), "main.tf"), "../cache/main.tf", ""} {
 		chain := []tfeval.CallSite{{CalledFrom: caller, ModuleName: "child", Source: "./child"}}
-		require.Nil(t, callAttribution(chain, "/cache/child/main.tf", repo, nil, nil))
+		attr, _ := callAttribution(chain, "/cache/child/main.tf", repo, nil, nil)
+		require.Nil(t, attr)
 	}
 }
 

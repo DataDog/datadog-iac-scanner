@@ -19,6 +19,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/stretchr/testify/require"
 )
@@ -187,6 +188,7 @@ resource "aws_s3_bucket" "disabled_by_override" {
 	prod := rows[`module.logging["prod"].aws_s3_bucket.this`]
 	require.Equal(t, `infra|module.logging["prod"].aws_s3_bucket.this`, prod.ResourceRef)
 	require.Equal(t, "infra/modules/logging/main.tf", prod.File)
+	require.Equal(t, "infra/modules/logging/main.tf", prod.ModuleDefinitionPath)
 	require.Equal(t, lineOf(t, inventoryModuleTF, `resource "aws_s3_bucket" "this"`), prod.LineStart)
 	require.Equal(t, `module.logging["prod"]`, prod.ModuleCall)
 	require.Equal(t, "infra/modules/logging", prod.ModuleSource)
@@ -222,6 +224,7 @@ func TestInventoryTerraformRemoteModule(t *testing.T) {
 	require.Equal(t, ".|module.vpc.aws_vpc.this", vpc.ResourceRef, "the repository root is the root module")
 	require.Equal(t, "registry.terraform.io/terraform-aws-modules/vpc/aws@5.0.0/main.tf", vpc.File,
 		"a fetched module's file is named after where it came from, as in the reports")
+	require.Equal(t, "main.tf", vpc.ModuleDefinitionPath)
 	require.Equal(t, "module.vpc", vpc.ModuleCall)
 	require.Equal(t, "registry", vpc.ModuleSourceType)
 	require.Equal(t, "5.0.0", vpc.ModuleVersion)
@@ -345,11 +348,147 @@ resource "aws_sns_topic" "topic" {
 		{`.|module.vpc["prod"].aws_sns_topic.topic[0]`, `.|module.vpc["prod"].aws_sns_topic.topic[1]`},
 		{`.|module.vpc["staging"].aws_sns_topic.topic[0]`, `.|module.vpc["staging"].aws_sns_topic.topic[1]`},
 	}, linked)
+	requireModuleDefinitionParity(t, inv, params)
 
 	withInventory := readSARIFRun(t, params).Results
 	params.InventoryPath = ""
 	scanWithRules(t, context.Background(), params, inventoryTestQuery, generic)
 	require.Equal(t, withInventory, readSARIFRun(t, params).Results)
+}
+
+func TestFetchedGitModuleNestedDefinitionFilenames(t *testing.T) {
+	const gitSource = "git::https://example.com/example/modules.git?ref=v1.2.3"
+	root := writeRepo(t, map[string]string{
+		"main.tf": `module "example" { source = "` + gitSource + `" }`,
+	})
+	packageDir := t.TempDir()
+	nestedDir := filepath.Join(packageDir, "nested")
+	require.NoError(t, os.Mkdir(nestedDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(packageDir, "main.tf"), []byte(`
+resource "aws_s3_bucket" "root" {}
+module "nested" { source = "./nested" }
+`), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedDir, "main.tf"), []byte(`
+resource "aws_s3_bucket" "nested" {}
+`), 0o644))
+	manifestPath := filepath.Join(t.TempDir(), "modules.json")
+	writeJSONFile(t, manifestPath, resolver.Manifest{Modules: map[string]resolver.ManifestEntry{
+		gitSource: {LocalPath: packageDir, PackageRoot: packageDir},
+	}})
+	params := terraformParams(root)
+	params.TerraformModules = TerraformModulesOn
+	params.RemoteModulesManifestPath = manifestPath
+	params.NetworkIsolation = true
+
+	inv, fingerprints := scanLinks(t, params, inventoryTestQuery)
+	require.Len(t, inv.Resources, 2)
+	require.Len(t, fingerprints, 2)
+	requireModuleDefinitionParity(t, inv, params)
+
+	rows := rowsByPath(inv)
+	require.Equal(t, "main.tf", rows["module.example.aws_s3_bucket.root"].ModuleDefinitionPath)
+	nested := rows["module.example.module.nested.aws_s3_bucket.nested"]
+	require.Equal(t, "nested/main.tf", nested.ModuleDefinitionPath)
+	require.Equal(t, "git", nested.ModuleSourceType)
+	require.Equal(t, "v1.2.3", nested.ModuleVersion)
+}
+
+func TestInventoryDefinitionPathForRegistrySibling(t *testing.T) {
+	const (
+		registrySource  = "registry.terraform.io/example/buckets/aws"
+		registryVersion = "1.0.0"
+	)
+	moduleFiles := map[string]string{
+		"entry/main.tf": `resource "aws_s3_bucket" "entry" { tags = { fixture = "entry" } }
+module "shared" { source = "../shared" }
+`,
+		"shared/main.tf": `resource "aws_s3_bucket" "shared" { tags = { fixture = "shared" } }
+resource "aws_sns_topic" "shared" {}
+`,
+	}
+	for _, tc := range []struct {
+		name              string
+		checkoutPackage   string
+		siblingDefinition string
+		source            string
+		sourceType        string
+		version           string
+	}{
+		{
+			name: "external", siblingDefinition: "shared/main.tf",
+			source: registrySource, sourceType: "registry", version: registryVersion,
+		},
+		{
+			name: "in checkout", checkoutPackage: "vendor/example", siblingDefinition: "vendor/example/shared/main.tf",
+			source: "vendor/example/shared", sourceType: "local",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeRepo(t, map[string]string{
+				"main.tf": `module "example" { source = "` + registrySource + `" }`,
+			})
+			pkg := t.TempDir()
+			if tc.checkoutPackage != "" {
+				pkg = filepath.Join(root, filepath.FromSlash(tc.checkoutPackage))
+			}
+			for name, content := range moduleFiles {
+				file := filepath.Join(pkg, filepath.FromSlash(name))
+				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+				require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+			}
+			manifestPath := filepath.Join(t.TempDir(), "modules.json")
+			writeJSONFile(t, manifestPath, resolver.Manifest{Modules: map[string]resolver.ManifestEntry{
+				registrySource: {LocalPath: filepath.Join(pkg, "entry"), PackageRoot: pkg, Version: registryVersion},
+			}})
+			generic := syntheticQuery("test-untagged", "terraform", "Terraform", `	some typ, resources in input.document[i].resource
+	some name, resource in resources
+	not resource.tags
+	key := sprintf("%s[%s]", [typ, name])`)
+			params := terraformParams(root)
+			params.TerraformModules = TerraformModulesOn
+			params.RemoteModulesManifestPath = manifestPath
+			params.NetworkIsolation = true
+
+			inv, fingerprints := scanLinks(t, params, inventoryTestQuery, generic)
+			require.Len(t, inv.Resources, 3)
+			require.Len(t, fingerprints, 3)
+			rows := rowsByPath(inv)
+			refs := linkedRefs(inv)
+			withInventory := readSARIFRun(t, params).Results
+			var linked [][]string
+			for _, finding := range withInventory {
+				matching := refs[finding.PartialFingerprints.DatadogFingerprint]
+				require.Len(t, matching, 1)
+				linked = append(linked, matching)
+				_, address, ok := strings.Cut(matching[0], "|")
+				require.True(t, ok)
+				attr := decodeSARIFModule(t, finding.ResultProperties["module"])
+				require.Equal(t, attr.ModuleCodeLocation.Filename, rows[address].ModuleDefinitionPath, address)
+			}
+			require.ElementsMatch(t, [][]string{
+				{".|module.example.aws_s3_bucket.entry"},
+				{".|module.example.module.shared.aws_s3_bucket.shared"},
+				{".|module.example.module.shared.aws_sns_topic.shared"},
+			}, linked)
+			entry := rows["module.example.aws_s3_bucket.entry"]
+			require.Equal(t, "main.tf", entry.ModuleDefinitionPath)
+			require.Equal(t, registryVersion, entry.ModuleVersion)
+			for _, address := range []string{
+				"module.example.module.shared.aws_s3_bucket.shared",
+				"module.example.module.shared.aws_sns_topic.shared",
+			} {
+				sibling := rows[address]
+				require.Equal(t, tc.siblingDefinition, sibling.ModuleDefinitionPath, address)
+				require.Equal(t, tc.source, sibling.ModuleSource, address)
+				require.Equal(t, tc.sourceType, sibling.ModuleSourceType, address)
+				require.Equal(t, tc.version, sibling.ModuleVersion, address)
+			}
+
+			params.InventoryPath = ""
+			scanWithRules(t, context.Background(), params, inventoryTestQuery, generic)
+			require.Equal(t, withInventory, readSARIFRun(t, params).Results)
+		})
+	}
 }
 
 func TestInventoryTerraformUnresolvedModule(t *testing.T) {
