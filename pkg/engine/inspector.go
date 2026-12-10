@@ -1771,6 +1771,8 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	// Detect-line failures should not be reported (or drop the finding) once
 	// a suppression decision has already been taken; the SARIF entry is
 	// still useful even without an exact line.
+	// Before the drop below, as the file's own disable directive is.
+	applyKustomizeCallSite(vulnerability, file.Kustomize)
 	if vulnerability.Line == UndetectedVulnerabilityLine && !vulnerability.IsSuppressed {
 		return nil, true
 	}
@@ -2725,6 +2727,31 @@ func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerabili
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
 		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+	}
+}
+
+// applyKustomizeCallSite reports a finding on an object loaded through
+// another kustomization at the root kustomization's entry that loads it, as a
+// module finding is reported at its call. FileName and the detected lines keep
+// describing the source, for identity, provenance and fixes. As a caller's
+// directives do a module finding's, the root kustomization's disable and
+// enable directives and an ignore comment written on the entry suppress it.
+// Its fix, which edits the source, is kept only when the detected line holds
+// the value: a document start or a generator's name line does not.
+func applyKustomizeCallSite(v *model.Vulnerability, a *model.KustomizeAttribution) {
+	if a == nil || a.CallSite == nil {
+		return
+	}
+	location := *a.CallSite
+	v.ReportLocation = &location
+	if ShouldSkipVulnerability(a.CallSiteCommands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) {
+		MarkSuppressed(v, model.SuppressionJustificationDisableInFile)
+	}
+	if a.CallSiteIgnored {
+		MarkSuppressed(v, model.SuppressionJustificationIgnoreComment)
+	}
+	if v.SkipInlineSuppression || a.Generator != nil {
+		v.Remediation, v.RemediationType = "", ""
 	}
 }
 

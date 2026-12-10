@@ -3503,3 +3503,330 @@ func TestPlanDiscardsRootsWhenTheContextEndsInTheLastOne(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled, "the last canonicalization ran while planning the final root")
 	require.Empty(t, roots)
 }
+
+// callSitesOf renders root in files, with each "symlink:" value written as a
+// symlink to the rest of it, and returns the call site of every rendered
+// object by kind and rendered name, nil for one reported where it is.
+func callSitesOf(t *testing.T, files map[string]string, root string) map[string]*model.SourceLocation {
+	t.Helper()
+	plain, links := map[string]string{}, map[string]string{}
+	for p, c := range files {
+		if target, ok := strings.CutPrefix(c, "symlink:"); ok {
+			links[p] = target
+		} else {
+			plain[p] = c
+		}
+	}
+	dir := writeTree(t, plain)
+	for p, target := range links {
+		full := filepath.Join(dir, filepath.FromSlash(p))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		if err := os.Symlink(filepath.FromSlash(target), full); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+	}
+	res, err := render(t, dir, root)
+	require.NoError(t, err)
+	out := map[string]*model.SourceLocation{}
+	for _, d := range res.Documents {
+		a := d.Kustomize
+		if a.CallSiteIgnored {
+			require.NotEqual(t, *firstLineOf(a.CallSite.Filename), *a.CallSite, "only an entry is ignored")
+		}
+		out[a.Kind+"/"+a.RenderedName] = a.CallSite
+	}
+	return out
+}
+
+func entryAt(file string, line, column, width int) *model.SourceLocation {
+	return &model.SourceLocation{Filename: file, LineStart: line, LineEnd: line, ColumnStart: column, ColumnEnd: column + width}
+}
+
+func firstLineOf(file string) *model.SourceLocation {
+	return &model.SourceLocation{Filename: file, LineStart: 1, LineEnd: 1, ColumnStart: 1, ColumnEnd: 2}
+}
+
+// TestRenderReportsAtTheRootEntry: an object whose source the render root
+// loads through another kustomization is reported at the root's entry that
+// loads it, as a module finding is reported at its module call, and at the
+// root kustomization's first line when no single entry provably does.
+func TestRenderReportsAtTheRootEntry(t *testing.T) {
+	cm := func(name string) string { return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n" }
+	base := map[string]string{
+		"base/kustomization.yaml": "resources: [cm.yaml]\nconfigMapGenerator:\n- name: gen\n  literals: [A=b]\n",
+		"base/cm.yaml":            cm("base"),
+	}
+	with := func(extra map[string]string) map[string]string {
+		files := map[string]string{}
+		for k, v := range base {
+			files[k] = v
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+
+	t.Run("an object of a base and a generator of the base", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "namePrefix: dev-\nresources:\n  - own.yaml\n  - ../base\n",
+			"o/own.yaml":           cm("own"),
+		}), "o")
+		entry := entryAt("o/kustomization.yaml", 4, 5, len("../base"))
+		require.Equal(t, entry, got["ConfigMap/dev-base"])
+		require.Equal(t, entry, got["ConfigMap/dev-gen-"+genHash(t, "gen", "A", "b")])
+		require.Nil(t, got["ConfigMap/dev-own"], "a file the root lists is reported where it is")
+	})
+	t.Run("a generator of the root is reported where it is", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "resources: [../base]\nconfigMapGenerator:\n- name: root\n  literals: [A=b]\n",
+		}), "o")
+		require.Nil(t, got["ConfigMap/root-"+genHash(t, "root", "A", "b")])
+		require.Equal(t, entryAt("o/kustomization.yaml", 1, 13, len("../base")), got["ConfigMap/base"])
+	})
+	t.Run("an overlay of an overlay reports at the first hop", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml":   "resources:\n- ../mid\n",
+			"mid/kustomization.yaml": "resources:\n- ../base\n",
+		}), "o")
+		require.Equal(t, entryAt("o/kustomization.yaml", 2, 3, len("../mid")), got["ConfigMap/base"])
+	})
+	t.Run("a component's resources report at the components entry", func(t *testing.T) {
+		got := callSitesOf(t, map[string]string{
+			"o/kustomization.yaml":    "components:\n  - ../comp\n",
+			"comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [cm.yaml]\n",
+			"comp/cm.yaml":            cm("extra"),
+		}, "o")
+		require.Equal(t, entryAt("o/kustomization.yaml", 2, 5, len("../comp")), got["ConfigMap/extra"])
+	})
+	t.Run("a base generator merged by the root reports at the base entry", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "resources: [../base]\nconfigMapGenerator:\n- name: gen\n  behavior: merge\n  literals: [B=c]\n",
+		}), "o")
+		merged := 0
+		for name, loc := range got {
+			if strings.HasPrefix(name, "ConfigMap/gen-") {
+				merged++
+				require.Equal(t, entryAt("o/kustomization.yaml", 1, 13, len("../base")), loc)
+			}
+		}
+		require.Equal(t, 1, merged)
+	})
+	t.Run("entry keys are matched without regard to case, by value", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "Resources:\n- '../base'\n",
+		}), "o")
+		require.Equal(t, entryAt("o/kustomization.yaml", 2, 3, len("'../base'")), got["ConfigMap/base"])
+		// Kustomize keeps the lowercase key when both are written; the base
+		// entry only appears under it.
+		got = callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "resources:\n- ../base\nResources:\n- own.yaml\n",
+			"o/own.yaml":           cm("own"),
+		}), "o")
+		require.Equal(t, entryAt("o/kustomization.yaml", 2, 3, len("../base")), got["ConfigMap/base"])
+		got = callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml": "Resources:\n- own.yaml\nresources:\n- ../base\n",
+			"o/own.yaml":           cm("own"),
+		}), "o")
+		require.Equal(t, entryAt("o/kustomization.yaml", 4, 3, len("../base")), got["ConfigMap/base"], "whatever the order")
+	})
+	t.Run("a repository reached through a symlink names the entry from the repository", func(t *testing.T) {
+		dir := writeTree(t, with(map[string]string{"o/kustomization.yaml": "resources:\n- ../base\n"}))
+		link := filepath.Join(t.TempDir(), "repo")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		r := NewRenderer(vfs.Default(), link, 5<<20)
+		res, err := r.Render(context.Background(), filepath.Join(link, "o"), nil)
+		require.NoError(t, err)
+		for _, d := range res.Documents {
+			if d.Kustomize.RenderedName == "base" {
+				require.Equal(t, entryAt("o/kustomization.yaml", 2, 3, len("../base")), d.Kustomize.CallSite)
+				return
+			}
+		}
+		t.Fatal("base not rendered")
+	})
+	t.Run("a linked root kustomization falls back under the name its root gives it", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"shared/kustomization.yaml": "resources:\n- ../base\n",
+			"a/kustomization.yaml":      "symlink:../shared/kustomization.yaml",
+		}), "a")
+		require.Equal(t, firstLineOf("a/kustomization.yaml"), got["ConfigMap/base"])
+	})
+	t.Run("a root kustomization linked in its own directory names the entry in the file holding it", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"a/current.yaml":       "resources:\n- ../base\n",
+			"a/kustomization.yaml": "symlink:current.yaml",
+		}), "a")
+		require.Equal(t, entryAt("a/current.yaml", 2, 3, len("../base")), got["ConfigMap/base"])
+	})
+	t.Run("two root entries reaching one base fall back to the first line", func(t *testing.T) {
+		got := callSitesOf(t, with(map[string]string{
+			"o/kustomization.yaml":  "resources: [../o1, ../o2]\n",
+			"o1/kustomization.yaml": "namePrefix: p1-\nresources: [../base]\n",
+			"o2/kustomization.yaml": "namePrefix: p2-\nresources: [../base]\nconfigMapGenerator:\n- name: two\n  literals: [A=b]\n",
+		}), "o")
+		require.Equal(t, firstLineOf("o/kustomization.yaml"), got["ConfigMap/p1-base"])
+		require.Equal(t, firstLineOf("o/kustomization.yaml"), got["ConfigMap/p2-base"])
+		require.Equal(t, entryAt("o/kustomization.yaml", 1, 20, len("../o2")), got["ConfigMap/p2-two-"+genHash(t, "two", "A", "b")],
+			"what only one entry reaches keeps that entry")
+	})
+	t.Run("an entry through a symlink falls back for the whole render", func(t *testing.T) {
+		// Kustomize names c's ../x.yaml lexically under the link, root/x.yaml,
+		// while the walk reads src/x.yaml through the link's target.
+		got := callSitesOf(t, map[string]string{
+			"root/kustomization.yaml":   "resources: [c, e]\n",
+			"root/c":                    "symlink:../src/c",
+			"src/c/kustomization.yaml":  "resources: [../x.yaml]\n",
+			"src/x.yaml":                cm("f"),
+			"root/e/kustomization.yaml": "resources: [../x.yaml]\n",
+			"root/x.yaml":               cm("g"),
+		}, "root")
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/f"])
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/g"])
+	})
+	t.Run("the root's own generator keeps its attribution beside a linked base", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{
+			"root/kustomization.yaml":      "namePrefix: dev-\nresources: [base]\nconfigMapGenerator:\n- name: gen\n  literals: [A=b]\n",
+			"real/base/kustomization.yaml": "resources: [cm.yaml]\n",
+			"real/base/cm.yaml":            cm("base"),
+		})
+		if err := os.Symlink(filepath.Join("..", "real", "base"), filepath.Join(dir, "root", "base")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		res, err := render(t, dir, "root")
+		require.NoError(t, err)
+		found := 0
+		for _, d := range res.Documents {
+			a := d.Kustomize
+			switch {
+			case a.Generator != nil:
+				found++
+				require.Equal(t, "gen", a.Generator.Name, "nothing below the root renames what the root generates")
+				require.Nil(t, a.CallSite)
+			case a.RenderedName == "dev-base":
+				found++
+				require.Equal(t, firstLineOf("root/kustomization.yaml"), a.CallSite, "past the link the origin is not proven")
+			}
+		}
+		require.Equal(t, 2, found)
+	})
+	t.Run("a file the root lists falls back too when an entry goes through a symlink", func(t *testing.T) {
+		// Through the link, Kustomize names src/x.yaml root/x.yaml, the file
+		// the root lists itself: neither origin is proven.
+		got := callSitesOf(t, map[string]string{
+			"root/kustomization.yaml":  "resources: [x.yaml, c]\n",
+			"root/x.yaml":              cm("g"),
+			"root/c":                   "symlink:../src/c",
+			"src/c/kustomization.yaml": "resources: [../x.yaml]\n",
+			"src/x.yaml":               cm("f"),
+		}, "root")
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/f"])
+		require.Equal(t, firstLineOf("root/kustomization.yaml"), got["ConfigMap/g"])
+	})
+}
+
+// TestEntryKeysFoldAsKustomizeDecodes: Kustomize's decoder takes the long s
+// for an s in a key, as the entry index does.
+func TestEntryKeysFoldAsKustomizeDecodes(t *testing.T) {
+	var k types.Kustomization
+	require.NoError(t, k.Unmarshal([]byte("re\u017fources: [../base]\n")))
+	require.Equal(t, []string{"../base"}, k.Resources)
+	require.True(t, isEntryKey("re\u017fources"))
+	require.False(t, isEntryKey("resource"))
+}
+
+// TestEntryIgnoredByItsOwnComment: an entry is ignored by an ignore comment
+// written on its item, above it or on its line, and by no other comment of the
+// kustomization: not a whole-document or key-level directive.
+func TestEntryIgnoredByItsOwnComment(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src     string
+		ignored bool
+	}{
+		"above":                          {"resources:\n  # dd-iac-scan ignore-line\n  - ../base\n", true},
+		"on its line":                    {"resources:\n- ../base # dd-iac-scan ignore-line\n", true},
+		"ignore-block above":             {"resources:\n# dd-iac-scan ignore-block\n- ../base\n", true},
+		"naming ignore-line first":       {"resources:\n# dd-iac-scan ignore-line ignore-block\n- ../base\n", true},
+		"below another entry":            {"resources:\n- a\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"lone CR":                        {"resources:\r# dd-iac-scan ignore-line\r- ../base\r", true},
+		"CRLF":                           {"resources:\r\n# dd-iac-scan ignore-line\r\n- ../base\r\n", true},
+		"under a whole-document block":   {"# dd-iac-scan ignore-block\nnamePrefix: a-\nresources:\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"whole-document block":           {"# dd-iac-scan ignore-block\nresources:\n- ../base\n", false},
+		"key-level block":                {"namePrefix: a-\n# dd-iac-scan ignore-block\nresources:\n- ../base\n", false},
+		"on another entry":               {"resources:\n# dd-iac-scan ignore-line\n- a\n- ../base\n", false},
+		"after a one-line list":          {"resources: [../base] # dd-iac-scan ignore-line\n", false},
+		"a plain comment":                {"resources:\n# keep\n- ../base\n", false},
+		"a disable directive":            {"resources:\n# dd-iac-scan disable=rule\n- ../base\n", false},
+		"a longer marker":                {"resources:\n# dd-iac-scan-docs describes ignore-line\n- ../base\n", false},
+		"the marker as prose":            {"resources:\n- ../base # dd-iac-scan: do not ignore-line this one\n", false},
+		"prose after the marker":         {"resources:\n# dd-iac-scan do not ignore-line this one\n- ../base\n", false},
+		"a reason after the command":     {"resources:\n# dd-iac-scan ignore-block kept for staging\n- ../base\n", true},
+		"a punctuated marker":            {"resources:\n# dd-iac-scan: ignore-line\n- ../base\n", false},
+		"no space after the hash":        {"resources:\n#dd-iac-scan ignore-line\n- ../base\n", true},
+		"upper case":                     {"resources:\n# DD-IAC-SCAN IGNORE-LINE\n- ../base\n", true},
+		"after a note":                   {"resources:\n# why we keep it\n# dd-iac-scan ignore-line\n- ../base\n", true},
+		"before a note":                  {"resources:\n# dd-iac-scan ignore-line\n# why we keep it\n- ../base\n", true},
+		"in a sentence":                  {"resources:\n# drop the dd-iac-scan ignore-line\n- ../base\n", false},
+		"indented under the entry above": {"resources:\n- a\n  # dd-iac-scan ignore-line\n- ../base\n", true}, // yaml.v3 gives it to the next item, as in any YAML scan
+		"at the dash, indented list":     {"resources:\n  - a\n  # dd-iac-scan ignore-line\n  - ../base\n", true},
+		"after a blank line":             {"resources:\n- a\n# dd-iac-scan ignore-line\n\n- ../base\n", false},
+		"in a flow list over lines":      {"resources: [\n  a,\n  # dd-iac-scan ignore-line\n  ../base\n]\n", true},
+		"a quoted value over lines":      {"resources:\n- \"a\n  # dd-iac-scan ignore-line\n  z\"\n# real\n- ../base\n", false},
+		"a line separator before":        {"commonAnnotations:\n  note: \"x\u2028y\u2028z\"\nresources:\n# real\n- a\n# dd-iac-scan ignore-line\n- ../base\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			site := entryPositions([]byte(tc.src))["../base"]
+			require.NotNil(t, site.location)
+			require.Equal(t, tc.ignored, site.ignored)
+		})
+	}
+}
+
+// genHash returns the name suffix Kustomize gives a generated ConfigMap with
+// one literal.
+func genHash(t *testing.T, name, key, value string) string {
+	t.Helper()
+	res, err := render(t, writeTree(t, map[string]string{
+		"g/kustomization.yaml": "configMapGenerator:\n- name: " + name + "\n  literals: [" + key + "=" + value + "]\n",
+	}), "g")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	return strings.TrimPrefix(res.Documents[0].Kustomize.RenderedName, name+"-")
+}
+
+// TestEntryPosition: an entry is found by value among the items of the
+// sequences its keys hold, and only when exactly one item holds it, whatever
+// another entry does.
+func TestEntryPosition(t *testing.T) {
+	for name, tc := range map[string]struct {
+		src  string
+		want *model.SourceLocation
+	}{
+		"block item":          {"resources:\n  - ../base\n", entryAt("", 2, 5, 7)},
+		"flow item":           {"resources: [a.yaml, ../base]\n", entryAt("", 1, 21, 7)},
+		"double quoted":       {"bases:\n- \"../base\"\n", entryAt("", 2, 3, 9)},
+		"capitalised key":     {"COMPONENTS:\n- ../base\n", entryAt("", 2, 3, 7)},
+		"anchored item":       {"resources:\n- &b ../base\n", entryAt("", 2, 3, 10)},
+		"alias of an entry":   {"resources:\n- &b ../base\n- *b\n", nil},
+		"CRLF":                {"resources:\r\n  - ../base\r\n", entryAt("", 2, 5, 7)},
+		"byte order mark":     {"\xef\xbb\xbfresources:\n  - ../base\n", entryAt("", 2, 5, 7)},
+		"under two keys":      {"resources:\n- ../base\nbases:\n- ../base\n", nil},
+		"duplicate key":       {"resources:\n- ../base\nresources:\n- ../base\n", nil},
+		"listed twice":        {"resources:\n- ../base\n- ../base\n", nil},
+		"aliased sequence":    {"components: &s\n- ../base\nresources: *s\n", nil},
+		"merge key":           {"components: [../base]\n<<: {resources: [../base]}\n", nil},
+		"second document":     {"resources: [../base]\n---\nresources: [../base]\n", nil},
+		"other key only":      {"configurations:\n- ../base\n", nil},
+		"nested, not a field": {"patches:\n- path: ../base\n", nil},
+		"not a mapping":       {"- ../base\n", nil},
+		"another entry twice": {"resources:\n- ../base\n- x\ncomponents:\n- x\n", entryAt("", 2, 3, 7)},
+		"long s key":          {"re\u017fources:\n- ../base\n", entryAt("", 2, 3, 7)},
+		"long s and plain":    {"Resources:\n- ../base\nre\u017fources:\n- ../base\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, entryPositions([]byte(tc.src))["../base"].location)
+		})
+	}
+}

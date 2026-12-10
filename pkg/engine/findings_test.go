@@ -672,3 +672,60 @@ func TestFindingSet_MergesChangeActions(t *testing.T) {
 	require.Equal(t, "update", merged[0].ChangeAction)
 	require.True(t, merged[0].ChangeImporting, "an instance the plan imports is kept importing")
 }
+
+// A finding on an object loaded through another kustomization is reported at
+// its root kustomization entry, and the root kustomization's directives
+// suppress it as a caller's do a module finding: its disable and enable
+// directives, and an ignore comment on the entry. Its fix stays only where
+// its detected line holds the value.
+func TestApplyKustomizeCallSite(t *testing.T) {
+	call := &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: 3, LineEnd: 3, ColumnStart: 3, ColumnEnd: 10}
+	finding := func() *model.Vulnerability {
+		return &model.Vulnerability{QueryID: "rule", FileName: "base/deploy.yaml", Line: 12,
+			Remediation: "fix", RemediationType: "removal"}
+	}
+	t.Run("reported at the entry, detected in the source", func(t *testing.T) {
+		v := finding()
+		applyKustomizeCallSite(v, &model.KustomizeAttribution{CallSite: call})
+		require.Equal(t, call, v.ReportLocation)
+		require.NotSame(t, call, v.ReportLocation)
+		require.Equal(t, "base/deploy.yaml", v.FileName)
+		require.Equal(t, 12, v.Line)
+		require.False(t, v.IsSuppressed)
+		require.Equal(t, "removal", v.RemediationType, "the detected line holds the value")
+	})
+	for name, tc := range map[string]struct {
+		attr          model.KustomizeAttribution
+		justification string
+	}{
+		"disabled":             {model.KustomizeAttribution{CallSite: call, CallSiteCommands: model.CommentsCommands{"disable": "rule"}}, model.SuppressionJustificationDisableInFile},
+		"enabled for another":  {model.KustomizeAttribution{CallSite: call, CallSiteCommands: model.CommentsCommands{"enable": "other"}}, model.SuppressionJustificationDisableInFile},
+		"ignored on its entry": {model.KustomizeAttribution{CallSite: call, CallSiteIgnored: true}, model.SuppressionJustificationIgnoreComment},
+		"disabled for another": {model.KustomizeAttribution{CallSite: call, CallSiteCommands: model.CommentsCommands{"disable": "other"}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := finding()
+			applyKustomizeCallSite(v, &tc.attr)
+			require.Equal(t, tc.justification != "", v.IsSuppressed)
+			require.Equal(t, tc.justification, v.SuppressionJustification)
+		})
+	}
+	t.Run("a fix off the value is dropped", func(t *testing.T) {
+		v := finding()
+		v.SkipInlineSuppression = true
+		applyKustomizeCallSite(v, &model.KustomizeAttribution{CallSite: call})
+		require.Empty(t, v.RemediationType)
+		v = finding()
+		applyKustomizeCallSite(v, &model.KustomizeAttribution{CallSite: call, Generator: &model.KustomizeGenerator{Kind: "Secret", Name: "s"}})
+		require.Empty(t, v.RemediationType, "a generator's name line is not the value")
+	})
+	t.Run("a finding reported where it is keeps everything", func(t *testing.T) {
+		v := finding()
+		v.SkipInlineSuppression = true
+		applyKustomizeCallSite(v, &model.KustomizeAttribution{CallSiteCommands: model.CommentsCommands{"disable": "rule"}, CallSiteIgnored: true})
+		applyKustomizeCallSite(v, nil)
+		require.Nil(t, v.ReportLocation)
+		require.False(t, v.IsSuppressed)
+		require.Equal(t, "removal", v.RemediationType)
+	})
+}

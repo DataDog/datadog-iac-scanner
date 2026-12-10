@@ -109,9 +109,9 @@ func suppressAtCallSite(v *model.Vulnerability, attr *model.ModuleAttribution, c
 //
 // A plan finding mapped into a module has no attribution: the plan, not module
 // evaluation, tells which instance it is on. It is reported where it was mapped
-// to, in a repository file.
+// to, in a repository file. A finding with no module attribution keeps the
+// location its platform gave it, a Kustomize root entry say.
 func (r *findingRouting) resolveLocation(v *model.Vulnerability) (*model.FileMetadata, bool) {
-	v.ReportLocation = nil
 	attr := v.ModuleAttribution
 	if attr == nil {
 		mapped := v.TerraformSource == model.TerraformSourceTFPlan

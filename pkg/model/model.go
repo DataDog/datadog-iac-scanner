@@ -1177,14 +1177,18 @@ type Vulnerability struct {
 	// KustomizeIdentity); with RenderRoot it replaces file, resource type and
 	// resource name in the fingerprint.
 	KustomizeResourceID string `json:"-"`
-	// SkipInlineSuppression is a detector fallback guard, not report data.
+	// SkipInlineSuppression is a detector fallback guard, not report data: the
+	// detected line is not the field's, so an ignore comment there does not
+	// concern it, nor, for a finding reported at a Kustomize entry, a fix.
 	SkipInlineSuppression bool `json:"-" db:"-"`
 	// ModuleAttribution: provenance for instantiated module findings, serialized
 	// so content-push consumers can anchor them on the call site like SARIF does.
 	ModuleAttribution *ModuleAttribution `json:"moduleAttribution,omitempty"`
-	// ReportLocation is assigned by finding routing after module caller expansion.
-	// Module findings always report here; FileName and the original ranges keep
-	// describing the detected module code for identity, provenance and fixes.
+	// ReportLocation is where a finding is reported when it is not where it was
+	// detected: assigned by finding routing after module caller expansion for
+	// a module finding, and at its root kustomization entry for a Kustomize
+	// one. FileName and the original ranges keep describing the detected code
+	// for identity, provenance and fixes.
 	ReportLocation *SourceLocation `json:"reportLocation,omitempty"`
 	// ResourceID is the Terraform address of the affected block instance.
 	ResourceID string `json:"resourceId,omitempty"`
@@ -1333,6 +1337,20 @@ type KustomizeAttribution struct {
 	ResourceID string
 	// Objects is the render's immutable object index, shared by its documents.
 	Objects *KustomizeObjects
+	// CallSite is where findings on the object are reported when its source is
+	// loaded through another kustomization than the render root's, as a module
+	// finding is reported at its module call: the root kustomization's entry
+	// that loads it, or the root kustomization's first line when no single
+	// entry provably does. Its file name is repository-relative. Nil for a
+	// source the root kustomization lists itself, reported where it is, unless
+	// the render falls back: then it is the root kustomization's first line too.
+	CallSite *SourceLocation `json:"-"`
+	// CallSiteIgnored is set when CallSite is that entry and an ignore comment
+	// is written on it, above it or on its line, as on a module call.
+	CallSiteIgnored bool `json:"-"`
+	// CallSiteCommands are the root kustomization's dd-iac-scan commands, which
+	// apply to the findings reported there as a caller's do to a module's.
+	CallSiteCommands CommentsCommands `json:"-"`
 }
 
 // KustomizeObjects indexes the objects emitted by one render.
