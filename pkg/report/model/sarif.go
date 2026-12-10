@@ -490,7 +490,7 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 					remediationEndLocation,
 				)
 				if err == nil {
-					if moduleAttribution == nil {
+					if location == nil {
 						// we want the location displayed in the UI to properly highlight the remediation
 						result.ResultLocations[0].PhysicalLocation.Region.StartLine = remediationStartLocation.Line
 						result.ResultLocations[0].PhysicalLocation.Region.EndLine = remediationEndLocation.Line

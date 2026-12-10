@@ -67,6 +67,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			continue
 		}
 		stats.rendered++
+		setCallSiteIgnoreLines(ctx, k8s[0], renderer, res.Documents, maxResolverDepth)
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -141,6 +142,33 @@ func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root k
 	res = *r
 	files = rootFileList(&res, rel, listed, scope)
 	return res, files, r.Reads, ""
+}
+
+// setCallSiteIgnoreLines gives the documents reported at an entry of their
+// root kustomization the lines of that file an ignore comment covers, parsed
+// once per root. A root that does not parse suppresses nothing.
+func setCallSiteIgnoreLines(ctx context.Context, s *Service, renderer *kustomize.Renderer,
+	docs []model.ResolvedHelm, maxResolverDepth int) {
+	var lines []int
+	parsed := false
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || !a.CallSiteEntry || len(a.Chain) == 0 {
+			continue
+		}
+		if !parsed {
+			parsed = true
+			// Without the Helm stamp removal the sources go through: it drops
+			// lines, and the entry's line is counted in the bytes as written.
+			if src, ok := renderer.Source(a.Chain[0]); ok {
+				if parsed, err := s.parseResolvedFile(ctx, a.Chain[0], blankPlainComments(src),
+					model.KindKUSTOMIZE, false, maxResolverDepth); err == nil {
+					lines = parsed.IgnoreLines
+				}
+			}
+		}
+		a.CallSiteIgnoreLines = lines
+	}
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope

@@ -1177,6 +1177,9 @@ type Vulnerability struct {
 	// KustomizeIdentity); with RenderRoot it replaces file, resource type and
 	// resource name in the fingerprint.
 	KustomizeResourceID string `json:"-"`
+	// KustomizeCallSite is the document's KustomizeAttribution.CallSite. It
+	// becomes ReportLocation once the platform's finding routing has run.
+	KustomizeCallSite *SourceLocation `json:"-" db:"-"`
 	// SkipInlineSuppression is a detector fallback guard, not report data.
 	SkipInlineSuppression bool `json:"-" db:"-"`
 	// ModuleAttribution: provenance for instantiated module findings, serialized
@@ -1333,6 +1336,17 @@ type KustomizeAttribution struct {
 	ResourceID string
 	// Objects is the render's immutable object index, shared by its documents.
 	Objects *KustomizeObjects
+	// CallSite is where findings on the object are reported when its source is
+	// loaded through another kustomization than the render root's, as a module
+	// finding is reported at its module call: the root kustomization's entry
+	// that loads it, or the root kustomization's first line when no single
+	// entry provably does. Its file name is repository-relative. Nil for a
+	// source the root kustomization lists itself, reported where it is.
+	CallSite *SourceLocation `json:"-"`
+	// CallSiteEntry is set when CallSite is that entry, and CallSiteIgnoreLines
+	// are then the lines of the root kustomization an ignore comment covers.
+	CallSiteEntry       bool  `json:"-"`
+	CallSiteIgnoreLines []int `json:"-"`
 }
 
 // KustomizeObjects indexes the objects emitted by one render.

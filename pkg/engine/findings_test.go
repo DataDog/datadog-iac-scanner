@@ -672,3 +672,86 @@ func TestFindingSet_MergesChangeActions(t *testing.T) {
 	require.Equal(t, "update", merged[0].ChangeAction)
 	require.True(t, merged[0].ChangeImporting, "an instance the plan imports is kept importing")
 }
+
+// A Kustomize finding is reported at its root kustomization entry once the
+// platform's routing has run, which owns, and clears, the location of every
+// finding it sees; without routing, as in the rule test harness, all the same.
+func TestFindingSet_ReportsKustomizeFindingsAtTheirCallSite(t *testing.T) {
+	call := &model.SourceLocation{Filename: "overlays/dev/kustomization.yaml", LineStart: 4, LineEnd: 4, ColumnStart: 5, ColumnEnd: 15}
+	finding := model.Vulnerability{
+		FileID: "doc", FileName: "base/deployment.yaml", Platform: "Kubernetes", QueryID: "q", Line: 12,
+		RenderRoot: "overlays/dev", KustomizeResourceID: "apps/Deployment|dev|dev-web", KustomizeCallSite: call,
+	}
+	clearing := funcRouter{fn: func(_ context.Context, _ map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability {
+		for i := range vulns {
+			vulns[i].ReportLocation = nil
+		}
+		return vulns
+	}}
+	for name, set := range map[string]*findingSet{
+		"routed":         newFindingSet(true, clearing),
+		"not routed":     newFindingSet(true, nil),
+		"not compacting": newFindingSet(false, clearing),
+	} {
+		t.Run(name, func(t *testing.T) {
+			kept := decodeAll(set, []model.Vulnerability{finding})
+			require.Len(t, kept, 1)
+			require.Equal(t, call, kept[0].ReportLocation)
+			require.NotSame(t, call, kept[0].ReportLocation)
+			require.Equal(t, "base/deployment.yaml", kept[0].FileName, "the detected source stays the finding's file")
+			require.Equal(t, 12, kept[0].Line)
+		})
+	}
+}
+
+// An ignore comment on the root kustomization entry suppresses the findings
+// reported there, and nothing else: not a finding reported at the root's
+// first line for want of a single entry, and not one at another entry.
+func TestSuppressAtKustomizeEntry(t *testing.T) {
+	at := func(line int) *model.SourceLocation {
+		return &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: line, LineEnd: line, ColumnStart: 3, ColumnEnd: 10}
+	}
+	for name, tc := range map[string]struct {
+		call       *model.SourceLocation
+		attr       *model.KustomizeAttribution
+		suppressed bool
+	}{
+		"ignored entry":        {at(3), &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, true},
+		"other entry":          {at(4), &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, false},
+		"first-line fallback":  {at(1), &model.KustomizeAttribution{CallSiteIgnoreLines: []int{1}}, false},
+		"reported where it is": {nil, &model.KustomizeAttribution{CallSiteEntry: true, CallSiteIgnoreLines: []int{3}}, false},
+		"not rendered":         {at(3), nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &model.Vulnerability{KustomizeCallSite: tc.call}
+			suppressAtKustomizeEntry(v, tc.attr)
+			require.Equal(t, tc.suppressed, v.IsSuppressed)
+			if tc.suppressed {
+				require.Equal(t, model.SuppressionJustificationIgnoreComment, v.SuppressionJustification)
+			}
+		})
+	}
+}
+
+// A finding reported at a Kustomize entry keeps its fix only when its detected
+// line holds the value: not at a document start, nor at a generator's name.
+func TestDropKustomizeFixOffValue(t *testing.T) {
+	call := &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: 2}
+	for name, tc := range map[string]struct {
+		call        *model.SourceLocation
+		attr        *model.KustomizeAttribution
+		fallback    bool
+		keepsTheFix bool
+	}{
+		"exact source line":    {call, &model.KustomizeAttribution{}, false, true},
+		"document start":       {call, &model.KustomizeAttribution{}, true, false},
+		"generator entry name": {call, &model.KustomizeAttribution{Generator: &model.KustomizeGenerator{Kind: "Secret", Name: "s"}}, false, false},
+		"reported where it is": {nil, &model.KustomizeAttribution{}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := &model.Vulnerability{KustomizeCallSite: tc.call, Remediation: "fix", RemediationType: "replacement"}
+			dropKustomizeFixOffValue(v, &model.FileMetadata{Kustomize: tc.attr}, &model.VulnerabilityLines{SkipInlineSuppression: tc.fallback})
+			require.Equal(t, tc.keepsTheFix, v.Remediation != "" && v.RemediationType != "")
+		})
+	}
+}

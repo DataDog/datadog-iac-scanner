@@ -1777,6 +1777,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 
 	suppressByIgnoreLines(ctx, vulnerability, ignoreLines)
 	suppressAtMappedModuleCall(vulnerability)
+	suppressAtKustomizeEntry(vulnerability, file.Kustomize)
 
 	// Must follow the ignore-line checks, which use the detected file's lines.
 	file.Reported.Apply(vulnerability)
@@ -2724,6 +2725,19 @@ func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerabili
 		CheckComment(vulnerability.RemediationLocation.Start.Line, ignoreLines) {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Msgf("Suppressing result by Comment at line %d", vulnerability.Line)
+		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
+	}
+}
+
+// suppressAtKustomizeEntry honors an ignore comment on the root kustomization
+// entry a finding is reported at. The root kustomization's file-wide directives
+// do not apply: they would reach every object of every other entry as well.
+func suppressAtKustomizeEntry(vulnerability *model.Vulnerability, a *model.KustomizeAttribution) {
+	call := vulnerability.KustomizeCallSite
+	if call == nil || a == nil || !a.CallSiteEntry {
+		return
+	}
+	if CheckComment(call.LineStart, a.CallSiteIgnoreLines) {
 		MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 	}
 }

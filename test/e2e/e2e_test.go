@@ -720,6 +720,33 @@ func scanKustomizeTweaked(t *testing.T, files map[string]string, enable bool, ex
 	return out, string(raw), metadata
 }
 
+// suppressedByURI returns, for each file a SARIF result is reported in,
+// whether its results carry a suppression.
+func suppressedByURI(t *testing.T, raw string) map[string]bool {
+	t.Helper()
+	var report struct {
+		Runs []struct {
+			Results []struct {
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string } `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+				Suppressions []json.RawMessage `json:"suppressions"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &report))
+	out := map[string]bool{}
+	for _, run := range report.Runs {
+		for _, result := range run.Results {
+			uri := result.Locations[0].PhysicalLocation.ArtifactLocation.URI
+			out[uri] = out[uri] || len(result.Suppressions) > 0
+		}
+	}
+	return out
+}
+
 func requireOneSuppressedSARIFFinding(t *testing.T, raw string) {
 	t.Helper()
 	var report struct {
@@ -823,10 +850,12 @@ func Test_E2EKustomize(t *testing.T) {
 	devIdentity := model.KustomizeIdentity{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|dev|dev-web"}
 	prodIdentity := model.KustomizeIdentity{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment|prod|web"}
 
-	t.Run("one finding per overlay, at the line of the field in its source", func(t *testing.T) {
+	t.Run("one finding per overlay, at the entry of the overlay that loads the base", func(t *testing.T) {
 		got, raw := scanKustomize(t, tree(nil), true, []model.KustomizeIdentity{devIdentity, prodIdentity})
+		// As a module finding is reported at its module call: each overlay's
+		// "- ../../base" line.
 		require.Equal(t, []kustomizeFinding{
-			{"base/deployment.yaml", "overlays/dev", 12}, {"base/deployment.yaml", "overlays/prod", 12},
+			{"overlays/dev/kustomization.yaml", "overlays/dev", 4}, {"overlays/prod/kustomization.yaml", "overlays/prod", 3},
 		}, got)
 		require.NotContains(t, raw, "canary-e2e-literal")
 		require.NotContains(t, raw, "Y2FuYXJ5LWUyZS1saXRlcmFs") // base64 of the canary
@@ -875,25 +904,24 @@ func Test_E2EKustomize(t *testing.T) {
 
 	t.Run("a finding lands in its own document of a multi-document file", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
-			"base/kustomization.yaml":         "resources:\n  - all.yaml\n",
-			"base/all.yaml":                   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
-			"overlays/dev/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../../base\n",
-		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||dev-web"}})
-		// The privileged flag is on line 17 of the file, in its second document.
-		require.Equal(t, []kustomizeFinding{{"base/all.yaml", "overlays/dev", 17}}, got)
+			"dev/kustomization.yaml": "namePrefix: dev-\nresources:\n  - all.yaml\n",
+			"dev/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "dev", ResourceID: "apps/Deployment||dev-web"}})
+		// The root lists the file itself, so the finding stays in it: the
+		// privileged flag is on line 17, in its second document.
+		require.Equal(t, []kustomizeFinding{{"dev/all.yaml", "dev", 17}}, got)
 	})
 
 	t.Run("a patched render reports the file that holds the finding, not a document", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
-			"base/kustomization.yaml": "resources:\n  - all.yaml\n",
-			"base/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
-			"overlays/replaced/kustomization.yaml": "resources:\n  - ../../base\nreplacements:\n" +
+			"replaced/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+			"replaced/kustomization.yaml": "resources:\n  - all.yaml\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
 				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
-		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
+		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
 		// A replacement may rename or rewrite anything, so no name or kind proves which document
 		// the object came from: the finding is reported at the start of the file Kustomize names.
-		require.Equal(t, []kustomizeFinding{{"base/all.yaml", "overlays/replaced", 1}}, got)
+		require.Equal(t, []kustomizeFinding{{"replaced/all.yaml", "replaced", 1}}, got)
 	})
 
 	// the size limit means one thing in the analyzer and the renderer:
@@ -946,7 +974,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"overlays/prod/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n" +
 				"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: false\n",
 		}), true, []model.KustomizeIdentity{devIdentity})
-		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 4}}, got)
 	})
 
 	t.Run("a remote base falls back to the raw scan", func(t *testing.T) {
@@ -996,7 +1024,7 @@ func Test_E2EKustomize(t *testing.T) {
 	} {
 		t.Run("a root "+name+" does not duplicate its shared base", func(t *testing.T) {
 			got, _ := scanKustomize(t, tree(map[string]string{"overlays/prod/kustomization.yaml": prod}), true, []model.KustomizeIdentity{devIdentity})
-			require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 12}}, got)
+			require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 4}}, got)
 		})
 	}
 
@@ -1009,8 +1037,9 @@ func Test_E2EKustomize(t *testing.T) {
 			devIdentity,
 			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|dev|dev-side"},
 		})
+		// Both reach dev through its one entry.
 		require.Equal(t, []kustomizeFinding{
-			{"base/deployment.yaml", "overlays/dev", 12}, {"shared/side.yaml", "overlays/dev", 12},
+			{"overlays/dev/kustomization.yaml", "overlays/dev", 4}, {"overlays/dev/kustomization.yaml", "overlays/dev", 4},
 		}, got)
 	})
 
@@ -1033,7 +1062,7 @@ func Test_E2EKustomize(t *testing.T) {
 				"overlays/prod/kustomization.yaml": "resources:\n  - alias\n  - missing.yaml\n",
 				"overlays/prod/alias":              "symlink:../../base",
 			}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
-			require.Equal(t, []kustomizeFinding{{"shared/deployment.yaml", "overlays/dev", 12}}, got)
+			require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
 		})
 
 	t.Run("an extensionless Kustomization renders and reports", func(t *testing.T) {
@@ -1115,6 +1144,27 @@ func Test_E2EKustomize(t *testing.T) {
 		}
 	})
 
+	t.Run("an ignore comment on an overlay entry suppresses that overlay only", func(t *testing.T) {
+		got, raw := scanKustomize(t, tree(map[string]string{
+			// A line shaped like a Helm stamp does not shift the lines counted.
+			"overlays/dev/kustomization.yaml": "# KICS_HELM_ID_0_0:\nnamePrefix: dev-\nnamespace: dev\nresources:\n  # dd-iac-scan ignore-line\n  - ../../base\n",
+		}), true, []model.KustomizeIdentity{devIdentity, prodIdentity})
+		require.Equal(t, []kustomizeFinding{
+			{"overlays/dev/kustomization.yaml", "overlays/dev", 6}, {"overlays/prod/kustomization.yaml", "overlays/prod", 3},
+		}, got)
+		require.Equal(t, map[string]bool{"overlays/dev/kustomization.yaml": true, "overlays/prod/kustomization.yaml": false},
+			suppressedByURI(t, raw))
+	})
+
+	t.Run("a root kustomization's file-wide directive does not reach the objects of its entries", func(t *testing.T) {
+		_, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    privilegedDeployment,
+			"app/kustomization.yaml":  "# dd-iac-scan disable=kubernetes-container-is-privileged\nresources:\n  - ../base\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
+	})
+
 	t.Run("a gitignored dependency stays out of the rendered scan", func(t *testing.T) {
 		for name, scanPath := range map[string]string{"scanning the repository": "", "scanning a subdirectory": "app"} {
 			t.Run(name, func(t *testing.T) {
@@ -1146,7 +1196,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"overlays/prod/netpol.yaml": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: deny\n" +
 				"spec:\n  podSelector: {}\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}, "k8s_scoped")
-		require.Equal(t, []kustomizeFinding{{"base/deployment.yaml", "overlays/dev", 4}}, got)
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
 	})
 
 	t.Run("rules relating documents keep raw and rendered documents apart", func(t *testing.T) {

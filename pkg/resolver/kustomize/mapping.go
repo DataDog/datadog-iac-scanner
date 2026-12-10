@@ -272,6 +272,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 		res.MappingFailures++
 	}
 	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
+	attr.CallSite, attr.CallSiteEntry = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
 }
@@ -497,6 +498,44 @@ type loadGraph struct {
 	// renamesKnown; see renderRenames.
 	renames      model.KustomizeWriters
 	renamesKnown bool
+	// rootListed are the entries of the root kustomization, and entryOf maps
+	// every kustomization and file the walk reaches past them to the index,
+	// in entries order, of the only root entry it is reached through, or
+	// severalEntries.
+	rootListed map[string]bool
+	entryOf    map[string]int
+	// entrySites caches where each root entry is written, nil when it is not
+	// found; see callSite.
+	entrySites map[int]*model.SourceLocation
+	// linked is set when an entry names a path through a symlink. Kustomize
+	// records origins lexically under the link while the walk follows its
+	// target, so a "../" past the link names another file than the one read.
+	linked bool
+}
+
+// severalEntries marks a file reached through more than one root entry.
+const severalEntries = -1
+
+// recordEntry records what entry i of kust names: whether it names p through a
+// symlink, when lexical is the path as written, and for the root that p is
+// one of its entries, reached through entry i.
+func (g *loadGraph) recordEntry(kust, lexical, p string, i int) {
+	g.linked = g.linked || lexical != "" && p != lexical
+	if kust != g.rootKust {
+		return
+	}
+	if lexical != "" {
+		g.rootListed[p] = true
+	}
+	g.reachedThrough(p, i)
+}
+
+// reachedThrough records that node is reached through root entry i.
+func (g *loadGraph) reachedThrough(node string, i int) {
+	if j, ok := g.entryOf[node]; ok && j != i {
+		i = severalEntries
+	}
+	g.entryOf[node] = i
 }
 
 // loadGraph walks the kustomizations rootKust loads once, depth first in
@@ -508,7 +547,8 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	}
 	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
-		kusts: map[string]bool{}, past: map[string]bool{}}
+		kusts: map[string]bool{}, past: map[string]bool{}, rootListed: map[string]bool{}, entryOf: map[string]int{},
+		entrySites: map[int]*model.SourceLocation{}}
 	children, listed := g.children, map[string][]string{}
 	const visiting, visited = 1, 2
 	state := map[string]int{}
@@ -526,10 +566,12 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 			return
 		}
 		dir := filepath.Dir(kust)
-		for _, e := range entries(k) {
+		for i, e := range entries(k) {
 			g.steps++
-			p := r.canonical(filepath.Join(dir, filepath.FromSlash(e)))
+			lexical := filepath.Join(dir, filepath.FromSlash(e))
+			p := r.canonical(lexical)
 			listed[kust] = append(listed[kust], p)
+			g.recordEntry(kust, lexical, p, i)
 			if _, ok := g.chains[p]; !ok {
 				g.chains[p] = slices.Clone(g.chains[kust])
 			}
@@ -550,6 +592,7 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 					g.unproven[kust] = true
 				}
 				children[kust] = append(children[kust], child)
+				g.recordEntry(kust, "", child, i)
 				if _, ok := g.chains[child]; !ok {
 					g.chains[child] = append(slices.Clone(g.chains[kust]), child)
 				}
@@ -565,7 +608,27 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	walk(rootKust)
 	g.countPaths(order, children, listed)
 	g.markPast(order)
+	g.propagateEntries(order, listed)
 	return g
+}
+
+// propagateEntries records, in topological order, the root entry every
+// kustomization below the root and every file each lists is reached through.
+// The root's own entries were recorded by the walk.
+func (g *loadGraph) propagateEntries(order []string, listed map[string][]string) {
+	for i := len(order) - 1; i >= 0; i-- {
+		kust := order[i]
+		e, ok := g.entryOf[kust]
+		if kust == g.rootKust || !ok {
+			continue
+		}
+		for _, c := range g.children[kust] {
+			g.reachedThrough(c, e)
+		}
+		for _, p := range listed[kust] {
+			g.reachedThrough(p, e)
+		}
+	}
 }
 
 // countPaths counts, in the topological order the reverse of order gives,

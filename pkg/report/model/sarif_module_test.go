@@ -293,3 +293,36 @@ func TestBuildSarifIssue_RepositoryRootRepresentations(t *testing.T) {
 		}
 	}
 }
+
+// A Kustomize finding reported at a root kustomization entry keeps that
+// region when it carries a fix, which stays on its source.
+func TestBuildSarifIssue_KustomizeEntryLocation(t *testing.T) {
+	issue := model.QueryResult{
+		QueryName: "privileged", QueryID: "privileged", Severity: model.SeverityHigh, Platform: "Kubernetes",
+		Files: []model.VulnerableFile{{
+			FileName: "base/deployment.yaml",
+			ReportLocation: &model.SourceLocation{
+				Filename: "overlays/dev/kustomization.yaml", LineStart: 4, LineEnd: 4, ColumnStart: 5, ColumnEnd: 12,
+			},
+			Line:                  12,
+			LineWithVulnerability: "            privileged: true",
+			ResourceLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 1, Col: 1}, End: model.ResourceLine{Line: 13, Col: 1},
+			},
+			RemediationLocation: model.ResourceLocation{
+				Start: model.ResourceLine{Line: 12, Col: 13}, End: model.ResourceLine{Line: 12, Col: 29},
+			},
+			ResourceType: "Deployment", ResourceName: "web",
+			Remediation: "remove privileged", RemediationType: "removal",
+		}},
+	}
+	report := NewSarifReport().(*sarifReport)
+	require.NoError(t, report.BuildSarifIssue(context.Background(), &issue, model.SCIInfo{}))
+	require.Len(t, report.Runs[0].Results, 1)
+	result := report.Runs[0].Results[0]
+	location := result.ResultLocations[0].PhysicalLocation
+	require.Equal(t, "overlays/dev/kustomization.yaml", location.ArtifactLocation.ArtifactURI)
+	require.Equal(t, model.SarifRegion{StartLine: 4, EndLine: 4, StartColumn: 5, EndColumn: 12}, location.Region)
+	require.Len(t, result.ResultFixes, 1)
+	require.Equal(t, "base/deployment.yaml", result.ResultFixes[0].ArtifactChanges[0].ArtifactLocation.URI)
+}
