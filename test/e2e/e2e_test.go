@@ -1184,6 +1184,35 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"base/privileged.yaml", "", 11}, {"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
 	})
 
+	t.Run("a patch a rendered root shares with one that does not render is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n" +
+				"patches:\n  - path: ../../shared/privileged.yaml\n",
+			"shared/privileged.yaml": privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		// The edge overlay has no render: only the patch scanned as written
+		// reports what it sets there.
+		require.Contains(t, got, kustomizeFinding{"shared/privileged.yaml", "", 11})
+	})
+
+	t.Run("a component's own patch stays when only a link to it renders", func(t *testing.T) {
+		component := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: patch.yaml\n"
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml":  "resources:\n  - ../base\ncomponents:\n  - ../linked\n",
+			// Kustomize reads the linked component's patch beside the link.
+			"linked/kustomization.yaml": "symlink:../component/kustomization.yaml",
+			"linked/patch.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n",
+			"component/kustomization.yaml": component,
+			"component/patch.yaml":         privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"component/patch.yaml", "", 11})
+	})
+
 	t.Run("a patch of a rendered root is not scanned as a manifest beside an unrendered one", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",

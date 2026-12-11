@@ -92,7 +92,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			s.storeResolvedFiles(ctx, resFiles, model.KindKUSTOMIZE, scanID, maxResolverDepth)
 		}
 		stats.storeNs += time.Since(storeStart)
-		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
+		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.LoadedDirs, res.Documents, resFiles.File)
 	}
 	// After the renders, which it must not delay: it only decides what the raw scan drops.
 	fragments, fragmentsErr := renderer.Fragments(ctx, dirs)
@@ -300,14 +300,24 @@ func (c *consumption) unrendered(root kustomize.PlannedRoot) {
 
 // rendered records the files a successful render replaces: the files it read,
 // except those it drops by scope and those a generator embeds without any
-// document of the render standing for them.
-func (c *consumption) rendered(generated map[string]struct{}, reads []string, produced, stored []model.ResolvedHelm) {
+// document of the render standing for them. The directories it loaded each
+// kustomization it read from, as loadedDirs maps them, are covered: Kustomize
+// resolves a linked kustomization's entries from the link's directory, not
+// from its target's.
+func (c *consumption) rendered(generated map[string]struct{}, reads []string, loadedDirs map[string][]string,
+	produced, stored []model.ResolvedHelm) {
 	dropped := droppedSources(produced, stored)
 	embedded := sourceFiles(produced)
 	delivered := sourceFiles(stored)
 	for _, p := range reads {
 		if kustomize.IsKustomizationFile(filepath.Base(p)) {
-			c.covered[filepath.Dir(p)] = struct{}{}
+			dirs := loadedDirs[p]
+			if len(dirs) == 0 {
+				dirs = []string{filepath.Dir(p)}
+			}
+			for _, d := range dirs {
+				c.covered[absPath(d)] = struct{}{}
+			}
 		}
 		if _, ok := dropped[p]; ok {
 			continue
@@ -350,18 +360,24 @@ func (c *consumption) reachedUnrendered(p string) bool {
 }
 
 // drops reports whether the raw scan leaves f, which is a Kubernetes file when
-// kubernetes is set. A kustomization is dropped once a render read it. Another
-// file is a manifest, so the raw scan reads it only when no render stands for
-// it: a file a render read is dropped when a document of the render came from
-// it, or when no unrendered root reaches it, since that root has no render to
-// fall back on and a render that removed its objects or fields would hide what
-// the scan without rendering reports.
+// kubernetes is set, once fragmentDrops has kept it. A kustomization is dropped
+// once a render read it. A fragment, which some kustomization no render covers
+// names, is kept. Another file is a manifest, so the raw scan reads it only
+// when no render stands for it: a file a render read is dropped when a
+// document of the render came from it, or when no unrendered root reaches it,
+// since that root has no render to fall back on and a render that removed its
+// objects or fields would hide what the scan without rendering reports.
 func (c *consumption) drops(f provider.InventoryFile, kubernetes bool) bool {
 	p := absPath(f.Path)
 	if kustomize.IsKustomizationFile(filepath.Base(f.Path)) {
 		return has(c.read, p)
 	}
 	if !kubernetes {
+		return false
+	}
+	if _, fragment := c.fragments[p]; fragment {
+		// Named as a fragment by a kustomization no render covers: only the
+		// raw scan reports what it sets for that one.
 		return false
 	}
 	return has(c.read, p) && (has(c.delivered, p) || !c.reachedUnrendered(p))
