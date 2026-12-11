@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 )
 
 // attachUnitFacts adds the facts that depend on several resources of a unit,
@@ -399,28 +400,12 @@ func attachCloudWatchMetricLinks(u *engine.ScopedUnit) {
 // possible, with the reverse link on f.
 func addMetricLink(a, f *engine.ScopedResource, confirmed bool) {
 	if confirmed {
-		a.Refs = withEdge(a.Refs, f.Type, f.ID)
-		f.ReferencedBy = withEdge(f.ReferencedBy, a.Type, a.ID)
+		tfeval.AddTypedEdge(&a.Refs, f.Type, cwMetricEdge, f.ID)
+		tfeval.AddTypedEdge(&f.ReferencedBy, a.Type, cwMetricEdge, a.ID)
 		return
 	}
-	a.InferredRefs = withEdge(a.InferredRefs, f.Type, f.ID)
-	f.InferredReferencedBy = withEdge(f.InferredReferencedBy, a.Type, a.ID)
-}
-
-func withEdge(m map[string]map[string][]string, typ, id string) map[string]map[string][]string {
-	if m == nil {
-		m = map[string]map[string][]string{}
-	}
-	if m[typ] == nil {
-		m[typ] = map[string][]string{}
-	}
-	for _, existing := range m[typ][cwMetricEdge] {
-		if existing == id {
-			return m
-		}
-	}
-	m[typ][cwMetricEdge] = append(m[typ][cwMetricEdge], id)
-	return m
+	tfeval.AddTypedEdge(&a.InferredRefs, f.Type, cwMetricEdge, f.ID)
+	tfeval.AddTypedEdge(&f.InferredReferencedBy, a.Type, cwMetricEdge, a.ID)
 }
 
 // alarmMetrics are the name and namespace paths of each metric alarm a

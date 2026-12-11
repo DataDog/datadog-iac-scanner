@@ -521,12 +521,11 @@ func ctyToScoped(
 
 	ty := v.Type()
 	switch {
-	case ty == cty.String:
-		return v.AsString(), nil, true
-	case ty == cty.Bool:
-		return v.True(), nil, true
-	case ty == cty.Number:
-		return ctyNumberToScoped(v)
+	case ty == cty.String, ty == cty.Bool, ty == cty.Number:
+		if val, ok := ScalarToGo(v); ok {
+			return val, nil, true
+		}
+		return nil, true, false
 	case ty.IsListType() || ty.IsTupleType() || ty.IsSetType():
 		return ctySeqToScoped(v, isBlock, schema, prefix, openBlocks)
 	case ty.IsMapType() || ty.IsObjectType():
@@ -682,23 +681,33 @@ func ctyFallbackToScoped(v cty.Value) (val, unk any, hasVal bool) {
 
 const maxScopedExactNumBinExp = 512
 
-func ctyNumberToScoped(v cty.Value) (val, unk any, hasVal bool) {
-	bf := v.AsBigFloat()
-	if bf.IsInt() {
-		if i64, acc := bf.Int64(); acc == big.Exact {
-			return i64, nil, true
+// ScalarToGo is the value a known string, bool or number takes in scoped input:
+// a string, a bool, an int64 when the number is exact, else its decimal
+// json.Number. ok is false for another type and for a number whose exponent
+// is too large to render exactly, which is unknown to the rules.
+func ScalarToGo(v cty.Value) (val any, ok bool) {
+	switch v.Type() {
+	case cty.String:
+		return v.AsString(), true
+	case cty.Bool:
+		return v.True(), true
+	case cty.Number:
+		bf := v.AsBigFloat()
+		if bf.IsInt() {
+			if i64, acc := bf.Int64(); acc == big.Exact {
+				return i64, true
+			}
 		}
-	}
-	if bf.Sign() != 0 {
-		exp := bf.MantExp(nil)
-		if exp < -maxScopedExactNumBinExp || exp > maxScopedExactNumBinExp {
+		if bf.Sign() != 0 {
 			// Avoid big.Float.Text building an exponent-sized decimal
-			// intermediate (or rounding) on extreme values like 1e-1000000;
-			// treat as unknown rather than hanging or fabricating a value.
-			return nil, true, false
+			// intermediate (or rounding) on extreme values like 1e-1000000.
+			if exp := bf.MantExp(nil); exp < -maxScopedExactNumBinExp || exp > maxScopedExactNumBinExp {
+				return nil, false
+			}
 		}
+		return json.Number(bf.Text('g', -1)), true
 	}
-	return json.Number(bf.Text('g', -1)), nil, true
+	return nil, false
 }
 
 func scopedEvalContext(r *ResolvedResource) *hcl.EvalContext {

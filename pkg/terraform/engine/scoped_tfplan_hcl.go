@@ -363,7 +363,7 @@ func (r *planHCLRoots) register(
 	}
 	reg := r.registry
 	r.mu.Unlock()
-	reg.Register(ctx, tfaddress.Addr(b), registry.Location{
+	reg.Register(tfaddress.Addr(b), registry.Location{
 		FilePath: filepath.ToSlash(absPath(file, repoPath)), Line: line, Column: column,
 		Literals: registry.BlockLiterals(body),
 	})

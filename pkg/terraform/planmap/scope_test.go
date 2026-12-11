@@ -24,21 +24,21 @@ import (
 func twoRootsRegistry() *testRegistry {
 	r := newTestRegistry()
 	for _, root := range []string{"/repo/env/staging", "/repo/env/prod"} {
-		r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: root + "/main.tf", Line: 1})
-		r.Register(context.Background(), "module.network", registry.Location{FilePath: root + "/main.tf", Line: 10})
-		r.Register(context.Background(), "var.region", registry.Location{FilePath: root + "/variables.tf", Line: 1})
+		r.Register("aws_s3_bucket.logs", registry.Location{FilePath: root + "/main.tf", Line: 1})
+		r.Register("module.network", registry.Location{FilePath: root + "/main.tf", Line: 10})
+		r.Register("var.region", registry.Location{FilePath: root + "/variables.tf", Line: 1})
 	}
 	// Only prod declares the replica bucket and the iam module.
-	r.Register(context.Background(), "aws_s3_bucket.replica", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 5})
-	r.Register(context.Background(), "module.iam", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 20})
+	r.Register("aws_s3_bucket.replica", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 5})
+	r.Register("module.iam", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 20})
 
-	r.Register(context.Background(), "aws_vpc.this", registry.Location{FilePath: "/repo/modules/network/main.tf", Line: 1})
-	r.Register(context.Background(), "var.cidr", registry.Location{FilePath: "/repo/modules/network/variables.tf", Line: 3})
-	r.Register(context.Background(), "module.subnets", registry.Location{FilePath: "/repo/modules/network/main.tf", Line: 8})
-	r.Register(context.Background(), "aws_subnet.this", registry.Location{FilePath: "/repo/modules/subnets/main.tf", Line: 2})
+	r.Register("aws_vpc.this", registry.Location{FilePath: "/repo/modules/network/main.tf", Line: 1})
+	r.Register("var.cidr", registry.Location{FilePath: "/repo/modules/network/variables.tf", Line: 3})
+	r.Register("module.subnets", registry.Location{FilePath: "/repo/modules/network/main.tf", Line: 8})
+	r.Register("aws_subnet.this", registry.Location{FilePath: "/repo/modules/subnets/main.tf", Line: 2})
 
-	r.Register(context.Background(), "aws_iam_role.this", registry.Location{FilePath: "/cache/iam/role/main.tf", Line: 4})
-	r.Register(context.Background(), "var.role_name", registry.Location{FilePath: "/cache/iam/role/variables.tf", Line: 1})
+	r.Register("aws_iam_role.this", registry.Location{FilePath: "/cache/iam/role/main.tf", Line: 4})
+	r.Register("var.role_name", registry.Location{FilePath: "/cache/iam/role/variables.tf", Line: 1})
 	return r
 }
 
@@ -114,7 +114,7 @@ func TestScopeForPlan_TieBrokenByProximity(t *testing.T) {
 	// With identical roots, proximity to the plan decides, then the path order.
 	r = newTestRegistry()
 	for _, root := range []string{"/repo/env/b", "/repo/env/a"} {
-		r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: root + "/main.tf", Line: 1})
+		r.Register("aws_s3_bucket.logs", registry.Location{FilePath: root + "/main.tf", Line: 1})
 	}
 	single := &ConfigModule{Resources: []string{"aws_s3_bucket.logs"}}
 	near := r.ScopeForPlan("/repo/env/b/plan.json", func() *ConfigModule { return single })
@@ -146,7 +146,7 @@ func TestScopeForPlan_MemoizedAndInvalidated(t *testing.T) {
 	first := r.ScopeForPlan("/repo/plans/prod.json", func() *ConfigModule { return prodConfig() })
 	require.Same(t, first, r.ScopeForPlan("/repo/plans/prod.json", func() *ConfigModule { return nil }), "a plan file is resolved once")
 
-	r.Register(context.Background(), "aws_s3_bucket.extra", registry.Location{FilePath: "/repo/env/prod/extra.tf", Line: 1})
+	r.Register("aws_s3_bucket.extra", registry.Location{FilePath: "/repo/env/prod/extra.tf", Line: 1})
 	require.NotSame(t, first, r.ScopeForPlan("/repo/plans/prod.json", func() *ConfigModule { return prodConfig() }), "new registrations drop the memo")
 }
 
@@ -178,8 +178,8 @@ func TestScopeForPlan_RemoteModules(t *testing.T) {
 	}
 	unrelated := func(r *testRegistry) {
 		// A local directory declaring the same block as the remote module.
-		r.Register(context.Background(), "aws_iam_role.this", registry.Location{FilePath: "/repo/unrelated/main.tf", Line: 1})
-		r.Register(context.Background(), "var.role_name", registry.Location{FilePath: "/repo/unrelated/main.tf", Line: 5})
+		r.Register("aws_iam_role.this", registry.Location{FilePath: "/repo/unrelated/main.tf", Line: 1})
+		r.Register("var.role_name", registry.Location{FilePath: "/repo/unrelated/main.tf", Line: 5})
 	}
 
 	// Without the downloaded module, a non-local call never resolves to a local directory: its
@@ -202,7 +202,7 @@ func TestScopeForPlan_RemoteModules(t *testing.T) {
 	// A copy downloaded for another version of the call is not used: the call maps to the copy the
 	// scan downloaded for its own version.
 	r = twoRootsRegistry()
-	r.Register(context.Background(), "aws_iam_role.this", registry.Location{FilePath: "/cache/iam-4/role/main.tf", Line: 4})
+	r.Register("aws_iam_role.this", registry.Location{FilePath: "/cache/iam-4/role/main.tf", Line: 4})
 	r.remoteModules(func(_, _, version, _ string) (string, bool) {
 		dir, ok := map[string]string{"5.0.0": "/cache/iam/role", "4.0.0": "/cache/iam-4/role"}[version]
 		return dir, ok
@@ -232,7 +232,7 @@ func TestScopeForPlan_RemoteModules(t *testing.T) {
 // no scanned directory declares the plan's addresses.
 func TestScopeForPlan_DownloadedModuleIsNeverRoot(t *testing.T) {
 	r := newTestRegistry()
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/cache/downloaded/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/cache/downloaded/main.tf", Line: 1})
 	r.remoteModules(func(string, string, string, string) (string, bool) { return "", false }, []string{"/cache"})
 	scope := r.ScopeForPlan("/repo/plans/plan.json", func() *ConfigModule { return &ConfigModule{Resources: []string{"aws_s3_bucket.logs"}} })
 	require.Equal(t, ScopeStrategyProximity, scope.Strategy)
@@ -241,8 +241,8 @@ func TestScopeForPlan_DownloadedModuleIsNeverRoot(t *testing.T) {
 
 func TestScopeForPlan_VariablesAloneDoNotPinADirectory(t *testing.T) {
 	r := newTestRegistry()
-	r.Register(context.Background(), "var.region", registry.Location{FilePath: "/repo/a/variables.tf", Line: 1})
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/b/main.tf", Line: 1})
+	r.Register("var.region", registry.Location{FilePath: "/repo/a/variables.tf", Line: 1})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/b/main.tf", Line: 1})
 	scope := r.ScopeForPlan("/repo/plan.json", func() *ConfigModule {
 		return &ConfigModule{Resources: []string{"aws_s3_bucket.other"}, Variables: []string{"region"}}
 	})
@@ -255,7 +255,7 @@ func TestScopeForPlan_VariablesAloneDoNotPinADirectory(t *testing.T) {
 func TestScopeForPlan_CopiedRootsByLiterals(t *testing.T) {
 	r := newTestRegistry()
 	for _, env := range []string{"prod", "staging"} {
-		r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{
+		r.Register("aws_s3_bucket.logs", registry.Location{
 			FilePath: "/repo/env/" + env + "/main.tf", Line: 1,
 			Literals: map[string]string{"bucket": "s:" + env + "-logs", "acl": "s:private"},
 		})
@@ -281,14 +281,14 @@ func TestScopeForPlan_ExtraBlocksOnlyBreakTies(t *testing.T) {
 	r := newTestRegistry()
 	for _, root := range []string{"/repo/own", "/repo/other"} {
 		name := strings.TrimPrefix(root, "/repo/")
-		r.Register(context.Background(), "aws_s3_bucket.b", registry.Location{
+		r.Register("aws_s3_bucket.b", registry.Location{
 			FilePath: root + "/aws.tf", Line: 1, Literals: map[string]string{"bucket": "s:" + name + "-bucket"},
 		})
-		r.Register(context.Background(), "aws_s3_bucket_versioning.b", registry.Location{FilePath: root + "/aws.tf", Line: 5})
+		r.Register("aws_s3_bucket_versioning.b", registry.Location{FilePath: root + "/aws.tf", Line: 5})
 	}
-	r.Register(context.Background(), "google_storage_bucket.g1", registry.Location{FilePath: "/repo/own/gcp.tf", Line: 1})
-	r.Register(context.Background(), "google_storage_bucket.g2", registry.Location{FilePath: "/repo/own/gcp.tf", Line: 6})
-	r.Register(context.Background(), "aws_s3_bucket.c", registry.Location{FilePath: "/repo/other/extra.tf", Line: 1})
+	r.Register("google_storage_bucket.g1", registry.Location{FilePath: "/repo/own/gcp.tf", Line: 1})
+	r.Register("google_storage_bucket.g2", registry.Location{FilePath: "/repo/own/gcp.tf", Line: 6})
+	r.Register("aws_s3_bucket.c", registry.Location{FilePath: "/repo/other/extra.tf", Line: 1})
 	plan := func(path, bucket string) *PlanScope {
 		return r.ScopeForPlan(path, func() *ConfigModule {
 			return &ConfigModule{
@@ -316,12 +316,12 @@ func TestScopeForPlan_ExtraBlocksOnlyBreakTies(t *testing.T) {
 func TestScopeForPlan_ModuleCallVersions(t *testing.T) {
 	r := newTestRegistry()
 	for root, version := range map[string]string{"/repo/mosaic/prod": "2.0.0", "/repo/cnm/staging": "1.4.0"} {
-		r.Register(context.Background(), "module.app", registry.Location{
+		r.Register("module.app", registry.Location{
 			FilePath: root + "/main.tf", Line: 1,
 			Literals: map[string]string{"source": "s:registry.example/app/aws", "version": "s:" + version},
 		})
 	}
-	r.Register(context.Background(), "aws_s3_bucket.extra", registry.Location{FilePath: "/repo/mosaic/prod/extra.tf", Line: 1})
+	r.Register("aws_s3_bucket.extra", registry.Location{FilePath: "/repo/mosaic/prod/extra.tf", Line: 1})
 	scope := r.ScopeForPlan("/repo/plans/mosaic.json", func() *ConfigModule {
 		return &ConfigModule{ModuleCalls: map[string]ConfigModuleCall{
 			"app": {Source: "registry.example/app/aws", Version: "2.0.0"},
@@ -341,9 +341,9 @@ func TestScopeForPlan_DuplicateModuleCallsScoreTheirBestBlock(t *testing.T) {
 	for _, order := range [][]registry.Location{{a[0], a[1]}, {a[1], a[0]}} {
 		r := newTestRegistry()
 		for _, location := range order {
-			r.Register(context.Background(), "module.m", location)
+			r.Register("module.m", location)
 		}
-		r.Register(context.Background(), "module.m", registry.Location{
+		r.Register("module.m", registry.Location{
 			FilePath: "/repo/B/main.tf", Line: 1, Literals: map[string]string{"source": "s:../mods/x", "name": "s:other-bucket"},
 		})
 		scope := r.ScopeForPlan("/repo/plans/A.tfplan.json", func() *ConfigModule {
@@ -362,11 +362,11 @@ func TestScopeForPlan_ModuleOnlyRoots(t *testing.T) {
 	r := newTestRegistry()
 	for _, env := range []string{"a", "ingest"} {
 		root := "/repo/otel-" + env
-		r.Register(context.Background(), "module.collector", registry.Location{
+		r.Register("module.collector", registry.Location{
 			FilePath: root + "/main.tf", Line: 1,
 			Literals: map[string]string{"source": "s:../mods/collector", "name": "s:otel-" + env},
 		})
-		r.Register(context.Background(), "var.env", registry.Location{FilePath: root + "/variables.tf", Line: 1, Literals: map[string]string{"default": "s:" + env}})
+		r.Register("var.env", registry.Location{FilePath: root + "/variables.tf", Line: 1, Literals: map[string]string{"default": "s:" + env}})
 	}
 	plan := func(path string, args, defaults map[string]string) *PlanScope {
 		return r.ScopeForPlan(path, func() *ConfigModule {
@@ -390,9 +390,9 @@ func TestScopeForPlan_ModuleOnlyRoots(t *testing.T) {
 // them, rather than spreading its findings over both roots.
 func TestScopeForPlan_AmbiguousMapsNoAddress(t *testing.T) {
 	r := newTestRegistry()
-	r.Register(context.Background(), "aws_s3_bucket.a", registry.Location{FilePath: "/repo/env/x/main.tf", Line: 1})
-	r.Register(context.Background(), "aws_s3_bucket.b", registry.Location{FilePath: "/repo/env/y/main.tf", Line: 1})
-	r.Register(context.Background(), "aws_s3_bucket.m", registry.Location{FilePath: "/repo/modules/m/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.a", registry.Location{FilePath: "/repo/env/x/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.b", registry.Location{FilePath: "/repo/env/y/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.m", registry.Location{FilePath: "/repo/modules/m/main.tf", Line: 1})
 	scope := r.ScopeForPlan("/repo/plans/plan.json", func() *ConfigModule {
 		return &ConfigModule{
 			Resources: []string{"aws_s3_bucket.a", "aws_s3_bucket.b"},
@@ -414,8 +414,8 @@ func TestScopeForPlan_AmbiguousMapsNoAddress(t *testing.T) {
 // longest tail.
 func TestScopeForPlan_AbsoluteLocalModuleSources(t *testing.T) {
 	r := newTestRegistry()
-	r.Register(context.Background(), "module.app", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 1})
-	r.Register(context.Background(), "aws_s3_bucket.this", registry.Location{FilePath: "/repo/modules/app/main.tf", Line: 1})
+	r.Register("module.app", registry.Location{FilePath: "/repo/env/prod/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.this", registry.Location{FilePath: "/repo/modules/app/main.tf", Line: 1})
 	for i, source := range []string{"/repo/modules/app", "file:///repo/modules/app", "/cnab/app/terraform/modules/app"} {
 		scope := r.ScopeForPlan(fmt.Sprintf("/repo/env/prod/plan%d.json", i), func() *ConfigModule {
 			return &ConfigModule{ModuleCalls: map[string]ConfigModuleCall{"app": {
@@ -433,9 +433,9 @@ func TestScopeForPlan_AbsoluteLocalModuleSources(t *testing.T) {
 func TestScopeForPlan_TofuShadowedFiles(t *testing.T) {
 	r := newTestRegistry()
 	r.configFiles(readFiles("/repo/app/main.tofu", "/repo/other/main.tf"))
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1, Literals: map[string]string{"acl": "s:private"}})
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tofu", Line: 2, Literals: map[string]string{"acl": "s:public-read"}})
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/other/main.tf", Line: 1, Literals: map[string]string{"acl": "s:private"}})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1, Literals: map[string]string{"acl": "s:private"}})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tofu", Line: 2, Literals: map[string]string{"acl": "s:public-read"}})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/other/main.tf", Line: 1, Literals: map[string]string{"acl": "s:private"}})
 	scope := r.ScopeForPlan("/repo/plans/plan.json", func() *ConfigModule {
 		return &ConfigModule{
 			Resources: []string{"aws_s3_bucket.logs"},
@@ -463,9 +463,9 @@ func TestScopeForPlan_EffectiveOverrideLiterals(t *testing.T) {
 	for _, override := range []string{"b:true", registry.NonLiteral} {
 		r := newTestRegistry()
 		for _, root := range []string{"/repo/a", "/repo/b"} {
-			r.Register(context.Background(), "aws_instance.web", registry.Location{FilePath: root + "/main.tf", Line: 1, Literals: map[string]string{"monitoring": "b:false"}})
+			r.Register("aws_instance.web", registry.Location{FilePath: root + "/main.tf", Line: 1, Literals: map[string]string{"monitoring": "b:false"}})
 		}
-		r.Register(context.Background(), "aws_instance.web", registry.Location{FilePath: "/repo/a/override.tf", Line: 1, Literals: map[string]string{"monitoring": override}})
+		r.Register("aws_instance.web", registry.Location{FilePath: "/repo/a/override.tf", Line: 1, Literals: map[string]string{"monitoring": override}})
 		scope := r.ScopeForPlan("/repo/a/plan.json", func() *ConfigModule {
 			return &ConfigModule{
 				Resources: []string{"aws_instance.web"},
@@ -481,8 +481,8 @@ func TestScopeForPlan_EffectiveOverrideLiterals(t *testing.T) {
 func TestScopeForPlan_FallbackSkipsTofuShadowedFiles(t *testing.T) {
 	r := newTestRegistry()
 	r.configFiles(readFiles("/repo/app/main.tofu"))
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1})
-	r.Register(context.Background(), "aws_s3_bucket.other", registry.Location{FilePath: "/repo/app/main.tofu", Line: 1})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.other", registry.Location{FilePath: "/repo/app/main.tofu", Line: 1})
 	scope := r.ScopeForPlan("/repo/app/plan.json", func() *ConfigModule { return &ConfigModule{Resources: []string{"aws_instance.none"}} })
 	require.Equal(t, ScopeStrategyProximity, scope.Strategy)
 	_, ok := scope.Lookup("aws_s3_bucket.logs")
@@ -496,7 +496,7 @@ func TestScopeForPlan_FallbackSkipsTofuShadowedFiles(t *testing.T) {
 func TestScopeForPlan_TofuWithoutRegisteredBlocksShadows(t *testing.T) {
 	r := newTestRegistry()
 	r.configFiles(readFiles("/repo/app/main.tofu"))
-	r.Register(context.Background(), "aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1})
+	r.Register("aws_s3_bucket.logs", registry.Location{FilePath: "/repo/app/main.tf", Line: 1})
 	scope := r.ScopeForPlan("/repo/app/plan.json", func() *ConfigModule { return &ConfigModule{Resources: []string{"aws_s3_bucket.logs"}} })
 	require.Equal(t, ScopeStrategyProximity, scope.Strategy)
 	_, ok := scope.Lookup("aws_s3_bucket.logs")
@@ -527,8 +527,8 @@ func TestConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reg.Register(context.Background(), "aws_instance.web", registry.Location{FilePath: mainTF(i), Line: 1})
-			reg.Register(context.Background(), fmt.Sprintf("aws_s3_bucket.b%d", i), registry.Location{FilePath: mainTF(i), Line: 5})
+			reg.Register("aws_instance.web", registry.Location{FilePath: mainTF(i), Line: 1})
+			reg.Register(fmt.Sprintf("aws_s3_bucket.b%d", i), registry.Location{FilePath: mainTF(i), Line: 5})
 		}()
 	}
 	wg.Wait()

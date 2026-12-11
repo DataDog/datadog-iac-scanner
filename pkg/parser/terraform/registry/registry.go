@@ -6,12 +6,10 @@
 package registry
 
 import (
-	"context"
 	"slices"
 	"sort"
 	"sync"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 )
 
@@ -42,7 +40,7 @@ func New() *AddressRegistry {
 }
 
 // Register adds an address->location mapping to the registry
-func (r *AddressRegistry) Register(ctx context.Context, address string, location Location) {
+func (r *AddressRegistry) Register(address string, location Location) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
@@ -61,16 +59,6 @@ func (r *AddressRegistry) Register(ctx context.Context, address string, location
 	sort.SliceStable(existingLocations, func(i, j int) bool { return LocationLess(existingLocations[i], existingLocations[j]) })
 	r.mappings[normalizedAddr] = existingLocations
 	r.version++
-
-	if len(r.mappings[normalizedAddr]) > 1 {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Debug().
-			Str("address", normalizedAddr).
-			Int("locationCount", len(r.mappings[normalizedAddr])).
-			Str("newFile", location.FilePath).
-			Int("newLine", location.Line).
-			Msg("Multiple locations registered for address - will use scope-based disambiguation")
-	}
 }
 
 // Locations returns the locations registered for address, its instance keys stripped, in

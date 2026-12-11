@@ -382,12 +382,6 @@ func NewLiteralCandidateIndex() *LiteralCandidateIndex {
 	}
 }
 
-// Add registers a candidate resource ID/type, managed by the provider
-// configuration provider, for literal name s, with an unknown region.
-func (l *LiteralCandidateIndex) Add(s, id, resType, provider string) {
-	l.AddCandidate(s, LiteralCandidate{ID: id, Type: resType, Provider: provider})
-}
-
 // AddCandidate registers candidate c for literal name s.
 func (l *LiteralCandidateIndex) AddCandidate(s string, c LiteralCandidate) {
 	if s == "" || c.ID == "" {
@@ -428,16 +422,6 @@ func ScopedResourceType(r *ResolvedResource) string {
 		return tfaddress.KindData + "." + r.Type
 	}
 	return r.Type
-}
-
-// ResolveScopedRefs resolves resource-to-resource references for every resource
-// in a single evaluated Terraform root.
-func ResolveScopedRefs(
-	ctx context.Context,
-	resources []ResolvedResource,
-) ScopedEdgeGraph {
-	ids, hasDups := AssignScopedIDs(resources)
-	return ResolveScopedRefsWithIDs(ctx, ids, hasDups, resources)
 }
 
 // ResolveScopedRefsWithIDs resolves confirmed and inferred references using

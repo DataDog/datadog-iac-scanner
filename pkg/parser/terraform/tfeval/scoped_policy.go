@@ -581,7 +581,7 @@ func ctyTemplateScalarToString(v cty.Value) (string, bool) {
 		}
 		return factBoolFalseStr, true
 	case cty.Number:
-		numVal, _, hasNum := ctyNumberToScoped(v)
+		numVal, hasNum := ScalarToGo(v)
 		if !hasNum {
 			return "", false
 		}

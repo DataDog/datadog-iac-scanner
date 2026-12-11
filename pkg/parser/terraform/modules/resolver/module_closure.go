@@ -52,7 +52,7 @@ func LocalModuleClosure(ctx context.Context, subdir string, read ModuleConfigRea
 			}
 			sort.Strings(names)
 			for _, name := range tfpath.Select(names, tfpath.IsConfig) {
-				for _, source := range configModuleSources(files[name], path.Join(dir, name)) {
+				for _, source := range ConfigModuleSources(files[name], path.Join(dir, name)) {
 					child, ok := packageRelativeModuleDir(dir, source)
 					if !ok || visited[child] {
 						continue

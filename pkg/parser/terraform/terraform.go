@@ -237,7 +237,7 @@ func extractAndRegisterAddresses(ctx context.Context, file *hcl.File, filePath s
 		// Literals tell roots apart: resource and data arguments copies of one root, module call
 		// sources, versions and arguments, and variable defaults.
 		location.Literals = registry.BlockLiterals(block.Body)
-		reg.Register(ctx, address, location)
+		reg.Register(address, location)
 		contextLogger.Debug().
 			Str("address", address).
 			Str("file", filePath).
@@ -302,7 +302,7 @@ func registerJSONAddresses(ctx context.Context, src []byte, filePath string, reg
 			Literals: registry.AttributeLiterals(attributes),
 		}
 		address := tfaddress.Addr(addressBlock)
-		reg.Register(ctx, address, location)
+		reg.Register(address, location)
 		contextLogger.Debug().Str("address", address).Str("file", filePath).Int("line", location.Line).
 			Msg("HCL: Registered JSON block address")
 	}

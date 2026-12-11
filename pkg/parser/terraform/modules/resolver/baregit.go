@@ -1428,7 +1428,7 @@ func (a *sparseArchive) localModuleArchiveSubdirs(ctx context.Context, moduleDir
 			}
 			continue
 		}
-		for _, source := range configModuleSources(src, path) {
+		for _, source := range ConfigModuleSources(src, path) {
 			rel, ok := localArchiveSubdir(moduleDir, a.dest, source)
 			if !ok || seen[rel] {
 				continue
@@ -1440,9 +1440,9 @@ func (a *sparseArchive) localModuleArchiveSubdirs(ctx context.Context, moduleDir
 	return children, nil
 }
 
-// configModuleSources returns the literal module sources a configuration file
+// ConfigModuleSources returns the literal module sources a configuration file
 // declares, in native or JSON syntax.
-func configModuleSources(src []byte, path string) []string {
+func ConfigModuleSources(src []byte, path string) []string {
 	if tfpath.IsJSONConfig(path) {
 		return jsonModuleSources(src)
 	}

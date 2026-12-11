@@ -211,7 +211,7 @@ resource "aws_security_group" "sg" {
 `})
 	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 	require.NoError(t, err)
-	graph := ResolveScopedRefs(t.Context(), res)
+	graph := resolveScopedRefs(t.Context(), res)
 	for i := range res {
 		if res[i].Type == "aws_security_group" {
 			require.Equal(t, []string{"aws_vpc.main"}, graph.RefsByIndex[i]["aws_vpc"]["ingress.security_group_id"],
@@ -272,7 +272,7 @@ resource "aws_cloudwatch_log_metric_filter" "not_named" {
 `})
 	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 	require.NoError(t, err)
-	graph := ResolveScopedRefs(t.Context(), res)
+	graph := resolveScopedRefs(t.Context(), res)
 	edges := func(name string) (confirmed, inferred []string) {
 		for i := range res {
 			if res[i].Type == "aws_cloudwatch_log_metric_filter" && res[i].Name == name {
@@ -362,7 +362,7 @@ resource "aws_s3_bucket_policy" "bp" {
 `})
 	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 	require.NoError(t, err)
-	graph := ResolveScopedRefs(t.Context(), res)
+	graph := resolveScopedRefs(t.Context(), res)
 	for i := range res {
 		switch res[i].Name {
 		case "p":
@@ -463,7 +463,7 @@ resource "aws_security_group" "sg" {
 			res[i].DynamicCounts = nil
 		}
 	}
-	graph := ResolveScopedRefs(t.Context(), res)
+	graph := resolveScopedRefs(t.Context(), res)
 	for i := range res {
 		if res[i].Type == "aws_security_group" {
 			require.Empty(t, graph.RefsByIndex[i]["aws_vpc"]["ingress.security_group_id"], "an untracked block's reference is not certain")
@@ -512,7 +512,7 @@ module "fl" {
 	for i := range res {
 		require.NotEqual(t, "aws_flow_log", res[i].Type, "no flow log instance is produced: %s %s", res[i].Type, res[i].Name)
 	}
-	graph := ResolveScopedRefs(t.Context(), res)
+	graph := resolveScopedRefs(t.Context(), res)
 	for i := range res {
 		require.Empty(t, graph.ReferencedByIndex[i], "the VPC is referenced by no instance")
 		require.Empty(t, graph.InferredReferencedByIndex[i], "nor possibly")
@@ -4663,7 +4663,7 @@ resource "aws_iam_role" "partial_policy" {
 	resources, _, _, err := ev.EvaluateModule(t.Context(), stack, nil)
 	require.NoError(t, err)
 
-	graph := ResolveScopedRefs(t.Context(), resources)
+	graph := resolveScopedRefs(t.Context(), resources)
 	require.True(t, graph.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "unknown variable ref must record incomplete.refs")
 	refsByAddr := make(map[string]TypedEdgeMap, len(resources))
 	revByAddr := make(map[string]TypedEdgeMap, len(resources))
@@ -4745,7 +4745,7 @@ module "controls" {
 		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), wrapperRoot, nil)
 		require.NoError(t, err2)
 
-		graph2 := ResolveScopedRefs(t.Context(), res2)
+		graph2 := resolveScopedRefs(t.Context(), res2)
 		refs2 := make(map[string]TypedEdgeMap, len(res2))
 		for i := range res2 {
 			if len(graph2.RefsByIndex[i]) > 0 {
@@ -4799,7 +4799,7 @@ resource "aws_security_group" "pos" {
 		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), stack2, nil)
 		require.NoError(t, err2)
 
-		graph2 := ResolveScopedRefs(t.Context(), res2)
+		graph2 := resolveScopedRefs(t.Context(), res2)
 		refs2 := make(map[string]TypedEdgeMap, len(res2))
 		for i := range res2 {
 			if len(graph2.RefsByIndex[i]) > 0 {
@@ -4876,7 +4876,7 @@ resource "aws_s3_bucket_versioning" "opaque" {
 		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), stack2, nil)
 		require.NoError(t, err2)
 
-		graphIdx := ResolveScopedRefs(t.Context(), res2)
+		graphIdx := resolveScopedRefs(t.Context(), res2)
 		refsByAddr := make(map[string]TypedEdgeMap, len(res2))
 		for i := range res2 {
 			if len(graphIdx.RefsByIndex[i]) > 0 {
@@ -4942,7 +4942,7 @@ resource "aws_s3_bucket_versioning" "v5" { bucket = "shared-name" }
 		ev := New()
 		res, _, _, err := ev.EvaluateModule(t.Context(), root, nil)
 		require.NoError(t, err)
-		graph := ResolveScopedRefs(t.Context(), res)
+		graph := resolveScopedRefs(t.Context(), res)
 		refsByAddr := make(map[string]TypedEdgeMap, len(res))
 		for i := range res {
 			if len(graph.RefsByIndex[i]) > 0 {
@@ -5022,7 +5022,7 @@ resource "aws_s3_bucket" "conditional" {
 		res, _, _, err := ev.EvaluateModule(t.Context(), root, nil)
 		require.NoError(t, err)
 
-		graph := ResolveScopedRefs(t.Context(), res)
+		graph := resolveScopedRefs(t.Context(), res)
 		refsByAddr := make(map[string]TypedEdgeMap, len(res))
 		for i := range res {
 			if len(graph.RefsByIndex[i]) > 0 {
@@ -5140,7 +5140,7 @@ resource "aws_route53_query_log" "q" {
 		require.Nil(t, unkScoped.Computed["filter_expr"])
 		require.Equal(t, true, unkScoped.ComputedUnknowns["filter_expr"])
 
-		graph := ResolveScopedRefs(t.Context(), res)
+		graph := resolveScopedRefs(t.Context(), res)
 		require.False(t, graph.Incomplete.Refs["aws_route53_query_log.zone_id"], "aws_route53_zone.zone_id must resolve as a self-identity attribute")
 	})
 
@@ -5234,7 +5234,7 @@ resource "azurerm_role_assignment" "redirect" {
 `})
 		res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 		require.NoError(t, err)
-		graph := ResolveScopedRefs(t.Context(), res)
+		graph := resolveScopedRefs(t.Context(), res)
 		edges := map[string]TypedEdgeMap{}
 		for i := range res {
 			edges[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
@@ -5420,4 +5420,10 @@ func TestLiteralArgNamesType(t *testing.T) {
 	} {
 		require.Equal(t, tc.want, literalArgNamesType(tc.attr, tc.resType), "%s for %s", tc.attr, tc.resType)
 	}
+}
+
+// resolveScopedRefs assigns the scoped IDs of one root and resolves its references.
+func resolveScopedRefs(ctx context.Context, resources []ResolvedResource) ScopedEdgeGraph {
+	ids, hasDups := AssignScopedIDs(resources)
+	return ResolveScopedRefsWithIDs(ctx, ids, hasDups, resources)
 }

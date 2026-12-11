@@ -789,25 +789,7 @@ func ctyLiteralToGo(v cty.Value) (any, bool) {
 	if v.IsNull() {
 		return nil, true
 	}
-	switch v.Type() {
-	case cty.Bool:
-		return v.True(), true
-	case cty.String:
-		return v.AsString(), true
-	case cty.Number:
-		bf := v.AsBigFloat()
-		if bf.IsInt() {
-			if i64, acc := bf.Int64(); acc == big.Exact {
-				return i64, true
-			}
-		}
-		if !bigFloatWithinSafeExp(bf) {
-			return nil, false
-		}
-		return json.Number(bf.Text('g', -1)), true
-	default:
-		return nil, false
-	}
+	return tfeval.ScalarToGo(v)
 }
 
 // literalValuesEqual reports whether a written literal a is the projected

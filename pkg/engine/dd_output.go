@@ -52,44 +52,9 @@ add_block(body) := {"add_block": body}
 // undefined.
 //
 // space is "attrs" (what the configuration or plan sets) or "computed" (what the
-// scanner derives: effective tags, policy documents, string templates).
-//
-// The helpers, by what they answer:
-//
-//	Values
-//	  known(resource, space, path)                 the value at path, fully known and not null
-//	  attr_or_default(resource, path, fallback)    the known value at path, or fallback when absent
-//	  blocks(resource, path)                       the blocks at path, as a list
-//	  map_keys(resource, space, path)              the keys of the map at path, unknown values included
-//
-//	Presence
-//	  is_absent(resource, path)                    nothing is set at path and nothing may be
-//	  is_block_absent(resource, path)              no block at path and none may exist
-//	  is_present(resource, path)                   something is certainly written at path
-//
-//	Unknowns
-//	  has_unknown(resource, space, path)           path or an ancestor is unknown
-//	  has_unknown_under(resource, space, path)     as has_unknown, and anything below path too
-//
-//	Strings
-//	  starts_with(resource, path, prefix)          the string at [attr] starts with prefix
-//	  ends_with(resource, path, suffix)            the string at [attr] ends with suffix
-//
-//	Links, "*" is every type
-//	  linked(resource, type, path)                 IDs resource certainly links to
-//	  maybe_linked(resource, type, path)           IDs resource may link to
-//	  linking(resource, from_type, path)           IDs of from_type certainly linking to resource
-//	  maybe_linking(resource, from_type, path)     IDs of from_type that may link to resource
-//	  linking_state(resource, from_type, path)     "linked", "unknown" or "absent"
-//	  maybe_linking_attrs(resource)                set of [from_type, path] pairs that may link to resource
-//
-//	Types
-//	  exists(type)                                 "present", "unknown" or "absent" for resources of type
-//
-// The link helpers raise findings from what is certain (linked, linking) and
-// clear them from what may be (maybe_linked, maybe_linking). A possible link,
-// such as a literal match, one of several instances, or a plan reference
-// through an unknown value, never raises a finding.
+// scanner derives: effective tags, policy documents, string templates). The
+// helpers, their semantics and the link rules (a possible link never raises a
+// finding) are documented in docs/scoped-contract.md.
 const DDScopedLibraryCode = `package datadog.scoped
 
 import rego.v1
@@ -2971,27 +2936,4 @@ func BuiltinScopedModules() map[string]*ast.Module {
 		}
 	})
 	return builtinScopedModules
-}
-
-// SetScopedLibrarySourcesForTest replaces the built-in scoped libraries with
-// sources, keyed as BuiltinScopedLibrarySources keys them, until the returned
-// function restores them. Mutation tests use it to change a helper and check
-// that some rule test notices. It clears the compiled-query caches and
-// is not safe while scans run.
-func SetScopedLibrarySourcesForTest(sources map[string]string) (restore func(), err error) {
-	parsed := make(map[string]*ast.Module, len(sources))
-	for name, code := range sources {
-		mod, perr := ast.ParseModuleWithOpts(name+".rego", code, ast.ParserOptions{RegoVersion: ast.RegoV1})
-		if perr != nil {
-			return nil, perr
-		}
-		parsed[name] = mod
-	}
-	prev := BuiltinScopedModules()
-	builtinScopedModules = parsed
-	ResetCompiledQueryCachesForTest()
-	return func() {
-		builtinScopedModules = prev
-		ResetCompiledQueryCachesForTest()
-	}, nil
 }

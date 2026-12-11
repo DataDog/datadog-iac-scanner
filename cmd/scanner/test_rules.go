@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,14 +18,13 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/open-policy-agent/opa/v1/ast"
 	cli "github.com/urfave/cli/v3"
 )
@@ -449,72 +447,16 @@ func resolveCalledModuleDirs(seeds, support []datadog.TestFile) map[string]bool 
 	return called
 }
 
+// extractStaticLocalModuleSources returns the local module sources a support or
+// fixture configuration file calls, read as the resolver reads them.
 func extractStaticLocalModuleSources(name string, content []byte) []string {
-	lower := strings.ToLower(name)
-	if strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json") {
-		return extractJSONLocalModuleSources(content)
-	}
-	if !strings.HasSuffix(lower, ".tf") && !strings.HasSuffix(lower, ".tofu") {
-		return nil
-	}
-	file, diags := hclsyntax.ParseConfig(content, name, hcl.InitialPos)
-	if diags.HasErrors() || file == nil {
-		return nil
-	}
-	body, ok := file.Body.(*hclsyntax.Body)
-	if !ok {
+	if !isTerraformSupportConfig(name) {
 		return nil
 	}
 	var out []string
-	for _, blk := range body.Blocks {
-		if src, ok := staticHCLModuleSource(blk); ok {
+	for _, src := range resolver.ConfigModuleSources(content, name) {
+		if isLocalModuleSource(src) {
 			out = append(out, src)
-		}
-	}
-	return out
-}
-
-func staticHCLModuleSource(blk *hclsyntax.Block) (string, bool) {
-	if blk.Type != "module" || blk.Body == nil {
-		return "", false
-	}
-	srcAttr := blk.Body.Attributes["source"]
-	if srcAttr == nil {
-		return "", false
-	}
-	val, vDiags := srcAttr.Expr.Value(nil)
-	if vDiags.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type().FriendlyName() != "string" {
-		return "", false
-	}
-	s := val.AsString()
-	return s, isLocalModuleSource(s)
-}
-
-func extractJSONLocalModuleSources(content []byte) []string {
-	var raw map[string]any
-	if err := json.Unmarshal(content, &raw); err != nil {
-		return nil
-	}
-	modObj, ok := raw["module"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	var out []string
-	for _, entry := range modObj {
-		out = appendJSONModuleEntrySources(out, entry)
-	}
-	return out
-}
-
-func appendJSONModuleEntrySources(out []string, entry any) []string {
-	switch m := entry.(type) {
-	case map[string]any:
-		if s, ok := m["source"].(string); ok && isLocalModuleSource(s) {
-			return append(out, s)
-		}
-	case []any:
-		for _, elem := range m {
-			out = appendJSONModuleEntrySources(out, elem)
 		}
 	}
 	return out
