@@ -186,6 +186,18 @@ func (s *FileSystemSourceProvider) AddUnfilteredPaths(paths []string) {
 	}
 }
 
+// SetUnfilteredFiles exempts files the prebuilt walk already lists from the path filters.
+func (s *FileSystemSourceProvider) SetUnfilteredFiles(paths []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range paths {
+		if s.unfiltered == nil {
+			s.unfiltered = make(map[string]struct{})
+		}
+		s.unfiltered[filepath.ToSlash(p)] = struct{}{}
+	}
+}
+
 // TerraformFiles returns Terraform/OpenTofu config paths used for module discovery
 // before scanning: native .tf/.tofu files plus .tf.json/.tofu.json files.
 func (s *FileSystemSourceProvider) TerraformFiles(ctx context.Context) ([]string, error) {

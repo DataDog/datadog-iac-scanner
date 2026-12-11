@@ -8,6 +8,8 @@ package model
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -79,60 +81,100 @@ func TestPlanDirRepositoryPath(t *testing.T) {
 	}
 }
 
-func TestPlanDirScope(t *testing.T) {
-	repo := t.TempDir()
+func TestPlanDirWalkRoots(t *testing.T) {
+	// Resolved, as a temporary directory beneath a link (macOS) would hide a missing plan dir.
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	plans := filepath.Join(repo, "plans")
-	infra := filepath.Join(repo, "infra")
+	require.NoError(t, os.MkdirAll(plans, 0o755))
 	d := NewPlanDir(repo, plans)
 
-	require.Equal(t, []string{infra, plans}, d.Scope([]string{infra}))
-	require.Equal(t, []string{plans}, d.Scope([]string{plans}), "already in scope")
-	require.Empty(t, d.Scope(nil), "no only-paths keeps everything in scope")
-	require.Equal(t, []string{infra}, NewPlanDir(repo, "").Scope([]string{infra}))
-
-	only := make([]string, 1, 2)
-	only[0] = infra
-	require.Equal(t, []string{infra, plans}, d.Scope(only))
-	require.Empty(t, only[:2][1], "the caller's spare capacity is not written")
+	require.Empty(t, NewPlanDir(repo, filepath.Join(repo, "missing")).WalkRoots([]string{repo}), "missing plan dir")
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{repo}), "plan dir inside the scanned path")
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{plans, repo}), "deduplicated")
+	prod := filepath.Join(plans, "prod")
+	require.Equal(t, []string{prod}, d.WalkRoots([]string{prod}), "scanned path inside the plan dir")
+	require.Empty(t, d.WalkRoots([]string{filepath.Join(repo, "infra")}), "plan dir outside the scanned paths")
+	require.Empty(t, NewPlanDir(repo, "").WalkRoots([]string{repo}))
 }
 
-func TestPlanDirScopeSymlink(t *testing.T) {
+func TestPlanDirSymlink(t *testing.T) {
 	repo := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans"), 0o755))
 	require.NoError(t, os.Symlink(filepath.Join("generated", "plans"), filepath.Join(repo, "plans")))
 	require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
-	infra := filepath.Join(repo, "infra")
-
-	require.Equal(t,
-		[]string{infra, filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
-		NewPlanDir(repo, filepath.Join(repo, "plans")).Scope([]string{infra}),
-		"the walk finds the files at the link's target")
-	require.Equal(t, []string{infra, filepath.Join(repo, "self")},
-		NewPlanDir(repo, filepath.Join(repo, "self")).Scope([]string{infra}),
-		"a link to the repository root does not bring the whole repository in scope")
 
 	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo}),
+		"the walk does not follow links: the target is walked")
+	self := filepath.Join(repo, "self")
+	require.Empty(t, NewPlanDir(repo, self).WalkRoots([]string{repo}),
+		"a link to the repository root is not walked, as the walk does not follow it")
+	require.Equal(t, []string{filepath.Join(repo, "plans")}, d.WalkRoots([]string{filepath.Join(repo, "plans")}),
+		"a scan starting at the link is left to the walk, as the main walk")
+	require.Equal(t, []string{filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
+		d.WalkRoots([]string{filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")}),
+		"a link root does not cover its target")
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans", "prod"), 0o755))
+	linkedProd := filepath.Join(repo, "plans", "prod")
+	require.Equal(t, []string{linkedProd}, d.WalkRoots([]string{linkedProd}), "a scan through the link keeps its spelling")
+	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo, linkedProd}),
+		"a root covered by another one is not walked twice")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "generated", "plans", "prod", "tfplan.json"), []byte("{}"), 0o600))
+	latest := filepath.Join(repo, "plans", "latest.json")
+	require.NoError(t, os.Symlink(filepath.Join("prod", "tfplan.json"), latest))
+	require.Equal(t, []string{latest}, d.WalkRoots([]string{latest}), "a scan starting at a file link reads it, as the main walk")
+
 	for _, p := range []string{"plans/prod/tfplan.json", "generated/plans/prod/tfplan.json"} {
 		require.Equal(t, "prod/tfplan.json", d.ReportedPath(p), p)
 		require.Equal(t, planDirFingerprintPrefix+filepath.Join("prod", "tfplan.json"), d.FingerprintPath(filepath.FromSlash(p)), p)
 	}
 }
 
-func TestPlanDirCheckScope(t *testing.T) {
+func TestPlanDirWalkRootsBeneathLinkedAncestor(t *testing.T) {
 	repo := t.TempDir()
-	for _, dir := range []string{"plans", "plans[prod]", "generated[prod]"} {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, dir), 0o755))
-	}
-	require.NoError(t, os.Symlink("generated[prod]", filepath.Join(repo, "linked")))
-	only := []string{filepath.Join(repo, "infra")}
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "workspace", "plans"), 0o755))
+	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "alias")))
 
-	require.NoError(t, NewPlanDir(repo, filepath.Join(repo, "plans")).CheckScope(only))
-	require.NoError(t, NewPlanDir(repo, "").CheckScope(only))
-	for _, dir := range []string{"plans[prod]", "linked", "plans*"} {
-		d := NewPlanDir(repo, filepath.Join(repo, dir))
-		require.ErrorContains(t, d.CheckScope(only), "glob character", dir)
-		require.NoError(t, d.CheckScope(nil), "without only-paths the directory is never a filter: %s", dir)
+	plans := filepath.Join(repo, "alias", "workspace", "plans")
+	d := NewPlanDir(repo, plans)
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{filepath.Join(repo, "alias", "workspace")}),
+		"a scan beneath the link walks the plan directory by the link's spelling")
+	require.Equal(t, []string{filepath.Join(repo, "generated", "workspace", "plans")}, d.WalkRoots([]string{repo}),
+		"a repository scan walks the target, as the main walk")
+}
+
+func TestPlanDirWalkRootsStopAtLinksBelowTheScannedPath(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "infra"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "other", "plans"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("..", "other"), filepath.Join(repo, "infra", "sibling")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo, "infra", "outside")))
+
+	infra := filepath.Join(repo, "infra")
+	require.Empty(t, NewPlanDir(repo, filepath.Join(infra, "sibling", "plans")).WalkRoots([]string{infra}),
+		"a link to a sibling of the scanned path")
+	require.Empty(t, NewPlanDir(repo, filepath.Join(infra, "outside")).WalkRoots([]string{infra}),
+		"a link out of the repository")
+}
+
+func TestPlanDirWalkRootsIgnoreCaseOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("paths are case-sensitive keys outside Windows")
 	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	prod := filepath.Join(repo, "plans", "prod")
+	require.NoError(t, os.MkdirAll(prod, 0o755))
+	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+
+	upper := filepath.Join(repo, "plans", "PROD")
+	require.Equal(t, []string{upper}, d.WalkRoots([]string{upper, filepath.Join(prod, "tfplan.json")}),
+		"a root covered by another one spelled in a different case")
+	upperPlans := filepath.Join(repo, "PLANS")
+	require.Equal(t, []string{upperPlans}, d.WalkRoots([]string{upperPlans}),
+		"a scanned path spelled in a different case reaches the plan dir")
 }
 
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
@@ -166,4 +208,19 @@ func TestPlanDirContext(t *testing.T) {
 	d := NewPlanDir("/repo", "/repo/plans")
 	require.Same(t, d, PlanDirFromContext(WithPlanDir(t.Context(), d)))
 	require.Nil(t, PlanDirFromContext(t.Context()))
+}
+
+func BenchmarkPlanDirWalkRootsFiles(b *testing.B) {
+	repo := b.TempDir()
+	plans := filepath.Join(repo, "plans")
+	paths := make([]string, 5000)
+	for i := range paths {
+		dir := filepath.Join(plans, strconv.Itoa(i%50))
+		require.NoError(b, os.MkdirAll(dir, 0o755))
+		paths[i] = filepath.Join(dir, strconv.Itoa(i)+".json")
+	}
+	d := NewPlanDir(repo, plans)
+	for b.Loop() {
+		require.Len(b, d.WalkRoots(paths), len(paths))
+	}
 }

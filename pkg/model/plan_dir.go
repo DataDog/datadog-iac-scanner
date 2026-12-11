@@ -6,10 +6,11 @@
 package model
 
 import (
+	"cmp"
 	"context"
-	"fmt"
+	"os"
 	"path/filepath"
-	"slices"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -22,7 +23,7 @@ const planDirFingerprintPrefix = "\x00plan-dir/"
 // PlanDir is the --plan-dir of a scan and holds every special treatment of its files.
 // A nil *PlanDir means the scan has no plan directory.
 type PlanDir struct {
-	// abs is the cleaned absolute path, matched lexically like the other path filters.
+	// abs is the cleaned absolute path.
 	abs string
 	// realDir is dir with symlinks resolved, for the file size limit.
 	realDir string
@@ -108,34 +109,117 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 	return maxFileSize
 }
 
-// Scope adds the plan directory, and the target it is walked at, to non-empty global
-// only-paths given as absolute paths. Ignore-paths still apply to it.
-func (d *PlanDir) Scope(onlyPaths []string) []string {
-	if d == nil || len(onlyPaths) == 0 {
-		return onlyPaths
+// WalkRoots returns the directories to walk for the plan directory's files: the plan
+// directory, or the target it is walked at, when it lies within one of the scanned paths,
+// and the scanned paths that lie within it, by either spelling. A plan directory outside
+// them is not scanned. A root that another one covers is dropped, so no plan is walked twice.
+func (d *PlanDir) WalkRoots(scanPaths []string) []string {
+	if d == nil {
+		return nil
 	}
-	out := slices.Clip(onlyPaths)
-	for _, p := range []string{d.abs, d.walked} {
-		if p != "" && !slices.Contains(out, p) {
-			out = append(out, p)
+	if _, err := os.Stat(d.realDir); err != nil {
+		return nil
+	}
+	base := cmp.Or(d.walked, d.abs)
+	var roots []string
+	seen := make(map[string]struct{})
+	for _, p := range scanPaths {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			continue
+		}
+		root := ""
+		switch {
+		case pathWithin(base, abs), pathWithin(d.abs, abs):
+			root = abs
+		case d.walked != "" && pathWithin(abs, d.walked):
+			root = d.walked
+		// A scanned path beneath a link reaches the plan directory by its own spelling.
+		case pathWithin(abs, d.abs) && d.reachedFrom(abs):
+			root = d.abs
+		}
+		key := PathKey(root)
+		if _, ok := seen[key]; root == "" || ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		roots = append(roots, root)
+	}
+	return dropCoveredRoots(roots)
+}
+
+// reachedFrom reports whether no link lies between scanPath and the plan directory: the walk does not follow them.
+func (d *PlanDir) reachedFrom(scanPath string) bool {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(scanPath))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(scanPath, d.abs)
+	if err != nil {
+		return false
+	}
+	// Rel, unlike ==, ignores case where the platform does.
+	match, err := filepath.Rel(d.realDir, filepath.Join(parent, filepath.Base(scanPath), rel))
+	return err == nil && match == "."
+}
+
+// dropCoveredRoots drops the roots whose real location lies within another root's.
+// A root that is a link stays where it is: the walk does not follow it, as for the scanned paths.
+func dropCoveredRoots(roots []string) []string {
+	realDirs := make(map[string]string)
+	reals := make([]string, len(roots))
+	first := make(map[string]int, len(roots))
+	for i, r := range roots {
+		dir := filepath.Dir(r)
+		realDir, ok := realDirs[dir]
+		if !ok {
+			realDir = dir
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				realDir = resolved
+			}
+			realDirs[dir] = realDir
+		}
+		reals[i] = filepath.Join(realDir, filepath.Base(r))
+		if _, ok := first[PathKey(reals[i])]; !ok {
+			first[PathKey(reals[i])] = i
+		}
+	}
+	var out []string
+	for i, r := range roots {
+		// Of two roots at the same real location, the first is kept.
+		if first[PathKey(reals[i])] == i && !ancestorIn(first, reals[i]) {
+			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// CheckScope reports a plan directory that Scope could not keep in scope: path filters
-// expand glob characters, so its paths below the repository must hold none.
-func (d *PlanDir) CheckScope(onlyPaths []string) error {
-	if d == nil || len(onlyPaths) == 0 {
-		return nil
-	}
-	for _, rel := range []string{d.rel, d.walkedRel} {
-		if strings.ContainsAny(rel, "*?[") {
-			return fmt.Errorf("plan directory %q contains a glob character (*, ? or [), "+
-				"which only-paths cannot keep in scope", rel)
+// ancestorIn reports whether a directory above path is in set, keyed by PathKey.
+func ancestorIn[V any](set map[string]V, path string) bool {
+	for dir := path; ; {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
 		}
+		if _, ok := set[PathKey(parent)]; ok {
+			return true
+		}
+		dir = parent
 	}
-	return nil
+}
+
+// PathKey is a map key for path that ignores case on Windows, as filepath.Rel does there.
+func PathKey(path string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+// pathWithin reports whether path is base or lies below it.
+func pathWithin(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // ReportedPath strips the plan directory, or the target it is walked at, from a

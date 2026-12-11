@@ -7,6 +7,7 @@ package scan
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
 func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.ExtractedPath, map[string]string, error) {
@@ -31,15 +34,15 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	if len(allPaths.Path) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}
-	platforms := c.ScanParams.GetEffectivePlatforms()
-	if len(platforms) == 0 {
+	scanPlatforms := c.ScanParams.GetEffectivePlatforms()
+	if len(scanPlatforms) == 0 {
 		return provider.ExtractedPath{}, nil, nil
 	}
 
 	a := &analyzer.Analyzer{
 		RepoPath:          c.ScanParams.RepoPath,
 		Paths:             allPaths.Path,
-		Types:             platforms,
+		Types:             scanPlatforms,
 		Exc:               c.ScanParams.Config.IgnorePaths,
 		Only:              c.ScanParams.Config.OnlyPaths,
 		GitIgnoreFileName: ".gitignore",
@@ -61,6 +64,14 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	}
 	if errAnalyze != nil {
 		return provider.ExtractedPath{}, nil, errAnalyze
+	}
+	if c.analyzerOverride == nil {
+		planPaths, exempt, err := c.analyzePlanDir(ctx, a, allPaths.Path, &pathTypes)
+		if err != nil {
+			return provider.ExtractedPath{}, nil, err
+		}
+		mergePlanDirPaths(&pathTypes, &planPaths)
+		c.planDirFiles = exempt
 	}
 
 	// A repository whose Kubernetes objects exist only rendered (generators,
@@ -98,6 +109,125 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.contentCache = pathTypes.ContentCache
 
 	return allPaths, pathTypes.FilePlatform, nil
+}
+
+// planExtension is the extension of the Terraform plans the plan pass looks for.
+const planExtension = ".json"
+
+// analyzePlanDir analyzes the Terraform plans under --plan-dir that main left out: no path
+// filter or .gitignore drops them. Files main lists and the scan's own outputs are skipped.
+// exempt also holds the plans main lists there, which the file provider may still match by
+// another spelling.
+func (c *Client) analyzePlanDir(
+	ctx context.Context, main *analyzer.Analyzer, paths []string, mainPaths *model.AnalyzedPaths,
+) (plans model.AnalyzedPaths, exempt []string, err error) {
+	roots := main.PlanDir.WalkRoots(paths)
+	if len(roots) == 0 {
+		return model.AnalyzedPaths{}, nil, nil
+	}
+	outputs := sameFileSet(c.outputPaths())
+	isPlan := func(path, platform string) bool {
+		return platform == platforms.Terraform && utils.ExtensionFromPath(path) == planExtension
+	}
+	rootSet := make(map[string]struct{}, len(roots))
+	for _, r := range roots {
+		rootSet[model.PathKey(r)] = struct{}{}
+	}
+	known := make(map[string]struct{}, len(mainPaths.Inventory))
+	for _, p := range mainPaths.Inventory {
+		known[p] = struct{}{}
+		if isPlan(p, mainPaths.FilePlatform[p]) && withinAny(rootSet, p) && !outputs(p) {
+			exempt = append(exempt, p)
+		}
+	}
+	plan, err := analyzer.Analyze(ctx, &analyzer.Analyzer{
+		RepoPath:         main.RepoPath,
+		Paths:            roots,
+		Types:            main.Types,
+		ExcludeGitIgnore: true,
+		MaxFileSize:      main.MaxFileSize,
+		PlanDir:          main.PlanDir,
+		NumWorkers:       main.NumWorkers,
+		Skip: func(path string) bool {
+			if _, ok := known[filepath.ToSlash(path)]; ok || utils.ExtensionFromPath(path) != planExtension {
+				return true
+			}
+			return outputs(path)
+		},
+	})
+	if err != nil {
+		return model.AnalyzedPaths{}, nil, err
+	}
+	plans = model.AnalyzedPaths{FilePlatform: map[string]string{}, ContentCache: map[string][]byte{}}
+	for _, p := range plan.Inventory {
+		if !isPlan(p, plan.FilePlatform[p]) {
+			continue
+		}
+		plans.Inventory = append(plans.Inventory, p)
+		plans.FilePlatform[p] = platforms.Terraform
+		if content, ok := plan.ContentCache[p]; ok {
+			plans.ContentCache[p] = content
+		}
+	}
+	if len(plans.Inventory) > 0 {
+		plans.Types = []string{platforms.Terraform}
+	}
+	return plans, append(exempt, plans.Inventory...), nil
+}
+
+// withinAny reports whether the slash path p is one of roots, keyed by model.PathKey, or lies below one.
+func withinAny(roots map[string]struct{}, p string) bool {
+	for dir := filepath.FromSlash(p); ; {
+		if _, ok := roots[model.PathKey(dir)]; ok {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// sameFileSet reports whether a path names the same file as one of paths, by any spelling.
+func sameFileSet(paths []string) func(string) bool {
+	var infos []os.FileInfo
+	for _, p := range paths {
+		if info, err := os.Stat(p); err == nil {
+			infos = append(infos, info)
+		}
+	}
+	return func(path string) bool {
+		if len(infos) == 0 {
+			return false
+		}
+		info, err := os.Stat(path)
+		return err == nil && slices.ContainsFunc(infos, func(o os.FileInfo) bool { return os.SameFile(o, info) })
+	}
+}
+
+// mergePlanDirPaths adds the plan directory's Terraform plans to the main analysis.
+func mergePlanDirPaths(main, plan *model.AnalyzedPaths) {
+	if len(plan.Inventory) == 0 {
+		return
+	}
+	if !slices.Contains(main.Types, platforms.Terraform) {
+		main.Types = append(main.Types, platforms.Terraform)
+	}
+	main.Inventory = append(main.Inventory, plan.Inventory...)
+	main.FilePlatform = mergeMap(main.FilePlatform, plan.FilePlatform)
+	main.ContentCache = mergeMap(main.ContentCache, plan.ContentCache)
+}
+
+func mergeMap[V any](dst, src map[string]V) map[string]V {
+	if len(src) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = make(map[string]V, len(src))
+	}
+	maps.Copy(dst, src)
+	return dst
 }
 
 func (c *Client) preparePaths(ctx context.Context) error {
