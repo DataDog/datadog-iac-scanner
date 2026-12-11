@@ -102,7 +102,7 @@ func (r *Renderer) newFragmentPass(dirs []string) *fragmentPass {
 }
 
 func (p *fragmentPass) run(ctx context.Context) (map[string][]string, error) {
-	others, err := kustomizationDirs(ctx, p.fsys, p.root)
+	others, err := repositoryKustomizationDirs(ctx, p.fsys, p.root)
 	if err != nil {
 		return nil, fmt.Errorf("listing the repository: %w", err)
 	}
@@ -214,13 +214,13 @@ func (p *fragmentPass) reread(lookup string, want servedFile) ([]byte, error) {
 	return content, nil
 }
 
-// kustomizationDirs lists every directory under root holding a file named
+// repositoryKustomizationDirs lists every directory under root holding a file named
 // like a kustomization, without regard to case: a case-insensitive
 // filesystem loads any spelling, and elsewhere a directory listed for nothing
 // only costs a probe. It skips .git and follows no symlinked directory: the
 // kustomizations under one are found by their real path, or lie outside the
 // repository. It fails when ctx ends or a directory cannot be listed.
-func kustomizationDirs(ctx context.Context, fsys vfs.FS, root string) ([]string, error) {
+func repositoryKustomizationDirs(ctx context.Context, fsys vfs.FS, root string) ([]string, error) {
 	var out []string
 	stack := []string{root}
 	for len(stack) > 0 {
