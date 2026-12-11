@@ -17,7 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
+	slashpath "path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1460,7 +1460,7 @@ func CalledLocalModuleDirs(seeds []string, files map[string][]byte) map[string]b
 	byDir := make(map[string][]string)
 	for name := range files {
 		if tfpath.IsConfig(name) {
-			dir := path.Dir(name)
+			dir := slashpath.Dir(name)
 			byDir[dir] = append(byDir[dir], name)
 		}
 	}
@@ -1476,7 +1476,7 @@ func CalledLocalModuleDirs(seeds []string, files map[string][]byte) map[string]b
 			if !strings.HasPrefix(src, "./") && !strings.HasPrefix(src, "../") {
 				continue
 			}
-			dir := path.Clean(path.Join(path.Dir(cur), src))
+			dir := slashpath.Clean(slashpath.Join(slashpath.Dir(cur), src))
 			if dir == "." || strings.HasPrefix(dir+"/", "../") || called[dir] {
 				continue
 			}

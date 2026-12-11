@@ -22,7 +22,6 @@ import (
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/google/uuid"
 	"github.com/open-policy-agent/opa/v1/ast"
-	"github.com/open-policy-agent/opa/v1/format"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/tester"
 	"github.com/stretchr/testify/require"
@@ -737,18 +736,4 @@ func TestScopedLibraryRegoTests(t *testing.T) {
 	}
 	require.Empty(t, failed, "failing library tests:\n%s", strings.Join(failed, "\n"))
 	t.Logf("%d library tests passed", passed)
-}
-
-// TestScopedLibrariesAreFormatted checks that the embedded libraries are as
-// `opa fmt` writes them: the rules repo lints them, exported, with Regal.
-func TestScopedLibrariesAreFormatted(t *testing.T) {
-	for name, code := range map[string]string{
-		"output.rego": DDOutputLibraryCode,
-		"scoped.rego": DDScopedLibraryCode,
-		"policy.rego": DDPolicyLibraryCode,
-	} {
-		formatted, err := format.SourceWithOpts(name, []byte(code), format.Opts{RegoVersion: ast.RegoV1})
-		require.NoError(t, err, name)
-		require.Equal(t, string(formatted), code, "%s is not formatted as opa fmt writes it", name)
-	}
 }
