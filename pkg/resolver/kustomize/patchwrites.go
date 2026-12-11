@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	"gopkg.in/yaml.v3"
@@ -46,8 +48,11 @@ type patchWriter struct {
 	// Kustomize applied it, matched labels the object no longer has.
 	metadataWritten bool
 	// keyed are the lists whose elements strategic merge patches were matched
-	// to by merge-key values in the rendered object.
-	keyed []keyedList
+	// to by merge-key values in the rendered object, by patch group.
+	keyed map[int][]keyedList
+	// sourceSchema is set when the object's source may give a field its
+	// schema in a comment: no strategic merge applying to it is followed.
+	sourceSchema bool
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -67,9 +72,10 @@ type keyedList struct {
 // Identities must be stable across the render, so that the object answers each
 // patch target under its rendered kind, name and namespace; metadata tells
 // whether its labels and annotations may differ from the rendered ones when a
-// patch applied.
+// patch applied, and sourceSchema whether the object's source may give a field
+// its schema in a comment, which a strategic merge then merges by.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
-	sources map[string]*model.KustomizePatchSource, metadata bool) (*model.KustomizePatches, bool) {
+	sources map[string]*model.KustomizePatchSource, metadata, sourceSchema bool) (*model.KustomizePatches, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
 		return nil, false
@@ -79,7 +85,8 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 		return nil, false
 	}
 	w := &patchWriter{r: r, sources: sources, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+		sourceSchema: sourceSchema,
+		schema:       openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
@@ -96,10 +103,10 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 	if w.selectsByMetadata && (metadata || w.metadataWritten) {
 		return nil, false
 	}
-	w.rekeyed()
 	if len(w.out.Nodes) > maxPatchNodes {
 		return nil, false
 	}
+	w.rekeyed()
 	w.pinElements(obj)
 	return w.out, true
 }
@@ -109,15 +116,17 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 // in the rendered object may name other elements than it merged into. A
 // strategic merge of the same list by the same keys keeps them.
 func (w *patchWriter) rekeyed() {
-	for i := range w.keyed {
-		list := &w.keyed[i]
-		for j := range w.out.Nodes {
-			n := &w.out.Nodes[j]
-			if n.Group != list.group && changesKey(n, list) && !w.keepsKeys(n.Group, list) {
-				w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
-					Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
-				})
-				break
+	for _, lists := range w.keyed {
+		for i := range lists {
+			list := &lists[i]
+			for j := range w.out.Nodes {
+				n := &w.out.Nodes[j]
+				if n.Group != list.group && changesKey(n, list) && !w.keepsKeys(n.Group, list) {
+					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+						Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
+					})
+					break
+				}
 			}
 		}
 	}
@@ -126,9 +135,8 @@ func (w *patchWriter) rekeyed() {
 // keepsKeys reports whether group is a strategic merge of list by its keys,
 // which matches elements by their values and so leaves them.
 func (w *patchWriter) keepsKeys(group int, list *keyedList) bool {
-	return slices.ContainsFunc(w.keyed, func(other keyedList) bool {
-		return other.group == group && len(other.path) == len(list.path) && model.Overlaps(other.path, list.path) &&
-			slices.Equal(other.keys, list.keys)
+	return slices.ContainsFunc(w.keyed[group], func(other keyedList) bool {
+		return len(other.path) == len(list.path) && model.Overlaps(other.path, list.path) && slices.Equal(other.keys, list.keys)
 	})
 }
 
@@ -383,6 +391,8 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		case applies && target != nil && !sameAPIVersion(patch, w.target):
 			// A targeted patch writes the apiVersion it holds.
 			return false
+		case applies && w.sourceSchema:
+			return false
 		}
 		n := w.nodeWriter(holder, line, root, applies)
 		n.strategicDocument(docs[i])
@@ -601,7 +611,10 @@ func (n *nodeWriter) strategicList(key, value *yaml.Node, path []model.Kustomize
 		n.add(path, model.PatchMerge, key.Line)
 		list, _ := renderedAt(n.w.rendered, path).([]any)
 		if n.out == n.w.out {
-			n.w.keyed = append(n.w.keyed, keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
+			if n.w.keyed == nil {
+				n.w.keyed = map[int][]keyedList{}
+			}
+			n.w.keyed[n.w.group] = append(n.w.keyed[n.w.group], keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
 		}
 		for _, item := range value.Content {
 			element := appendStep(path, mergedElement(list, item, keys))
@@ -878,10 +891,47 @@ func unfollowed(m *yaml.Node) bool {
 	return false
 }
 
-// hasSchemaComment reports whether node carries a line comment kyaml reads as
-// the field's schema.
+// hasSchemaComment reports whether node carries a line or head comment kyaml
+// may read as the field's schema: a JSON object, its $openapi shorthand
+// included.
 func hasSchemaComment(node *yaml.Node) bool {
-	return strings.Contains(node.LineComment, "$openapi") || strings.Contains(node.LineComment, "$ref")
+	for _, c := range []string{node.LineComment, node.HeadComment} {
+		c = strings.TrimSpace(strings.TrimLeft(c, "#"))
+		if strings.HasPrefix(c, "{") && json.Valid([]byte(c)) {
+			return true
+		}
+	}
+	return false
+}
+
+// schemaCommented reports whether node or a node under it carries a schema
+// comment.
+func schemaCommented(node *yaml.Node) bool {
+	if hasSchemaComment(node) {
+		return true
+	}
+	return slices.ContainsFunc(node.Content, schemaCommented)
+}
+
+// sourceSchemaCommented reports whether the document at index of the source
+// file, indexed as sourceDocuments indexes it, may give a field its schema in
+// a comment; an unknown document may.
+func (r *Renderer) sourceSchemaCommented(file string, index int) bool {
+	content, _ := r.Source(file)
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	for i := 0; ; {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
+			return true
+		}
+		if yamlparser.IsSkippedDocument(&node, true) {
+			continue
+		}
+		if i == index {
+			return schemaCommented(&node)
+		}
+		i++
+	}
 }
 
 // inlineNodes are the patch fields of a kustomization as written.

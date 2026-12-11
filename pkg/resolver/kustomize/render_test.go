@@ -4162,6 +4162,37 @@ func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
 	})
 	require.Nil(t, a.Patches)
 	require.True(t, a.Writers.Any)
+
+	// A schema comment may state an extension directly.
+	a = deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n", "base/deploy.yaml": identityDeployment,
+		"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1) +
+			"      # {\"x-kubernetes-patch-merge-key\": \"image\"}\n      initContainers:\n      - name: i\n        image: x\n",
+	})
+	require.Contains(t, patchedNodes(a), "spec.template.spec.initContainers opaque o/one.yaml:0 root")
+
+	// Only a comment of the object's own document counts, and only for a
+	// strategic merge, which merges by a schema.
+	commented := strings.Replace(identityDeployment, "      containers:\n", "      containers: # {\"$ref\": \"#/definitions/x\"}\n", 1)
+	for name, files := range map[string]map[string]string{
+		"a sibling holding a schema as data, and as a comment": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: one.yaml\n",
+			"base/deploy.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: schema\ndata: # {\"$ref\": \"#/definitions/x\"}\n" +
+				"  openapi: '{\"$ref\": \"#/definitions/x\"}'\n---\n" + identityDeployment,
+			"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1),
+		},
+		"a JSON patch": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n",
+			"base/deploy.yaml": commented,
+		},
+	} {
+		files["base/kustomization.yaml"] = "resources: [deploy.yaml]\n"
+		a = deploymentOf(t, files)
+		require.NotNil(t, a.Patches, name)
+		require.NotEmpty(t, a.Patches.Nodes, name)
+	}
 }
 
 // TestRenderPatchWritesReplaceSchemalessLists: Kustomize merges no list of a

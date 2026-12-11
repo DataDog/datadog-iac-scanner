@@ -306,22 +306,11 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	if mode == renameNone && schemaCommented(r, doc.FileName) {
-		// kyaml merges by the schema a comment of the source gives.
-		mode = renameAny
-	}
-	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1, mode)
+	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1, mode,
+		r.sourceSchemaCommented(doc.FileName, doc.SourceDocumentIndex))
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
-}
-
-// schemaCommented reports whether the source file may give a field its
-// schema through a comment, as kyaml reads one: patches would then not merge
-// as the built-in schema says.
-func schemaCommented(r *Renderer, file string) bool {
-	content, _ := r.Source(file)
-	return bytes.Contains(content, []byte("$openapi")) || bytes.Contains(content, []byte("$ref"))
 }
 
 // attributeSource maps a rendered resource to the file a developer edits: the
@@ -366,7 +355,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // under its rendered identity. A generated object has no source file to
 // write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
-	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode) {
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema bool) {
 	if attr.Generator != nil {
 		return
 	}
@@ -376,7 +365,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 			if g.patchSources == nil {
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 			}
-			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, w.Metadata); ok {
+			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, w.Metadata, sourceSchema); ok {
 				attr.Writers, attr.Patches = w, patches
 				return
 			}
