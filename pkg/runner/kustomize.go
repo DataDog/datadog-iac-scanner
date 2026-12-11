@@ -68,6 +68,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
+		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth)
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -163,6 +164,47 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 			}
 		}
 		a.CallSiteCommands = commands
+	}
+}
+
+// setPatchSources names the files holding the patches of a render as the scan
+// lists them, a kustomization holding inline patches by its path, with their
+// dd-iac-scan comments, which then govern the findings reported on their
+// lines. A file out of the scan's scope is left unnamed: its lines are not
+// reported, as the raw scan would not report them either.
+func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
+	scope *provider.PathFilter, maxResolverDepth int) {
+	seen := map[*model.KustomizePatchSource]bool{}
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || a.Patches == nil {
+			continue
+		}
+		for file, src := range a.Patches.Sources {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			name, ok := listed[file]
+			if !ok && kustomize.IsKustomizationFile(filepath.Base(file)) {
+				// Kustomizations are not listed for the manifest parsers.
+				name, ok = file, true
+			}
+			paths := []string{name, file}
+			if !ok || scope != nil && scope.ExcludesAny(paths...) {
+				continue
+			}
+			content := []byte(strings.Join(src.Lines, "\n"))
+			ignore, err := s.getOriginalIgnoreLines(ctx, name, content, model.KindKUSTOMIZE, false, maxResolverDepth)
+			if err != nil {
+				continue
+			}
+			src.Path = name
+			src.Comments = &model.FileComments{
+				Commands:    s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
+				IgnoreLines: ignore,
+			}
+		}
 	}
 }
 

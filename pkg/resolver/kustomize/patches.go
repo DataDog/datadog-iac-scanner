@@ -305,9 +305,9 @@ func fieldPathWritesIdentity(fieldPath string) bool {
 		return true
 	}
 	switch parts[0] {
-	case "kind", "*":
+	case kindField, "*":
 		return true
-	case "metadata":
+	case metadataField:
 		return len(parts) == 1 || parts[1] == "name" || parts[1] == "namespace" || parts[1] == "annotations" || parts[1] == "*"
 	}
 	return false

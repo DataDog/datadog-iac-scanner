@@ -1762,7 +1762,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 			MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 		}
 	}
-	if ShouldSkipVulnerability(commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
+	if disabledFor(file, vulnerability, commands) {
 		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
 			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
 		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
@@ -1784,6 +1784,15 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	file.Reported.Apply(vulnerability)
 
 	return vulnerability, false
+}
+
+// disabledFor reports whether commands disable the finding v of file. A
+// Kustomize finding reported in a patch still answers to the directives of
+// its object's source too, as it did when reported there.
+func disabledFor(file *model.FileMetadata, v *model.Vulnerability, commands model.CommentsCommands) bool {
+	return ShouldSkipVulnerability(commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) ||
+		v.ReportedComments != nil && file.Kustomize != nil &&
+			ShouldSkipVulnerability(file.Commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs)
 }
 
 // suppressionData returns the commands and ignore lines that apply to a finding
@@ -2739,7 +2748,9 @@ func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerabili
 // Its fix, which edits the source, is kept only when the detected line holds
 // the value: a document start or a generator's name line does not.
 func applyKustomizeCallSite(v *model.Vulnerability, a *model.KustomizeAttribution) {
-	if a == nil || a.CallSite == nil {
+	// A patch of the root kustomization is written where the root is: its
+	// findings are reported on its lines.
+	if a == nil || a.CallSite == nil || v.KustomizeRootPatch {
 		return
 	}
 	location := *a.CallSite

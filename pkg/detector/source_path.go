@@ -132,9 +132,27 @@ func (d *DetectLine) kustomizeWrittenPath(ctx context.Context, file *model.FileM
 	if file.Kustomize != nil && file.Kustomize.Writers.MayWrite(path) {
 		return kustomizePathFallback(ctx, file, documents[index].Line)
 	}
+	var verdict model.KustomizePatchVerdict
+	var node *model.KustomizePatchNode
+	if file.Kustomize != nil {
+		verdict, node = file.Kustomize.Patches.Locate(pathSteps(path))
+	}
+	patched := func() (model.VulnerabilityLines, error) {
+		fallback, err := kustomizePathFallback(ctx, file, documents[index].Line)
+		if err != nil {
+			return fallback, err
+		}
+		return d.patchedOr(file, node, &fallback), nil
+	}
+	switch verdict {
+	case model.PatchWritten:
+		return patched()
+	case model.PatchUnknown:
+		return kustomizePathFallback(ctx, file, documents[index].Line)
+	}
 	line, err := d.source.writtenNodeLineStrict(ctx, documents[index], path)
 	if err != nil {
-		return kustomizePathFallback(ctx, file, documents[index].Line)
+		return patched()
 	}
 	return sourceLines(file, line, d.outputLines)
 }

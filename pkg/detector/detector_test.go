@@ -390,6 +390,98 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 	}
 }
 
+// TestKustomizePatchedLocation: a field one patch sets is detected on the
+// patch's line, in its file, under its comments; one a patch merges into is
+// the source's when the source holds it, else the patch's; a field no patch
+// touches keeps the source's line, and an uncertain one the object's start.
+func TestKustomizePatchedLocation(t *testing.T) {
+	base := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:\n        - name: web\n          image: nginx\n          securityContext:\n            privileged: false\n"
+	patch := []string{"apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: web", "spec:", "  template:", "    spec:",
+		"      containers:", "        - name: web", "          securityContext:", "            privileged: true",
+		"          resources:", "            limits: {cpu: 1}"}
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	web := model.KustomizePatchStep{Kind: model.PatchElement, Index: 0, Key: "web"}
+	at := func(steps ...model.KustomizePatchStep) []model.KustomizePatchStep {
+		return append([]model.KustomizePatchStep{key("spec"), key("template"), key("spec"), key("containers")}, steps...)
+	}
+	comments := &model.FileComments{IgnoreLines: []int{11}}
+	patched := func(path string, root bool) *model.KustomizePatches {
+		node := func(p []model.KustomizePatchStep, kind model.KustomizePatchNodeKind, line int) model.KustomizePatchNode {
+			return model.KustomizePatchNode{Path: p, Kind: kind, Group: 1, File: "/abs/fix.yaml", Line: line, Root: root}
+		}
+		return &model.KustomizePatches{
+			Nodes: []model.KustomizePatchNode{
+				node(at(), model.PatchMerge, 8), node(at(web), model.PatchMerge, 9),
+				node(at(web, key("securityContext")), model.PatchMerge, 10),
+				node(at(web, key("securityContext"), key("privileged")), model.PatchSet, 11),
+				node(at(web, key("resources")), model.PatchMerge, 12),
+				node(at(web, key("resources"), key("limits")), model.PatchSet, 13),
+			},
+			Sources: map[string]*model.KustomizePatchSource{"/abs/fix.yaml": {Lines: patch, Path: path, Comments: comments}},
+		}
+	}
+	file := func(p *model.KustomizePatches) *model.FileMetadata {
+		return &model.FileMetadata{FilePath: "base/deploy.yaml", OriginalData: base, Kind: model.KindKUSTOMIZE,
+			Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: "web", RenderedName: "web", Patches: p}}
+	}
+	container := "metadata.name={{web}}.spec.template.spec.containers.name={{web}}."
+	indexed := func(fields ...string) model.SourcePath {
+		path := model.SourcePath{{Key: "spec"}, {Key: "template"}, {Key: "spec"}, {Key: "containers"}, {Index: 0, IsIndex: true}}
+		for _, f := range fields {
+			path = append(path, model.PathSegment{Key: f})
+		}
+		return path
+	}
+	for name, tc := range map[string]struct {
+		patches *model.KustomizePatches
+		key     string
+		path    model.SourcePath
+		file    string
+		line    int
+		root    bool
+	}{
+		"a field the root's patch sets":      {patched("overlays/dev/fix.yaml", true), "securityContext.privileged", indexed("securityContext", "privileged"), "overlays/dev/fix.yaml", 11, true},
+		"a field a base's patch sets":        {patched("base/fix.yaml", false), "securityContext.privileged", indexed("securityContext", "privileged"), "base/fix.yaml", 11, false},
+		"a patch out of the scan's scope":    {patched("", true), "securityContext.privileged", indexed("securityContext", "privileged"), "base/deploy.yaml", 1, false},
+		"a field no patch touches":           {patched("overlays/dev/fix.yaml", true), "image", indexed("image"), "base/deploy.yaml", 10, false},
+		"a mapping the source holds":         {patched("overlays/dev/fix.yaml", true), "securityContext", indexed("securityContext"), "base/deploy.yaml", 11, false},
+		"a mapping only the patch holds":     {patched("overlays/dev/fix.yaml", true), "resources", indexed("resources"), "overlays/dev/fix.yaml", 12, true},
+		"an object without followed patches": {nil, "securityContext.privileged", indexed("securityContext", "privileged"), "base/deploy.yaml", 12, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := func(got model.VulnerabilityLines) {
+				t.Helper()
+				require.Equal(t, tc.file, got.ResolvedFile)
+				require.Equal(t, tc.line, got.Line)
+				require.Equal(t, tc.root, got.KustomizeRootPatch)
+				if tc.file == "base/deploy.yaml" {
+					require.Nil(t, got.ReportedComments)
+					return
+				}
+				require.Same(t, comments, got.ReportedComments, "the patch file's comments govern the finding")
+				require.Equal(t, patch[tc.line-1], got.LineWithVulnerability)
+				require.False(t, got.SkipInlineSuppression)
+			}
+			check(NewDetectLine(3).DetectLine(context.Background(), file(tc.patches), container+tc.key))
+			got, err := NewDetectLine(3).DetectPath(context.Background(), file(tc.patches), tc.path)
+			require.NoError(t, err)
+			check(got)
+		})
+	}
+	t.Run("a field a deletion may reach", func(t *testing.T) {
+		p := patched("overlays/dev/fix.yaml", true)
+		p.Nodes = append(p.Nodes, model.KustomizePatchNode{Path: at(web), Kind: model.PatchOpaque, Group: 2, File: "/abs/fix.yaml"})
+		got := NewDetectLine(3).DetectLine(context.Background(), file(p), container+"image")
+		require.Equal(t, 1, got.Line)
+		require.True(t, got.SkipInlineSuppression)
+		got, err := NewDetectLine(3).DetectPath(context.Background(), file(p), indexed("image"))
+		require.NoError(t, err)
+		require.Equal(t, 1, got.Line, "the object's start, not the source's line a deletion may have removed")
+		require.True(t, got.SkipInlineSuppression)
+	})
+}
+
 // TestKustomizeSearchKeyOnlyClaimsWhatItMatched: the line of a search key is
 // claimed only for the field the key names. An element picked by index is
 // resolved in the source document, never by the first element a text search
