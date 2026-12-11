@@ -363,7 +363,7 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 	}{
 		"no plan dir":                 {files: 1},
 		"plan dir":                    {planDir: "plans", files: 3},
-		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
+		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 3},
 		"symlinked plan dir":          {planDir: "linked", files: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -389,6 +389,140 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 			metadata, err := executeScan(ctx, params, rules)
 			require.NoError(t, err)
 			require.Equal(t, tc.files, metadata.Stats.Files)
+		})
+	}
+}
+
+// Test_E2EGlobalPathFiltersOnFindings checks that only-paths and ignore-paths drop findings, not
+// files: every file is parsed, and Terraform plans under the plan dir are always reported.
+func Test_E2EGlobalPathFiltersOnFindings(t *testing.T) {
+	rules := planDirRules(t)
+	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
+	require.NoError(t, err)
+	bucket := func(name string) []byte {
+		return []byte("resource \"aws_s3_bucket\" \"" + name + "\" {\n  bucket = \"" + name + "\"\n}\n")
+	}
+	repo := t.TempDir()
+	for p, content := range map[string][]byte{
+		"infra/main.tf":     bucket("b"),
+		"legacy/main.tf":    bucket("l"),
+		"legacy/broken.tf":  []byte("resource {\n"),
+		"plans/tfplan.json": plan,
+		"plans/extra.tf":    bucket("e"),
+		"other/tfplan.json": plan,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), content, 0o600))
+	}
+
+	for name, tc := range map[string]struct {
+		onlyPaths, ignorePaths []string
+		uris                   []string
+		files, failed          int
+		resources              int
+	}{
+		"no filter": {
+			uris:  []string{"extra.tf", "infra/main.tf", "legacy/main.tf", "other/tfplan.json", "tfplan.json"},
+			files: 6, failed: 1, resources: 3,
+		},
+		"ignore-paths": {
+			ignorePaths: []string{"legacy", "plans", "other"},
+			uris:        []string{"infra/main.tf", "tfplan.json"},
+			files:       2, resources: 1,
+		},
+		"only-paths": {
+			onlyPaths: []string{"infra"},
+			uris:      []string{"infra/main.tf", "tfplan.json"},
+			files:     2, resources: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.ShouldScanTfPlans = true
+			params.PlanDir = filepath.Join(repo, "plans")
+			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
+			// The CLI resolves path filters against the repository root.
+			for _, p := range tc.onlyPaths {
+				params.Config.OnlyPaths = append(params.Config.OnlyPaths, filepath.Join(repo, p))
+			}
+			for _, p := range tc.ignorePaths {
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+			metadata, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.Equal(t, tc.files, metadata.Stats.Files)
+			require.NotNil(t, metadata.Inventory)
+			require.Equal(t, tc.resources, metadata.Inventory.Resources)
+			require.Equal(t, tc.files, metadata.Inventory.Files, "the inventory lists the files in scope")
+			require.Equal(t, tc.failed, metadata.Inventory.FilesFailed, "an excluded file failing to parse is not reported")
+
+			raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+			require.NoError(t, err)
+			var report struct {
+				Runs []struct {
+					Results []struct {
+						Locations []struct {
+							PhysicalLocation struct {
+								ArtifactLocation struct {
+									URI string `json:"uri"`
+								} `json:"artifactLocation"`
+							} `json:"physicalLocation"`
+						} `json:"locations"`
+					} `json:"results"`
+				} `json:"runs"`
+			}
+			require.NoError(t, json.Unmarshal(raw, &report))
+			var uris []string
+			for _, r := range report.Runs[0].Results {
+				if uri := r.Locations[0].PhysicalLocation.ArtifactLocation.URI; !slices.Contains(uris, uri) {
+					uris = append(uris, uri)
+				}
+			}
+			slices.Sort(uris)
+			require.Equal(t, tc.uris, uris)
+		})
+	}
+}
+
+// Test_E2EGlobalPathFiltersKeepContext checks that a file the path filters exclude is still
+// evaluated: an ignored tfvars still sets the variables of the files in scope.
+func Test_E2EGlobalPathFiltersKeepContext(t *testing.T) {
+	rules := planDirRules(t)
+	repo := t.TempDir()
+	for p, content := range map[string]string{
+		"infra/main.tf": "variable \"enabled\" {\n  default = false\n}\n\n" +
+			"resource \"aws_s3_bucket\" \"b\" {\n  count  = var.enabled ? 1 : 0\n  bucket = \"b\"\n}\n",
+		"infra/terraform.tfvars": "enabled = true\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+	}
+	for name, ignorePaths := range map[string][]string{
+		"no filter":      nil,
+		"tfvars ignored": {filepath.Join(repo, "infra", "terraform.tfvars")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.Config.IgnorePaths = ignorePaths
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+			metadata, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.Equal(t, 1, metadata.Stats.Violations, "the bucket the tfvars enables is reported")
 		})
 	}
 }

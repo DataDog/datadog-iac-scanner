@@ -40,8 +40,6 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		RepoPath:          c.ScanParams.RepoPath,
 		Paths:             allPaths.Path,
 		Types:             platforms,
-		Exc:               c.ScanParams.Config.IgnorePaths,
-		Only:              c.ScanParams.Config.OnlyPaths,
 		GitIgnoreFileName: ".gitignore",
 		ExcludeGitIgnore:  c.ScanParams.ExcludeGitIgnore,
 		MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
@@ -76,7 +74,8 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 
 	contextLogger.Info().Msgf("Total files in the project: %d", pathTypes.TotalFiles)
 
-	chartFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+	// The configuration's path filters apply to findings: every file is parsed for context.
+	pathFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
 	if err != nil {
 		return provider.ExtractedPath{}, nil, err
 	}
@@ -90,8 +89,9 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.chartRoots = pathTypes.ChartRoots
 	c.kustomizeRoots = pathTypes.KustomizeRoots
 	c.kustomizeFileTargets = pathTypes.KustomizeFileTargets
-	c.chartFilter = chartFilter
-	c.reportFilter = chartFilter.WithIgnored(pathTypes.Ignored)
+	c.pathFilter = pathFilter
+	c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx))
+	c.reportFilter = pathFilter.WithIgnored(pathTypes.Ignored)
 	if pathTypes.GitIgnored != nil {
 		c.reportFilter = c.reportFilter.WithIgnoredFunc(pathTypes.GitIgnored)
 	}

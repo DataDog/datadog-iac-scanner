@@ -1822,21 +1822,35 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 			return true
 		}
 	}
-	if c.reportedFileExcluded(file, v) {
+	if c.reportedFileExcluded(ctx, file, v) {
 		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
 		return true
 	}
 	return false
 }
 
-// reportedFileExcluded reports that a Terragrunt unit's finding sits on a file
-// the global path filters exclude. Terraform still reads that file, so its values
-// are evaluated, but the scan does not report on it.
-func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vulnerability) bool {
-	if c.pathFilter == nil || file.TerragruntTranslation == nil || v.FileName == "" || v.FileName == file.FilePath {
+// reportedFileExcluded reports that the global path filters exclude a finding's files.
+// Every file is still parsed and evaluated: the filters only drop findings. A plan
+// finding in the plan directory is kept unless it maps to excluded HCL.
+func (c *Inspector) reportedFileExcluded(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) bool {
+	if c.pathFilter == nil {
 		return false
 	}
-	return c.pathFilter.ExcludesAny(v.FileName)
+	if file.Kind == model.KindTerraformPlan && model.PlanDirFromContext(ctx).Contains(file.FilePath) && !mappedPlanFinding(file, v) {
+		return false
+	}
+	paths := findingPaths(file, v)
+	// A Terragrunt unit's finding is matched on the file it is reported on alone.
+	if file.TerragruntTranslation != nil && v.FileName != "" && v.FileName != file.FilePath {
+		paths = []string{v.FileName}
+	}
+	paths = slices.DeleteFunc(paths, c.isExternalModulePath)
+	return len(paths) > 0 && c.pathFilter.ExcludesAny(paths...)
+}
+
+// mappedPlanFinding reports a plan finding mapped to another file, its HCL source.
+func mappedPlanFinding(file *model.FileMetadata, v *model.Vulnerability) bool {
+	return v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath
 }
 
 // findingPaths lists the paths a rule's path filters match a finding against: the
@@ -1844,7 +1858,7 @@ func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vuln
 // mapped to HCL is reported in, and filtered by, the HCL file it was mapped to rather than the
 // plan file; one left in the plan keeps the plan's paths.
 func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
-	if v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath {
+	if mappedPlanFinding(file, v) {
 		return []string{v.FileName}
 	}
 	paths := file.KnownPaths()
