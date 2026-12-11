@@ -5399,8 +5399,9 @@ resource "aws_cloudfront_distribution" "cdn" {
 }
 
 // literalArgNamesType: an argument names a resource type by its short name,
-// singular or plural, with or without an identifier, name or ARN suffix, and by
-// the identity arguments; an argument naming something else does not.
+// singular or plural, with or without an identifier, name, ARN or URL suffix,
+// spelled out for an abbreviated type, and by the identity arguments; an
+// argument naming something else does not.
 func TestLiteralArgNamesType(t *testing.T) {
 	for _, tc := range []struct {
 		attr, resType string
@@ -5417,6 +5418,10 @@ func TestLiteralArgNamesType(t *testing.T) {
 		{"name", "aws_iam_role", false},
 		{"id", "aws_s3_bucket", false},
 		{"role_definition_resource_id", "azurerm_role_definition", true},
+		{"load_balancer_arn", "aws_lb", true},
+		{"load_balancer_arn", "aws_alb", true},
+		{"storage_share_url", "azurerm_storage_share", true},
+		{"load_balancer_arn", "aws_iam_role", false},
 	} {
 		require.Equal(t, tc.want, literalArgNamesType(tc.attr, tc.resType), "%s for %s", tc.attr, tc.resType)
 	}

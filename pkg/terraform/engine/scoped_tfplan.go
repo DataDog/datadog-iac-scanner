@@ -1443,10 +1443,14 @@ func (pidx *planIndex) applyPlanExprRefs(
 
 // applyPlanSingleTarget records a link from res.attrPath to its only target. The
 // link is certain when the value is known to match the target, or when the value
-// is unknown in a block the plan has and the expression is direct: then the value
-// is the target's identity whatever it turns out to be. The target is one instance
-// only because an unindexed reference to a counted or for_each block resolves to
-// several. A known value that does not match is contradicted and never a link.
+// is unknown in a block the plan has, the expression is direct, and the argument
+// names the target's type (tfeval.ArgumentNamesType): Plan JSON lists the
+// references of an expression, not its shape, so a template that embeds the
+// target's ID (`"${aws_s3_bucket.b.id}-logs"`) reads like a bare reference, and
+// only an argument meant to name such a resource makes the reference its
+// identity. The target is one instance only because an unindexed reference to a
+// counted or for_each block resolves to several. A known value that does not
+// match is contradicted and never a link.
 func (pidx *planIndex) applyPlanSingleTarget(
 	unit *engine.ScopedUnit, res *engine.ScopedResource, attrPath, targetID string, hasOpen, direct bool,
 ) {
@@ -1460,7 +1464,7 @@ func (pidx *planIndex) applyPlanSingleTarget(
 	}
 	kind := planTargetMatchKind(res, attrPath, target)
 	if kind == planMatchPossible && direct && !strings.HasPrefix(target.Type, "terraform.") &&
-		planValueUnknownInPlace(res, attrPath) {
+		tfeval.ArgumentNamesType(attrPath, target.Type) && planValueUnknownInPlace(res, attrPath) {
 		kind = planMatchConfirmed
 	}
 	switch kind {

@@ -107,10 +107,11 @@ type QueryLoader struct {
 // safe for concurrent use.
 var preparedQueryCache sync.Map // map[uint64]*rego.PreparedEvalQuery
 
-// sharedPreparedQueryCache retains one co-compiled ruleset. A single-entry
-// cache is sufficient for the long-lived server's normal workload (the latest
-// backend rules and libraries) and bounds retained memory when rules, library
-// data, or Terraform module data changes between requests.
+// sharedPreparedQueryCache retains the latest co-compiled rulesets: one for
+// the legacy rules and one for the scoped rules, which compile with the scoped
+// libraries. That is the long-lived server's normal workload (the latest
+// backend rules and libraries), and the bound limits retained memory when
+// rules, library data, or Terraform module data change between requests.
 const maxSharedQueryCacheEntries = 2
 
 var sharedPreparedQueryCache struct {
@@ -2740,9 +2741,8 @@ func prepareUnbatchedSharedQueries(
 	}
 }
 
-// loadSharedQueriesCached returns the latest matching co-compiled ruleset.
-// Identical cold misses are coalesced by key, while different rulesets compile
-// concurrently. The mutex protects only the bounded single-entry cache.
+// storeSharedPreparedQueries caches prepared under key, evicting the oldest
+// entry beyond maxSharedQueryCacheEntries.
 func storeSharedPreparedQueries(key uint64, prepared map[int]*rego.PreparedEvalQuery) {
 	sharedPreparedQueryCache.Lock()
 	defer sharedPreparedQueryCache.Unlock()
@@ -2760,6 +2760,9 @@ func storeSharedPreparedQueries(key uint64, prepared map[int]*rego.PreparedEvalQ
 	sharedPreparedQueryCache.entries[key] = prepared
 }
 
+// loadSharedQueriesCached returns the latest matching co-compiled ruleset.
+// Identical cold misses are coalesced by key, while different rulesets compile
+// concurrently.
 func (q *QueryLoader) loadSharedQueriesCached(ctx context.Context, queries []model.QueryMetadata,
 	baseStores map[string]storage.Store, baseDataHashes map[string]uint64,
 ) (preparedQueries map[int]*rego.PreparedEvalQuery, cacheHit bool, err error) {

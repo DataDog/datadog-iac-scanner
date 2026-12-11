@@ -787,7 +787,7 @@ func TestMapper_UnmappedIndexOnlyWhenNeeded(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, address, lines.TFPlanResource.Address)
 			require.Equal(t, action, lines.TFPlanResource.PlanAction)
-			_, indexed := mapper.scopeFor(context.Background(), file).memo.Load(planResourceIndexMemo)
+			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
 			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
 
 			want, held := NewPlanResourceIndex(file.Lines()).attributeLineOf(
@@ -893,7 +893,7 @@ func TestMapper_UnmappedResourceLevelIndexOnlyWhenNeeded(t *testing.T) {
 			}))
 			require.True(t, ok)
 			require.Equal(t, tc.address, lines.TFPlanResource.Address)
-			_, indexed := mapper.scopeFor(context.Background(), file).memo.Load(planResourceIndexMemo)
+			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
 			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
 			require.Equal(t, want.Line, lines.Line)
 			require.Equal(t, want.VulnerablilityLocation, lines.VulnerablilityLocation)

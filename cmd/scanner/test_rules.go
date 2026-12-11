@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -401,7 +402,7 @@ func writeScopedFixtureGroup(subDir string, group, support []datadog.TestFile) (
 		if err != nil {
 			return nil, err
 		}
-		if !isTerraformSupportConfig(sup.FileName) {
+		if !tfpath.IsConfig(sup.FileName) {
 			continue
 		}
 		supDir := filepath.ToSlash(filepath.Dir(supRel))
@@ -412,64 +413,21 @@ func writeScopedFixtureGroup(subDir string, group, support []datadog.TestFile) (
 	return staged, nil
 }
 
-// resolveCalledModuleDirs parses static local module `source` paths starting
-// from root seeds (group fixtures + top-level support files) and walks
-// transitive local module calls (`./child -> ../shared`). All support files are
-// written to disk so `file()`/`templatefile()` calls always resolve, while only
-// genuinely called module directories are added to parsed file metadata so
-// uncalled support modules are never evaluated as stray roots.
+// resolveCalledModuleDirs returns the support directories the seeds (group
+// fixtures and top-level support files) call as local modules, transitively.
+// All support files are written to disk so `file()`/`templatefile()` calls
+// resolve, while only called module directories are parsed, so an uncalled
+// support module is never evaluated as a stray root.
 func resolveCalledModuleDirs(seeds, support []datadog.TestFile) map[string]bool {
-	filesByDir := make(map[string][]datadog.TestFile)
-	for _, sup := range support {
-		supRel := filepath.ToSlash(sup.FileName)
-		if !strings.Contains(supRel, "/") || !isTerraformSupportConfig(sup.FileName) {
-			continue
-		}
-		dir := filepath.ToSlash(filepath.Dir(supRel))
-		filesByDir[dir] = append(filesByDir[dir], sup)
+	files := make(map[string][]byte, len(seeds)+len(support))
+	names := make([]string, 0, len(seeds))
+	for _, f := range append(append([]datadog.TestFile(nil), seeds...), support...) {
+		files[filepath.ToSlash(f.FileName)] = f.Content
 	}
-	called := make(map[string]bool)
-	queue := make([]datadog.TestFile, 0, len(seeds))
-	queue = append(queue, seeds...)
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		curDir := filepath.ToSlash(filepath.Dir(filepath.ToSlash(cur.FileName)))
-		for _, src := range extractStaticLocalModuleSources(cur.FileName, cur.Content) {
-			targetDir := filepath.ToSlash(filepath.Clean(filepath.Join(curDir, src)))
-			if targetDir == "." || strings.HasPrefix(targetDir, "..") || called[targetDir] {
-				continue
-			}
-			called[targetDir] = true
-			queue = append(queue, filesByDir[targetDir]...)
-		}
+	for _, f := range seeds {
+		names = append(names, filepath.ToSlash(f.FileName))
 	}
-	return called
-}
-
-// extractStaticLocalModuleSources returns the local module sources a support or
-// fixture configuration file calls, read as the resolver reads them.
-func extractStaticLocalModuleSources(name string, content []byte) []string {
-	if !isTerraformSupportConfig(name) {
-		return nil
-	}
-	var out []string
-	for _, src := range resolver.ConfigModuleSources(content, name) {
-		if isLocalModuleSource(src) {
-			out = append(out, src)
-		}
-	}
-	return out
-}
-
-func isLocalModuleSource(src string) bool {
-	return strings.HasPrefix(src, "./") || strings.HasPrefix(src, "../")
-}
-
-func isTerraformSupportConfig(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.HasSuffix(lower, ".tf") || strings.HasSuffix(lower, ".tofu") ||
-		strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json")
+	return resolver.CalledLocalModuleDirs(names, files)
 }
 
 func writeFixtureFile(root, rel string, content []byte) (string, error) {

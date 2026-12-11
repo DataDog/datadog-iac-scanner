@@ -355,7 +355,7 @@ func (e *hclRootEdges) declaresAll(rootModule map[string]interface{}) bool {
 }
 
 func (r *planHCLRoots) register(
-	ctx context.Context, repoPath string, b tfaddress.Block, file string, line, column int, body *hclsyntax.Body,
+	_ context.Context, repoPath string, b tfaddress.Block, file string, line, column int, body *hclsyntax.Body,
 ) {
 	r.mu.Lock()
 	if r.registry == nil {
@@ -387,7 +387,7 @@ func (r *planHCLRoots) registerModuleResource(ctx context.Context, repoPath stri
 // the plan at planPath, resolved against the roots registered without an
 // address registry by a mapper with opts, "" when none or several match.
 func (r *planHCLRoots) rootDir(
-	ctx context.Context, planPath string, rootModule map[string]interface{}, opts func() planmap.Options,
+	_ context.Context, planPath string, rootModule map[string]interface{}, opts func() planmap.Options,
 ) string {
 	r.mu.Lock()
 	if r.registry == nil {
@@ -399,7 +399,7 @@ func (r *planHCLRoots) rootDir(
 	}
 	mapper := r.mapper
 	r.mu.Unlock()
-	return mapper.ScopeForPlan(ctx, planPath, func() *planmap.ConfigModule { return planmap.ConfigModuleOf(rootModule) }).RootDir()
+	return mapper.ScopeForPlan(planPath, func() *planmap.ConfigModule { return planmap.ConfigModuleOf(rootModule) }).RootDir()
 }
 
 func cloneTypedEdges(m tfeval.TypedEdgeMap) tfeval.TypedEdgeMap {

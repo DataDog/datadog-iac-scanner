@@ -6,7 +6,6 @@
 package planmap
 
 import (
-	"context"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -541,7 +540,7 @@ func TestConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			root := i % roots
-			scope := mapper.ScopeForPlan(context.Background(), fmt.Sprintf("/repo/plans/%d.json", root), func() *ConfigModule {
+			scope := mapper.ScopeForPlan(fmt.Sprintf("/repo/plans/%d.json", root), func() *ConfigModule {
 				return &ConfigModule{Resources: []string{"aws_instance.web", fmt.Sprintf("aws_s3_bucket.b%d", root)}}
 			})
 			got, ok := scope.Lookup("aws_instance.web[0]")
@@ -676,7 +675,7 @@ func (r *testRegistry) ScopeForPlan(planPath string, root func() *ConfigModule) 
 	if r.mapper == nil {
 		r.mapper = New(r.AddressRegistry, r.opts)
 	}
-	return r.mapper.ScopeForPlan(context.Background(), planPath, root)
+	return r.mapper.ScopeForPlan(planPath, root)
 }
 
 // tfeval names files with the OS separator, which a registered location may not use.

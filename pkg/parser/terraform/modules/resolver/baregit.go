@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1442,11 +1443,48 @@ func (a *sparseArchive) localModuleArchiveSubdirs(ctx context.Context, moduleDir
 
 // ConfigModuleSources returns the literal module sources a configuration file
 // declares, in native or JSON syntax.
-func ConfigModuleSources(src []byte, path string) []string {
-	if tfpath.IsJSONConfig(path) {
+func ConfigModuleSources(src []byte, name string) []string {
+	if tfpath.IsJSONConfig(name) {
 		return jsonModuleSources(src)
 	}
-	return localModuleSources(src, path)
+	return localModuleSources(src, name)
+}
+
+// CalledLocalModuleDirs returns the directories, relative and slash-separated,
+// of the local modules the configuration files seeds call, directly or through
+// other called modules (`./child` calling `../shared`). files maps each
+// candidate file's relative slash path to its content; a seed is a key of files
+// or a file of its own named in seeds with its content in files. Calls that
+// leave the root (`../` above it) are ignored.
+func CalledLocalModuleDirs(seeds []string, files map[string][]byte) map[string]bool {
+	byDir := make(map[string][]string)
+	for name := range files {
+		if tfpath.IsConfig(name) {
+			dir := path.Dir(name)
+			byDir[dir] = append(byDir[dir], name)
+		}
+	}
+	called := make(map[string]bool)
+	queue := append([]string(nil), seeds...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if !tfpath.IsConfig(cur) {
+			continue
+		}
+		for _, src := range ConfigModuleSources(files[cur], cur) {
+			if !strings.HasPrefix(src, "./") && !strings.HasPrefix(src, "../") {
+				continue
+			}
+			dir := path.Clean(path.Join(path.Dir(cur), src))
+			if dir == "." || strings.HasPrefix(dir+"/", "../") || called[dir] {
+				continue
+			}
+			called[dir] = true
+			queue = append(queue, byDir[dir]...)
+		}
+	}
+	return called
 }
 
 // jsonModuleSources reads the "module" object of a JSON configuration file.

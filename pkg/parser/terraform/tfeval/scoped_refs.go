@@ -218,6 +218,18 @@ func LiteralMatchIsCertain(refType, refAttr, refProvider string, refRegion Effec
 	return refRegion.Known && cand.Region.Known && refRegion.Name == cand.Region.Name
 }
 
+// ArgumentNamesType reports whether the argument attr (its last path segment)
+// names a resource of type resType, as for a literal-name link
+// (literalArgNamesType). A Plan JSON reference cannot tell a bare reference from
+// a template that embeds it, so the plan producer certifies a reference only
+// through such an argument.
+func ArgumentNamesType(attr, resType string) bool {
+	if i := strings.LastIndex(attr, "."); i >= 0 {
+		attr = attr[i+1:]
+	}
+	return literalArgNamesType(attr, resType)
+}
+
 // literalArgNamesType reports whether the argument attr names a resource of
 // type resType: it is one of the identity arguments, or it names the type by
 // one of the short names of the type (the type minus its provider prefix, minus
@@ -244,6 +256,11 @@ func literalArgNamesType(attr, resType string) bool {
 		shorts = append(shorts, resType[i+1:])
 	}
 	for _, short := range shorts {
+		if long, ok := literalShortNameAliases[short]; ok {
+			shorts = append(shorts, long)
+		}
+	}
+	for _, short := range shorts {
 		for _, suffix := range literalNameSuffixes {
 			form := short + suffix
 			if attr == form || strings.HasSuffix(attr, "_"+form) {
@@ -254,10 +271,16 @@ func literalArgNamesType(attr, resType string) bool {
 	return false
 }
 
+// literalShortNameAliases are the spelled-out names arguments use for the
+// abbreviated types: aws_lb and aws_alb are named by load_balancer_arn.
+var literalShortNameAliases = map[string]string{"lb": loadBalancerName, "alb": loadBalancerName}
+
+const loadBalancerName = "load_balancer"
+
 // literalNameSuffixes are the suffixes an argument naming a resource by a short
 // type name may carry: the name itself, and its identifier, name or ARN, singular
 // or plural.
-var literalNameSuffixes = []string{"", "_id", "_ids", "_name", "_names", "_arn", "_arns"}
+var literalNameSuffixes = []string{"", "_id", "_ids", "_name", "_names", "_arn", "_arns", "_url"}
 
 // isAWSType reports whether resType is an AWS resource, which is region-scoped.
 func isAWSType(resType string) bool {

@@ -3,8 +3,9 @@
 A scoped rule is a Rego module with a partial set rule `results`. The scanner
 evaluates it against `input.resources`, a view of the configuration (or plan)
 in which every value the scanner knows about is marked as known, absent or
-unknown. Scoped rules read that view only through the helpers of
-`data.datadog.scoped`, and build findings with `data.datadog.output`.
+unknown. Scoped rules decide absence, unknowns and links through the helpers of
+`data.datadog.scoped`, share cloud policy through `data.datadog.policy`, and
+build findings with `data.datadog.output`.
 
 ```rego
 package datadog
@@ -49,6 +50,8 @@ Resource = {
   unknown before apply, and a nested array or object mirrors the shape of
   `attrs`. A value written as a reference to an unknown value (a variable with no
   default, a computed attribute of another resource) is unknown at its path.
+  `{"_block": true}` at a path marks a block that may exist but whose content
+  is not known (a labeled `dynamic` with an unknown `for_each`).
 - `computed` and `computed_unknowns` hold values the scanner derives (see
   [Computed keys](#computed-keys)). They follow the same convention as `attrs`
   and `unknowns`.
@@ -56,8 +59,14 @@ Resource = {
   path>]` lists the addresses this resource references. `inferred_refs` are
   the possible links (a literal that matches one of several instances, a plan
   reference that is not a direct reference to one instance, or one made by a
-  conditional module call). A plan reference is certain when it is direct and
-  the value is unknown, or known to be the target's identity. `referenced_by` and
+  conditional module call). A plan reference is certain when its value is known
+  to be the target's identity, or when it is unknown, the reference is direct (a
+  resource or data source, or a variable or module output passing one on, to a
+  single instance) and the argument names the target's type, as for a literal
+  link: Plan JSON lists an expression's references, not its shape, so a template
+  embedding an ID reads like a bare reference. A plan reference to every
+  instance of a counted resource, or to a `terraform.*` pseudo type, stays
+  possible. `referenced_by` and
   `inferred_referenced_by` are the same edges read from the other side:
   `referenced_by[<from type>][<dotted path>]` lists the resources that reference
   this one.
@@ -87,9 +96,11 @@ that depend on the iterator in `unknowns`.
 3. **Absence requires completeness.** Absence is decided per type
    (`incomplete.types`), per reference (`incomplete.refs`), and for the whole
    unit only as a last resort (`incomplete.parse`).
-4. **Rules read only through helpers.** A rule does not read `attrs`,
-   `unknowns`, `refs` or the other fields directly. The Regal rules below flag
-   the direct reads.
+4. **Absence, unknowns and links go through helpers.** A rule may compare a
+   value of `attrs` or `computed` directly (`r.attrs.acl == "public-read"`):
+   an unknown value is not in `attrs`, so the comparison fails closed. It never
+   decides absence or a negation from a raw read, and never reads `unknowns`,
+   `refs` or the other edge fields. The Regal rules below flag those reads.
 5. **A finding a rule produced is never dropped** for lack of a source line.
 
 ## Helpers
@@ -142,8 +153,25 @@ The keys of `computed` and `computed_unknowns` the scanner writes:
 | `string_templates` | For each attribute whose string is a partly unknown template: `{prefix, suffix}`, the known literal parts. |
 | `effective_tags` | The tags of the resource merged with the provider's default tags, with the keys whose value is unknown in `computed_unknowns`. |
 | `filter_expr` | For a CloudWatch log metric filter, the parsed pattern. |
+| `routes_to_internet_gateway` | For an `aws_subnet`, whether the route table it uses routes to an internet gateway; unknown when an association, route or gateway is only possible or unknown. |
+| `pod_spec_path`, `containers` | For a Kubernetes workload, the path of its pod spec and its `container` and `init_container` blocks. |
 | `region` | For an AWS resource, the region it is created in: its own `region` argument, else its provider's region; unknown when the one that applies is. |
 | `provisioners` | The provisioner blocks of the resource. |
+
+A CloudWatch metric alarm also links to the log metric filters that may publish
+a metric it watches, under the pseudo path `metric` (`refs` or `inferred_refs`
+of type `aws_cloudwatch_log_metric_filter`).
+
+## Policy library
+
+`data.datadog.policy` holds cloud policy shared by rules, on top of the scoped
+helpers: IAM statements and principals (`is_allow`, `has_wildcard_principal`,
+`unconditional`, `principal_scoped_by_condition`, privilege-escalation actions),
+network exposure (`is_unrestricted_cidr`, `tcp_port_open_to_internet`,
+`port_range_has_sensitive_port`), managed KMS keys, weak ciphers, public ACLs and
+members, CloudWatch filter patterns and alarms (`cloudwatch_metric_monitored`),
+and the taggable resource types per provider. Its Rego tests are in
+`pkg/engine/testdata/scoped_libraries`.
 
 ## Pseudo types
 
@@ -180,10 +208,9 @@ The contract's Regal rules are in `pkg/scan/regalrules/datadog`, and
 `results` rule:
 
 - `results_raw_read`: reads of `unknowns`, `computed_unknowns`, `refs`,
-  `inferred_refs`, `referenced_by`, `inferred_referenced_by`, `open_blocks`
-  or `conditional`;
+  `inferred_refs`, `referenced_by` or `inferred_referenced_by`;
 - `results_not_attrs`: a negation over a raw read of `attrs`, unless the rule
-  first asks a helper about the same resource, or the read is an argument of
+  also asks a helper about the same resource, or the read is an argument of
   `object.get`;
 - `results_object_get_default`: `object.get` over `attrs` with a non-null
   default, which returns the default for an unknown value;

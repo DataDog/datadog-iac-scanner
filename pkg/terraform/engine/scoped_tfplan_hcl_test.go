@@ -220,6 +220,7 @@ func TestPlanLinkCertainty(t *testing.T) {
 		withVar    = `{"bucket":{"references":["var.enabled","aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
 		withCount  = `{"bucket":{"references":["count.index","aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
 		nested     = `{"logging":[{"target_bucket":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}]}`
+		otherArg   = `{"policy":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
 		targetKnow = `{"bucket":"b","id":"b-id"}`
 		targetUnk  = `{"bucket":"b"}`
 		none       = `{}`
@@ -239,6 +240,9 @@ func TestPlanLinkCertainty(t *testing.T) {
 		{"nested block the plan has, value unknown", "logging.target_bucket", nested, `{"logging":[{}]}`,
 			`{"logging":[{"target_bucket":true}]}`, targetUnk, `{"id":true}`, "certain"},
 		{"nested block with unknown existence", "logging.target_bucket", nested, none, `{"logging":true}`, targetUnk, `{"id":true}`, "possible"},
+		// Plan JSON does not tell `"${aws_s3_bucket.b.id}-x"` from `aws_s3_bucket.b.id`: only an
+		// argument naming the target's type makes the unknown value its identity.
+		{"argument not naming the target's type", "policy", otherArg, none, `{"policy":true}`, targetUnk, `{"id":true}`, "possible"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

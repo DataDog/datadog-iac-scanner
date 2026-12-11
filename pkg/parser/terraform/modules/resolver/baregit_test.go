@@ -905,3 +905,21 @@ func TestGitCommandFailureReporting(t *testing.T) {
 		require.Empty(t, unresolved.Code)
 	})
 }
+
+// CalledLocalModuleDirs follows local module calls from the seeds, through
+// HCL and JSON, transitively, and ignores remote sources, calls outside the
+// root and directories no one calls.
+func TestCalledLocalModuleDirs(t *testing.T) {
+	files := map[string][]byte{
+		"case/positive.tf":       []byte(`module "a" { source = "../mods/a" }`),
+		"mods/a/main.tf":         []byte(`module "b" { source = "../b" }`),
+		"mods/b/main.tf.json":    []byte(`{"module": {"c": {"source": "./c"}}}`),
+		"mods/b/c/main.tf":       []byte(`resource "x" "y" {}`),
+		"mods/unused/main.tf":    []byte(`resource "x" "y" {}`),
+		"case/remote.tf":         []byte(`module "r" { source = "terraform-aws-modules/vpc/aws" }`),
+		"case/outside.tf":        []byte(`module "o" { source = "../../elsewhere" }`),
+		"case/not_config.tfvars": []byte(`source = "./x"`),
+	}
+	got := CalledLocalModuleDirs([]string{"case/positive.tf", "case/remote.tf", "case/outside.tf", "case/not_config.tfvars"}, files)
+	require.Equal(t, map[string]bool{"mods/a": true, "mods/b": true, "mods/b/c": true}, got)
+}

@@ -181,15 +181,18 @@ func dataOrResourceType(kind, typ string) string {
 	return typ
 }
 
+// declarationType is the contract type of a declaration kind the header
+// patterns match: module, variable or output.
 func declarationType(kind string) string {
 	switch kind {
 	case tfaddress.KindModule:
 		return tfeval.ScopedTypeModule
 	case tfaddress.KindVariable:
 		return tfeval.ScopedTypeVariable
-	default:
+	case tfaddress.KindOutput:
 		return tfeval.ScopedTypeOutput
 	}
+	return ""
 }
 
 func indexFilesByID(files model.FileMetadatas) map[string]*model.FileMetadata {

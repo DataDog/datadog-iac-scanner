@@ -609,25 +609,6 @@ func templateExcludes(r *engine.ScopedResource, path []any, value string) bool {
 	return !re.MatchString(value)
 }
 
-// k8sPodSpecPaths are the paths of the pod spec of each Kubernetes workload
-// resource type.
-var k8sPodSpecPaths = map[string][]any{
-	"kubernetes_cron_job":                  {"spec", 0, "job_template", 0, "spec", 0, "template", 0, "spec", 0},
-	"kubernetes_cron_job_v1":               {"spec", 0, "job_template", 0, "spec", 0, "template", 0, "spec", 0},
-	"kubernetes_daemonset":                 {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_daemon_set_v1":             {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_deployment":                {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_deployment_v1":             {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_job":                       {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_job_v1":                    {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_pod":                       {"spec", 0},
-	"kubernetes_pod_v1":                    {"spec", 0},
-	"kubernetes_replication_controller":    {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_replication_controller_v1": {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_stateful_set":              {"spec", 0, "template", 0, "spec", 0},
-	"kubernetes_stateful_set_v1":           {"spec", 0, "template", 0, "spec", 0},
-}
-
 // k8sContainerKinds are the container blocks of a pod spec.
 var k8sContainerKinds = []string{"container", "init_container"}
 
@@ -638,7 +619,7 @@ var k8sContainerKinds = []string{"container", "init_container"}
 // dynamic block generates are not listed: rules see the same blocks
 // dd.blocks returns.
 func attachKubernetesContainers(u *engine.ScopedUnit) {
-	for typ, specPath := range k8sPodSpecPaths {
+	for typ, specPath := range tfeval.KubernetesPodSpecPaths {
 		for _, r := range u.Resources[typ] {
 			if _, ok := valueAt(r.Attrs, specPath).(map[string]any); !ok {
 				continue

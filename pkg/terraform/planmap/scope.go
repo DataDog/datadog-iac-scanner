@@ -6,7 +6,6 @@
 package planmap
 
 import (
-	"context"
 	"maps"
 	"path"
 	"slices"
@@ -14,10 +13,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
+	"github.com/rs/zerolog/log"
 )
 
 // How a PlanScope resolved the Terraform root of its plan.
@@ -115,7 +114,7 @@ type dirIndex struct {
 // content among the downloaded modules. This does not depend on where the plan file sits, so
 // plans kept apart from their root (a shared plans directory, or a plan received without its
 // checkout layout) still resolve.
-func (m *Mapper) ScopeForPlan(ctx context.Context, planPath string, root func() *ConfigModule) *PlanScope {
+func (m *Mapper) ScopeForPlan(planPath string, root func() *ConfigModule) *PlanScope {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
@@ -151,8 +150,7 @@ func (m *Mapper) ScopeForPlan(ctx context.Context, planPath string, root func() 
 		m.scopes = make(map[string]*PlanScope)
 	}
 	m.scopes[planPath] = scope
-	contextLogger := logger.FromContext(ctx)
-	contextLogger.Info().
+	log.Info().
 		Str("tfplanFile", planPath).
 		Str("strategy", scope.Strategy).
 		Str("rootDir", scope.RootDir()).

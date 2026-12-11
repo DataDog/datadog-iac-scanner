@@ -15,8 +15,6 @@ _internal_fields := {
 	"inferred_refs",
 	"referenced_by",
 	"inferred_referenced_by",
-	"open_blocks",
-	"conditional",
 }
 
 report contains violation if {
