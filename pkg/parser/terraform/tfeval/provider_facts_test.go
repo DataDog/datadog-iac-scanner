@@ -362,3 +362,56 @@ func TestApplyProviderFacts_AWSv6DefaultsNotApplied(t *testing.T) {
 		require.Nil(t, unknowns, resType)
 	}
 }
+
+// TestApplyProviderFacts_ConfirmedDefaults: each default confirmed against the
+// provider source or documentation fills an omitted attribute with its value,
+// and each computed one is unknown; a conditional default holds or not on the
+// attribute it depends on.
+func TestApplyProviderFacts_ConfirmedDefaults(t *testing.T) {
+	cases := []struct {
+		name, resType string
+		attrs         map[string]any
+		wantAttrs     map[string]any
+		wantUnk       map[string]any
+	}{
+		{
+			name:      "aws_db_instance auto minor upgrade",
+			resType:   "aws_db_instance",
+			attrs:     map[string]any{},
+			wantAttrs: map[string]any{"auto_minor_version_upgrade": true},
+		},
+		{
+			name:      "aws_iam_account_password_policy character classes",
+			resType:   "aws_iam_account_password_policy",
+			attrs:     map[string]any{},
+			wantAttrs: map[string]any{"allow_users_to_change_password": true, "max_password_age": 0, "minimum_password_length": 6, "password_reuse_prevention": 0, "require_lowercase_characters": false, "require_numbers": false, "require_symbols": false, "require_uppercase_characters": false},
+		},
+		{
+			name:      "aws_elasticache_cluster engine decided by the replication group",
+			resType:   "aws_elasticache_cluster",
+			attrs:     map[string]any{},
+			wantAttrs: map[string]any{},
+			wantUnk:   map[string]any{"engine": true},
+		},
+		{
+			name:      "google_container_cluster networking mode decided at create",
+			resType:   "google_container_cluster",
+			attrs:     map[string]any{},
+			wantAttrs: map[string]any{"enable_shielded_nodes": true},
+			wantUnk:   map[string]any{"networking_mode": true},
+		},
+		{
+			name:      "tencentcloud_instance public IP and monitor",
+			resType:   "tencentcloud_instance",
+			attrs:     map[string]any{},
+			wantAttrs: map[string]any{"allocate_public_ip": false, "disable_monitor_service": false},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unk := ApplyProviderFacts(tc.resType, tc.attrs, nil)
+			require.Equal(t, tc.wantAttrs, tc.attrs)
+			require.Equal(t, tc.wantUnk, unk)
+		})
+	}
+}

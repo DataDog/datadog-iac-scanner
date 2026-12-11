@@ -34,6 +34,7 @@ const (
 	factSiteConfigHTTP2      = "site_config.http2_enabled"
 
 	factAttrPublicNetworkAccess = "public_network_access_enabled"
+	factAttrPubliclyAccessible  = "publicly_accessible"
 )
 
 // ProviderFactSpec defines versioned provider facts owned by the scanner
@@ -215,6 +216,31 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 			"metadata_options.http_endpoint": "enabled",
 		},
 	},
+	"aws_db_instance": {
+		ProviderVersion: providerVerAWS6,
+		Defaults:        map[string]any{"auto_minor_version_upgrade": true},
+	},
+	"aws_ebs_encryption_by_default": {
+		ProviderVersion: providerVerAWS6,
+		Defaults:        map[string]any{"enabled": true},
+	},
+	"aws_guardduty_detector": {
+		ProviderVersion: providerVerAWS6,
+		Defaults:        map[string]any{"enable": true},
+	},
+	"aws_organizations_organization": {
+		ProviderVersion: providerVerAWS6,
+		Defaults:        map[string]any{"feature_set": "ALL"},
+	},
+	"aws_neptune_cluster_instance": {
+		ProviderVersion: providerVerAWS6,
+		Defaults:        map[string]any{factAttrPubliclyAccessible: false},
+	},
+	// engine is unset when a replication group is given: the group decides it.
+	"aws_elasticache_cluster": {
+		ProviderVersion:    providerVerAWS6,
+		UnknownWhenOmitted: []string{"engine"},
+	},
 	"aws_mq_broker": {
 		ProviderVersion: providerVerAWS6,
 		// aws@6 types logs.audit as a string; the provider documents both
@@ -261,12 +287,22 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 		ProviderVersion: providerVerGoogle6,
 		Defaults:        map[string]any{"direction": "INGRESS"},
 	},
-	"google_compute_instance": {ProviderVersion: providerVerGoogle6},
+	"google_compute_instance": {
+		ProviderVersion: providerVerGoogle6,
+		Defaults:        map[string]any{"can_ip_forward": false},
+	},
 	"google_compute_ssl_policy": {
 		ProviderVersion: providerVerGoogle6,
 		Defaults:        map[string]any{"min_tls_version": "TLS_1_0"},
 	},
-	"google_container_cluster": {ProviderVersion: providerVerGoogle6},
+	"google_container_cluster": {
+		ProviderVersion: providerVerGoogle6,
+		Defaults:        map[string]any{"enable_shielded_nodes": true},
+		// networking_mode is unknown in a Plan when omitted: the provider sets
+		// VPC_NATIVE at create only without a cluster_ipv4_cidr, and the API decides
+		// with one.
+		UnknownWhenOmitted: []string{"networking_mode"},
+	},
 	"google_container_node_pool": {
 		ProviderVersion: providerVerGoogle6,
 		Defaults:        map[string]any{"management.auto_upgrade": true},
@@ -331,6 +367,8 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 	"aws_cloudtrail": {
 		ProviderVersion: providerVerAWS6,
 		Defaults: map[string]any{
+			"enable_logging":                 true,
+			"include_global_service_events":  true,
 			"enable_log_file_validation":     false,
 			"is_multi_region_trail":          false,
 			"event_selector.read_write_type": "All",
@@ -494,12 +532,18 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 	"aws_iam_account_password_policy": {
 		// The three are unknown in a Plan when omitted; the IAM API documents their
 		// defaults (UpdateAccountPasswordPolicy): passwords never expire (0), 6
-		// characters, no reuse prevention (0).
+		// characters, no reuse prevention (0). The provider sends false for each
+		// character class that is omitted.
 		ProviderVersion: providerVerAWS6,
 		Defaults: map[string]any{
-			"max_password_age":          0,
-			"minimum_password_length":   6,
-			"password_reuse_prevention": 0,
+			"allow_users_to_change_password": true,
+			"max_password_age":               0,
+			"minimum_password_length":        6,
+			"password_reuse_prevention":      0,
+			"require_lowercase_characters":   false,
+			"require_numbers":                false,
+			"require_symbols":                false,
+			"require_uppercase_characters":   false,
 		},
 	},
 	"data.aws_iam_policy_document": {
@@ -636,10 +680,15 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 	},
 	"alicloud_ram_account_password_policy": {
 		ProviderVersion: providerVerAlicloud2,
+		// The require_* defaults are documented as true.
 		Defaults: map[string]any{
-			"max_password_age":          0,
-			"minimum_password_length":   12,
-			"password_reuse_prevention": 0,
+			"require_numbers":              true,
+			"require_symbols":              true,
+			"require_lowercase_characters": true,
+			"require_uppercase_characters": true,
+			"max_password_age":             0,
+			"minimum_password_length":      12,
+			"password_reuse_prevention":    0,
 		},
 	},
 	// A Plan leaves retain_stacks null when omitted; the provider documents
@@ -676,7 +725,17 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 	"tencentcloud_mysql_instance": {
 		ProviderVersion: providerVerTencentcloud1,
 		Defaults: map[string]any{
-			"intranet_port": 3306,
+			"internet_service": 0,
+			"intranet_port":    3306,
+		},
+	},
+	// The provider documents allocate_public_ip's default, false, and its create
+	// sends the monitor flag as the negation of disable_monitor_service.
+	"tencentcloud_instance": {
+		ProviderVersion: providerVerTencentcloud1,
+		Defaults: map[string]any{
+			"allocate_public_ip":      false,
+			"disable_monitor_service": false,
 		},
 	},
 })
