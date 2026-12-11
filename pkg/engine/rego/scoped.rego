@@ -16,19 +16,23 @@ blocks(resource, path) := val if {
 	is_object(val)
 } else := []
 
-# is_block_absent(resource, path) is true when no block exists at path and
-# neither path nor an ancestor is unknown.
+# is_block_absent(resource, path) is true when no block exists at path,
+# neither path nor an ancestor is unknown, and the unit was read completely
+# (not incomplete.parse).
 is_block_absent(resource, path) if {
 	count(blocks(resource, path)) == 0
 	not has_unknown(resource, "attrs", path)
+	not input.incomplete.parse == true
 }
 
 # is_absent(resource, path) is true when no value exists at path: it is not
 # set and has no provider default the scanner knows (the scanner puts those
-# in attrs, as Plan JSON does), and neither path nor an ancestor is unknown.
+# in attrs, as Plan JSON does), neither path nor an ancestor is unknown, and
+# the unit was read completely (not incomplete.parse).
 is_absent(resource, path) if {
 	not _has_path(resource.attrs, path)
 	not has_unknown(resource, "attrs", path)
+	not input.incomplete.parse == true
 }
 
 # attr_or_default(resource, path, fallback) returns the known value at path,

@@ -23,6 +23,14 @@ test_is_absent_respects_unknowns if {
 	not dd.is_absent({"attrs": {}, "unknowns": {"_block": true}}, ["kms_key_id"])
 }
 
+# A unit the scanner could not read completely proves no absence.
+test_absence_needs_a_complete_parse if {
+	not dd.is_absent({"attrs": {}}, ["kms_key_id"]) with input as {"incomplete": {"parse": true}}
+	not dd.is_block_absent({"attrs": {}}, ["logging"]) with input as {"incomplete": {"parse": true}}
+	not dd.attr_or_default({"attrs": {}}, ["enabled"], false) with input as {"incomplete": {"parse": true}}
+	dd.is_absent({"attrs": {}}, ["kms_key_id"]) with input as {"incomplete": {"parse": false}}
+}
+
 # A dynamic block with an unknown for_each is a block built from its content:
 # it is present, and no block may be absent while it may exist.
 test_is_block_absent_respects_unknown_ancestors if {
