@@ -125,6 +125,19 @@ func TestPlanDirSymlink(t *testing.T) {
 	}
 }
 
+func TestPlanDirWalkRootsBeneathLinkedAncestor(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "workspace", "plans"), 0o755))
+	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "alias")))
+
+	plans := filepath.Join(repo, "alias", "workspace", "plans")
+	d := NewPlanDir(repo, plans)
+	require.Equal(t, []string{plans}, d.WalkRoots([]string{filepath.Join(repo, "alias", "workspace")}),
+		"a scan beneath the link walks the plan directory by the link's spelling")
+	require.Equal(t, []string{filepath.Join(repo, "generated", "workspace", "plans")}, d.WalkRoots([]string{repo}),
+		"a repository scan walks the target, as the main walk")
+}
+
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
 	repo := t.TempDir()
 	write := func(p string) string {

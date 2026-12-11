@@ -364,8 +364,10 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 	for name, tc := range map[string]struct {
 		scanPath, planDir, gitignore string
 		fileLink                     bool
-		onlyPaths, ignorePaths       []string
-		files                        int
+		// extraDir gets a copy of the plan for this case only.
+		extraDir               string
+		onlyPaths, ignorePaths []string
+		files                  int
 	}{
 		"only-paths without plan dir":        {onlyPaths: infra, files: 1},
 		"only-paths":                         {onlyPaths: infra, planDir: "plans", files: 3},
@@ -380,6 +382,9 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		"ignore through the plan dir link":   {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
 		"repository link as plan dir":        {onlyPaths: infra, planDir: "self", files: 1},
 		"scan starting at the plan dir link": {scanPath: "linked", ignorePaths: []string{"**/*.json"}, planDir: "linked", files: 0},
+		"scan beneath the link to the plan dir": {
+			scanPath: "linked/workspace", extraDir: "generated/workspace/plans", onlyPaths: infra, planDir: "linked/workspace/plans", files: 1,
+		},
 		"ignored file link as scanned path": {
 			scanPath: "plans/latest.json", fileLink: true, ignorePaths: []string{"plans/latest.json"}, planDir: "plans", files: 1,
 		},
@@ -389,6 +394,12 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 				gitignore := filepath.Join(repo, ".gitignore")
 				require.NoError(t, os.WriteFile(gitignore, []byte(tc.gitignore), 0o600))
 				t.Cleanup(func() { require.NoError(t, os.Remove(gitignore)) })
+			}
+			if tc.extraDir != "" {
+				dir := filepath.Join(repo, filepath.FromSlash(tc.extraDir))
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "tfplan.json"), plan, 0o600))
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(filepath.Join(repo, "generated", "workspace"))) })
 			}
 			if tc.fileLink {
 				link := filepath.Join(repo, "plans", "latest.json")

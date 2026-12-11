@@ -129,6 +129,9 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 			root = abs
 		case pathWithin(abs, base):
 			root = base
+		// A scanned path beneath a link reaches the plan directory by its own spelling.
+		case pathWithin(abs, d.abs):
+			root = d.abs
 		}
 		if root == "" {
 			continue
