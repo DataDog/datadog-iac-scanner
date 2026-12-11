@@ -310,14 +310,13 @@ func (c *consumption) rendered(generated map[string]struct{}, reads []string, lo
 	embedded := sourceFiles(produced)
 	delivered := sourceFiles(stored)
 	for _, p := range reads {
-		if kustomize.IsKustomizationFile(filepath.Base(p)) {
-			dirs := loadedDirs[p]
-			if len(dirs) == 0 {
-				dirs = []string{filepath.Dir(p)}
-			}
-			for _, d := range dirs {
-				c.covered[absPath(d)] = struct{}{}
-			}
+		// A kustomization is known by its entry: a link may name any file.
+		dirs := loadedDirs[p]
+		if len(dirs) == 0 && kustomize.IsKustomizationFile(filepath.Base(p)) {
+			dirs = []string{filepath.Dir(p)}
+		}
+		for _, d := range dirs {
+			c.covered[absPath(d)] = struct{}{}
 		}
 		if _, ok := dropped[p]; ok {
 			continue

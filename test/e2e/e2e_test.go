@@ -1198,6 +1198,20 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Contains(t, got, kustomizeFinding{"shared/privileged.yaml", "", 11})
 	})
 
+	t.Run("a patch of a kustomization linked to an ordinary file name is not scanned as a manifest", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "symlink:settings.yaml",
+			"overlays/stage/settings.yaml":      "resources:\n  - ../../base\npatches:\n  - path: privileged.yaml\n",
+			"overlays/stage/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		for _, f := range got {
+			require.NotEqual(t, "overlays/stage/privileged.yaml", f.file, "the render covers the patch: %v", got)
+		}
+		require.NotEmpty(t, got)
+	})
+
 	t.Run("a component's own patch stays when only a link to it renders", func(t *testing.T) {
 		component := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: patch.yaml\n"
 		got, _ := scanKustomize(t, map[string]string{
