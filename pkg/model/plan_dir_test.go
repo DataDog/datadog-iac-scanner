@@ -101,10 +101,14 @@ func TestPlanDirSymlink(t *testing.T) {
 	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
 	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo}),
 		"the walk does not follow links: the target is walked")
-	require.Empty(t, NewPlanDir(repo, filepath.Join(repo, "self")).WalkRoots([]string{repo}),
-		"a link to the repository root is not resolved to the whole repository")
-	require.Empty(t, d.WalkRoots([]string{filepath.Join(repo, "plans")}),
-		"a scan starting at the link walks nothing, as the main walk")
+	self := filepath.Join(repo, "self")
+	require.Equal(t, []string{self}, NewPlanDir(repo, self).WalkRoots([]string{repo}),
+		"a link to the repository root is left to the walk, which does not follow it")
+	require.Equal(t, []string{filepath.Join(repo, "plans")}, d.WalkRoots([]string{filepath.Join(repo, "plans")}),
+		"a scan starting at the link is left to the walk, as the main walk")
+	require.Equal(t, []string{filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
+		d.WalkRoots([]string{filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")}),
+		"a link root does not cover its target")
 	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans", "prod"), 0o755))
 	linkedProd := filepath.Join(repo, "plans", "prod")
 	require.Equal(t, []string{linkedProd}, d.WalkRoots([]string{linkedProd}), "a scan through the link keeps its spelling")

@@ -358,6 +358,7 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 	}
 	// The walk does not follow links: it finds the plans of linked at generated/.
 	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "linked")))
+	require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
 
 	infra := []string{"infra"}
 	for name, tc := range map[string]struct {
@@ -366,17 +367,19 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		onlyPaths, ignorePaths       []string
 		files                        int
 	}{
-		"only-paths without plan dir":      {onlyPaths: infra, files: 1},
-		"only-paths":                       {onlyPaths: infra, planDir: "plans", files: 3},
-		"only-paths and ignored plan":      {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
-		"only-paths and symlinked plans":   {onlyPaths: infra, planDir: "linked", files: 2},
-		"ignore-paths without plan dir":    {ignorePaths: []string{"**/*.json"}, files: 3},
-		"ignore-paths":                     {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
-		"gitignore without plan dir":       {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
-		"gitignore":                        {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
-		"plan dir outside scanned path":    {scanPath: "infra", planDir: "plans", files: 1},
-		"repository as plan dir":           {onlyPaths: infra, planDir: ".", files: 5},
-		"ignore through the plan dir link": {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
+		"only-paths without plan dir":        {onlyPaths: infra, files: 1},
+		"only-paths":                         {onlyPaths: infra, planDir: "plans", files: 3},
+		"only-paths and ignored plan":        {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
+		"only-paths and symlinked plans":     {onlyPaths: infra, planDir: "linked", files: 2},
+		"ignore-paths without plan dir":      {ignorePaths: []string{"**/*.json"}, files: 3},
+		"ignore-paths":                       {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
+		"gitignore without plan dir":         {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
+		"gitignore":                          {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
+		"plan dir outside scanned path":      {scanPath: "infra", planDir: "plans", files: 1},
+		"repository as plan dir":             {onlyPaths: infra, planDir: ".", files: 5},
+		"ignore through the plan dir link":   {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
+		"repository link as plan dir":        {onlyPaths: infra, planDir: "self", files: 1},
+		"scan starting at the plan dir link": {scanPath: "linked", ignorePaths: []string{"**/*.json"}, planDir: "linked", files: 0},
 		"ignored file link as scanned path": {
 			scanPath: "plans/latest.json", fileLink: true, ignorePaths: []string{"plans/latest.json"}, planDir: "plans", files: 1,
 		},

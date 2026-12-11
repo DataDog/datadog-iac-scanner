@@ -8,7 +8,6 @@ package model
 import (
 	"cmp"
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -134,12 +133,6 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		if root == "" {
 			continue
 		}
-		// As for the scanned paths, the walk reads a file link it starts at but not a directory link.
-		if info, err := os.Lstat(root); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			if target, err := os.Stat(root); err != nil || target.IsDir() {
-				continue
-			}
-		}
 		if !slices.Contains(roots, root) {
 			roots = append(roots, root)
 		}
@@ -148,12 +141,13 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 }
 
 // dropCoveredRoots drops the roots whose real location lies within another root's.
+// A root that is a link stays where it is: the walk does not follow it, as for the scanned paths.
 func dropCoveredRoots(roots []string) []string {
 	reals := make([]string, len(roots))
 	for i, r := range roots {
 		reals[i] = r
-		if resolved, err := filepath.EvalSymlinks(r); err == nil {
-			reals[i] = resolved
+		if dir, err := filepath.EvalSymlinks(filepath.Dir(r)); err == nil {
+			reals[i] = filepath.Join(dir, filepath.Base(r))
 		}
 	}
 	var out []string
