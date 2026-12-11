@@ -4,16 +4,20 @@ import rego.v1
 
 import data.datadog.scoped as dd
 
-is_allow(stmt) if {
-	object.get(stmt, "Effect", "Allow") == "Allow"
-}
+# is_allow(stmt) is true when the statement's Effect is "Allow". IAM requires an
+# Effect, so a statement without one is not an Allow. Every statement helper
+# below that answers a grant question requires it.
+is_allow(stmt) if stmt.Effect == "Allow"
 
-# has_wildcard_principal is true when stmt explicitly grants to "*" (bare "*",
-# bare array ["*"], any Principal map value equal to "*", or an AWS root ARN
-# with wildcard account).
-has_wildcard_principal(stmt) if {
-	stmt.Principal == "*"
-}
+# is_deny(stmt) is true when the statement's Effect is "Deny".
+is_deny(stmt) if stmt.Effect == "Deny"
+
+# has_wildcard_principal(stmt) is true when the Principal of stmt, whatever its
+# Effect, names every principal: bare "*", bare array ["*"], any Principal map
+# value equal to "*", or an AWS root ARN with a wildcard account. It answers a
+# question about the statement's shape; grants_to_any_principal answers whether
+# an Allow grants to anyone.
+has_wildcard_principal(stmt) if stmt.Principal == "*"
 
 has_wildcard_principal(stmt) if {
 	is_array(stmt.Principal)
@@ -44,174 +48,120 @@ _is_wildcard_principal_str(s) if {
 	regex.match(`^arn:[^:]+:iam::\*:root$`, s)
 }
 
-# has_any_principal matches has_wildcard_principal, statements that omit
-# Principal altogether (without NotPrincipal), and Allow statements with a
-# NotPrincipal: those grant every principal except the ones listed.
-has_any_principal(stmt) if {
+# grants_to_any_principal(stmt) is true when the Allow statement stmt grants to
+# any principal: its Principal is a wildcard (has_wildcard_principal), or it has
+# a NotPrincipal, which grants every principal but the ones listed. A statement
+# that omits Principal is not counted: identity policies omit it, and a resource
+# policy that omits it is for the rule to judge.
+grants_to_any_principal(stmt) if {
+	is_allow(stmt)
 	has_wildcard_principal(stmt)
 }
 
-has_any_principal(stmt) if {
-	not stmt.Principal
-	not stmt.NotPrincipal
-}
-
-has_any_principal(stmt) if {
+grants_to_any_principal(stmt) if {
 	is_allow(stmt)
 	stmt.NotPrincipal
 }
 
-has_wildcard_action(stmt, service_prefix) if {
-	some act in _as_list(stmt.Action)
-	is_string(act)
-	_matches_wildcard_action(lower(act), lower(service_prefix))
-}
-
-_matches_wildcard_action("*", _)
-
-_matches_wildcard_action(act, prefix) if {
-	prefix != ""
-	act == sprintf("%s:*", [prefix])
-}
-
+# has_wildcard_resource(stmt) is true when a Resource of stmt is "*", whatever
+# its Effect.
 has_wildcard_resource(stmt) if {
 	some r in _as_list(stmt.Resource)
 	r == "*"
 }
 
-# action_matches(pattern, action) is true when the IAM action pattern matches
+# names_action(stmt, action) is true when statement stmt applies to the
+# action, whatever its Effect, compared as allows_action compares it: an
+# Action of stmt covers the action or is covered by it, or stmt has a
+# NotAction that does not cover it.
+names_action(stmt, action) if {
+	some pattern in _as_list(stmt.Action)
+	is_string(pattern)
+	_globs_overlap(pattern, action)
+}
+
+names_action(stmt, action) if {
+	stmt.NotAction
+	not _matches_any_action(stmt.NotAction, action)
+}
+
+# allows_action(stmt, action) is true when the Allow statement stmt grants the
+# action, compared case-insensitively as IAM globs. action is an action name,
+# such as s3:GetObject, or a glob that names a family of them, such as s3:Get*
+# for every action whose name starts with Get: one Action of stmt matches when
+# it covers the name or the name covers it, so s3:GetObject and s3:* both match
+# s3:Get*. A statement with NotAction grants the action unless its NotAction
+# covers it. Use allows_all_actions to ask whether a whole service is granted.
+allows_action(stmt, action) if {
+	is_allow(stmt)
+	names_action(stmt, action)
+}
+
+# _globs_overlap(pattern, action) is true when one glob covers the other's
+# names: the pattern covers the action, or the action covers the pattern. The
+# action is a literal name in most calls, so only the first direction matters.
+_globs_overlap(pattern, action) if _action_matches(pattern, action)
+
+_globs_overlap(pattern, action) if _action_matches(action, pattern)
+
+# _action_matches(pattern, action) is true when the IAM action pattern matches
 # the action name, ignoring case. As in IAM, the pattern may use the * and ?
 # wildcards: s3:Get* matches s3:GetObject, and * matches every action.
-action_matches(pattern, action) if {
+_action_matches(pattern, action) if {
 	# Only IAM's * and ? wildcards reach glob.match, as in
 	# _iam_stringlike_matches_anonymous.
 	regex.match(`^[A-Za-z0-9:*?_.-]+$`, pattern)
 	glob.match(lower(pattern), [], lower(action))
 }
 
-# allows_action(stmt, action) is true when the Allow statement stmt grants the
-# IAM action name action, such as s3:GetObject: one of its Action patterns
-# matches it, or, for a statement with NotAction, none of its patterns does.
-allows_action(stmt, action) if {
-	is_allow(stmt)
-	some pattern in _as_list(stmt.Action)
-	is_string(pattern)
-	action_matches(pattern, action)
-}
-
-allows_action(stmt, action) if {
-	is_allow(stmt)
-	stmt.NotAction
-	not _matches_any_action(stmt.NotAction, action)
-}
-
 _matches_any_action(patterns, action) if {
 	some pattern in _as_list(patterns)
 	is_string(pattern)
-	action_matches(pattern, action)
+	_action_matches(pattern, action)
 }
 
-# allows_all_actions(stmt) is true when the Allow statement stmt grants every
-# action with Action "*".
-allows_all_actions(stmt) if {
-	is_allow(stmt)
-	"*" in _as_list(stmt.Action)
-}
-
-# allows_action_family(stmt, service, verb) is true when the Allow statement stmt
-# grants some action of service whose name starts with verb, such as delete for
-# s3:DeleteObject or s3:DeleteBucket. The name of an action is matched as an IAM
-# glob: the literal part of its pattern before the first wildcard must start with
-# verb, or be a prefix of it (s3:* and s3:Del* both name a delete action). A
-# NotAction statement grants the family unless its NotAction covers the family.
-allows_action_family(stmt, service, verb) if {
+# allows_all_actions(stmt, service) is true when the Allow statement stmt grants
+# every action of service: an Action of "<service>:*" (case-insensitive), or of
+# "*", which grants every service. With service "", a wildcard of any one
+# service counts; with service "*", only "*" counts (every action of every
+# service, full administrator access). A NotAction grants every action of a
+# service it does not cover, and never every action of every service.
+allows_all_actions(stmt, service) if {
 	is_allow(stmt)
 	some pattern in _as_list(stmt.Action)
-	is_string(pattern)
-	_pattern_names_family(lower(pattern), lower(service), lower(verb))
+	_covers_service(lower(pattern), lower(service))
 }
 
-allows_action_family(stmt, service, verb) if {
+allows_all_actions(stmt, service) if {
 	is_allow(stmt)
 	stmt.NotAction
-	not _matches_any_action(stmt.NotAction, sprintf("%s:%s*", [service, verb]))
+	service != "*"
+	not _matches_any_action(stmt.NotAction, _service_wildcard(service))
 }
 
-_pattern_names_family("*", _, _)
+_covers_service("*", _)
 
-_pattern_names_family(pattern, service, verb) if {
-	startswith(pattern, sprintf("%s:", [service]))
-	literal := _literal_prefix(substring(pattern, count(service) + 1, -1))
-	startswith(literal, verb)
+_covers_service(pattern, "") if endswith(pattern, ":*")
+
+_covers_service(pattern, service) if {
+	service != ""
+	pattern == sprintf("%s:*", [service])
 }
 
-_pattern_names_family(pattern, service, verb) if {
-	startswith(pattern, sprintf("%s:", [service]))
-	literal := _literal_prefix(substring(pattern, count(service) + 1, -1))
-	startswith(verb, literal)
-}
+_service_wildcard("") := "*"
 
-_literal_prefix(name) := split(split(name, "*")[0], "?")[0]
+_service_wildcard(service) := sprintf("%s:*", [service]) if service != ""
 
-# allows_service_wildcard(stmt) is true when the Allow statement stmt grants every
-# action of a service ("<service>:*") or every action ("*").
-allows_service_wildcard(stmt) if {
-	is_allow(stmt)
-	some act in _as_list(stmt.Action)
-	act == "*"
-}
-
-allows_service_wildcard(stmt) if {
-	is_allow(stmt)
-	some act in _as_list(stmt.Action)
-	is_string(act)
-	endswith(act, ":*")
-}
-
-# action_in_service(stmt, service) is true when an Action of stmt is an action
-# of service, such as s3:GetObject or s3:*, or the "*" wildcard, which covers
-# every service.
-action_in_service(stmt, _) if {
-	some act in _as_list(stmt.Action)
-	is_string(act)
-	lower(act) == "*"
-}
-
-action_in_service(stmt, service) if {
-	some act in _as_list(stmt.Action)
-	is_string(act)
-	startswith(lower(act), sprintf("%s:", [lower(service)]))
-}
-
-# has_not_action(stmt) is true when stmt has a NotAction instead of an Action.
-has_not_action(stmt) if stmt.NotAction
-
-# aws_principal(stmt) is the value of Principal.AWS of stmt, or null when it has
-# none.
-aws_principal(stmt) := object.get(stmt, ["Principal", "AWS"], null)
-
-# has_wildcard_service_principal(stmt) is true when Principal.Service of stmt is
-# or lists "*".
-has_wildcard_service_principal(stmt) if _is_or_lists_wildcard(object.get(stmt, ["Principal", "Service"], null))
-
-# has_non_aws_principal(stmt) is true when stmt grants to principals other than
-# AWS accounts and roles: NotPrincipal grants every principal but those listed,
-# and a Principal of another type, such as Service, names other principals.
-has_non_aws_principal(stmt) if stmt.NotPrincipal
-
-has_non_aws_principal(stmt) if {
-	is_object(object.get(stmt, "Principal", null))
-	some principal_type, _ in stmt.Principal
-	principal_type != "AWS"
-}
-
-# unscoped(res, doc_attr, stmt_idx) is true when statement stmt_idx of the
-# policy document computed.doc_attr of res does not limit its principal by a
-# condition (see principal_scoped_by_condition), and no Condition of it is
-# unknown. A condition that does not limit the caller, such as one on
-# aws:SecureTransport, leaves the statement public, so it does not count.
-unscoped(res, doc_attr, stmt_idx) if {
+# unscoped_statement(res, doc_attr, stmt_idx) is true when statement stmt_idx of
+# the policy document computed.doc_attr of res is an Allow that does not limit
+# its principal by a condition (see principal_scoped_by_condition), and no
+# Condition of it is unknown. It does not look at the principal: a statement
+# with a Principal of one account is unscoped too. A condition that does not
+# limit the caller, such as one on aws:SecureTransport, leaves the statement
+# unscoped, so it does not count.
+unscoped_statement(res, doc_attr, stmt_idx) if {
 	stmt := res.computed[doc_attr].Statement[stmt_idx]
+	is_allow(stmt)
 	not dd.has_unknown_under(res, "computed", [doc_attr, "Statement", stmt_idx, "Condition"])
 	not principal_scoped_by_condition(stmt)
 }
@@ -225,15 +175,27 @@ statement_condition(stmt) := cond if {
 
 # condition_values(stmt, op, key) is the list of values of the condition of
 # stmt with operator op on key (a single value as a one item list). It is
-# undefined when the statement has no such condition.
+# undefined when the statement has no such condition. Compare the values as
+# text when the type may vary: a boolean true and the string "true" differ.
 condition_values(stmt, op, key) := _as_list(statement_condition(stmt)[op][key])
 
-# condition_has_value(stmt, op, key, value) is true when a value of the
-# condition of stmt with operator op on key equals value once printed as text,
-# so the boolean true and the string "true" match alike.
-condition_has_value(stmt, op, key, value) if {
+# condition_is(stmt, op, key, value) is true when the condition of stmt with
+# operator op on key lists value, compared as text, so a boolean true and the
+# string "true" match alike (IAM reads both).
+condition_is(stmt, op, key, value) if {
 	some v in condition_values(stmt, op, key)
 	sprintf("%v", [v]) == sprintf("%v", [value])
+}
+
+# allows_wildcard(stmt, service) is true when the Allow statement stmt grants
+# every action of service ("" for any service, see allows_all_actions) or
+# grants to any principal (has_wildcard_principal): the two ways a resource
+# policy is wide open.
+allows_wildcard(stmt, service) if allows_all_actions(stmt, service)
+
+allows_wildcard(stmt, _) if {
+	is_allow(stmt)
+	has_wildcard_principal(stmt)
 }
 
 # is_managed_kms_alias matches an AWS managed KMS alias at the exact alias or
@@ -247,12 +209,6 @@ is_managed_kms_alias(val, alias) if {
 	is_string(val)
 	endswith(val, sprintf(":%s", [alias]))
 }
-
-# allows_wildcard(stmt, service) is true when the policy statement allows every
-# action of service (a "<service>:*" or "*" action) or grants to any principal.
-allows_wildcard(stmt, service) if has_wildcard_action(stmt, service)
-
-allows_wildcard(stmt, _) if has_wildcard_principal(stmt)
 
 # gcp_public_members are the IAM members that make a GCP resource public.
 gcp_public_members := {"allUsers", "allAuthenticatedUsers"}
@@ -516,8 +472,11 @@ _iam_stringlike_matches_anonymous(pattern) if {
 # grants stmt to every principal: ["AWS"] when Principal.AWS is or lists "*",
 # ["Service"] when Principal.Service is or lists "*", [] when Principal itself
 # is or lists "*". AWS wins over Service, and both over a bare "*", so a
-# statement has one path. Undefined when no principal is "*".
-wildcard_principal_path(stmt) := ["AWS"] if {
+# statement has one path, whatever its Effect. Undefined when no principal is
+# "*".
+wildcard_principal_path(stmt) := _wildcard_principal_path(stmt)
+
+_wildcard_principal_path(stmt) := ["AWS"] if {
 	_is_or_lists_wildcard(stmt.Principal.AWS)
 } else := ["Service"] if {
 	_is_or_lists_wildcard(stmt.Principal.Service)
@@ -602,31 +561,24 @@ sensitive_ports := {
 	61621, # Cassandra OpsCenter
 }
 
+# port_spec_has_sensitive_port(spec) is true when the port specification
+# spec, as Azure and others write it ("22", "20-30", "22,80-90", or "*" for
+# every port), includes a port of sensitive_ports.
+port_spec_has_sensitive_port("*")
+
+port_spec_has_sensitive_port(spec) if {
+	is_string(spec)
+	some part in split(spec, ",")
+	bounds := split(trim_space(part), "-")
+	range_has_sensitive_port(to_number(trim_space(bounds[0])), to_number(trim_space(bounds[count(bounds) - 1])))
+}
+
 # range_has_sensitive_port(from, to) is true when a port of sensitive_ports
 # lies between the numbers from and to, both included.
 range_has_sensitive_port(from, to) if {
 	some port in sensitive_ports
 	from <= port
 	port <= to
-}
-
-# port_range_has_sensitive_port(text) is true when the port range text "*"
-# (every port), a port ("22"), a range ("8000-8080") or a comma-separated
-# list of them includes a port of sensitive_ports.
-port_range_has_sensitive_port("*")
-
-port_range_has_sensitive_port(text) if {
-	some token in regex.split(`[\s,]`, text)
-	start := split(token, "-")[0]
-	port := to_number(start)
-	sprintf("%d", [port]) == start
-	port in sensitive_ports
-}
-
-port_range_has_sensitive_port(text) if {
-	some part in split(text, ",")
-	bounds := split(part, "-")
-	range_has_sensitive_port(to_number(trim(bounds[0], " ")), to_number(trim(bounds[1], " ")))
 }
 
 # tcp_port_open_to_internet(rule, port) is true when rule, an AWS security

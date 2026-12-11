@@ -1961,7 +1961,7 @@ import data.datadog.scoped as dd
 
 results contains result if {
 	some bucket in input.resources.aws_s3_bucket
-	dd.linking_state(bucket, "aws_s3_bucket_versioning", ["bucket"]) != "unknown"
+	dd.linking_state(bucket, "aws_s3_bucket_versioning", ["bucket"]) in {"linked", "absent"}
 	not has_enabled_versioning(dd.linking(bucket, "aws_s3_bucket_versioning", ["bucket"]))
 
 	result := dd_output.format(bucket, [], null)

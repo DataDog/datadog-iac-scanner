@@ -142,7 +142,7 @@ test_exists if {
 test_linking_state_for_one_type if {
 	inp := {"resources": {}}
 	bucket := {"type": "aws_s3_bucket", "inferred_referenced_by": {"aws_s3_bucket_versioning": {"bucket": ["aws_s3_bucket_versioning.v"]}}}
-	dd.linking_state(bucket, "aws_s3_bucket_versioning", ["bucket"]) == "unknown" with input as inp
+	dd.linking_state(bucket, "aws_s3_bucket_versioning", ["bucket"]) == "possible" with input as inp
 	dd.linking_state(bucket, "aws_s3_bucket_logging", ["bucket"]) == "absent" with input as inp
 	dd.linking_state({"type": "aws_s3_bucket", "referenced_by": {"aws_s3_bucket_logging": {"bucket": ["aws_s3_bucket_logging.l"]}}}, "aws_s3_bucket_logging", ["bucket"]) == "linked" with input as inp
 
@@ -162,6 +162,33 @@ test_linking_state_for_one_type if {
 	unread := {"incomplete": {"types": {"*": true}, "targets": {"aws_s3_bucket.passed": true}}}
 	dd.linking_state(passed, "aws_s3_bucket_logging", ["bucket"]) == "unknown" with input as unread
 	dd.linking_state(object.union(bucket, {"id": "aws_s3_bucket.other"}), "aws_s3_bucket_logging", ["bucket"]) == "absent" with input as unread
+}
+
+# link_state is the outgoing mirror of linking_state: the same four states.
+test_link_state_through_a_path if {
+	res := {"type": "aws_lambda_function", "refs": {"aws_iam_role": {"role": ["aws_iam_role.app"]}}, "inferred_refs": {"aws_kms_key": {"key": ["aws_kms_key.k"]}}}
+	dd.link_state(res, "aws_iam_role", ["role"]) == "linked" with input as {}
+	dd.link_state(res, "aws_kms_key", ["key"]) == "possible" with input as {}
+	dd.link_state(res, "aws_iam_role", ["other"]) == "absent" with input as {}
+	dd.link_state(res, "*", ["role"]) == "linked" with input as {}
+	not dd.link_state(res, "aws_iam_role", ["role", 0]) with input as {}
+
+	# An unknown value at the path, or an incomplete unit, may hide a link.
+	unknown := {"type": "aws_lambda_function", "unknowns": {"role": true}}
+	dd.link_state(unknown, "aws_iam_role", ["role"]) == "unknown" with input as {}
+	dd.link_state({"type": "aws_lambda_function"}, "aws_iam_role", ["role"]) == "unknown" with input as {"incomplete": {"parse": true}}
+
+	# A reference under the path the scanner could not resolve, or an incomplete
+	# target type, may link; another reference or type does not.
+	bare := {"type": "aws_lambda_function"}
+	dd.link_state(bare, "aws_iam_role", ["role"]) == "unknown" with input as {"incomplete": {"refs": {"aws_lambda_function.role": true}}}
+	dd.link_state(bare, "aws_iam_role", ["role"]) == "absent" with input as {"incomplete": {"refs": {"aws_lambda_function.other": true}}}
+	dd.link_state(bare, "aws_iam_role", ["role"]) == "unknown" with input as {"incomplete": {"types": {"aws_iam_role": true}}}
+	dd.link_state(bare, "aws_iam_role", ["role"]) == "absent" with input as {"incomplete": {"types": {"aws_instance": true}}}
+	dd.link_state(bare, "*", ["role"]) == "unknown" with input as {"incomplete": {"types": {"aws_instance": true}}}
+
+	# A certain link is linked whatever is incomplete.
+	dd.link_state(res, "aws_iam_role", ["role"]) == "linked" with input as {"incomplete": {"parse": true}}
 }
 
 test_linking_state_for_any_type if {

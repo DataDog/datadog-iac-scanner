@@ -147,15 +147,67 @@ maybe_linking(resource, from_type, path) := linking(resource, from_type, path) |
 	_edge_key(path),
 )
 
-# linking_state(resource, from_type, path) is "linked" when a resource of
-# from_type certainly links to resource through path, "unknown" when one may,
-# or when the scanner could not resolve the references of from_type under
-# path (the unit is incomplete for that type, or for "*" for any type, or the
-# reference is open), or when something the scanner could not read may link to
-# resource (incomplete.targets), and "absent" when it provably does not.
+# link_state(resource, target_type, path) is the state of the links resource
+# makes through path to resources of target_type ("*" for any type): "linked"
+# when it certainly links to one, "possible" when only an inferred edge may,
+# "unknown" when no link is visible but the value at path, or the references
+# that could set it, are not all known (see _out_open), and "absent" when none
+# can exist. Undefined when path has an index.
+link_state(resource, target_type, path) := "linked" if {
+	count(linked(resource, target_type, path)) > 0
+} else := "possible" if {
+	count(maybe_linked(resource, target_type, path)) > 0
+} else := "unknown" if {
+	_out_open(resource, target_type, path)
+} else := "absent" if {
+	_edge_key(path)
+}
+
+# _out_open is true when a link of resource through path may be invisible: the
+# value at path is unknown, the unit is incomplete (parse), the references of
+# resource under path are open, or a target type is incomplete ("*" for all).
+_out_open(resource, _, path) if {
+	_edge_key(path)
+	has_unknown(resource, "attrs", path)
+}
+
+_out_open(_, _, path) if {
+	_edge_key(path)
+	input.incomplete.parse == true
+}
+
+_out_open(resource, _, path) if {
+	key := _edge_key(path)
+	input.incomplete.refs[sprintf("%s.%s", [resource.type, key])] == true
+}
+
+_out_open(_, target_type, path) if {
+	_edge_key(path)
+	input.incomplete.types[target_type] == true
+}
+
+_out_open(_, target_type, path) if {
+	_edge_key(path)
+	target_type != "*"
+	input.incomplete.types["*"] == true
+}
+
+_out_open(_, "*", path) if {
+	_edge_key(path)
+	some v in object.get(input, ["incomplete", "types"], {})
+	v == true
+}
+
+# linking_state(resource, from_type, path) is the incoming counterpart of
+# link_state: "linked" when a resource of from_type certainly links to resource
+# through path, "possible" when one may (an inferred edge), "unknown" when none
+# is visible but the scanner could not resolve the references of from_type under
+# path (the unit is incomplete, for from_type or for "*", or the reference is
+# open), or when something it could not read may link to resource
+# (incomplete.targets), and "absent" when none can exist. "*" is any type.
 linking_state(resource, from_type, path) := "linked" if {
 	count(linking(resource, from_type, path)) > 0
-} else := "unknown" if {
+} else := "possible" if {
 	count(maybe_linking(resource, from_type, path)) > 0
 } else := "unknown" if {
 	key := _edge_key(path)

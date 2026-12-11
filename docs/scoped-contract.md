@@ -114,37 +114,125 @@ lists and blocks, e.g. `["settings", 0, "backup_configuration"]`. `space` is
 scanner derives). Link and string helpers take attribute names only: a numeric
 segment makes them undefined.
 
-| Helper | Returns |
+A helper that is **undefined** for a resource makes a rule body fail for it, so
+`not dd.helper(...)` is true there. Ask `has_unknown` or `is_present` first
+when a negation must not fire on an unknown value.
+
+Each table lists the library's public helpers by the question a rule asks. The
+last column says what the helper does when a value is unknown.
+
+### Scoped library (`data.datadog.scoped`)
+
+Reading values:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `known(r, space, path)` | The value at path, when it is set and everything under it is known. | value | Undefined. |
+| `attr_or_default(r, path, fallback)` | The value at path, or `fallback` when path is provably absent. | value | Undefined when path or part of its value is unknown. |
+| `map_keys(r, space, path)` | The keys of the map at path, including keys whose value is unknown. | set | Undefined when the map or an ancestor is unknown. |
+| `starts_with(r, path, prefix)` | Whether the string at one attribute starts with prefix; the literal part of a partly unknown template counts. | bool | Undefined beyond the literal part, and for a path longer than one attribute. |
+| `ends_with(r, path, suffix)` | As `starts_with`, for the end of the string. | bool | As `starts_with`. |
+| `is_present(r, path)` | Whether something is certainly written at path, known or written as an unknown value. | bool | False when the existence of path is unknown. |
+
+Absence and unknowns:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `is_absent(r, path)` | Whether nothing is set at path and nothing may be. An empty list counts as set. | bool | False when path or an ancestor is unknown. |
+| `is_block_absent(r, path)` | Whether no block is at path and none may exist. | bool | False when path or an ancestor is unknown. |
+| `blocks(r, path)` | The blocks at path, as a list; an unknown `dynamic` block counts as one. | list | `[]`, the same as absent: pair it with `is_block_absent` or `has_unknown`. |
+| `has_unknown(r, space, path)` | Whether path or an ancestor is unknown. | bool | Is the unknown test. |
+| `has_unknown_under(r, space, path)` | As `has_unknown`, and anything below path is unknown too. | bool | Is the unknown test. |
+
+Links. The edges of a unit are recorded per attribute, so a link has a source
+attribute path. `type` may be `"*"`, meaning every type. Edges that are inferred
+are "possible"; confirmed ones are "certain".
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `link_state(r, type, path)` | How `r` links through path to resources of `type`. | `"linked"`, `"possible"`, `"unknown"` or `"absent"` | `"unknown"` when the value at path is unknown, the unit is incomplete, a reference under path is open, or `type` is incomplete. Precedence: linked, possible, unknown, absent. |
+| `linking_state(r, from_type, path)` | How resources of `from_type` link to `r` through path. | `"linked"`, `"possible"`, `"unknown"` or `"absent"` | `"unknown"` when no candidate is visible but the references of `from_type` under path are not all visible. |
+| `linked(r, type, path)` | The IDs `r` certainly links to. | set | Empty when the edges are unknown, so a count of 0 is not absence: use `link_state`. |
+| `maybe_linked(r, type, path)` | The IDs `r` may link to: certain and possible links. | set | As `linked`. |
+| `linking(r, from_type, path)` | The IDs of `from_type` resources that certainly link to `r`. | set | Empty when the edges are unknown: use `linking_state`. |
+| `maybe_linking(r, from_type, path)` | The IDs of `from_type` resources that may link to `r`. | set | As `linking`. |
+| `maybe_linking_attrs(r)` | The `[from_type, path]` pairs through which a resource may link to `r`. | set | Only confirmed and possible edges. Raw edge reads are not allowed, so this is the way to enumerate them. |
+
+A possible link never raises a finding by itself: a rule that treats it as a
+link must say so, as `linking_state(...) in {"possible", "unknown"}` does.
+
+Existence:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `exists(type)` | Whether a resource of `type` exists; a conditional one counts. | `"present"`, `"unknown"` or `"absent"` | `"unknown"` when the unit may hold one it cannot see. |
+
+### Policy library (`data.datadog.policy`)
+
+Two kinds of statement helpers. A **grant** helper (`allows_*`, `grants_*`,
+`unscoped_statement`) asks what an Allow statement grants, so it requires
+`Effect` to be `"Allow"` (a missing Effect is not an Allow). A **shape** helper
+(`has_wildcard_*`, `wildcard_principal_path`, `names_action`, `condition_*`)
+asks what a statement says, whatever its Effect, so it works on a Deny too. An
+unknown `Action` or `Principal` is absent, so it matches nothing: check
+`has_unknown` first.
+
+Statements:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `is_allow(stmt)` / `is_deny(stmt)` | Whether the statement's Effect is `"Allow"` / `"Deny"`. | bool | False when Effect is missing or unknown. |
+| `names_action(stmt, action)` | Whether the statement applies to `action` (name or glob family), whatever its Effect: an Action covers it or is covered by it, or a `NotAction` does not cover it. | bool | An unknown Action names nothing. |
+| `allows_action(stmt, action)` | Whether the Allow statement grants `action`, an action name such as `s3:GetObject` or a glob naming a family such as `s3:Get*`. A `NotAction` grants what its patterns do not cover. | bool | An unknown Action grants nothing. |
+| `allows_all_actions(stmt, service)` | Whether the Allow statement grants every action of `service`: `"*"` or `"<service>:*"`. `service` `""` accepts any one service; `"*"` means every action of every service (full administrator access, `"*"` only). A `NotAction` grants every action of a service it does not cover, never every action of every service. | bool | An unknown Action grants nothing. |
+| `allows_wildcard(stmt, service)` | Whether the Allow statement is wide open: it grants every action of `service` (as `allows_all_actions`) or grants to any principal (`has_wildcard_principal`). | bool | An unknown Action or Principal grants nothing. |
+| `has_wildcard_resource(stmt)` | Whether a Resource of the statement is `"*"`. Shape: any Effect. | bool | False when Resource is unknown. |
+| `has_wildcard_principal(stmt)` | Whether the statement's Principal is `"*"` in any form: bare, in a list, a map value, or an AWS root ARN with a wildcard account. Shape: any Effect. | bool | False when Principal is unknown. |
+| `grants_to_any_principal(stmt)` | Whether the Allow statement grants to any principal: a wildcard Principal, or a `NotPrincipal`. An omitted Principal does not count. | bool | False when Principal is unknown. |
+| `wildcard_principal_path(stmt)` | The path under Principal of the `"*"`: `["AWS"]`, `["Service"]` or `[]`. Shape: any Effect. | path | Undefined when no principal is `"*"`. |
+| `unscoped_statement(res, doc_attr, idx)` | Whether statement `idx` of `computed.doc_attr` is an Allow that no caller-limiting condition restricts. It does not check the principal. | bool | False when a Condition is unknown. |
+| `principal_scoped_by_condition(stmt)` | Whether a condition limits the caller, so a `"*"` principal is not public. | bool | Reads known condition values only. |
+| `statement_condition(stmt)` | The Condition block of the statement, under either key case, or `{}`. | object | Raw: an unknown condition reads as absent. |
+| `condition_values(stmt, op, key)` | The values of the condition with operator `op` on `key`, as a list. | list | Undefined when the statement has no such condition. |
+| `condition_is(stmt, op, key, value)` | Whether the condition with operator `op` on `key` lists `value`, compared as text, so `true` and `"true"` match alike. | bool | False when the statement has no such condition. |
+| `iam_actions_on_any_resource(principal, kind)` | The lower-cased actions the principal's certainly attached policies allow on any resource. | set | Possible attachments are ignored. |
+
+Network and addresses:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `is_unrestricted_cidr(value)` | Whether value is `0.0.0.0/0` or `::/0`. | bool | Call it on a known value. |
+| `is_private_cidr(value)` | Whether value is an IPv4 address or CIDR in an RFC 1918 range. | bool | Call it on a known value. |
+| `ip_protocols(protocol)` | The IP protocols (TCP, UDP, ICMP) a rule's protocol admits. | array | Undefined for an unknown protocol value. |
+| `tcp_port_open_to_internet(rule, port)` | Whether the rule admits TCP, or all protocols, to port from `0.0.0.0/0` or `::/0`. | bool | An unknown port or CIDR gives false: no finding. |
+| `range_has_sensitive_port(from, to)` | Whether a sensitive port lies in the range `from` to `to`, both included. | bool | Call it on known numbers. |
+| `port_spec_has_sensitive_port(spec)` | Whether a port specification as Azure writes it (`"22"`, `"20-30"`, `"22,80-90"`, `"*"`) includes a sensitive port. | bool | Call it on a known value. |
+| `ipv4_number(ip)` | The dotted IPv4 address as a number, for range arithmetic. | number | Undefined for a value that is not an IPv4 address. |
+
+Keys, logging and cloud:
+
+| Helper | Answers | Returns | When a value is unknown |
+|---|---|---|---|
+| `is_managed_kms_alias(val, alias)` | Whether val is the AWS managed alias, exactly or as an ARN suffix. | bool | Call it on a known value. |
+| `is_iam_policy_variable(value)` | Whether value is an IAM policy variable such as `${aws:PrincipalAccount}`. | bool | Call it on a known value. |
+| `is_unrestricted_iam_account_condition(op, key, value)` | Whether the condition matches anonymous callers despite value. | bool | Call it on known values. |
+| `cloudwatch_metric_monitored(mf)` | Whether an alarm may watch a metric the log metric filter publishes. | bool | Unknown metric queries count as matching. |
+| `cloudwatch_filter_has_clauses(mf, clauses)` | Whether the filter pattern compares each clause somewhere. | bool | False when the pattern is not parsed. |
+| `cloudwatch_filter_requires_clauses(mf, clauses)` | Whether the pattern matches only events that every clause matches. | bool | Call it on a parsed pattern. |
+| `cloudwatch_filter_accepts_each(mf, clauses, guard)` | Whether each clause is an alternative that matches every event of clause and guard. | bool | Call it on a parsed pattern. |
+
+Data, not helpers: `sensitive_ports`, `gcp_public_members`, `public_canned_acls`,
+`azure_web_app_types`, `azure_taggable_types`, `aws_taggable_types`,
+`gcp_labelable_types`, `aws_privilege_escalation_actions`,
+`aws_privilege_escalation_managed_policies`, `weak_ciphers`, and
+`principal_scoping_condition_keys`.
+
+### Output library (`data.datadog.output`)
+
+| Helper | Builds |
 |---|---|
-| `known(r, space, path)` | The value at path, when nothing under, above or at path is unknown and it is not null. Undefined otherwise. |
-| `attr_or_default(r, path, fallback)` | The known value at path. `fallback` only when path is absent. Undefined when path or part of its value is unknown. |
-| `blocks(r, path)` | The blocks at path, as a list. Includes the block generated by an unknown `dynamic`. |
-| `map_keys(r, space, path)` | The keys of the map at path, including keys whose value is unknown. Undefined when the map or an ancestor is unknown. |
-| `starts_with(r, path, prefix)` / `ends_with(r, path, suffix)` | The string at `[attr]` (known, or the known literal part of a partly unknown template). Undefined for a path longer than one attribute. |
-| `is_absent(r, path)` | Nothing is set at path, and nothing may be. |
-| `is_block_absent(r, path)` | No block at path, and none may exist. |
-| `is_present(r, path)` | Something is certainly written at path: a known non-null value, or a value that is unknown but written there. |
-| `has_unknown(r, space, path)` | Path or an ancestor is unknown. |
-| `has_unknown_under(r, space, path)` | As `has_unknown`, and anything below path is unknown too. |
-| `linked(r, type, path)` | IDs `r` certainly links to through path, to resources of `type`. |
-| `maybe_linked(r, type, path)` | IDs `r` may link to: certain and possible links. |
-| `linking(r, from_type, path)` | IDs of resources of `from_type` that certainly link to `r` through path. |
-| `maybe_linking(r, from_type, path)` | IDs of resources of `from_type` that may link to `r` through path. |
-| `linking_state(r, from_type, path)` | `"linked"`, `"unknown"` (a possible link, or the references of `from_type` under path are not all visible) or `"absent"`. |
-| `maybe_linking_attrs(r)` | The set of `[from_type, path]` pairs through which a resource may link to `r`. |
-| `exists(type)` | `"present"` when a resource of `type` exists (a conditional one counts), `"unknown"` when the unit may hold one it cannot see, `"absent"` otherwise. |
-
-`type` may be `"*"` in the link helpers, meaning every type. `linking_state`
-with `"*"` is `"unknown"` when any type is incomplete, or when a reference under
-path is open for any type.
-
-The link helpers raise findings from what is certain (`linked`, `linking`) and
-clear them from what may be (`maybe_linked`, `maybe_linking`). A possible link
-never raises a finding.
-
-Output helpers, `data.datadog.output`: `format(resource, path, remediation)`
-builds a finding at path; `set(value)`, `remove` and `add_block(body)` build a
-declarative remediation.
+| `format(resource, path, remediation)` | A finding at path of the resource, with an optional remediation (`null` for none). |
+| `set(value)`, `remove`, `add_block(body)` | A declarative remediation: set the value at the finding's path, delete the literal there, or insert an absent block. |
 
 ## Computed keys
 
@@ -167,13 +255,8 @@ of type `aws_cloudwatch_log_metric_filter`).
 
 ## Policy library
 
-`data.datadog.policy` holds cloud policy shared by rules, on top of the scoped
-helpers: IAM statements and principals (`is_allow`, `has_wildcard_principal`,
-`unconditional`, `principal_scoped_by_condition`, privilege-escalation actions),
-network exposure (`is_unrestricted_cidr`, `tcp_port_open_to_internet`,
-`port_range_has_sensitive_port`), managed KMS keys, weak ciphers, public ACLs and
-members, CloudWatch filter patterns and alarms (`cloudwatch_metric_monitored`),
-and the taggable resource types per provider. Its Rego tests are in
+`data.datadog.policy` holds the cloud policy rules share, on top of the scoped
+helpers; its helpers are in [Helpers](#helpers). Its Rego tests are in
 `pkg/engine/testdata/scoped_libraries`.
 
 ## Pseudo types
