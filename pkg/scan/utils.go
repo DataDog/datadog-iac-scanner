@@ -131,7 +131,7 @@ func (c *Client) analyzePlanDir(
 	}
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, r := range roots {
-		rootSet[r] = struct{}{}
+		rootSet[model.PathKey(r)] = struct{}{}
 	}
 	known := make(map[string]struct{}, len(mainPaths.Inventory))
 	for _, p := range mainPaths.Inventory {
@@ -175,10 +175,10 @@ func (c *Client) analyzePlanDir(
 	return plans, append(exempt, plans.Inventory...), nil
 }
 
-// withinAny reports whether the slash path p is one of roots or lies below one.
+// withinAny reports whether the slash path p is one of roots, keyed by model.PathKey, or lies below one.
 func withinAny(roots map[string]struct{}, p string) bool {
 	for dir := filepath.FromSlash(p); ; {
-		if _, ok := roots[dir]; ok {
+		if _, ok := roots[model.PathKey(dir)]; ok {
 			return true
 		}
 		parent := filepath.Dir(dir)

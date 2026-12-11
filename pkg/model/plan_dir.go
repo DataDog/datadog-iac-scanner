@@ -8,7 +8,9 @@ package model
 import (
 	"cmp"
 	"context"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -115,6 +117,9 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 	if d == nil {
 		return nil
 	}
+	if _, err := os.Stat(d.realDir); err != nil {
+		return nil
+	}
 	base := cmp.Or(d.walked, d.abs)
 	var roots []string
 	seen := make(map[string]struct{})
@@ -133,10 +138,11 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		case pathWithin(abs, d.abs) && d.reachedFrom(abs):
 			root = d.abs
 		}
-		if _, ok := seen[root]; root == "" || ok {
+		key := PathKey(root)
+		if _, ok := seen[key]; root == "" || ok {
 			continue
 		}
-		seen[root] = struct{}{}
+		seen[key] = struct{}{}
 		roots = append(roots, root)
 	}
 	return dropCoveredRoots(roots)
@@ -149,7 +155,12 @@ func (d *PlanDir) reachedFrom(scanPath string) bool {
 		return false
 	}
 	rel, err := filepath.Rel(scanPath, d.abs)
-	return err == nil && filepath.Join(parent, filepath.Base(scanPath), rel) == d.realDir
+	if err != nil {
+		return false
+	}
+	// Rel, unlike ==, ignores case where the platform does.
+	match, err := filepath.Rel(d.realDir, filepath.Join(parent, filepath.Base(scanPath), rel))
+	return err == nil && match == "."
 }
 
 // dropCoveredRoots drops the roots whose real location lies within another root's.
@@ -169,32 +180,40 @@ func dropCoveredRoots(roots []string) []string {
 			realDirs[dir] = realDir
 		}
 		reals[i] = filepath.Join(realDir, filepath.Base(r))
-		if _, ok := first[reals[i]]; !ok {
-			first[reals[i]] = i
+		if _, ok := first[PathKey(reals[i])]; !ok {
+			first[PathKey(reals[i])] = i
 		}
 	}
 	var out []string
 	for i, r := range roots {
 		// Of two roots at the same real location, the first is kept.
-		if first[reals[i]] == i && !ancestorIn(first, reals[i]) {
+		if first[PathKey(reals[i])] == i && !ancestorIn(first, reals[i]) {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// ancestorIn reports whether a directory above path is a key of set.
+// ancestorIn reports whether a directory above path is in set, keyed by PathKey.
 func ancestorIn[V any](set map[string]V, path string) bool {
 	for dir := path; ; {
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return false
 		}
-		if _, ok := set[parent]; ok {
+		if _, ok := set[PathKey(parent)]; ok {
 			return true
 		}
 		dir = parent
 	}
+}
+
+// PathKey is a map key for path that ignores case on Windows, as filepath.Rel does there.
+func PathKey(path string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(path)
+	}
+	return path
 }
 
 // pathWithin reports whether path is base or lies below it.

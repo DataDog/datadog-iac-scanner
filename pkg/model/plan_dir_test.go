@@ -8,6 +8,7 @@ package model
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -81,7 +82,9 @@ func TestPlanDirRepositoryPath(t *testing.T) {
 }
 
 func TestPlanDirWalkRoots(t *testing.T) {
-	repo := t.TempDir()
+	// Resolved, as a temporary directory beneath a link (macOS) would hide a missing plan dir.
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	plans := filepath.Join(repo, "plans")
 	require.NoError(t, os.MkdirAll(plans, 0o755))
 	d := NewPlanDir(repo, plans)
@@ -154,6 +157,24 @@ func TestPlanDirWalkRootsStopAtLinksBelowTheScannedPath(t *testing.T) {
 		"a link to a sibling of the scanned path")
 	require.Empty(t, NewPlanDir(repo, filepath.Join(infra, "outside")).WalkRoots([]string{infra}),
 		"a link out of the repository")
+}
+
+func TestPlanDirWalkRootsIgnoreCaseOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("paths are case-sensitive keys outside Windows")
+	}
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	prod := filepath.Join(repo, "plans", "prod")
+	require.NoError(t, os.MkdirAll(prod, 0o755))
+	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+
+	upper := filepath.Join(repo, "plans", "PROD")
+	require.Equal(t, []string{upper}, d.WalkRoots([]string{upper, filepath.Join(prod, "tfplan.json")}),
+		"a root covered by another one spelled in a different case")
+	upperPlans := filepath.Join(repo, "PLANS")
+	require.Equal(t, []string{upperPlans}, d.WalkRoots([]string{upperPlans}),
+		"a scanned path spelled in a different case reaches the plan dir")
 }
 
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
