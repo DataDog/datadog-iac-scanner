@@ -485,6 +485,17 @@ func TestKustomizePatchedLocation(t *testing.T) {
 			check(got)
 		})
 	}
+	t.Run("a line in an inline patch whose comments were not read", func(t *testing.T) {
+		p := patched("overlays/dev/kustomization.yaml", true)
+		src := p.Sources["/abs/fix.yaml"]
+		src.Embedded = []model.KustomizePatchText{{Offset: 7, Text: "a\nb\nc\nd", Unread: true}}
+		got := NewDetectLine(3).DetectLine(context.Background(), file(p), container+"securityContext.privileged")
+		require.Equal(t, "base/deploy.yaml", got.ResolvedFile)
+		require.Equal(t, 1, got.Line, "no exact line without the comments that may suppress it")
+		src.Embedded[0].Offset = 11
+		got = NewDetectLine(3).DetectLine(context.Background(), file(p), container+"securityContext.privileged")
+		require.Equal(t, 11, got.Line, "a line before the patch text is its holder's")
+	})
 	t.Run("a field a deletion may reach", func(t *testing.T) {
 		p := patched("overlays/dev/fix.yaml", true)
 		p.Nodes = append(p.Nodes, model.KustomizePatchNode{Path: at(web), Kind: model.PatchOpaque, Group: 2, File: "/abs/fix.yaml"})

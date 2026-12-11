@@ -108,7 +108,7 @@ func (d *DetectLine) patchedOr(file *model.FileMetadata, node *model.KustomizePa
 		return *fallback
 	}
 	src := file.Kustomize.Patches.Sources[node.File]
-	if src == nil || src.Path == "" {
+	if src == nil || src.Path == "" || !src.Locates(node.Line) {
 		return *fallback
 	}
 	lines := src.Lines

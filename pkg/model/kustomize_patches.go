@@ -1,5 +1,7 @@
 package model
 
+import "strings"
+
 // KustomizePatchStepKind is what a step of a patched path picks.
 type KustomizePatchStepKind int
 
@@ -87,6 +89,20 @@ type KustomizePatchSource struct {
 type KustomizePatchText struct {
 	Offset int
 	Text   string
+	// Unread is set when its comments could not be read: its lines give no
+	// location.
+	Unread bool
+}
+
+// Locates reports whether line of the file can locate a finding: it is not in
+// a patch the file holds whose comments could not be read.
+func (s *KustomizePatchSource) Locates(line int) bool {
+	for _, text := range s.Embedded {
+		if text.Unread && line > text.Offset && line <= text.Offset+strings.Count(text.Text, "\n")+1 {
+			return false
+		}
+	}
+	return true
 }
 
 // KustomizePatches are the nodes the patches applied to an object write. A

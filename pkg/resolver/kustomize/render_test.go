@@ -4083,6 +4083,56 @@ func indent(text, prefix string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// TestRenderPatchWritesKeepWhatOthersCannotChange: patches that cannot have
+// changed what another patch relies on leave it followed.
+func TestRenderPatchWritesKeepWhatOthersCannotChange(t *testing.T) {
+	smp := func(name, spec string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+	}
+	container := func(name string) string {
+		return "  template:\n    spec:\n      containers:\n      - name: " + name + "\n        image: x\n"
+	}
+	two := strings.Replace(identityDeployment, "        image: nginx\n", "        image: nginx\n      - name: d\n        image: nginx\n", 1)
+	labeled := strings.Replace(identityDeployment, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1)
+	for name, files := range map[string]map[string]string{
+		"strategic merges of two elements": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: c.yaml\n- path: d.yaml\n",
+			"base/deploy.yaml":     two, "o/c.yaml": smp("web", container("c")), "o/d.yaml": smp("web", container("d")),
+		},
+		"another object's strategic merge": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: other.yaml\n- target: {name: web}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/template/spec/containers/0\n      value: {name: c, image: y}\n",
+			"base/deploy.yaml": identityDeployment + "---\n" + strings.Replace(identityDeployment, "name: web", "name: other", 1),
+			"o/other.yaml":     smp("other", container("c")),
+		},
+		"labels of another kind": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Service}\n  patch: |-\n    - op: add\n" +
+				"      path: /metadata/labels\n      value: {x: y}\n- target: {labelSelector: app=web}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+			"base/deploy.yaml": labeled + "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n",
+		},
+		"an apiVersion only read": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
+				"    - op: test\n      path: /apiVersion\n      value: apps/v1\n    - op: copy\n      from: /apiVersion\n" +
+				"      path: /spec/note\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := files["base/deploy.yaml"]; !ok {
+				files["base/deploy.yaml"] = identityDeployment
+			}
+			files["base/kustomization.yaml"] = "resources: [deploy.yaml]\n"
+			a := deploymentOf(t, files)
+			require.False(t, a.Writers.Any)
+			require.NotNil(t, a.Patches)
+			require.NotEmpty(t, a.Patches.Nodes)
+			for _, n := range patchedNodes(a) {
+				require.NotContains(t, n, "containers opaque", n)
+			}
+		})
+	}
+}
+
 // TestRenderPatchWritesReplaceSchemalessLists: Kustomize merges no list of a
 // kind it has no schema of, as a custom resource: the patch's list replaces
 // the object's.

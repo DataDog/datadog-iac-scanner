@@ -46,8 +46,10 @@ type patchWriter struct {
 	// Kustomize applied it, matched labels the object no longer has.
 	metadataWritten bool
 	// keyed are the lists whose elements strategic merge patches were matched
-	// to by merge-key values in the rendered object.
-	keyed []keyedList
+	// to by merge-key values in the rendered object, and strategic the groups
+	// of strategic merge patches, which keep the keys they match by.
+	keyed     []keyedList
+	strategic map[int]bool
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -79,7 +81,8 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 		return nil, false
 	}
 	w := &patchWriter{r: r, sources: sources, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+		strategic: map[int]bool{},
+		schema:    openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
@@ -105,13 +108,13 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 }
 
 // rekeyed makes unknown the lists strategic merge patches merged elements
-// into by keys whose values another patch may have changed since: its matches
+// into by keys whose values a JSON patch may have changed since: its matches
 // in the rendered object may name other elements than it merged into.
 func (w *patchWriter) rekeyed() {
 	for i := range w.keyed {
 		list := &w.keyed[i]
 		for _, n := range w.out.Nodes {
-			if n.Group != list.group && changesKey(n.Path, list) {
+			if n.Group != list.group && !w.strategic[n.Group] && changesKey(n.Path, list) {
 				w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
 					Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
 				})
@@ -361,7 +364,7 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		return false
 	}
 	for i, patch := range patches {
-		applies, known := w.applies(patch, target)
+		applies, known, maybe := w.applies(patch, target)
 		switch {
 		case !known:
 			return false
@@ -370,8 +373,9 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 			return false
 		}
 		n := w.nodeWriter(holder, line, root, applies)
+		w.strategic[w.group] = true
 		n.strategicDocument(docs[i])
-		w.recorded(n, applies)
+		w.recorded(n, applies, maybe)
 	}
 	return true
 }
@@ -387,8 +391,12 @@ func (w *patchWriter) nodeWriter(file string, line func(int) int, root, applies 
 	return &nodeWriter{w: w, out: out, first: len(out.Nodes), file: file, line: line, root: root}
 }
 
-// recorded notes whether the patch n wrote may write labels or annotations.
-func (w *patchWriter) recorded(n *nodeWriter, applies bool) {
+// recorded notes whether the patch n wrote, which may have applied to the
+// object, may write labels or annotations.
+func (w *patchWriter) recorded(n *nodeWriter, applies, maybe bool) {
+	if !maybe {
+		return
+	}
 	probe := &model.KustomizePatches{Nodes: n.out.Nodes}
 	if applies {
 		probe.Nodes = n.out.Nodes[n.first:]
@@ -404,23 +412,31 @@ func (w *patchWriter) recorded(n *nodeWriter, applies bool) {
 
 // applies reports whether a strategic merge patch applies to the object: as
 // PatchTransformer selects, through target, or else as the only object of the
-// patch's own identity. known is false when the target selects by labels or
-// annotations once those may have changed.
-func (w *patchWriter) applies(patch *resource.Resource, target *types.Selector) (applies, known bool) {
+// patch's own identity; see selects for maybe.
+func (w *patchWriter) applies(patch *resource.Resource, target *types.Selector) (applies, known, maybe bool) {
 	if target != nil {
 		return w.selects(target)
 	}
 	_, err := w.target.GetById(patch.OrgId())
-	return err == nil, true
+	return err == nil, true, err == nil
 }
 
-// selects reports whether target selects the object, as resmap.Select does.
-func (w *patchWriter) selects(target *types.Selector) (selected, known bool) {
-	if target.LabelSelector != "" || target.AnnotationSelector != "" {
-		w.selectsByMetadata = true
-	}
+// selects reports whether target selects the object, as resmap.Select does,
+// and whether it may have when the patch applied: by the labels or
+// annotations the object had then.
+func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bool) {
 	found, err := w.target.Select(*target)
-	return len(found) == 1, err == nil
+	selected, known, maybe = len(found) == 1, err == nil, len(found) == 1
+	if target.LabelSelector == "" && target.AnnotationSelector == "" {
+		return selected, known, maybe
+	}
+	w.selectsByMetadata = true
+	// Its labels and annotations aside, the target may have selected the
+	// object under the ones it had then.
+	stable := *target
+	stable.LabelSelector, stable.AnnotationSelector = "", ""
+	found, err = w.target.Select(stable)
+	return selected, known && err == nil, maybe || len(found) == 1
 }
 
 func sameAPIVersion(patch *resource.Resource, m resmap.ResMap) bool {
@@ -434,7 +450,7 @@ func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *ty
 	if !ok {
 		return false
 	}
-	applies, known := w.selects(target)
+	applies, known, maybe := w.selects(target)
 	if !known {
 		return false
 	}
@@ -451,7 +467,7 @@ func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *ty
 		if !n.operation(op, docs[0].Content[i]) {
 			return false
 		}
-		w.recorded(n, applies)
+		w.recorded(n, applies, maybe)
 	}
 	return true
 }
@@ -573,7 +589,9 @@ func (n *nodeWriter) strategicList(key, value *yaml.Node, path []model.Kustomize
 	case len(value.Content) > 0 && allMappings(value) && len(keys) > 0:
 		n.add(path, model.PatchMerge, key.Line)
 		list, _ := renderedAt(n.w.rendered, path).([]any)
-		n.w.keyed = append(n.w.keyed, keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
+		if n.out == n.w.out {
+			n.w.keyed = append(n.w.keyed, keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
+		}
 		for _, item := range value.Content {
 			element := appendStep(path, mergedElement(list, item, keys))
 			if !slices.Contains(keys, "name") && mappingValue(item, "name") != nil {
@@ -695,14 +713,14 @@ func (n *nodeWriter) operation(op jsonpatch.Operation, node *yaml.Node) bool {
 		}
 	case "remove", "copy":
 		n.removes(steps)
-	case "move":
+	case opMove:
 		from, err := op.From()
 		if err != nil || len(pointerSteps(from)) == 0 {
 			return false
 		}
 		n.removes(steps)
 		n.removes(pointerSteps(from))
-	case "test":
+	case opTest:
 	default:
 		return false
 	}

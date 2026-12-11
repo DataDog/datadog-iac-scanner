@@ -214,13 +214,14 @@ var identityPointers = [][]string{
 var annotationsPointer = []string{"metadata", "annotations"}
 
 // opsKeepIdentity reports whether no operation of a JSON 6902 patch writes,
-// or moves away, one of identityPointers.
+// or moves away, one of identityPointers: a test or a copy only reads it.
 func opsKeepIdentity(ops jsonpatch.Patch) bool {
 	for _, op := range ops {
-		for _, pointer := range []func() (string, error){op.Path, op.From} {
-			if path, err := pointer(); err == nil && writesIdentity(path) {
-				return false
-			}
+		if path, err := op.Path(); err == nil && op.Kind() != opTest && writesIdentity(path) {
+			return false
+		}
+		if from, err := op.From(); err == nil && op.Kind() == opMove && writesIdentity(from) {
+			return false
 		}
 	}
 	return true

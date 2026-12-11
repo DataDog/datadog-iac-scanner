@@ -31,6 +31,8 @@ const (
 	strTag        = "!!str"
 	mergeTag      = "!!merge"
 	opAdd         = "add"
+	opTest        = "test"
+	opMove        = "move"
 )
 
 type sourceDoc struct {
