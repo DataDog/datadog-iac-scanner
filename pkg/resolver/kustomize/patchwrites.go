@@ -1,0 +1,966 @@
+package kustomize
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
+	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/resmap"
+	"sigs.k8s.io/kustomize/api/resource"
+	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/fieldmeta"
+	"sigs.k8s.io/kustomize/kyaml/openapi"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
+)
+
+// maxPatchNodes bounds the nodes recorded for one object: past it, its patches
+// are not followed and may write anything.
+const maxPatchNodes = 10000
+
+// patchWriter collects what the patches of a chain write in one rendered object.
+type patchWriter struct {
+	r       *Renderer
+	sources map[string]*model.KustomizePatchSource
+	// target is the object alone, for matching patch targets as Kustomize does.
+	target resmap.ResMap
+	out    *model.KustomizePatches
+	group  int
+	// selectsByMetadata is set once a patch target selects by labels or
+	// annotations, which only the object's final ones are known of.
+	selectsByMetadata bool
+	// rendered is the object as rendered, and schema its OpenAPI schema,
+	// nil for a kind Kustomize has none of.
+	rendered map[string]any
+	schema   *openapi.ResourceSchema
+	// metadataWritten is set once a patch, applied to the object or not, may
+	// write labels or annotations: one that applies may change what the
+	// object answers a selector, one that does not may have, while
+	// Kustomize applied it, matched labels the object no longer has.
+	metadataWritten bool
+	// keyed are the lists whose elements strategic merge patches were matched
+	// to by merge-key values in the rendered object, by patch group.
+	keyed map[int][]keyedList
+	// sourceSchema reports whether the object's source may give a field its
+	// schema in a comment: no strategic merge applying to it is then followed.
+	sourceSchema func() bool
+}
+
+// keyedList is a list of path a strategic merge patch of group merged
+// elements into by keys.
+type keyedList struct {
+	path  []model.KustomizePatchStep
+	keys  []string
+	group int
+	file  string
+	root  bool
+}
+
+// patchWrites returns the nodes the patches of chain write in rs, which
+// Kustomize applies in each kustomization of chain. ok is false when they
+// cannot be told: a patch that does not decode, is not served, or whose target
+// cannot be decided.
+// Identities must be stable across the render, so that the object answers each
+// patch target under its rendered kind, name and namespace; metadata tells
+// whether its labels and annotations may differ from the rendered ones when a
+// patch applied, and sourceSchema whether the object's source may give a field
+// its schema in a comment, which a strategic merge then merges by.
+func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
+	sources map[string]*model.KustomizePatchSource, metadata bool, sourceSchema func() bool) (*model.KustomizePatches, bool) {
+	target := resmap.New()
+	if err := target.Append(rs.DeepCopy()); err != nil {
+		return nil, false
+	}
+	obj, err := rs.Map()
+	if err != nil {
+		return nil, false
+	}
+	w := &patchWriter{r: r, sources: sources, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
+		sourceSchema: sourceSchema,
+		schema:       openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+	for i, p := range chain {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			return nil, false
+		}
+		if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
+			continue
+		}
+		// A proven chain holds no kustomization linked from another directory.
+		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i == 0) {
+			return nil, false
+		}
+	}
+	if w.selectsByMetadata && (metadata || w.metadataWritten) {
+		return nil, false
+	}
+	if len(w.out.Nodes) > maxPatchNodes {
+		return nil, false
+	}
+	w.rekeyed()
+	w.pinElements(obj)
+	return w.out, true
+}
+
+// rekeyed makes unknown the lists strategic merge patches merged elements
+// into by keys whose values another patch may have changed since: its matches
+// in the rendered object may name other elements than it merged into. A
+// strategic merge of the same list by the same keys keeps them.
+func (w *patchWriter) rekeyed() {
+	for _, lists := range w.keyed {
+		for i := range lists {
+			list := &lists[i]
+			for j := range w.out.Nodes {
+				n := &w.out.Nodes[j]
+				if n.Group != list.group && changesKey(n, list) && !w.keepsKeys(n.Group, list) {
+					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+						Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
+					})
+					break
+				}
+			}
+		}
+	}
+}
+
+// keepsKeys reports whether group is a strategic merge of list by its keys,
+// which matches elements by their values and so leaves them.
+func (w *patchWriter) keepsKeys(group int, list *keyedList) bool {
+	return slices.ContainsFunc(w.keyed[group], func(other keyedList) bool {
+		return len(other.path) == len(list.path) && model.Overlaps(other.path, list.path) && slices.Equal(other.keys, list.keys)
+	})
+}
+
+// changesKey reports whether node n may write a merge key of an element of
+// list: the key itself or the whole element, or, above them, the list or what
+// holds it, by any but a merge into it.
+func changesKey(n *model.KustomizePatchNode, list *keyedList) bool {
+	at := len(list.path)
+	if len(n.Path) <= at {
+		return n.Kind != model.PatchMerge && model.Overlaps(n.Path, list.path)
+	}
+	if !model.Overlaps(n.Path[:at], list.path) {
+		return false
+	}
+	return len(n.Path) == at+1 || n.Path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, n.Path[at+1].Key)
+}
+
+// pinElements tells, from the rendered object obj, the name of the list
+// elements JSON patches pick by position: the element there, when no other
+// patch may have moved the list's elements since, and it alone has its name.
+func (w *patchWriter) pinElements(obj map[string]any) {
+	pin := func(path []model.KustomizePatchStep, group int) []model.KustomizePatchStep {
+		pinned := path
+		for i, step := range path {
+			list, ok := renderedAt(obj, path[:i]).([]any)
+			if !ok {
+				continue
+			}
+			if step.Kind != model.PatchNumber || step.Index >= len(list) || w.movedByOther(path[:i], group) {
+				continue
+			}
+			index, name := step.Index, uniqueName(list, step.Index)
+			if name == "" {
+				continue
+			}
+			if &pinned[0] == &path[0] {
+				pinned = append([]model.KustomizePatchStep(nil), path...)
+			}
+			pinned[i] = model.KustomizePatchStep{Kind: model.PatchElement, Index: index, Key: name}
+		}
+		return pinned
+	}
+	nodes := make([][]model.KustomizePatchStep, len(w.out.Nodes))
+	for i := range w.out.Nodes {
+		nodes[i] = pin(w.out.Nodes[i].Path, w.out.Nodes[i].Group)
+	}
+	lists := make([][]model.KustomizePatchStep, len(w.out.Reordered))
+	for i := range w.out.Reordered {
+		lists[i] = pin(w.out.Reordered[i].Path, w.out.Reordered[i].Group)
+	}
+	for i := range nodes {
+		w.out.Nodes[i].Path = nodes[i]
+	}
+	for i := range lists {
+		w.out.Reordered[i].Path = lists[i]
+	}
+}
+
+// movedByOther reports whether a patch other than group may have moved the
+// elements of the list at path.
+func (w *patchWriter) movedByOther(path []model.KustomizePatchStep, group int) bool {
+	probe := &model.KustomizePatches{}
+	for _, list := range w.out.Reordered {
+		if list.Group != group {
+			probe.Reordered = append(probe.Reordered, list)
+		}
+	}
+	return probe.Reorders(path)
+}
+
+// renderedAt returns the value of obj at path, nil when there is none or the
+// path does not pick one value.
+func renderedAt(obj any, path []model.KustomizePatchStep) any {
+	at := obj
+	for _, step := range path {
+		switch v := at.(type) {
+		case map[string]any:
+			if step.Kind != model.PatchKey && step.Kind != model.PatchNumber {
+				return nil
+			}
+			at = v[step.Key]
+		case []any:
+			index := -1
+			switch step.Kind {
+			case model.PatchIndex, model.PatchNumber, model.PatchElement:
+				index = step.Index
+			case model.PatchName:
+				index = namedElement(v, step.Key)
+			}
+			if index < 0 || index >= len(v) {
+				return nil
+			}
+			at = v[index]
+		default:
+			return nil
+		}
+	}
+	return at
+}
+
+// namedElement returns the position of the only element of list named name,
+// or -1.
+func namedElement(list []any, name string) int {
+	found := -1
+	for i, item := range list {
+		element, _ := item.(map[string]any)
+		if n, ok := element["name"].(string); ok && n == name {
+			if found >= 0 {
+				return -1
+			}
+			found = i
+		}
+	}
+	return found
+}
+
+// uniqueName returns the name of element index of list when no other element
+// has it, else "".
+func uniqueName(list []any, index int) string {
+	element, _ := list[index].(map[string]any)
+	name, ok := element["name"].(string)
+	if !ok || namedElement(list, name) != index {
+		return ""
+	}
+	return name
+}
+
+// kustomization records the patches of k, loaded from dir as path.
+func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, root bool) bool {
+	inline := inlinePatchNodes(w.r, path)
+	for i := range k.Patches {
+		p := &k.Patches[i]
+		if !w.patch(dir, p.Path, p.Patch, inline.at("patches", i, "patch"), p.Target, path, root) {
+			return false
+		}
+	}
+	for i, entry := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy patchesStrategicMerge
+		file, text := string(entry), ""
+		if IsInlinePatch(file) {
+			file, text = "", file
+		}
+		if !w.strategicMerge(dir, file, text, inline.at("patchesStrategicMerge", i, ""), nil, path, root) {
+			return false
+		}
+	}
+	for i := range k.PatchesJson6902 { //nolint:staticcheck // legacy patchesJson6902
+		p := &k.PatchesJson6902[i] //nolint:staticcheck // legacy patchesJson6902
+		if !w.json6902(dir, p.Path, p.Patch, inline.at("patchesJson6902", i, "patch"), p.Target, path, root) {
+			return false
+		}
+	}
+	return true
+}
+
+// patch records a patches entry, read as PatchTransformer reads it: a
+// strategic merge patch when it decodes as resources, a JSON 6902 patch
+// otherwise.
+func (w *patchWriter) patch(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+	body, ok := w.r.patchText(dir, file, strings.TrimSpace(text))
+	if !ok {
+		return false
+	}
+	if _, err := resourceFactory.SliceFromBytes([]byte(body)); err == nil {
+		return w.strategicMerge(dir, file, strings.TrimSpace(text), at, target, kust, root)
+	}
+	return w.json6902(dir, file, text, at, target, kust, root)
+}
+
+// patchSource returns the text of a patch, the file holding it and how a line
+// of the text maps to a line of that file. An inline patch is text, as the
+// kustomization field at holds it or trimmed.
+func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust string) (body, holder string, line func(int) int, ok bool) {
+	if file != "" {
+		body, ok = w.r.servedFile(dir, file)
+		if !ok {
+			return "", "", nil, false
+		}
+		holder = w.r.canonical(filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)))
+		src := w.source(holder, body)
+		count := len(*utils.SplitLines(body))
+		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, count) }, true
+	}
+	content, served := w.r.Source(kust)
+	if text == "" || !served {
+		return "", "", nil, false
+	}
+	src := w.source(kust, string(content))
+	// A literal block scalar holds the patch verbatim from the line after its
+	// indicator, text from where trimming left it; any other style folds or
+	// escapes it.
+	start := -1
+	if at != nil && at.Kind == yaml.ScalarNode && at.Style == yaml.LiteralStyle {
+		if i := strings.Index(at.Value, text); i >= 0 {
+			start = at.Line + strings.Count(at.Value[:i], "\n")
+			src.Embedded = appendEmbedded(src.Embedded, model.KustomizePatchText{Offset: start, Text: text})
+		}
+	}
+	count := len(*utils.SplitLines(text))
+	return text, kust, func(n int) int {
+		if start < 0 {
+			return 0
+		}
+		return fileLine(src.Lines, start+n, n, count)
+	}, true
+}
+
+// appendEmbedded adds text to the patches embedded in a file, once.
+func appendEmbedded(embedded []model.KustomizePatchText, text model.KustomizePatchText) []model.KustomizePatchText {
+	if slices.Contains(embedded, text) {
+		return embedded
+	}
+	return append(embedded, text)
+}
+
+// source returns the shared source of file.
+func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
+	if src, ok := w.sources[file]; ok {
+		return src
+	}
+	src := &model.KustomizePatchSource{Lines: *utils.SplitLines(content)}
+	w.sources[file] = src
+	return src
+}
+
+// fileLine returns line at of file lines, which holds line n of a text of
+// count lines: 0 when either has no such line.
+func fileLine(lines []string, at, n, count int) int {
+	if n < 1 || n > count || at < 1 || at > len(lines) {
+		return 0
+	}
+	return at
+}
+
+// strategicMerge records strategic merge patches: each document applies to
+// the only object of its own identity, or, alone in its entry, to the objects
+// the entry's target selects.
+func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+	body, holder, line, ok := w.patchSource(dir, file, text, at, kust)
+	if !ok {
+		return false
+	}
+	patches, err := resourceFactory.SliceFromBytes([]byte(body))
+	docs, decoded := patchDocuments(body)
+	if err != nil || !decoded || len(docs) != len(patches) || target != nil && len(patches) != 1 {
+		return false
+	}
+	for i, patch := range patches {
+		applies, known, maybe := w.applies(patch, target)
+		switch {
+		case !known:
+			return false
+		case applies && target != nil && !sameAPIVersion(patch, w.target):
+			// A targeted patch writes the apiVersion it holds.
+			return false
+		case applies && w.sourceSchema():
+			return false
+		}
+		n := w.nodeWriter(holder, line, root, applies)
+		n.strategicDocument(docs[i])
+		w.recorded(n, applies, maybe)
+	}
+	return true
+}
+
+// nodeWriter returns the writer of a new patch's nodes: into the object's
+// when the patch applies to it, else apart.
+func (w *patchWriter) nodeWriter(file string, line func(int) int, root, applies bool) *nodeWriter {
+	w.group++
+	out := w.out
+	if !applies {
+		out = &model.KustomizePatches{}
+	}
+	return &nodeWriter{w: w, out: out, first: len(out.Nodes), file: file, line: line, root: root}
+}
+
+// recorded notes whether the patch n wrote, which may have applied to the
+// object, may write labels or annotations.
+func (w *patchWriter) recorded(n *nodeWriter, applies, maybe bool) {
+	if !maybe {
+		return
+	}
+	probe := &model.KustomizePatches{Nodes: n.out.Nodes}
+	if applies {
+		probe.Nodes = n.out.Nodes[n.first:]
+	}
+	for _, q := range [][]model.KustomizePatchStep{
+		{{Key: metadataField}, {Key: "labels"}}, {{Key: metadataField}, {Key: "annotations"}},
+	} {
+		if v, _ := probe.Locate(q); v != model.PatchUntouched {
+			w.metadataWritten = true
+		}
+	}
+}
+
+// applies reports whether a strategic merge patch applies to the object: as
+// PatchTransformer selects, through target, or else as the only object of the
+// patch's own identity; see selects for maybe.
+func (w *patchWriter) applies(patch *resource.Resource, target *types.Selector) (applies, known, maybe bool) {
+	if target != nil {
+		return w.selects(target)
+	}
+	_, err := w.target.GetById(patch.OrgId())
+	return err == nil, true, err == nil
+}
+
+// selects reports whether target selects the object, as resmap.Select does,
+// and whether it may have when the patch applied: by the labels or
+// annotations the object had then.
+func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bool) {
+	found, err := w.target.Select(*target)
+	selected, known, maybe = len(found) == 1, err == nil, len(found) == 1
+	if target.LabelSelector == "" && target.AnnotationSelector == "" {
+		return selected, known, maybe
+	}
+	w.selectsByMetadata = true
+	// Its labels and annotations aside, the target may have selected the
+	// object under the ones it had then.
+	stable := *target
+	stable.LabelSelector, stable.AnnotationSelector = "", ""
+	found, err = w.target.Select(stable)
+	return selected, known && err == nil, maybe || len(found) == 1
+}
+
+func sameAPIVersion(patch *resource.Resource, m resmap.ResMap) bool {
+	return patch.GetApiVersion() == "" || patch.GetApiVersion() == m.Resources()[0].GetApiVersion()
+}
+
+// json6902 records a JSON 6902 patch applied to the objects target selects:
+// Kustomize refuses one without a target.
+func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+	body, holder, line, ok := w.patchSource(dir, file, text, at, kust)
+	if !ok {
+		return false
+	}
+	applies, known, maybe := w.selects(target)
+	if !known {
+		return false
+	}
+	ops, err := jsonPatchFromBytes(body)
+	if err != nil {
+		return false
+	}
+	docs, decoded := patchDocuments(body)
+	if !decoded || len(docs) != 1 || docs[0].Kind != yaml.SequenceNode || len(docs[0].Content) != len(ops) {
+		return false
+	}
+	for i, op := range ops {
+		n := w.nodeWriter(holder, line, root, applies)
+		if !n.operation(op, docs[0].Content[i]) {
+			return false
+		}
+		w.recorded(n, applies, maybe)
+	}
+	return true
+}
+
+// patchDocuments decodes the documents of a patch Kustomize keeps: not empty
+// or null ones.
+func patchDocuments(body string) ([]*yaml.Node, bool) {
+	dec := yaml.NewDecoder(bytes.NewReader([]byte(body)))
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, true
+		}
+		if err != nil {
+			return nil, false
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Tag == nullTag {
+			continue
+		}
+		docs = append(docs, doc.Content[0])
+	}
+}
+
+// nodeWriter records the nodes of one patch.
+type nodeWriter struct {
+	w   *patchWriter
+	out *model.KustomizePatches
+	// first is the index in out of the patch's first node.
+	first int
+	file  string
+	line  func(int) int
+	root  bool
+}
+
+func (n *nodeWriter) add(path []model.KustomizePatchStep, kind model.KustomizePatchNodeKind, at int) {
+	line := 0
+	if kind != model.PatchOpaque && at > 0 {
+		line = n.line(at)
+	}
+	n.out.Nodes = append(n.out.Nodes, model.KustomizePatchNode{
+		Path: path, Kind: kind, Group: n.w.group, File: n.file, Line: line, Root: n.root,
+	})
+}
+
+func (n *nodeWriter) reorders(path []model.KustomizePatchStep) {
+	n.out.Reordered = append(n.out.Reordered, model.KustomizePatchList{Path: path, Group: n.w.group})
+}
+
+// strategicDocument records a strategic merge patch document. Its kind,
+// apiVersion, name and namespace pick the object, which keeps them.
+func (n *nodeWriter) strategicDocument(doc *yaml.Node) {
+	if doc.Kind != yaml.MappingNode || unfollowed(doc) {
+		// $patch: replace, say, replaces the whole object.
+		n.add(nil, model.PatchOpaque, 0)
+		return
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		key, value := doc.Content[i], doc.Content[i+1]
+		switch {
+		case key.Value == "apiVersion" || key.Value == kindField:
+		case key.Value == metadataField && value.Kind == yaml.MappingNode:
+			path := []model.KustomizePatchStep{{Key: metadataField}}
+			n.add(path, model.PatchMerge, key.Line)
+			n.strategicMapping(path, value, field(n.w.schema, metadataField), "name", "namespace")
+		default:
+			n.strategicValue(key, value, nil, n.w.schema)
+		}
+	}
+}
+
+// strategicMapping records the fields of a mapping a strategic merge patch
+// merges in, but skipped; schema is the mapping's, if known. A directive may
+// change any of them.
+func (n *nodeWriter) strategicMapping(path []model.KustomizePatchStep, m *yaml.Node, schema *openapi.ResourceSchema,
+	skipped ...string) {
+	if unfollowed(m) {
+		n.add(path, model.PatchOpaque, 0)
+		return
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		key, value := m.Content[i], m.Content[i+1]
+		if !slices.Contains(skipped, key.Value) {
+			n.strategicValue(key, value, path, schema)
+		}
+	}
+}
+
+// strategicValue records the value a strategic merge patch writes under key
+// of a mapping of schema, merged as kyaml merges it.
+func (n *nodeWriter) strategicValue(key, value *yaml.Node, parent []model.KustomizePatchStep, schema *openapi.ResourceSchema) {
+	path := appendStep(parent, model.KustomizePatchStep{Key: key.Value})
+	child := field(schema, key.Value)
+	switch {
+	case value.Kind == yaml.AliasNode || value.Tag == nullTag || hasSchemaComment(key) || hasSchemaComment(value):
+		// A null deletes the field; a comment can give it another schema.
+		n.add(path, model.PatchOpaque, 0)
+	case value.Kind == yaml.MappingNode:
+		// An empty mapping merges nothing in.
+		n.add(path, model.PatchMerge, key.Line)
+		n.strategicMapping(path, value, child)
+	case value.Kind == yaml.SequenceNode:
+		n.strategicList(key, value, path, child)
+	default:
+		n.add(path, model.PatchSet, key.Line)
+	}
+}
+
+// strategicList records a list a strategic merge patch writes at path, of
+// schema: merged by its merge keys when it is associative, else replaced.
+func (n *nodeWriter) strategicList(key, value *yaml.Node, path []model.KustomizePatchStep, schema *openapi.ResourceSchema) {
+	n.reorders(path)
+	keys, associative := mergeKeys(schema)
+	switch {
+	case !associative:
+		// The patch's list replaces the object's.
+		n.setValue(path, value)
+	case len(value.Content) > 0 && allMappings(value) && len(keys) > 0:
+		n.add(path, model.PatchMerge, key.Line)
+		list, _ := renderedAt(n.w.rendered, path).([]any)
+		if n.out == n.w.out {
+			if n.w.keyed == nil {
+				n.w.keyed = map[int][]keyedList{}
+			}
+			n.w.keyed[n.w.group] = append(n.w.keyed[n.w.group], keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
+		}
+		for _, item := range value.Content {
+			element := appendStep(path, mergedElement(list, item, keys))
+			if !slices.Contains(keys, "name") && mappingValue(item, "name") != nil {
+				// Matched by other keys, the element may take another name:
+				// it is no longer the source's element of that name.
+				n.add(element, model.PatchOpaque, 0)
+				continue
+			}
+			n.add(element, model.PatchMerge, item.Line)
+			n.strategicMapping(element, item, elements(schema))
+		}
+	case !slices.ContainsFunc(value.Content, func(item *yaml.Node) bool { return item.Kind != yaml.ScalarNode }):
+		// Scalars merged into the object's.
+		n.add(path, model.PatchMerge, key.Line)
+	default:
+		n.add(path, model.PatchOpaque, 0)
+	}
+}
+
+// mergeKeys returns the keys kyaml merges a list's elements by, and whether
+// it merges them at all: as its schema says. Kustomize does not infer them, so
+// a list without a schema, as in a custom resource, is replaced.
+func mergeKeys(schema *openapi.ResourceSchema) ([]string, bool) {
+	if schema == nil {
+		return nil, false
+	}
+	strategy, keys := schema.PatchStrategyAndKeyList()
+	return keys, slices.Contains(strings.Split(strategy, ","), "merge")
+}
+
+// mergedElement returns the step to the element of the rendered list a patch
+// element merged into: the only one holding its merge keys' values, known by
+// its position, and by its name when no other element has it.
+func mergedElement(list []any, item *yaml.Node, keys []string) model.KustomizePatchStep {
+	found := -1
+	for i, candidate := range list {
+		element, _ := candidate.(map[string]any)
+		if !holdsKeys(element, item, keys) {
+			continue
+		}
+		if found >= 0 {
+			return model.KustomizePatchStep{Kind: model.PatchAnyElement}
+		}
+		found = i
+	}
+	switch {
+	case found < 0:
+		return model.KustomizePatchStep{Kind: model.PatchAnyElement}
+	case uniqueName(list, found) != "":
+		return model.KustomizePatchStep{Kind: model.PatchElement, Index: found, Key: uniqueName(list, found)}
+	}
+	return model.KustomizePatchStep{Kind: model.PatchIndex, Index: found}
+}
+
+// holdsKeys reports whether element holds, for every key, the scalar the
+// patch item holds: as a string, or as a decimal integer.
+func holdsKeys(element map[string]any, item *yaml.Node, keys []string) bool {
+	for _, key := range keys {
+		want := mappingValue(item, key)
+		if want == nil || want.Kind != yaml.ScalarNode {
+			return false
+		}
+		switch got := element[key].(type) {
+		case string:
+			if want.Tag != strTag || got != want.Value {
+				return false
+			}
+		case int64, float64:
+			n, err := strconv.ParseInt(want.Value, 10, 64)
+			if want.Tag != "!!int" || err != nil || strconv.FormatInt(n, 10) != want.Value || fmt.Sprint(got) != want.Value {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// field returns the schema of a mapping's field, nil when unknown.
+func field(schema *openapi.ResourceSchema, key string) *openapi.ResourceSchema {
+	if schema == nil {
+		return nil
+	}
+	return schema.Field(key)
+}
+
+// elements returns the schema of a list's elements, nil when unknown.
+func elements(schema *openapi.ResourceSchema) *openapi.ResourceSchema {
+	if schema == nil {
+		return nil
+	}
+	return schema.Elements()
+}
+
+// operation records a JSON 6902 operation, its node node.
+func (n *nodeWriter) operation(op jsonpatch.Operation, node *yaml.Node) bool {
+	path, err := op.Path()
+	if err != nil {
+		return false
+	}
+	steps := pointerSteps(path)
+	if len(steps) == 0 || writtenField(node, "path") != path {
+		return false
+	}
+	if renames(steps) {
+		// The element may now answer to another name than its source's.
+		n.add(steps[:len(steps)-1], model.PatchOpaque, 0)
+	}
+	switch kind := op.Kind(); kind {
+	case opAdd, "replace":
+		value := mappingValue(node, "value")
+		if value == nil {
+			return false
+		}
+		n.setValue(steps, value)
+		if kind == opAdd {
+			n.reordersParent(steps)
+		}
+	case "remove", "copy":
+		n.removes(steps)
+	case opMove:
+		from, err := op.From()
+		if err != nil || len(pointerSteps(from)) == 0 {
+			return false
+		}
+		n.removes(steps)
+		n.removes(pointerSteps(from))
+	case opTest:
+	default:
+		return false
+	}
+	return true
+}
+
+// renames reports whether an operation at steps writes the name of a list
+// element.
+func renames(steps []model.KustomizePatchStep) bool {
+	return len(steps) > 1 && steps[len(steps)-1] == model.KustomizePatchStep{Key: "name"} && isElement(steps[len(steps)-2])
+}
+
+// removes records what an operation removes, moves or copies at steps.
+func (n *nodeWriter) removes(steps []model.KustomizePatchStep) {
+	n.add(steps, model.PatchOpaque, 0)
+	n.reordersParent(steps)
+}
+
+// reordersParent records that an operation at steps may move the elements of
+// the list holding it.
+func (n *nodeWriter) reordersParent(steps []model.KustomizePatchStep) {
+	if isElement(steps[len(steps)-1]) {
+		n.reorders(steps[:len(steps)-1])
+	}
+}
+
+// setValue records every node of a value a JSON patch sets at path. An
+// element of a list is known by its position, and also by its name when no
+// other element of the list has it.
+func (n *nodeWriter) setValue(path []model.KustomizePatchStep, value *yaml.Node) {
+	if value.Kind == yaml.MappingNode && unfollowed(value) {
+		n.add(path, model.PatchOpaque, 0)
+		return
+	}
+	n.add(path, model.PatchSet, value.Line)
+	switch value.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(value.Content); i += 2 {
+			n.setValue(appendStep(path, model.KustomizePatchStep{Key: value.Content[i].Value}), value.Content[i+1])
+		}
+	case yaml.SequenceNode:
+		names := elementNames(value)
+		for i, item := range value.Content {
+			step := model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}
+			if names[i] != "" {
+				step = model.KustomizePatchStep{Kind: model.PatchElement, Index: i, Key: names[i]}
+			}
+			n.setValue(appendStep(path, step), item)
+		}
+	case yaml.AliasNode:
+		n.add(path, model.PatchOpaque, 0)
+	}
+}
+
+// pointerSteps splits a JSON pointer as the JSON patch library Kustomize uses
+// splits it: see writesIdentity.
+func pointerSteps(path string) []model.KustomizePatchStep {
+	unescape := strings.NewReplacer("~1", "/", "~0", "~")
+	tokens := strings.Split(path, "/")[1:]
+	steps := make([]model.KustomizePatchStep, 0, len(tokens))
+	for _, token := range tokens {
+		token = unescape.Replace(token)
+		if token == "-" {
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
+		} else if i, err := strconv.Atoi(token); err == nil && i >= 0 {
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchNumber, Key: token, Index: i})
+		} else {
+			steps = append(steps, model.KustomizePatchStep{Key: token})
+		}
+	}
+	return steps
+}
+
+// isElement reports whether a JSON patch step may pick a list element.
+func isElement(step model.KustomizePatchStep) bool {
+	return step.Kind == model.PatchAnyElement || step.Kind == model.PatchNumber
+}
+
+func appendStep(path []model.KustomizePatchStep, step model.KustomizePatchStep) []model.KustomizePatchStep {
+	return append(append(make([]model.KustomizePatchStep, 0, len(path)+1), path...), step)
+}
+
+func allMappings(seq *yaml.Node) bool {
+	for _, item := range seq.Content {
+		if item.Kind != yaml.MappingNode {
+			return false
+		}
+	}
+	return len(seq.Content) > 0
+}
+
+// elementNames returns the name of each element of seq that alone in it has
+// one, else "".
+func elementNames(seq *yaml.Node) []string {
+	names := make([]string, len(seq.Content))
+	count := map[string]int{}
+	for i, item := range seq.Content {
+		if name := mappingValue(item, "name"); name != nil && name.Kind == yaml.ScalarNode && name.Tag == strTag {
+			names[i] = name.Value
+			count[name.Value]++
+		}
+	}
+	for i, name := range names {
+		if count[name] > 1 {
+			names[i] = ""
+		}
+	}
+	return names
+}
+
+// mappingValue returns the value of key in m, nil when absent or repeated.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	var found *yaml.Node
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			if found != nil {
+				return nil
+			}
+			found = m.Content[i+1]
+		}
+	}
+	return found
+}
+
+func writtenField(m *yaml.Node, key string) string {
+	if v := mappingValue(m, key); v != nil && v.Kind == yaml.ScalarNode {
+		return v.Value
+	}
+	return ""
+}
+
+// unfollowed reports whether mapping m holds a key whose effect is not
+// followed: a strategic merge directive, or a YAML merge key, which merges
+// another mapping's fields in.
+func unfollowed(m *yaml.Node) bool {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if key := m.Content[i]; strings.HasPrefix(key.Value, "$") || key.Tag == mergeTag || key.Value == "<<" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSchemaComment reports whether node carries a line or head comment that
+// kyaml's field metadata reads as a schema for it.
+func hasSchemaComment(node *yaml.Node) bool {
+	fm := fieldmeta.FieldMeta{}
+	comments := kyaml.NewRNode(&kyaml.Node{Kind: kyaml.ScalarNode, LineComment: node.LineComment, HeadComment: node.HeadComment})
+	return fm.Read(comments) != nil || !fm.IsEmpty()
+}
+
+// schemaCommented reports whether node or a node under it carries a schema
+// comment.
+func schemaCommented(node *yaml.Node) bool {
+	if hasSchemaComment(node) {
+		return true
+	}
+	return slices.ContainsFunc(node.Content, schemaCommented)
+}
+
+// sourceSchemaCommented reports whether the document at index of the source
+// file may give a field its schema in a comment; an unknown document may.
+func (r *Renderer) sourceSchemaCommented(file string, index int) bool {
+	docs := r.sourceDocuments(file)
+	return index < 0 || index >= len(docs) || docs[index].schema
+}
+
+// inlineNodes are the patch fields of a kustomization as written.
+type inlineNodes struct {
+	doc *yaml.Node
+}
+
+// inlinePatchNodes decodes the kustomization at path for finding its inline
+// patches.
+func inlinePatchNodes(r *Renderer, path string) inlineNodes {
+	content, ok := r.Source(path)
+	if !ok {
+		return inlineNodes{}
+	}
+	docs, decoded := patchDocuments(string(content))
+	if !decoded || len(docs) != 1 {
+		return inlineNodes{}
+	}
+	return inlineNodes{doc: docs[0]}
+}
+
+// at returns item i of the list field, or its key field when key is set, as
+// Kustomize's decoder matches keys: case-insensitively. Nil when not provably
+// that node.
+func (in inlineNodes) at(field string, i int, key string) *yaml.Node {
+	list := foldedValue(in.doc, field)
+	if list == nil || list.Kind != yaml.SequenceNode || i >= len(list.Content) {
+		return nil
+	}
+	item := list.Content[i]
+	if key == "" {
+		return item
+	}
+	return foldedValue(item, key)
+}
+
+// foldedValue returns the only value of m whose key folds to key.
+func foldedValue(m *yaml.Node, key string) *yaml.Node {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	var found *yaml.Node
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if strings.EqualFold(m.Content[i].Value, key) {
+			if found != nil {
+				return nil
+			}
+			found = m.Content[i+1]
+		}
+	}
+	return found
+}

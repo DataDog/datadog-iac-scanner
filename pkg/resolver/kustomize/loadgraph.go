@@ -58,6 +58,9 @@ type loadGraph struct {
 	// names it, which differs from rootKust when it is linked.
 	entrySites   map[string]entrySite
 	rootReported string
+	// patchSources are the files holding the patches of the render, shared
+	// by its objects; see patchWrites.
+	patchSources map[string]*model.KustomizePatchSource
 }
 
 // rootAsNamed returns the kustomization file of the render root dir that

@@ -68,6 +68,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
+		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth)
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -164,6 +165,87 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 		}
 		a.CallSiteCommands = commands
 	}
+}
+
+// setPatchSources names the files holding the patches of a render as the scan
+// lists them, a kustomization holding inline patches by its path, with their
+// dd-iac-scan comments, which then govern the findings reported on their
+// lines. A file out of the scan's scope is left unnamed: its lines are not
+// reported, as the raw scan would not report them either.
+func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
+	scope *provider.PathFilter, maxResolverDepth int) {
+	seen := map[*model.KustomizePatchSource]bool{}
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || a.Patches == nil {
+			continue
+		}
+		for file, src := range a.Patches.Sources {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			name, ok := listed[file]
+			if !ok && kustomize.IsKustomizationFile(filepath.Base(file)) {
+				// Kustomizations are not listed for the manifest parsers.
+				name, ok = file, true
+			}
+			paths := []string{name, file}
+			if !ok || scope != nil && scope.ExcludesAny(paths...) {
+				continue
+			}
+			content := []byte(strings.Join(src.Lines, "\n"))
+			ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth)
+			if err != nil {
+				continue
+			}
+			ignore = append(ignore, s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)...)
+			src.Path = name
+			src.Comments = &model.FileComments{
+				Commands:    s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
+				IgnoreLines: ignore,
+			}
+		}
+	}
+}
+
+// embeddedIgnoreLines returns the ignore lines of the patches a file holds as
+// text, which are not the holder's own comments: each is read from its patch,
+// as it is, or put under a key so that a list of JSON patch operations is a
+// document too, one line down. A patch read neither way is marked unread: its
+// lines then give no location.
+func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded []model.KustomizePatchText,
+	maxResolverDepth int) []int {
+	var ignore []int
+	for i := range embedded {
+		patch := &embedded[i]
+		shift := 0
+		lines, err := s.patchIgnoreLines(ctx, name, []byte(patch.Text), maxResolverDepth)
+		if err != nil {
+			wrapped := "patch:\n  " + strings.ReplaceAll(patch.Text, "\n", "\n  ")
+			lines, err = s.patchIgnoreLines(ctx, name, []byte(wrapped), maxResolverDepth)
+			shift = 1
+		}
+		if err != nil {
+			patch.Unread = true
+			continue
+		}
+		for _, line := range lines {
+			ignore = append(ignore, patch.Offset+line-shift)
+		}
+	}
+	return ignore
+}
+
+// patchIgnoreLines returns the ignore lines of a file holding patches, read as
+// written: a patch is no Helm template, and the Helm preprocessing of rendered
+// sources would blank what follows a stray "{{" in it, ignore comments too.
+func (s *Service) patchIgnoreLines(ctx context.Context, name string, content []byte, maxResolverDepth int) ([]int, error) {
+	parsed, err := s.parseResolvedFile(ctx, name, blankPlainComments(content), model.KindKUSTOMIZE, false, maxResolverDepth)
+	if err != nil {
+		return nil, err
+	}
+	return parsed.IgnoreLines, nil
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope

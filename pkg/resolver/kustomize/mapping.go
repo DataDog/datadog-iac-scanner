@@ -23,6 +23,16 @@ const (
 	originAnnotation = "config.kubernetes.io/origin"
 	namespaceKind    = "Namespace"
 	generatorCreate  = "create"
+	// The fields of an object that pick it, and the YAML tags of a null, a
+	// string and a merge key.
+	kindField     = "kind"
+	metadataField = "metadata"
+	nullTag       = "!!null"
+	strTag        = "!!str"
+	mergeTag      = "!!merge"
+	opAdd         = "add"
+	opTest        = "test"
+	opMove        = "move"
 )
 
 type sourceDoc struct {
@@ -32,6 +42,9 @@ type sourceDoc struct {
 	// document stays an ordinary object, as does any custom resource named
 	// like a list.
 	list bool
+	// schema is set when a comment of the document may give a field its
+	// schema, as kyaml reads one: see hasSchemaComment.
+	schema bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -296,7 +309,9 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
+	file, index := doc.FileName, doc.SourceDocumentIndex
+	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
+		func() bool { return r.sourceSchemaCommented(file, index) })
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -339,19 +354,37 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
-// may have written. A generated object has no source file to write.
-func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, g *loadGraph, chain []string, proven bool) {
-	if attr.Generator == nil {
-		attr.Writers = r.fieldWriters(g, chain, proven)
+// may have written, and what the patches among them write in rs. Patches are
+// followed only where no kustomization renames: each then selects the object
+// under its rendered identity. A generated object has no source file to
+// write.
+func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema func() bool) {
+	if attr.Generator != nil {
+		return
 	}
+	if mode == renameNone {
+		w := r.fieldWriters(g, chain, proven, true)
+		if !w.Any {
+			if g.patchSources == nil {
+				g.patchSources = map[string]*model.KustomizePatchSource{}
+			}
+			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, w.Metadata, sourceSchema); ok {
+				attr.Writers, attr.Patches = w, patches
+				return
+			}
+		}
+	}
+	attr.Writers = r.fieldWriters(g, chain, proven, false)
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
-// above a source, may write. An unproven chain, or a source loaded through
-// several, may be written by anything. Names and namespaces are also written
+// above a source, may write, their patches aside when patchesApart. An
+// unproven chain, or a source loaded through several, may be written by
+// anything. Names and namespaces are also written
 // from outside the chain: a generator's hash or a rename in a sibling base
 // rewrites the references to it from every object the render root loads.
-func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model.KustomizeWriters {
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
@@ -361,7 +394,7 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model
 		if !ok {
 			return model.KustomizeWriters{Any: true}
 		}
-		kw := kustomizationWriters(k)
+		kw := kustomizationWriters(k, patchesApart)
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -387,7 +420,7 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 			g.renames = model.KustomizeWriters{Any: true}
 			return g.renames
 		}
-		kw := kustomizationWriters(k)
+		kw := kustomizationWriters(k, false)
 		g.renames.Names = g.renames.Names || kw.Names
 		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
 	}
@@ -399,8 +432,9 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 // configure patches write none; the field transformers write what their name
 // suggests. Any other field that is set may write any field, including one
 // added to the schema later, so a transformer this does not know of fails
-// toward the object's start.
-func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
+// toward the object's start. Patches write any field too, unless
+// patchesApart: then what they write is followed apart.
+func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.KustomizeWriters {
 	w := model.KustomizeWriters{
 		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas:   len(k.Replicas) > 0,
@@ -420,6 +454,9 @@ func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
 	rest.NamePrefix, rest.NameSuffix, rest.Namespace = "", "", ""
 	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
 	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
+	if patchesApart {
+		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields
+	}
 	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
 	return w
 }
@@ -582,7 +619,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 			break
 		}
 		if err != nil {
-			docs = append(docs, sourceDoc{})
+			docs = append(docs, sourceDoc{schema: true})
 			break
 		}
 		// Index documents as the runtime YAML parser does.
@@ -598,7 +635,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(&node, d.Kind)})
+			list: isCollection(&node, d.Kind), schema: schemaCommented(&node)})
 	}
 	r.docs[path] = docs
 	return docs

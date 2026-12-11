@@ -41,35 +41,156 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
+	verdict, node := a.Patches.Locate(searchKeySteps(searchKey))
+	switch verdict {
+	case model.PatchWritten:
+		return d.patchedOr(file, node, &fallback)
+	case model.PatchUnknown:
+		return fallback
+	}
+	// Not written by a patch, unless only below it: the source holds it, else
+	// the patch that merges into it.
+	got, found := d.sourceKeyLines(ctx, file, documents, index, searchKey, verdict == model.PatchBelow)
+	switch {
+	case found:
+		return got
+	case got.Line < 0:
+		return fallback
+	}
+	return d.patchedOr(file, node, &fallback)
+}
+
+// sourceKeyLines locates searchKey in the source document at index. found is
+// false when the source does not hold it, whole when below, which a patch may
+// hold instead; got.Line is negative when it cannot be told.
+func (d *DetectLine) sourceKeyLines(ctx context.Context, file *model.FileMetadata, documents []*yaml.Node, index int,
+	searchKey string, below bool) (got model.VulnerabilityLines, found bool) {
+	unknown := model.VulnerabilityLines{Line: -1}
 	if path, indexed, ok := searchKeyStructure(searchKey); indexed {
 		// The text matcher cannot tell the elements of a list apart by index.
 		if !ok {
-			return fallback
+			return unknown, false
 		}
 		line, err := d.source.writtenNodeLineStrict(ctx, documents[index], path)
 		if err != nil {
-			return fallback
+			return model.VulnerabilityLines{}, false
 		}
-		if got, err := sourceLines(file, line, d.outputLines); err == nil {
-			return got
+		got, err := sourceLines(file, line, d.outputLines)
+		if err != nil {
+			return unknown, false
 		}
-		return fallback
+		return got, true
 	}
 	span, ok := documentSpan(file, documents, index)
 	if !ok {
-		return fallback
+		return unknown, false
 	}
 	scoped := &model.FileMetadata{FilePath: file.FilePath, OriginalData: strings.Join(span, "\n"), Kind: file.Kind}
 	scoped.LinesOriginalData = &span
 	// A search that finds nothing is expected here, not a warning.
 	quiet := zerolog.Nop().WithContext(ctx)
-	got, unmatched := defaultDetectLine{}.detect(quiet, scoped, SourceSearchKey(a, searchKey), d.outputLines)
-	if got.Line < 1 || selectsElement(unmatched) {
-		return fallback
+	got, unmatched := defaultDetectLine{}.detect(quiet, scoped, SourceSearchKey(file.Kustomize, searchKey), d.outputLines)
+	// The parent the source holds of a field a patch merges in may not be
+	// where the patch writes it.
+	if got.Line < 1 || selectsElement(unmatched) || below && len(unmatched) > 0 {
+		return model.VulnerabilityLines{}, false
 	}
-	shiftLines(&got, start-1)
+	shiftLines(&got, documents[index].Line-1)
 	got.ResolvedFile = file.FilePath
+	return got, true
+}
+
+// patchedOr returns the lines of a patch node, or fallback when there is none
+// or its file is not reported.
+func (d *DetectLine) patchedOr(file *model.FileMetadata, node *model.KustomizePatchNode,
+	fallback *model.VulnerabilityLines) model.VulnerabilityLines {
+	if node == nil {
+		return *fallback
+	}
+	src := file.Kustomize.Patches.Sources[node.File]
+	if src == nil || src.Path == "" || !src.Locates(node.Line) {
+		return *fallback
+	}
+	lines := src.Lines
+	patch := &model.FileMetadata{FilePath: src.Path, LinesOriginalData: &lines, Kind: file.Kind}
+	got, err := sourceLines(patch, node.Line, d.outputLines)
+	if err != nil {
+		return *fallback
+	}
+	got.ReportedComments, got.KustomizeRootPatch = src.Comments, node.Root
 	return got
+}
+
+// searchKeySteps reads a search key as a path in its object, for locating it
+// among the nodes patches write: without the name and namespace that pick the
+// object, an element selected by name picked by it, one selected otherwise
+// unknown.
+func searchKeySteps(searchKey string) []model.KustomizePatchStep {
+	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
+	var steps []model.KustomizePatchStep
+	for i := 0; i < len(segments); i++ {
+		if picksObject(segments, i) {
+			i++
+			continue
+		}
+		key, value, selector := strings.Cut(segments[i], "=")
+		key, indexes := splitIndexes(key)
+		switch {
+		case selector && key == "name" && i < len(segments)-1:
+			name, ok := placeholderValue(value, values)
+			if !ok {
+				steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
+				break
+			}
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchName, Key: name})
+		case selector && i < len(segments)-1:
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
+		default:
+			// A last selector names the field it holds a value of.
+			if literal := resolvePlaceholders(key, values); literal != key {
+				steps = append(steps, model.KustomizePatchStep{Key: literal})
+			} else {
+				steps = append(steps, keyStep(key))
+			}
+		}
+		for _, n := range indexes {
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchIndex, Index: n})
+		}
+	}
+	return steps
+}
+
+// placeholderValue returns the value a split search key holds in place of
+// placeholder, as splitLegacySearchKey extracted it.
+func placeholderValue(placeholder string, values [][]string) (string, bool) {
+	inner, ok := strings.CutPrefix(placeholder, "{{")
+	inner, closed := strings.CutSuffix(inner, "}}")
+	n, err := strconv.Atoi(inner)
+	if !ok || !closed || err != nil || n < 0 || n >= len(values) || len(values[n]) < 2 {
+		return "", false
+	}
+	return values[n][1], true
+}
+
+// keyStep reads a search key segment: a number picks an element by position.
+func keyStep(key string) model.KustomizePatchStep {
+	if n, err := strconv.Atoi(key); err == nil {
+		return model.KustomizePatchStep{Kind: model.PatchIndex, Index: n}
+	}
+	return model.KustomizePatchStep{Key: key}
+}
+
+// pathSteps reads a source path as steps.
+func pathSteps(path model.SourcePath) []model.KustomizePatchStep {
+	steps := make([]model.KustomizePatchStep, len(path))
+	for i, segment := range path {
+		if segment.IsIndex {
+			steps[i] = model.KustomizePatchStep{Kind: model.PatchIndex, Index: segment.Index}
+		} else {
+			steps[i] = model.KustomizePatchStep{Key: segment.Key}
+		}
+	}
+	return steps
 }
 
 // documentSpan returns the lines of the document at index, without the blank
@@ -149,8 +270,7 @@ func searchKeyStructure(searchKey string) (path model.SourcePath, indexed, ok bo
 	segments, _ := splitLegacySearchKey(searchKey, splitLiteralDots)
 	ok = true
 	for i := 0; i < len(segments); i++ {
-		if segments[i] == "metadata" && i+2 < len(segments) &&
-			(strings.HasPrefix(segments[i+1], "name=") || strings.HasPrefix(segments[i+1], "namespace=")) {
+		if picksObject(segments, i) {
 			i++
 			continue
 		}
@@ -172,6 +292,13 @@ func searchKeyStructure(searchKey string) (path model.SourcePath, indexed, ok bo
 		}
 	}
 	return path, indexed, ok
+}
+
+// picksObject reports whether segments i and i+1 are the name or namespace
+// picking the object a search key is on, which its document already is.
+func picksObject(segments []string, i int) bool {
+	return segments[i] == "metadata" && i+2 < len(segments) &&
+		(strings.HasPrefix(segments[i+1], "name=") || strings.HasPrefix(segments[i+1], "namespace="))
 }
 
 // splitIndexes splits trailing [n] indexes off a key segment.
