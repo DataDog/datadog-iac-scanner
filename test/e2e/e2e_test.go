@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1184,19 +1185,31 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"base/privileged.yaml", "", 11}, {"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
 	})
 
-	for name, edge := range map[string]string{
-		"that does not render": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n" +
-			"patches:\n  - path: ../../shared/privileged.yaml\n",
-		"that Kustomize cannot decode": "resorces:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+	for name, edge := range map[string]map[string]string{
+		"that does not render": {"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n" +
+			"  - https://example.invalid/extra.yaml\npatches:\n  - path: ../../shared/privileged.yaml\n"},
+		"that Kustomize cannot decode": {"overlays/edge/kustomization.yaml": "resorces:\n  - ../../base\n" +
+			"patches:\n  - path: ../../shared/privileged.yaml\n"},
+		// The render refuses a path with an @; Kustomize's file loader reads it.
+		"that names it with an @": {
+			"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n" +
+				"patches:\n  - path: ../../shared/privileged@v1.yaml\n",
+			"shared/privileged@v1.yaml": "symlink:privileged.yaml",
+		},
+		"in a cycle no root reaches": {
+			"overlays/edge/kustomization.yaml":      "resources:\n  - ../../base\n  - ../edge-loop\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"overlays/edge-loop/kustomization.yaml": "resources:\n  - ../edge\n",
+		},
 	} {
 		t.Run("a patch a rendered root shares with one "+name+" is scanned as written", func(t *testing.T) {
-			got, _ := scanKustomize(t, map[string]string{
+			tree := map[string]string{
 				"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
 				"base/deployment.yaml":              plainDeployment,
 				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
-				"overlays/edge/kustomization.yaml":  edge,
 				"shared/privileged.yaml":            privilegedPatch,
-			}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+			}
+			maps.Copy(tree, edge)
+			got, _ := scanKustomize(t, tree, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
 			// The edge overlay has no render: only the patch scanned as written
 			// reports what it sets there.
 			require.Contains(t, got, kustomizeFinding{"shared/privileged.yaml", "", 11})

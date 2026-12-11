@@ -219,9 +219,15 @@ func discoverDependencies(ctx context.Context, graph map[string]plannedKustomiza
 
 // selectRoots keeps the kustomization directories nothing references, that
 // are not components and that are not Helm charts, and plans each one.
+//
+// A referenced directory no root reaches, a member of a cycle nothing else
+// references or a directory only a chart references, is planned too, skipped:
+// no render reaches it, so it leaves its files and fragments to the raw scan,
+// as any root that cannot be rendered does.
 func selectRoots(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
 	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) ([]PlannedRoot, error) {
 	referenced := referencedNodes(known, kusts, canonical)
+	visited := map[string]bool{}
 	var out []PlannedRoot
 	for node := range known {
 		kustomization := kusts[node]
@@ -231,7 +237,25 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		out = append(out, planRoot(node, display[node], kusts, canonical))
+		out = append(out, planRoot(node, display[node], kusts, canonical, visited))
+	}
+	var unreached []string
+	for node := range known {
+		if referenced[node] && !visited[node] && !charts[node] && !isComponent(kusts[node].k) {
+			unreached = append(unreached, node)
+		}
+	}
+	sort.Strings(unreached)
+	for _, node := range unreached {
+		if visited[node] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		root := planRoot(node, display[node], kusts, canonical, visited)
+		root.Skip = ReasonPlanSkip
+		out = append(out, root)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
 	if err := ctx.Err(); err != nil {
@@ -259,11 +283,13 @@ func isComponent(k *types.Kustomization) bool {
 	return k != nil && k.Kind == types.ComponentKind
 }
 
+// planRoot plans the closure of dir and adds the directories it walks to
+// visited.
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool)) PlannedRoot {
+	canonical func(string) (string, bool), visited map[string]bool) PlannedRoot {
 	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
 		Fragments: map[string]struct{}{}}
-	if !planClosure(dir, kusts, canonical, &root) {
+	if !planClosure(dir, kusts, canonical, &root, visited) {
 		root.Skip = ReasonPlanSkip
 	}
 	return root
@@ -387,6 +413,29 @@ func canonicalChildren(dir string, dependencies []string, canonical func(string)
 	return out
 }
 
+// localFiles lists the entries Kustomize's file loader reads from disk, as
+// paths canonicalized inside the repository: every entry but an HTTP(S) URL,
+// relative to dir unless absolute. The render may refuse some of them, a name
+// with an @ for one; they only keep files in the raw scan, so the more the
+// safer.
+func localFiles(dir string, entries []string, canonical func(string) (string, bool)) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		lower := strings.ToLower(entry)
+		if entry == "" || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		path := filepath.FromSlash(entry)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if file, ok := canonical(path); ok {
+			out = append(out, file)
+		}
+	}
+	return out
+}
+
 // planClosure records the directories dir reaches with their affixes,
 // visiting each directory once so a converging graph costs nodes plus edges,
 // not once per path. It reports false on a refused kustomization, one with
@@ -395,13 +444,17 @@ func canonicalChildren(dir string, dependencies []string, canonical func(string)
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
 func planClosure(dir string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool), root *PlannedRoot) bool {
+	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
 		closure: root.Closure, files: root.Files, fragments: root.Fragments, steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
-	if !planner.walk(dir, Affixes{}) {
+	valid := planner.walk(dir, Affixes{})
+	for d := range planner.state {
+		visited[d] = true
+	}
+	if !valid {
 		return false
 	}
 	planner.markMultiChain(dir)
@@ -437,7 +490,7 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	}
 	kids := canonicalChildren(dir, node.refs.dependencies, p.canonical)
 	*p.steps += len(kids)
-	for _, fragment := range canonicalChildren(dir, node.refs.fragments, p.canonical) {
+	for _, fragment := range localFiles(dir, node.refs.fragments, p.canonical) {
 		p.fragments[fragment] = struct{}{}
 	}
 	valid := !node.refused && node.k != nil && node.edgesKnown
