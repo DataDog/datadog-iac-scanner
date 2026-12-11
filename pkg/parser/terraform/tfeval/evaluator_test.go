@@ -519,6 +519,87 @@ module "fl" {
 	}
 }
 
+// Each expression form selects the instances it names. A for expression, a
+// splat, a tuple and an index into a tuple or a counted resource link with
+// certainty to exactly those instances. A reference to an output of a registry
+// module is a possible link to the output, never a certain one, and it leaves
+// the reference open.
+func TestScopedRefs_ExpressionFormsTrace(t *testing.T) {
+	const subnets = `
+resource "aws_subnet" "s" {
+  count      = 2
+  cidr_block = "10.0.${count.index}.0/24"
+}
+
+resource "aws_subnet" "named" {
+  cidr_block = "10.0.9.0/24"
+}
+`
+	for _, tc := range []struct {
+		name      string
+		decl      string
+		expr      string
+		confirmed []string
+		inferred  []string
+		open      bool
+	}{
+		{
+			name:      "for expression over a counted resource",
+			expr:      "[for x in aws_subnet.s : x.id]",
+			confirmed: []string{"aws_subnet.s[0]", "aws_subnet.s[1]"},
+		},
+		{
+			name:      "splat over a counted resource",
+			expr:      "aws_subnet.s[*].id",
+			confirmed: []string{"aws_subnet.s[0]", "aws_subnet.s[1]"},
+		},
+		{
+			name:      "tuple of references",
+			expr:      "[aws_subnet.named.id, aws_subnet.s[0].id]",
+			confirmed: []string{"aws_subnet.named", "aws_subnet.s[0]"},
+		},
+		{
+			name:      "index into a tuple selects one element",
+			expr:      "[aws_subnet.named.id, aws_subnet.s[1].id][1]",
+			confirmed: []string{"aws_subnet.s[1]"},
+		},
+		{
+			name:      "integer index into a counted resource",
+			expr:      "aws_subnet.s[1].id",
+			confirmed: []string{"aws_subnet.s[1]"},
+		},
+		{
+			name:     "output of a registry module is possible",
+			decl:     `module "vpc" { source = "terraform-aws-modules/vpc/aws" }`,
+			expr:     "[module.vpc.vpc_id]",
+			inferred: []string{"module.vpc.output.vpc_id"},
+			open:     true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": subnets + tc.decl + `
+resource "aws_autoscaling_group" "x" {
+  vpc_zone_identifier = ` + tc.expr + `
+}
+`})
+			res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+			require.NoError(t, err)
+			graph := resolveScopedRefs(t.Context(), res)
+			found := false
+			for i := range res {
+				if res[i].Type != "aws_autoscaling_group" {
+					continue
+				}
+				found = true
+				require.Equal(t, tc.confirmed, graph.RefsByIndex[i]["aws_subnet"]["vpc_zone_identifier"], "certain links")
+				require.Equal(t, tc.inferred, graph.InferredRefsByIndex[i][ScopedTypeOutput]["vpc_zone_identifier"], "possible links")
+				require.Equal(t, tc.open, graph.Incomplete.Refs["aws_autoscaling_group.vpc_zone_identifier"], "the reference is open")
+			}
+			require.True(t, found)
+		})
+	}
+}
+
 // An optional attribute of an object variable that the caller omits is null (or
 // its declared default), not unknown, so merge with it is known: a spoke whose
 // labels are omitted gets the module's spoke_labels.
