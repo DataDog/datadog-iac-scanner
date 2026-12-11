@@ -263,7 +263,8 @@ func TestScopedRootDiscovery_PathSourceModuleIsNotRoot(t *testing.T) {
 // TestScopedParseGap_UnparsedFileMarksOnlyItsTypes: a configuration file that does not parse
 // makes only the types it declares incomplete, in its own root only; the other types stay
 // certain, and the unit keeps its resources. An unresolved module source still makes the
-// whole unit incomplete when a file also fails to parse.
+// unit incomplete for every type, and for links to what the call passes it, when a
+// file also fails to parse.
 func TestScopedParseGap_UnparsedFileMarksOnlyItsTypes(t *testing.T) {
 	units := scopedUnitsOfDir(t, filepath.Join("testdata", "scoped_parse_gap"))
 	byID := map[string]*engine.ScopedUnit{}
@@ -283,5 +284,11 @@ func TestScopedParseGap_UnparsedFileMarksOnlyItsTypes(t *testing.T) {
 	require.True(t, other.Incomplete.Types["aws_kms_key"])
 	require.False(t, other.Incomplete.Types["aws_instance"])
 
-	require.True(t, byID["unresolved_module"].Incomplete.Parse)
+	// A module the scanner cannot read may declare any type, and may link only
+	// to what its call passes it: the bucket it is given, not the other one.
+	mod := byID["unresolved_module"]
+	require.False(t, mod.Incomplete.Parse)
+	require.True(t, mod.Incomplete.Types[engine.AnyType])
+	require.True(t, mod.Incomplete.Targets["aws_s3_bucket.b"])
+	require.False(t, mod.Incomplete.Targets["aws_s3_bucket.c"])
 }

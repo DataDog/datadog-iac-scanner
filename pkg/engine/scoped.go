@@ -41,11 +41,18 @@ type ScopedIncomplete struct {
 	Parse bool
 	Types map[string]bool
 	Refs  map[string]bool
+	// Targets are the resources that something the scanner could not read
+	// (a module call whose source is unknown) may link to.
+	Targets map[string]bool
 }
+
+// AnyType is the key of incomplete.types under which every type may have
+// resources the unit cannot see.
+const AnyType = "*"
 
 // Empty reports whether no completeness flags are set.
 func (s ScopedIncomplete) Empty() bool {
-	return !s.Parse && len(s.Types) == 0 && len(s.Refs) == 0
+	return !s.Parse && len(s.Types) == 0 && len(s.Refs) == 0 && len(s.Targets) == 0
 }
 
 // ScopedUnit is an independent deployment or build unit evaluated by scoped
@@ -172,6 +179,9 @@ func (u *ScopedUnit) toPayloadMap() map[string]any {
 		}
 		if len(u.Incomplete.Refs) > 0 {
 			inc["refs"] = boolMapToAny(u.Incomplete.Refs)
+		}
+		if len(u.Incomplete.Targets) > 0 {
+			inc["targets"] = boolMapToAny(u.Incomplete.Targets)
 		}
 		payload["incomplete"] = inc
 	}

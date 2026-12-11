@@ -127,6 +127,9 @@ test_exists if {
 	dd.exists("aws_kms_key") == "unknown" with input as {"resources": {}, "incomplete": {"types": {"aws_kms_key": true}}}
 	dd.exists("aws_kms_key") == "unknown" with input as {"resources": {}, "incomplete": {"parse": true}}
 	dd.exists("aws_kms_key") == "absent" with input as {"resources": {}, "incomplete": {"types": {"aws_s3_bucket": true}}}
+
+	# A module the scanner could not read may hold any type.
+	dd.exists("aws_kms_key") == "unknown" with input as {"resources": {}, "incomplete": {"types": {"*": true}}}
 }
 
 test_linking_state_for_one_type if {
@@ -145,6 +148,13 @@ test_linking_state_for_one_type if {
 	dd.linking_state(bucket, "aws_lambda_function", ["dead_letter_config"]) == "unknown" with input as {"incomplete": {"refs": {"aws_lambda_function.dead_letter_config": true}}}
 	dd.linking_state(bucket, "aws_lambda_function", ["dead_letter_config"]) == "absent" with input as {"incomplete": {"refs": {"aws_lambda_function.role": true}}}
 	dd.linking_state(bucket, "aws_lambda_function", ["dead_letter_config"]) == "unknown" with input as {"incomplete": {"parse": true}}
+
+	# A module the scanner could not read may link to what its call passes it,
+	# and to nothing else, even though it may hold resources of any type.
+	passed := object.union(bucket, {"id": "aws_s3_bucket.passed"})
+	unread := {"incomplete": {"types": {"*": true}, "targets": {"aws_s3_bucket.passed": true}}}
+	dd.linking_state(passed, "aws_s3_bucket_logging", ["bucket"]) == "unknown" with input as unread
+	dd.linking_state(object.union(bucket, {"id": "aws_s3_bucket.other"}), "aws_s3_bucket_logging", ["bucket"]) == "absent" with input as unread
 }
 
 test_linking_state_for_any_type if {

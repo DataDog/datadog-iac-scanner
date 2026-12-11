@@ -411,22 +411,55 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 	if unit == nil {
 		return nil, false
 	}
+	if !evaluator.ModulesComplete() {
+		markUnreadModuleGaps(unit)
+	}
 	return unit, true
+}
+
+// markUnreadModuleGaps records what a module call the scanner could not read
+// may hide: resources of any type (incomplete.types["*"]), and links to the
+// resources the module calls' arguments reference (incomplete.targets). A module
+// can only reference a resource of its caller through its arguments, so a link
+// to any other resource of the unit stays decidable.
+func markUnreadModuleGaps(unit *engine.ScopedUnit) {
+	if unit.Incomplete.Types == nil {
+		unit.Incomplete.Types = map[string]bool{}
+	}
+	unit.Incomplete.Types[engine.AnyType] = true
+	for _, call := range unit.Resources[tfeval.ScopedTypeModule] {
+		for _, edges := range []tfeval.TypedEdgeMap{call.Refs, call.InferredRefs} {
+			for typ, byAttr := range edges {
+				if strings.HasPrefix(typ, "terraform.") {
+					continue
+				}
+				for _, ids := range byAttr {
+					for _, id := range ids {
+						if unit.Incomplete.Targets == nil {
+							unit.Incomplete.Targets = map[string]bool{}
+						}
+						unit.Incomplete.Targets[id] = true
+					}
+				}
+			}
+		}
+	}
 }
 
 // scopedParseCompleteness is what a root unit's evaluation could not read.
 // A file of the unit's directories that does not parse leaves its
 // declarations out: only the types it declares are incomplete (gapTypes),
 // unless its headers cannot be recovered or the gap is in a directory with no
-// resource of the unit. Duplicate root declarations and unresolved module
-// sources or failed calls are incomplete for the whole unit.
+// resource of the unit. Duplicate root declarations are incomplete for the
+// whole unit; unresolved module sources and failed calls are recorded by
+// markUnreadModuleGaps.
 func scopedParseCompleteness(
 	evaluator *tfeval.Evaluator,
 	rootDeclarationsUnique bool,
 	parseGaps *lazyParseGap,
 	unitFilesByDir map[string][]*model.FileMetadata,
 ) (parseIncomplete bool, gapTypes map[string]bool) {
-	parseIncomplete = !rootDeclarationsUnique || !evaluator.ModulesComplete()
+	parseIncomplete = !rootDeclarationsUnique
 	if evaluator.ParseComplete() || parseIncomplete {
 		return parseIncomplete, nil
 	}

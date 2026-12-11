@@ -151,7 +151,8 @@ maybe_linking(resource, from_type, path) := linking(resource, from_type, path) |
 # from_type certainly links to resource through path, "unknown" when one may,
 # or when the scanner could not resolve the references of from_type under
 # path (the unit is incomplete for that type, or for "*" for any type, or the
-# reference is open), and "absent" when it provably does not.
+# reference is open), or when something the scanner could not read may link to
+# resource (incomplete.targets), and "absent" when it provably does not.
 linking_state(resource, from_type, path) := "linked" if {
 	count(linking(resource, from_type, path)) > 0
 } else := "unknown" if {
@@ -159,6 +160,9 @@ linking_state(resource, from_type, path) := "linked" if {
 } else := "unknown" if {
 	key := _edge_key(path)
 	_edge_open(from_type, key)
+} else := "unknown" if {
+	_edge_key(path)
+	input.incomplete.targets[resource.id] == true
 } else := "absent" if {
 	_edge_key(path)
 }
@@ -174,8 +178,8 @@ maybe_linking_attrs(resource) := {[t, split(attr, ".")] |
 }
 
 # exists(type) is "present" when a resource of type exists (a conditional one
-# counts), "unknown" when the unit may hold one it cannot see (the type, or the
-# whole unit, is incomplete), and "absent" when none can.
+# counts), "unknown" when the unit may hold one it cannot see (the type, every
+# type, or the whole unit, is incomplete), and "absent" when none can.
 exists(type) := "present" if {
 	count(_resources_of(type)) > 0
 } else := "unknown" if {
@@ -187,6 +191,8 @@ _resources_of(type) := object.get(object.get(input, "resources", {}), type, {})
 _type_incomplete(_) if input.incomplete.parse == true
 
 _type_incomplete(type) if input.incomplete.types[type] == true
+
+_type_incomplete(_) if input.incomplete.types["*"] == true
 
 # is_present(resource, path) is true when something is certainly written at
 # path: a known, non-null value or block, or a value written there that is

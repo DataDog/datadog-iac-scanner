@@ -29,7 +29,7 @@ the libraries and runs the Regal rules listed at the end.
 ```
 input = {
   resources: {<type>: {<address>: Resource}},
-  incomplete: {types, refs, parse},
+  incomplete: {types, refs, targets, parse},
 }
 
 Resource = {
@@ -71,7 +71,10 @@ Resource = {
   this one.
 - `incomplete` says what the scanner could not see:
   - `types`: `{<type>: true}` where resources of that type may exist outside
-    the unit;
+    the unit, and `{"*": true}` when resources of any type may (a module call
+    whose source the scanner could not read);
+  - `targets`: `{<address>: true}` for the resources such a module call is
+    passed, the only ones of the unit it may link to;
   - `refs`: `{"<type>.<dotted path>": true}` where a reference from that type
     at that path may link to something the scanner could not resolve;
   - `parse`: `true` when the unit could not be read completely. Absence is then
@@ -93,8 +96,9 @@ that depend on the iterator in `unknowns`.
    `for_each`, are reported on their known content, and count as present. No
    "missing X" finding is raised while X may exist.
 3. **Absence requires completeness.** Absence is decided per type
-   (`incomplete.types`), per reference (`incomplete.refs`), and for the whole
-   unit only as a last resort (`incomplete.parse`).
+   (`incomplete.types`), per reference (`incomplete.refs`), per linked
+   resource (`incomplete.targets`), and for the whole unit only as a last
+   resort (`incomplete.parse`).
 4. **Absence, unknowns and links go through helpers.** A rule may compare a
    value of `attrs` or `computed` directly (`r.attrs.acl == "public-read"`):
    an unknown value is not in `attrs`, so the comparison fails closed. It never
