@@ -702,12 +702,6 @@ func evalStrictLiteral(expr hclsyntax.Expression) (any, bool) {
 		return evalLiteralTemplate(e)
 	case *hclsyntax.TemplateWrapExpr:
 		return evalStrictLiteral(e.Wrapped)
-	case *hclsyntax.UnaryOpExpr:
-		return evalLiteralNegate(e)
-	case *hclsyntax.TupleConsExpr:
-		return evalLiteralTuple(e)
-	case *hclsyntax.ObjectConsExpr:
-		return evalLiteralObject(e)
 	default:
 		return nil, false
 	}
@@ -725,61 +719,6 @@ func evalLiteralTemplate(e *hclsyntax.TemplateExpr) (any, bool) {
 		return nil, false
 	}
 	return lit.Val.AsString(), true
-}
-
-func evalLiteralNegate(e *hclsyntax.UnaryOpExpr) (any, bool) {
-	if e.Op != hclsyntax.OpNegate {
-		return nil, false
-	}
-	inner, ok := evalStrictLiteral(e.Val)
-	if !ok {
-		return nil, false
-	}
-	switch n := inner.(type) {
-	case int64:
-		return -n, true
-	case float64:
-		return -n, true
-	case json.Number:
-		s := n.String()
-		if strings.HasPrefix(s, "-") {
-			return json.Number(strings.TrimPrefix(s, "-")), true
-		}
-		return json.Number("-" + s), true
-	default:
-		return nil, false
-	}
-}
-
-func evalLiteralTuple(e *hclsyntax.TupleConsExpr) (any, bool) {
-	out := make([]any, len(e.Exprs))
-	for i, elem := range e.Exprs {
-		v, ok := evalStrictLiteral(elem)
-		if !ok {
-			return nil, false
-		}
-		out[i] = v
-	}
-	return out, true
-}
-
-func evalLiteralObject(e *hclsyntax.ObjectConsExpr) (any, bool) {
-	out := make(map[string]any, len(e.Items))
-	for _, item := range e.Items {
-		k, ok := literalObjectKey(item.KeyExpr)
-		if !ok {
-			return nil, false
-		}
-		if _, dup := out[k]; dup {
-			return nil, false
-		}
-		v, ok := evalStrictLiteral(item.ValueExpr)
-		if !ok {
-			return nil, false
-		}
-		out[k] = v
-	}
-	return out, true
 }
 
 func ctyLiteralToGo(v cty.Value) (any, bool) {
@@ -813,10 +752,6 @@ func literalValuesEqual(a, b any) bool {
 	case string:
 		vb, ok := b.(string)
 		return ok && va == vb
-	case []any:
-		return literalSlicesEqual(va, b)
-	case map[string]any:
-		return literalMapsEqual(va, b)
 	default:
 		return false
 	}
@@ -859,33 +794,6 @@ func primitiveCty(v any) (cty.Value, bool) {
 		return cty.NumberVal(f), true
 	}
 	return cty.NilVal, false
-}
-
-func literalSlicesEqual(va []any, b any) bool {
-	vb, ok := b.([]any)
-	if !ok || len(va) != len(vb) {
-		return false
-	}
-	for i := range va {
-		if !literalValuesEqual(va[i], vb[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func literalMapsEqual(va map[string]any, b any) bool {
-	vb, ok := b.(map[string]any)
-	if !ok || len(va) != len(vb) {
-		return false
-	}
-	for k, elem := range va {
-		other, exists := vb[k]
-		if !exists || !literalValuesEqual(elem, other) {
-			return false
-		}
-	}
-	return true
 }
 
 func asBigFloat(v any) (*big.Float, bool) {

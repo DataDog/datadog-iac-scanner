@@ -392,3 +392,91 @@ func TestDetectBodyChildIndentFollowsTheLastChild(t *testing.T) {
 	require.False(t, diags.HasErrors(), diags.Error())
 	require.Equal(t, "    ", detectBodyChildIndent(empty, f.Body.(*hclsyntax.Body).Blocks[0].Body))
 }
+
+// Removing a list element takes its comma with it: the trailing one when the
+// element is not last, else the leading one, and nothing when it is the only
+// element.
+func TestScopedRemoveListElementFix(t *testing.T) {
+	const rule = `package datadog
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+results contains result if {
+	some snap in input.resources.aws_db_cluster_snapshot
+	some i, acct in dd.known(snap, "attrs", ["shared_accounts"])
+	acct == "gone"
+	result := dd_output.format(snap, ["shared_accounts", i], dd_output.remove)
+}
+`
+	for _, tc := range []struct {
+		name, list, want string
+	}{
+		{name: "first element", list: `["gone", "222", "333"]`, want: `shared_accounts = ["222", "333"]`},
+		{name: "middle element", list: `["111", "gone", "333"]`, want: `shared_accounts = ["111", "333"]`},
+		{name: "last element", list: `["111", "222", "gone"]`, want: `shared_accounts = ["111", "222"]`},
+		{name: "only element", list: `["gone"]`, want: `shared_accounts = []`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			src := "resource \"aws_db_cluster_snapshot\" \"s\" {\n  db_cluster_identifier = \"c\"\n  shared_accounts = " + tc.list + "\n}\n"
+			tfPath := filepath.Join(root, "main.tf")
+			require.NoError(t, os.WriteFile(tfPath, []byte(src), 0o600))
+			ins := newTestInspector(t, inspectorOpts{
+				queries: []model.QueryMetadata{{Query: "remove_list_element", Content: rule, InputData: "{}", Platform: "terraform",
+					Metadata: map[string]interface{}{"id": "remove-list-element"}, Aggregation: 1}},
+				repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+			})
+			vulns, err := ins.Inspect(context.Background(), "test", parseTerraform(t, tfPath), []string{"terraform"})
+			require.NoError(t, err)
+			require.Len(t, vulns, 1)
+			require.NotNil(t, vulns[0].SarifFix)
+			require.Contains(t, applySarifFixToText(t, src, vulns[0].SarifFix), tc.want)
+		})
+	}
+}
+
+// The renderer edits only what it can read as a written scalar: a set over a
+// list or a negative number keeps its finding and omits the fix.
+func TestScopedFixRefusesListAndNegativeTargets(t *testing.T) {
+	const rule = `package datadog
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+results contains result if {
+	some snap in input.resources.aws_db_cluster_snapshot
+	dd.known(snap, "attrs", ["shared_accounts"])
+	result := dd_output.format(snap, ["shared_accounts"], dd_output.set("x"))
+}
+results contains result if {
+	some rg in input.resources.aws_elasticache_replication_group
+	dd.known(rg, "attrs", ["snapshot_retention_limit"]) == -1
+	result := dd_output.format(rg, ["snapshot_retention_limit"], dd_output.set(5))
+}
+`
+	root := t.TempDir()
+	src := strings.Join([]string{
+		`resource "aws_db_cluster_snapshot" "list" {`,
+		`  db_cluster_identifier = "c"`,
+		`  shared_accounts       = ["111"]`,
+		`}`,
+		``,
+		`resource "aws_elasticache_replication_group" "negative" {`,
+		`  replication_group_id     = "rg"`,
+		`  description              = "d"`,
+		`  snapshot_retention_limit = -1`,
+		`}`,
+		``,
+	}, "\n")
+	tfPath := filepath.Join(root, "main.tf")
+	require.NoError(t, os.WriteFile(tfPath, []byte(src), 0o600))
+	ins := newTestInspector(t, inspectorOpts{
+		queries: []model.QueryMetadata{{Query: "refuse_list_negative", Content: rule, InputData: "{}", Platform: "terraform",
+			Metadata: map[string]interface{}{"id": "refuse-list-negative"}, Aggregation: 1}},
+		repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
+	vulns, err := ins.Inspect(context.Background(), "test", parseTerraform(t, tfPath), []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	require.Len(t, vulns, 2)
+	for _, v := range vulns {
+		require.Nil(t, v.SarifFix, "%s must keep its finding without a fix", v.SearchKey)
+	}
+}
