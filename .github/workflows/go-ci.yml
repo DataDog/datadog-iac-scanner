@@ -96,6 +96,8 @@ jobs:
           key: tf-plugins-${{ runner.os }}-${{ hashFiles('pkg/terraform/engine/module_resolve_integration_test.go') }}
       - name: Run the Terraform differential oracle
         run: go test ./pkg/terraform/engine -run TestScopedDifferential_TerraformOracle -count=1 -v
+      - name: Run the provider facts oracle
+        run: go test ./pkg/terraform/engine -run TestProviderFactsMatchTerraform -count=1 -v
   unit-tests:
     name: unit-tests
     strategy:

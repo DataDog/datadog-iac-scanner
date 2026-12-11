@@ -243,13 +243,9 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 	},
 	"aws_mq_broker": {
 		ProviderVersion: providerVerAWS6,
-		// aws@6 types logs.audit as a string; the provider documents both
-		// defaults, false.
+		// aws@6 types logs.audit as a string. Terraform plans logs.general and
+		// logs.audit null when omitted, so neither has a default.
 		BoolAttrs: map[string]bool{"logs.audit": true},
-		Defaults: map[string]any{
-			"logs.general": false,
-			"logs.audit":   false,
-		},
 	},
 	"aws_opensearch_domain": {ProviderVersion: providerVerAWS6},
 	"aws_subnet": {
@@ -530,10 +526,12 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 		},
 	},
 	"aws_iam_account_password_policy": {
-		// The three are unknown in a Plan when omitted; the IAM API documents their
-		// defaults (UpdateAccountPasswordPolicy): passwords never expire (0), 6
-		// characters, no reuse prevention (0). The provider sends false for each
-		// character class that is omitted.
+		// max_password_age and password_reuse_prevention are unknown in a Plan when
+		// omitted, and so are require_lowercase_characters, require_numbers,
+		// require_symbols and require_uppercase_characters: the IAM API documents
+		// their defaults (UpdateAccountPasswordPolicy): passwords never expire (0),
+		// no reuse prevention (0), and the provider sends false for each character
+		// class that is omitted. minimum_password_length is planned as 6 when omitted.
 		ProviderVersion: providerVerAWS6,
 		Defaults: map[string]any{
 			"allow_users_to_change_password": true,
@@ -594,12 +592,12 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 		},
 	},
 	"aws_neptune_cluster": {
-		// iam_database_authentication_enabled is planned null when omitted; the
-		// Neptune API documents its default, false (CreateDBCluster).
+		// iam_database_authentication_enabled is planned null when omitted, so it
+		// has no default. storage_encrypted's default, false, is the Neptune API's
+		// (CreateDBCluster).
 		ProviderVersion: providerVerAWS6,
 		Defaults: map[string]any{
-			"iam_database_authentication_enabled": false,
-			"storage_encrypted":                   false,
+			"storage_encrypted": false,
 		},
 	},
 	"aws_rds_cluster": {
@@ -786,9 +784,9 @@ var KubernetesPodSpecPaths = map[string][]any{
 }
 
 // kubernetesPodSpecDefaults are the defaults of a pod spec, relative to it,
-// that the provider plans or the Kubernetes API documents. The host namespace
-// flags are unknown in a Plan of a replication controller when omitted; the
-// API documents their default, false.
+// that the provider plans or the Kubernetes API documents. host_ipc,
+// host_network and host_pid are unknown in a Plan of a replication controller
+// when omitted; the API documents their default, false.
 var kubernetesPodSpecDefaults = map[string]any{
 	"host_ipc":                        false,
 	"host_network":                    false,

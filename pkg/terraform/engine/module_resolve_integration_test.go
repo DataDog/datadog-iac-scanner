@@ -15,9 +15,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -34,6 +36,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // aclRule fires when an aws_s3_bucket has acl == "public-read". It only matches
@@ -6065,4 +6068,852 @@ func newScopedInspector(t *testing.T, root string, queries []model.QueryMetadata
 		vb:            DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
+}
+
+// factsOracleProvider is a provider the facts oracle plans: one that
+// schemagen/versions.tf pins and that plans without credentials. Source and
+// pin equal versions.tf; block is the mock configuration of the corpus case
+// aws_google_provider_defaults.
+type factsOracleProvider struct {
+	name    string // the provider name, and the prefix of its resource types
+	version string // the ProviderVersion prefix of its facts
+	source  string
+	pin     string
+	block   string
+}
+
+var factsOracleProviders = []factsOracleProvider{
+	{name: "aws", version: "hashicorp/aws@", source: "hashicorp/aws", pin: "6.75.0", block: `
+provider "aws" {
+  region                      = "us-east-1"
+  access_key                  = "mock"
+  secret_key                  = "mock"
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+  skip_region_validation      = true
+}
+`},
+	{name: "google", version: "hashicorp/google@", source: "hashicorp/google", pin: "6.50.0", block: `
+provider "google" {
+  project      = "mock-project"
+  region       = "us-central1"
+  access_token = "mock"
+}
+`},
+	{name: "kubernetes", version: "hashicorp/kubernetes@", source: "hashicorp/kubernetes", pin: "3.6.0", block: `
+provider "kubernetes" {
+  host     = "https://127.0.0.1:6443"
+  insecure = true
+}
+`},
+}
+
+// factsOracleOverrides are the values the generator writes for a required
+// attribute (by "type.attr") where the placeholder is rejected at plan time: an
+// enumeration, an ARN, or a name pattern.
+var factsOracleOverrides = map[string]any{
+	"aws_alb_listener.load_balancer_arn":                 "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/oracle/0123456789abcdef",
+	"aws_alb_listener.type":                              "redirect",
+	"aws_alb_listener.status_code":                       "HTTP_301",
+	"aws_lb_listener.load_balancer_arn":                  "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/oracle/0123456789abcdef",
+	"aws_lb_listener.type":                               "redirect",
+	"aws_lb_listener.status_code":                        "HTTP_301",
+	"aws_cloudfront_distribution.viewer_protocol_policy": "allow-all",
+	"aws_cloudfront_distribution.restriction_type":       "none",
+	"aws_cloudtrail.name":                                "oracle-trail",
+	"aws_dax_cluster.iam_role_arn":                       "arn:aws:iam::123456789012:role/oracle",
+	"aws_dms_endpoint.endpoint_id":                       "oracle-endpoint",
+	"aws_dms_endpoint.endpoint_type":                     "source",
+	"aws_dms_endpoint.engine_name":                       "mysql",
+	"aws_ecs_task_definition.container_definitions":      "[]",
+	"aws_elasticsearch_domain.domain_name":               "oracle-domain",
+	"aws_elasticsearch_domain.log_type":                  "INDEX_SLOW_LOGS",
+	"aws_elasticsearch_domain.cloudwatch_log_group_arn":  "arn:aws:logs:us-east-1:123456789012:log-group:oracle",
+	"aws_kinesis_firehose_delivery_stream.destination":   "extended_s3",
+	"aws_mq_broker.engine_type":                          "ACTIVEMQ",
+	"aws_opensearch_domain.domain_name":                  "oracle-domain",
+	"aws_rds_cluster.engine":                             "aurora-postgresql",
+	"aws_sagemaker_notebook_instance.instance_type":      "ml.t3.medium",
+	"aws_sagemaker_notebook_instance.role_arn":           "arn:aws:iam::123456789012:role/oracle",
+	"google_project.name":                                "Oracle Project",
+	"google_project.project_id":                          "oracle-project-1",
+	"kubernetes_cron_job.schedule":                       "* * * * *",
+	"kubernetes_cron_job_v1.schedule":                    "* * * * *",
+	"kubernetes_role_binding.api_group":                  "rbac.authorization.k8s.io",
+	"kubernetes_role_binding.kind":                       "Role",
+}
+
+// factsOracleExtras are attributes a type's plan needs that are not facts: one
+// of a set of attributes must be written, and the facts leave these alone.
+var factsOracleExtras = map[string]map[string]any{
+	"aws_alb":                 {"subnets": []any{"subnet-0123456789abcdef0"}},
+	"aws_lb":                  {"subnets": []any{"subnet-0123456789abcdef0"}},
+	"aws_ebs_volume":          {"size": 1},
+	"aws_elasticache_cluster": {"replication_group_id": "oracle-group"},
+	"aws_instance":            {"ami": "ami-0123456789abcdef0", "instance_type": "t3.micro"},
+	"aws_kinesis_stream":      {"shard_count": 1},
+	"google_compute_firewall": {"source_ranges": []any{"10.0.0.0/8"}},
+	"google_compute_instance": {"zone": "us-central1-a"},
+}
+
+// factsOracleExtraBlocks are the blocks a type's plan needs that are not facts:
+// a block's attributes, and blocks nested in it, written into the block the
+// schema requires (or into a new one).
+var factsOracleExtraBlocks = map[string]map[string]any{
+	"aws_kinesis_firehose_delivery_stream": {
+		"extended_s3_configuration": map[string]any{
+			"role_arn":   "arn:aws:iam::123456789012:role/oracle",
+			"bucket_arn": "arn:aws:s3:::oracle-bucket",
+		},
+	},
+	"google_compute_firewall": {
+		"allow": map[string]any{"protocol": "tcp"},
+	},
+	"data.aws_iam_policy_document": {
+		"statement": map[string]any{"actions": []any{"s3:GetObject"}},
+	},
+	"google_compute_instance": {
+		"boot_disk": map[string]any{"auto_delete": true},
+	},
+	"google_sql_database_instance": {
+		"settings": map[string]any{
+			"ip_configuration": map[string]any{"private_network": "projects/mock-project/global/networks/default"},
+		},
+	},
+}
+
+// factsOracleExcluded are types the oracle cannot plan from one configuration,
+// with the reason. They are listed as unverified.
+var factsOracleExcluded = map[string]string{
+	"aws_config_configuration_aggregator": "its account and organization aggregation sources conflict, so one plan cannot write both",
+	"data.aws_iam_policy_document":        "the plan's values for it hold no statement block, so statement.effect cannot be read from the plan",
+}
+
+func (p factsOracleProvider) header() string {
+	return fmt.Sprintf("terraform {\n  required_providers {\n    %s = { source = %q, version = %q }\n  }\n}\n%s",
+		p.name, p.source, p.pin, p.block)
+}
+
+// factsOracleProviderOf returns the planned provider of a facts entry, if any.
+func factsOracleProviderOf(resType string, spec tfeval.ProviderFactSpec) (factsOracleProvider, bool) {
+	bare := strings.TrimPrefix(resType, "data.")
+	for _, p := range factsOracleProviders {
+		if strings.HasPrefix(spec.ProviderVersion, p.version) && strings.HasPrefix(bare, p.name+"_") {
+			return p, true
+		}
+	}
+	return factsOracleProvider{}, false
+}
+
+// factBody is a block of a generated configuration: its attributes, and its
+// blocks with their elements.
+type factBody struct {
+	attrs  map[string]any
+	blocks map[string][]*factBody
+}
+
+func newFactBody() *factBody {
+	return &factBody{attrs: map[string]any{}, blocks: map[string][]*factBody{}}
+}
+
+func (b *factBody) clone() *factBody {
+	c := newFactBody()
+	maps.Copy(c.attrs, b.attrs)
+	for name, elems := range b.blocks {
+		for _, e := range elems {
+			c.blocks[name] = append(c.blocks[name], e.clone())
+		}
+	}
+	return c
+}
+
+// tree is the block as the scanner's HCL projection holds it: each block is a
+// list of its elements.
+func (b *factBody) tree() map[string]any {
+	out := make(map[string]any, len(b.attrs)+len(b.blocks))
+	maps.Copy(out, b.attrs)
+	for name, elems := range b.blocks {
+		list := make([]any, 0, len(elems))
+		for _, e := range elems {
+			list = append(list, e.tree())
+		}
+		out[name] = list
+	}
+	return out
+}
+
+func (b *factBody) writeHCL(sb *strings.Builder, indent string) {
+	for _, k := range slices.Sorted(maps.Keys(b.attrs)) {
+		fmt.Fprintf(sb, "%s%s = %s\n", indent, k, hclFactValue(b.attrs[k]))
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.blocks)) {
+		for _, e := range b.blocks[name] {
+			fmt.Fprintf(sb, "%s%s {\n", indent, name)
+			e.writeHCL(sb, indent+"  ")
+			fmt.Fprintf(sb, "%s}\n", indent)
+		}
+	}
+}
+
+func hclFactValue(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return strconv.Quote(x)
+	case bool:
+		return strconv.FormatBool(x)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, e := range x {
+			parts = append(parts, hclFactValue(e))
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	case map[string]any:
+		parts := make([]string, 0, len(x))
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			parts = append(parts, k+" = "+hclFactValue(x[k]))
+		}
+		return "{ " + strings.Join(parts, ", ") + " }"
+	}
+	return fmt.Sprint(v)
+}
+
+// factPlaceholder is a valid value of the attribute, for a required attribute
+// the generator must fill.
+func factPlaceholder(resType, name string, attr *tfjson.SchemaAttribute) any {
+	if v, ok := factsOracleOverrides[resType+"."+name]; ok {
+		return v
+	}
+	if attr.AttributeNestedType != nil {
+		return nestedFactPlaceholder(resType, attr.AttributeNestedType)
+	}
+	return ctyFactPlaceholder(attr.AttributeType)
+}
+
+func ctyFactPlaceholder(t cty.Type) any {
+	switch {
+	case t.Equals(cty.Number):
+		return 1
+	case t.Equals(cty.Bool):
+		return true
+	case t.IsListType() || t.IsSetType():
+		return []any{ctyFactPlaceholder(t.ElementType())}
+	case t.IsMapType():
+		return map[string]any{"k": ctyFactPlaceholder(t.ElementType())}
+	case t.IsObjectType():
+		obj := map[string]any{}
+		for name := range t.AttributeTypes() {
+			obj[name] = nil
+		}
+		return obj
+	}
+	return "x"
+}
+
+func nestedFactPlaceholder(resType string, nt *tfjson.SchemaNestedAttributeType) any {
+	obj := map[string]any{}
+	for name, a := range nt.Attributes {
+		if a.Required {
+			obj[name] = factPlaceholder(resType, name, a)
+		} else {
+			obj[name] = nil
+		}
+	}
+	switch nt.NestingMode {
+	case tfjson.SchemaNestingModeList, tfjson.SchemaNestingModeSet:
+		return []any{obj}
+	case tfjson.SchemaNestingModeMap:
+		return map[string]any{"k": obj}
+	}
+	return obj
+}
+
+// fillRequiredBody writes the required attributes of blk into b, and the
+// minimum elements of its required blocks.
+func fillRequiredBody(resType string, blk *tfjson.SchemaBlock, b *factBody) {
+	for _, name := range slices.Sorted(maps.Keys(blk.Attributes)) {
+		if attr := blk.Attributes[name]; attr.Required {
+			b.attrs[name] = factPlaceholder(resType, name, attr)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(blk.NestedBlocks)) {
+		bt := blk.NestedBlocks[name]
+		for range bt.MinItems {
+			child := newFactBody()
+			fillRequiredBody(resType, bt.Block, child)
+			b.blocks[name] = append(b.blocks[name], child)
+		}
+	}
+}
+
+// openFactBlocks returns the first element of the block path segs of b,
+// writing the blocks it lacks with their required attributes, and the schema
+// of that block. The schema has every block of segs (see factSchemaHas).
+func openFactBlocks(resType string, blk *tfjson.SchemaBlock, b *factBody, segs []string) (*factBody, *tfjson.SchemaBlock) {
+	for _, seg := range segs {
+		bt := blk.NestedBlocks[seg]
+		if len(b.blocks[seg]) == 0 {
+			child := newFactBody()
+			fillRequiredBody(resType, bt.Block, child)
+			b.blocks[seg] = []*factBody{child}
+		}
+		b = b.blocks[seg][0]
+		blk = bt.Block
+	}
+	return b, blk
+}
+
+// factSchemaHas reports whether the schema blk has the attribute at segs: the
+// blocks on the way, then the attribute.
+func factSchemaHas(blk *tfjson.SchemaBlock, segs []string) bool {
+	for i, seg := range segs {
+		if blk == nil {
+			return false
+		}
+		if i == len(segs)-1 {
+			_, ok := blk.Attributes[seg]
+			return ok
+		}
+		bt, ok := blk.NestedBlocks[seg]
+		if !ok {
+			return false
+		}
+		blk = bt.Block
+	}
+	return false
+}
+
+// factPaths are the attribute paths the facts of spec give a value or an
+// unknown to: its Defaults, UnknownWhenOmitted and ConditionalDefaults.
+func factPaths(spec tfeval.ProviderFactSpec) []string {
+	set := map[string]bool{}
+	for p := range spec.Defaults {
+		set[p] = true
+	}
+	for _, p := range spec.UnknownWhenOmitted {
+		set[p] = true
+	}
+	for _, cd := range spec.ConditionalDefaults {
+		set[cd.Path] = true
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+func blockPrefixOf(path string) []string {
+	segs := strings.Split(path, ".")
+	return segs[:len(segs)-1]
+}
+
+// factVariant is one configuration of a type: the attributes its facts omit,
+// or a conditional default's conditions set to hold or to fail.
+type factVariant struct {
+	label string
+	name  string // the HCL label of the block
+	addr  string // the address Terraform plans it at
+	body  *factBody
+}
+
+// factsOracleType is a resource or data source type with facts, and its
+// variants.
+type factsOracleType struct {
+	resType  string // "aws_s3_bucket", or "data.aws_iam_policy_document"
+	bare     string // the type name in the configuration
+	data     bool
+	spec     tfeval.ProviderFactSpec
+	paths    []string
+	block    *tfjson.SchemaBlock
+	variants []factVariant
+}
+
+func newFactsOracleType(t *testing.T, p factsOracleProvider, ps *tfjson.ProviderSchemas, resType string, spec tfeval.ProviderFactSpec) (factsOracleType, bool) {
+	t.Helper()
+	ty := factsOracleType{resType: resType, bare: strings.TrimPrefix(resType, "data."),
+		data: strings.HasPrefix(resType, "data."), spec: spec, paths: factPaths(spec)}
+	if prov := ps.Schemas["registry.terraform.io/"+p.source]; prov != nil {
+		sch := prov.ResourceSchemas[ty.bare]
+		if ty.data {
+			sch = prov.DataSourceSchemas[ty.bare]
+		}
+		if sch != nil {
+			ty.block = sch.Block
+		}
+	}
+	if ty.block == nil {
+		t.Errorf("stale facts: %s is not a resource or data source of %s", resType, p.source)
+		return ty, false
+	}
+	ok := true
+	for _, path := range ty.paths {
+		segs := strings.Split(path, ".")
+		if !factSchemaHas(ty.block, segs) {
+			t.Errorf("stale fact %s %s: the %s schema has no such attribute", resType, path, p.source)
+			ok = false
+			continue
+		}
+		if attr := attrAt(ty.block, segs); attr.Required {
+			t.Errorf("fact %s %s: the schema requires the attribute, so a plan cannot omit it", resType, path)
+			ok = false
+		}
+	}
+	for _, cd := range spec.ConditionalDefaults {
+		for _, c := range cd.When {
+			segs := append(append([]string{}, blockPrefixOf(cd.Path)...), c.Attr)
+			if !factSchemaHas(ty.block, segs) {
+				t.Errorf("stale fact %s %s: condition attribute %s is not in the %s schema", resType, cd.Path, c.Attr, p.source)
+				ok = false
+			}
+		}
+	}
+	if !ok {
+		return ty, false
+	}
+	ty.variants = factVariantsOf(resType, ty)
+	return ty, true
+}
+
+// attrAt is the schema of the attribute at segs; factSchemaHas holds for segs.
+func attrAt(blk *tfjson.SchemaBlock, segs []string) *tfjson.SchemaAttribute {
+	for _, seg := range segs[:len(segs)-1] {
+		blk = blk.NestedBlocks[seg].Block
+	}
+	return blk.Attributes[segs[len(segs)-1]]
+}
+
+// applyFactsExtras writes the extra blocks and attributes of extras into b, of
+// block blk. A block the schema requires keeps its required attributes.
+func applyFactsExtras(resType string, blk *tfjson.SchemaBlock, b *factBody, extras map[string]any) {
+	for _, k := range slices.Sorted(maps.Keys(extras)) {
+		v := extras[k]
+		sub, isBlock := v.(map[string]any)
+		if !isBlock {
+			b.attrs[k] = v
+			continue
+		}
+		bt := blk.NestedBlocks[k]
+		if len(b.blocks[k]) == 0 {
+			child := newFactBody()
+			fillRequiredBody(resType, bt.Block, child)
+			b.blocks[k] = []*factBody{child}
+		}
+		applyFactsExtras(resType, bt.Block, b.blocks[k][0], sub)
+	}
+}
+
+// factVariantsOf builds the variants of ty: all facts omitted, then for each
+// conditional default one where all its conditions hold and one for each
+// condition that fails.
+func factVariantsOf(resType string, ty factsOracleType) []factVariant {
+	base := newFactBody()
+	fillRequiredBody(resType, ty.block, base)
+	for k, v := range factsOracleExtras[resType] {
+		base.attrs[k] = v
+	}
+	applyFactsExtras(resType, ty.block, base, factsOracleExtraBlocks[resType])
+	for _, path := range ty.paths {
+		openFactBlocks(resType, ty.block, base, blockPrefixOf(path))
+	}
+	variants := []factVariant{{label: "all facts omitted", body: base}}
+	for i, cd := range ty.spec.ConditionalDefaults {
+		prefix := blockPrefixOf(cd.Path)
+		holds := base.clone()
+		setFactConditions(resType, ty.block, holds, prefix, cd.When, -1)
+		variants = append(variants, factVariant{label: fmt.Sprintf("conditional default %d (%s), conditions hold", i, cd.Path), body: holds})
+		for j, c := range cd.When {
+			v := base.clone()
+			setFactConditions(resType, ty.block, v, prefix, cd.When, j)
+			variants = append(variants, factVariant{label: fmt.Sprintf("conditional default %d (%s), %s fails", i, cd.Path, c.Attr), body: v})
+		}
+	}
+	for k := range variants {
+		variants[k].name = fmt.Sprintf("v%d", k)
+		variants[k].addr = ty.bare + "." + variants[k].name
+		if ty.data {
+			variants[k].addr = "data." + variants[k].addr
+		}
+	}
+	return variants
+}
+
+// setFactConditions sets the conditions of when in the block at prefix: each
+// holds, except the one at index violated, which fails.
+func setFactConditions(resType string, blk *tfjson.SchemaBlock, b *factBody, prefix []string, when []tfeval.DefaultCondition, violated int) {
+	elem, eblk := openFactBlocks(resType, blk, b, prefix)
+	for k, c := range when {
+		switch {
+		case c.Op == tfeval.ConditionEquals && k != violated:
+			elem.attrs[c.Attr] = c.Value
+		case c.Op == tfeval.ConditionAbsent && k == violated:
+			elem.attrs[c.Attr] = factPlaceholder(resType, c.Attr, eblk.Attributes[c.Attr])
+		default:
+			delete(elem.attrs, c.Attr)
+		}
+	}
+}
+
+// planFactsRoot plans the types of one provider in a fresh configuration.
+func planFactsRoot(t *testing.T, p factsOracleProvider, types []factsOracleType) (map[string]plannedValues, map[string]map[string]any, error) {
+	t.Helper()
+	root := t.TempDir()
+	var sb strings.Builder
+	sb.WriteString(p.header())
+	for _, ty := range types {
+		for _, v := range ty.variants {
+			if ty.data {
+				fmt.Fprintf(&sb, "\ndata %q %q {\n", ty.bare, v.name)
+			} else {
+				fmt.Fprintf(&sb, "\nresource %q %q {\n", ty.bare, v.name)
+			}
+			v.body.writeHCL(&sb, "  ")
+			sb.WriteString("}\n")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(sb.String()), 0o600); err != nil {
+		return nil, nil, err
+	}
+	if _, err := terraformIn(root, "init", "-backend=false", "-input=false", "-no-color"); err != nil {
+		return nil, nil, err
+	}
+	if _, err := terraformIn(root, "plan", "-input=false", "-no-color", "-out=tfplan"); err != nil {
+		return nil, nil, err
+	}
+	js, err := terraformIn(root, "show", "-json", "tfplan")
+	if err != nil {
+		return nil, nil, err
+	}
+	var tp tfjson.Plan
+	if err := json.Unmarshal(js, &tp); err != nil {
+		return nil, nil, err
+	}
+	data := map[string]map[string]any{}
+	if tp.PlannedValues != nil && tp.PlannedValues.RootModule != nil {
+		for _, r := range tp.PlannedValues.RootModule.Resources {
+			if r.Mode == tfjson.DataResourceMode {
+				data[r.Address] = r.AttributeValues
+			}
+		}
+	}
+	return terraformPlannedValues(t, js), data, nil
+}
+
+// terraformIn runs terraform in dir and returns its stdout; a failure carries
+// stderr.
+func terraformIn(dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(context.Background(), "terraform", args...)
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("terraform %s: %w\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return out, nil
+}
+
+// planCell is what a plan says at one attribute path.
+type planState int
+
+const (
+	planAbsent planState = iota
+	planNull
+	planKnown
+	planUnknown
+)
+
+type planCell struct {
+	state planState
+	val   any
+}
+
+func (c planCell) String() string {
+	switch c.state {
+	case planAbsent:
+		return "has no value"
+	case planNull:
+		return "is null"
+	case planUnknown:
+		return "is unknown"
+	}
+	b, _ := json.Marshal(c.val)
+	return "is " + string(b)
+}
+
+// cellAt reads the value at segs of a resource, taking the first element of
+// each block on the way.
+func cellAt(vals, unk any, segs []string) planCell {
+	cur, u := vals, unk
+	for i, seg := range segs {
+		if b, ok := u.(bool); ok && b {
+			return planCell{state: planUnknown}
+		}
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return planCell{state: planAbsent}
+		}
+		next, present := m[seg]
+		var nextU any
+		if um, ok := u.(map[string]any); ok {
+			nextU = um[seg]
+		}
+		if i < len(segs)-1 {
+			if !present {
+				return planCell{state: planAbsent}
+			}
+			cur, u = firstElem(next), firstElem(nextU)
+			continue
+		}
+		// Terraform's JSON plan leaves unknown and null attributes out of
+		// the values: an unknown one is marked in after_unknown.
+		if b, ok := nextU.(bool); ok && b {
+			return planCell{state: planUnknown}
+		}
+		if !present || next == nil {
+			return planCell{state: planNull}
+		}
+		return planCell{state: planKnown, val: next}
+	}
+	return planCell{state: planAbsent}
+}
+
+func firstElem(v any) any {
+	if l, ok := v.([]any); ok {
+		if len(l) == 0 {
+			return nil
+		}
+		return l[0]
+	}
+	return v
+}
+
+// factVerdict compares what the facts give (tb) with what Terraform plans
+// (tf). It returns a mismatch, and whether the facts refine an unknown: a value
+// the provider sets where Terraform plans unknown.
+func factVerdict(tf, tb planCell) (string, bool) {
+	switch tf.state {
+	case planKnown:
+		if tb.state != planKnown {
+			return fmt.Sprintf("Terraform plans it %s, the facts give it %s", tf, tb), false
+		}
+		if !reflect.DeepEqual(normalizeJSONForDiff(tf.val), normalizeJSONForDiff(tb.val)) {
+			return fmt.Sprintf("Terraform plans it %s, the facts give %s", tf, tb), false
+		}
+	case planNull:
+		if tb.state == planKnown || tb.state == planUnknown {
+			return fmt.Sprintf("Terraform plans it %s, the facts give it %s", tf, tb), false
+		}
+	case planUnknown:
+		return "", tb.state == planKnown
+	case planAbsent:
+		if tb.state == planKnown {
+			return fmt.Sprintf("Terraform's plan has no such attribute; the facts give it %s", tb), false
+		}
+	}
+	return "", false
+}
+
+// compareFactsType checks the facts of ty against the plan of its variants.
+func compareFactsType(t *testing.T, ty factsOracleType, plan map[string]plannedValues, data map[string]map[string]any, src []string) {
+	t.Helper()
+	refinements := map[string]string{}
+	for _, v := range ty.variants {
+		var tfAfter, tfUnk any
+		if ty.data {
+			tfAfter = data[v.addr]
+		} else if pv, ok := plan[v.addr]; ok {
+			tfAfter, tfUnk = pv.after, pv.afterUnknown
+		}
+		tree := v.body.tree()
+		tbUnk := tfeval.ApplyProviderFacts(ty.resType, tree, nil)
+		for _, p := range ty.paths {
+			segs := strings.Split(p, ".")
+			tf := cellAt(tfAfter, tfUnk, segs)
+			tb := cellAt(tree, tbUnk, segs)
+			mismatch, refine := factVerdict(tf, tb)
+			if mismatch != "" {
+				t.Errorf("%s %s (%s): %s", ty.resType, p, v.label, mismatch)
+			}
+			if refine {
+				refinements[ty.resType+" "+p] = fmt.Sprintf("%s (%s)", tb, v.label)
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(refinements)) {
+		resType, path, _ := strings.Cut(key, " ")
+		t.Logf("refinement (needs a citation in the facts table comment): %s %s, the facts give it %s", resType, path, refinements[key])
+		if !factCited(src, resType, path) {
+			t.Errorf("refinement %s %s has no citation comment near its entry in provider_facts.go", resType, path)
+		}
+	}
+}
+
+// factsSourceLines are the lines of provider_facts.go, which citations are read
+// from.
+func factsSourceLines(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.FromSlash("../../parser/terraform/tfeval/provider_facts.go"))
+	require.NoError(t, err)
+	return strings.Split(string(b), "\n")
+}
+
+// factCited reports whether a comment near the entry of resType in
+// provider_facts.go names the attribute of path. The check is textual: the
+// comment is in the lines from six above the entry to the next entry of the
+// same level, and mentions the leaf name.
+func factCited(src []string, resType, path string) bool {
+	leaf := path[strings.LastIndex(path, ".")+1:]
+	word := regexp.MustCompile(`\b` + regexp.QuoteMeta(leaf) + `\b`)
+	keyRe := regexp.MustCompile(`^\s*"` + regexp.QuoteMeta(resType) + `":\s*(.*)$`)
+	identRe := regexp.MustCompile(`^[A-Za-z_]\w*,?$`)
+	entryRe := regexp.MustCompile(`^\t[^\t/]`)
+	cited := func(i, start int) bool {
+		end := start + 1
+		for end < len(src) && !entryRe.MatchString(src[end]) {
+			end++
+		}
+		for k := max(0, min(start, i)-6); k < end; k++ {
+			if strings.Contains(src[k], "//") && word.MatchString(src[k]) {
+				return true
+			}
+		}
+		return false
+	}
+	for i, line := range src {
+		m := keyRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		start := i
+		if rest := strings.TrimSpace(m[1]); identRe.MatchString(rest) {
+			name := strings.TrimSuffix(rest, ",")
+			defRe := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(name) + `\s*=\s*ProviderFactSpec`)
+			for j, l := range src {
+				if defRe.MatchString(l) {
+					start = j
+					break
+				}
+			}
+		}
+		if cited(i, start) {
+			return true
+		}
+	}
+	// The Kubernetes types are generated from kubernetesPodSpecDefaults and
+	// kubernetesNamespacedTypes rather than written in the table.
+	if strings.HasPrefix(resType, "kubernetes_") {
+		for i, l := range src {
+			if strings.HasPrefix(l, "var kubernetesPodSpecDefaults") && cited(i, i) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// checkFactsProvider checks the facts of the types of one provider against
+// one plan of all of them, or against one plan per type when the plan of all
+// of them fails.
+func checkFactsProvider(t *testing.T, p factsOracleProvider, specs map[string]tfeval.ProviderFactSpec, src []string) {
+	t.Helper()
+	ps := factsOracleSchema(t, p)
+	var types []factsOracleType
+	var facts, variants int
+	for _, resType := range slices.Sorted(maps.Keys(specs)) {
+		ty, ok := newFactsOracleType(t, p, ps, resType, specs[resType])
+		if !ok {
+			continue
+		}
+		types = append(types, ty)
+		facts += len(ty.paths)
+		variants += len(ty.variants)
+	}
+	t.Logf("%s: %d types, %d facts, %d plan variants", p.name, len(types), facts, variants)
+	if len(types) == 0 {
+		return
+	}
+	plan, data, err := planFactsRoot(t, p, types)
+	if err != nil {
+		t.Logf("one plan of all %s types failed; planning each type alone: %v", p.name, err)
+		for _, ty := range types {
+			one, oneData, err := planFactsRoot(t, p, []factsOracleType{ty})
+			if err != nil {
+				t.Errorf("%s: terraform plan failed: %v", ty.resType, err)
+				continue
+			}
+			compareFactsType(t, ty, one, oneData, src)
+		}
+		return
+	}
+	for _, ty := range types {
+		compareFactsType(t, ty, plan, data, src)
+	}
+}
+
+// factsOracleSchema returns the provider schema Terraform reports for p. The
+// embedded provider_schemas.json.gz has attribute types only; required
+// attributes and block nesting come from the same providers, as Terraform
+// reports them.
+func factsOracleSchema(t *testing.T, p factsOracleProvider) *tfjson.ProviderSchemas {
+	t.Helper()
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.tf"), []byte(p.header()), 0o600))
+	_, err := terraformIn(root, "init", "-backend=false", "-input=false", "-no-color")
+	require.NoError(t, err)
+	out, err := terraformIn(root, "providers", "schema", "-json")
+	require.NoError(t, err)
+	var ps tfjson.ProviderSchemas
+	require.NoError(t, json.Unmarshal(out, &ps))
+	return &ps
+}
+
+// TestProviderFactsMatchTerraform checks every entry of tfeval.AllProviderFacts
+// against the plan Terraform makes of a resource of its type with the entry's
+// attributes omitted. Where Terraform plans a known value, the facts give the
+// same value; where it plans unknown, a Defaults entry is a refinement, which
+// needs a citation in provider_facts.go. An attribute the schema does not have
+// is a stale fact. Providers that need credentials are listed as unverified.
+// It runs with SCANNER_TERRAFORM_ORACLE=1, like TestScopedDifferential_TerraformOracle.
+func TestProviderFactsMatchTerraform(t *testing.T) {
+	if os.Getenv("SCANNER_TERRAFORM_ORACLE") != "1" {
+		t.Skip("set SCANNER_TERRAFORM_ORACLE=1 to run the Terraform differential oracle")
+	}
+	if _, err := exec.LookPath("terraform"); err != nil {
+		t.Fatal("SCANNER_TERRAFORM_ORACLE=1 needs terraform in PATH")
+	}
+	src := factsSourceLines(t)
+	planned := map[string]map[string]tfeval.ProviderFactSpec{}
+	unverified := map[string]int{}
+	for resType, spec := range tfeval.AllProviderFacts() {
+		p, ok := factsOracleProviderOf(resType, spec)
+		if !ok {
+			unverified[spec.ProviderVersion]++
+			continue
+		}
+		if reason, ok := factsOracleExcluded[resType]; ok {
+			t.Logf("unverified: %s (%s)", resType, reason)
+			continue
+		}
+		if planned[p.name] == nil {
+			planned[p.name] = map[string]tfeval.ProviderFactSpec{}
+		}
+		planned[p.name][resType] = spec
+	}
+	for _, v := range slices.Sorted(maps.Keys(unverified)) {
+		reason := "not in schemagen/versions.tf, so not planned"
+		if strings.HasPrefix(v, "hashicorp/azurerm@") {
+			reason = "needs Entra sign-in to plan"
+		}
+		t.Logf("unverified: %s, %d types (%s)", v, unverified[v], reason)
+	}
+	for _, p := range factsOracleProviders {
+		specs := planned[p.name]
+		if len(specs) == 0 {
+			continue
+		}
+		t.Run(p.name, func(t *testing.T) { checkFactsProvider(t, p, specs, src) })
+	}
 }
