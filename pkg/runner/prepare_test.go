@@ -193,7 +193,7 @@ func TestRenderKustomizeNeverScansPatchFilesAsManifests(t *testing.T) {
 				for _, f := range got {
 					paths[f.Path] = true
 				}
-				require.False(t, paths[replicas], "a file loaded only as a patch is not a manifest")
+				require.Equal(t, extra == "", !paths[replicas], "a patch leaves the raw scan only when its root renders")
 				require.True(t, paths[shared], "a patch another kustomization lists as a resource stays as today")
 				require.True(t, paths[config], "only Kubernetes files are taken from the raw scan")
 				require.True(t, paths[embedded], "a patch a generator also embeds stays as today")

@@ -268,9 +268,12 @@ type consumption struct {
 	// shared holds the directories of the roots that were not rendered, and
 	// sharedFiles the manifests they list directly.
 	shared, sharedFiles map[string]struct{}
-	// fragments holds the files kustomizations load only as patches,
-	// replacements or transformer configurations (see Renderer.Fragments).
-	fragments map[string]struct{}
+	// fragments maps the files kustomizations load only as patches,
+	// replacements or transformer configurations to the directories of the
+	// kustomizations that load them (see Renderer.Fragments). covered holds the
+	// directories whose kustomization file a successful render read.
+	fragments map[string][]string
+	covered   map[string]struct{}
 }
 
 func newConsumption(services []*Service) *consumption {
@@ -280,6 +283,7 @@ func newConsumption(services []*Service) *consumption {
 		delivered:   map[string]struct{}{},
 		shared:      map[string]struct{}{},
 		sharedFiles: map[string]struct{}{},
+		covered:     map[string]struct{}{},
 	}
 }
 
@@ -303,6 +307,9 @@ func (c *consumption) rendered(generated map[string]struct{}, reads []string, pr
 	embedded := sourceFiles(produced)
 	delivered := sourceFiles(stored)
 	for _, p := range reads {
+		if kustomize.IsKustomizationFile(filepath.Base(p)) {
+			c.covered[filepath.Dir(p)] = struct{}{}
+		}
 		if _, ok := dropped[p]; ok {
 			continue
 		}
@@ -318,9 +325,25 @@ func (c *consumption) rendered(generated map[string]struct{}, reads []string, pr
 	}
 }
 
+// allCovered reports whether every directory of dirs is covered: its
+// kustomization file a successful render read, and no unrendered root reaches it.
+func (c *consumption) allCovered(dirs []string) bool {
+	for _, d := range dirs {
+		if _, ok := c.covered[d]; !ok {
+			return false
+		}
+		if _, ok := c.shared[d]; ok {
+			return false
+		}
+	}
+	return true
+}
+
 // without drops the entries the renders replace and the fragments: an entry
 // named as a kustomization whose file a render read, or an entry classified
-// Kubernetes whose file a render read or is a fragment. Each entry is judged
+// Kubernetes whose file a render read or is a fragment. A fragment leaves the
+// raw scan only when every kustomization that names it is covered (see
+// allCovered); otherwise it is judged as any other file, as on main. Each entry is judged
 // by its own name and platform, not by those of the file it links to. The raw scan reads such an entry as a
 // manifest, which a fragment is not. A file in a directory an unrendered root
 // reaches is dropped only when a document of a render stands for it: otherwise
@@ -335,7 +358,7 @@ func (c *consumption) without(files []provider.InventoryFile) (kept []provider.I
 		p := absPath(f.Path)
 		kubernetes := isKubernetesPlatform(sharedFilePlatform(c.services, f.Path))
 		kustomization := kustomize.IsKustomizationFile(filepath.Base(f.Path))
-		if _, fragment := c.fragments[p]; fragment && kubernetes {
+		if owners, fragment := c.fragments[p]; fragment && kubernetes && c.allCovered(owners) {
 			fragmentFiles++
 			continue
 		}

@@ -24,9 +24,17 @@ import (
 // fragmentsOf returns the fragments of the repository dir/repo holding files,
 // with every kustomization of it scanned but those listed in unscanned, as
 // slash paths relative to the repository; nil when nothing may be dropped.
-// result returns the fragments of a pass, and nil for a pass that gives none.
-func result(fragments map[string]struct{}, _ error) map[string]struct{} {
-	return fragments
+// result returns the fragment files of a pass, and nil for a pass that gives
+// none.
+func result(fragments map[string][]string, _ error) map[string]struct{} {
+	if fragments == nil {
+		return nil
+	}
+	out := make(map[string]struct{}, len(fragments))
+	for p := range fragments {
+		out[p] = struct{}{}
+	}
+	return out
 }
 
 func fragmentsOf(t *testing.T, files map[string]string, unscanned ...string) []string {

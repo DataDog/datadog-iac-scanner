@@ -24,10 +24,12 @@ import (
 // counts too, scanned or not, since any of them might list a file as a
 // resource. It walks the whole repository, so it has its own time budget
 // rather than the renders' phase budget, and never trips the safety net. It
-// returns no fragments, and an error saying why, when it cannot tell: when the
-// budget or ctx ends first, even inside a filesystem call that never returns,
-// and see findFragments. The caller then drops nothing.
-func (r *Renderer) Fragments(ctx context.Context, dirs []string) (map[string]struct{}, error) {
+// returns, for each fragment file, the canonical directories of the
+// kustomizations that name it as one. It returns no fragments, and an error
+// saying why, when it cannot tell: when the budget or ctx ends first, even
+// inside a filesystem call that never returns, and see findFragments. The
+// caller then drops nothing.
+func (r *Renderer) Fragments(ctx context.Context, dirs []string) (map[string][]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, fragmentsTimeout)
 	defer cancel()
 	p := r.newFragmentPass(dirs)
@@ -47,7 +49,7 @@ func (r *Renderer) Fragments(ctx context.Context, dirs []string) (map[string]str
 
 // fragmentsOutcome is what the pass returns, once it finishes.
 type fragmentsOutcome struct {
-	fragments map[string]struct{}
+	fragments map[string][]string
 	err       error
 }
 
@@ -99,7 +101,7 @@ func (r *Renderer) newFragmentPass(dirs []string) *fragmentPass {
 	return p
 }
 
-func (p *fragmentPass) run(ctx context.Context) (map[string]struct{}, error) {
+func (p *fragmentPass) run(ctx context.Context) (map[string][]string, error) {
 	others, err := kustomizationDirs(ctx, p.fsys, p.root)
 	if err != nil {
 		return nil, fmt.Errorf("listing the repository: %w", err)
@@ -284,10 +286,10 @@ func isKustomizationName(name string) bool {
 // stoppableFiles), and the caller discards the result.
 func findFragments(dirs []string, read func(string) ([]byte, error),
 	canonical func(string) (string, bool), stat func(string) (fs.FileInfo, error),
-	same func(a, b fs.FileInfo) bool) (map[string]struct{}, error) {
+	same func(a, b fs.FileInfo) bool) (map[string][]string, error) {
 	f := &fragmentFinder{
 		read: read, canonical: canonical, nodes: map[string]plannedKustomization{},
-		kept: map[string]struct{}{}, candidates: map[string]struct{}{},
+		kept: map[string]struct{}{}, candidates: map[string][]string{},
 	}
 	for _, d := range dirs {
 		dir, ok := canonical(d)
@@ -314,8 +316,10 @@ type fragmentFinder struct {
 	nodes map[string]plannedKustomization
 	queue []string
 	// kept holds the canonical paths entries load as resources or generator
-	// inputs, and candidates those they load only into transformers.
-	kept, candidates map[string]struct{}
+	// inputs, and candidates maps those they load only into transformers to the
+	// directories of the kustomizations that load them.
+	kept       map[string]struct{}
+	candidates map[string][]string
 }
 
 // probe loads the kustomization of the canonical directory dir once and
@@ -367,7 +371,7 @@ func (f *fragmentFinder) visit(dir string) error {
 		}
 		// A kustomization file is kept by the visit of its directory.
 		if p, ok := f.canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok {
-			f.candidates[p] = struct{}{}
+			f.candidates[p] = append(f.candidates[p], dir)
 		}
 	}
 	return nil
@@ -401,7 +405,7 @@ func (f *fragmentFinder) keep(path string) {
 // an error when a kept file cannot be compared: a filesystem that does not serve
 // the operating system's file information cannot tell a hard link.
 func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
-	same func(a, b fs.FileInfo) bool) (map[string]struct{}, error) {
+	same func(a, b fs.FileInfo) bool) (map[string][]string, error) {
 	bySize := map[int64][]fs.FileInfo{}
 	for p := range f.kept {
 		info, err := stat(p)
@@ -416,8 +420,8 @@ func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
 		}
 		bySize[info.Size()] = append(bySize[info.Size()], info)
 	}
-	out := map[string]struct{}{}
-	for p := range f.candidates {
+	out := map[string][]string{}
+	for p, owners := range f.candidates {
 		if _, kept := f.kept[p]; kept {
 			continue
 		}
@@ -433,7 +437,7 @@ func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
 			}
 		}
 		if !kept {
-			out[p] = struct{}{}
+			out[p] = owners
 		}
 	}
 	return out, nil
