@@ -5608,6 +5608,7 @@ resource "google_storage_bucket" "g" {
 			planUnit, ok := buildSinglePlanScopedUnit(context.Background(), planMeta, root, nil)
 			require.True(t, ok)
 			require.NotNil(t, planUnit)
+			planned := terraformPlannedValues(t, planJSONBytes)
 
 			// 4. Compare managed resource address sets (1:1 parity on addresses, module prefixes, instance keys).
 			hclAddrs := managedResourceIDs(hclUnit)
@@ -5621,7 +5622,9 @@ resource "google_storage_bucket" "g" {
 				require.NotNil(t, hr, "missing HCL resource %s", addr)
 				require.NotNil(t, pr, "missing Plan resource %s", addr)
 				require.Equal(t, pr.Type, hr.Type, "resource type mismatch for %s", addr)
-				requireP1(t, addr, pr.Type, hr, pr)
+				tv, ok := planned[addr]
+				require.True(t, ok, "Terraform plans no change for %s", addr)
+				requireP1(t, addr, pr.Type, hr, tv)
 
 				// Compare forward reference edges on `input` (union of confirmed+possible targets per type).
 				hTargets := collectManagedEdgeTargets(hr.Refs, hr.InferredRefs)
@@ -5796,38 +5799,68 @@ func conditionalDefaultBlock(attrs map[string]any, segs []string) map[string]any
 // payload has the same value and knows it too; where the plan leaves it
 // unknown, the payload is unknown, or known from a provider fact that
 // materializes that attribute when it is omitted.
-func requireP1(t *testing.T, addr, resType string, hr, pr *engine.ScopedResource) {
+// requireP1 checks the HCL payload of the resource at addr against what
+// Terraform itself plans for it (tv): where Terraform knows a value, the payload
+// has the same value; where Terraform plans unknown, the payload is unknown or a
+// provider-fact refinement; the payload holds no value Terraform plans as null.
+// An attribute Terraform plans but the payload does not model is skipped unless
+// a provider fact claims it.
+func requireP1(t *testing.T, addr, resType string, hr *engine.ScopedResource, tv plannedValues) {
 	t.Helper()
 	spec := tfeval.AllProviderFacts()[resType]
 	hclVals, hclUnk := flattenResourceValues(hr.Attrs, hr.Unknowns)
-	planVals, planUnk := flattenResourceValues(pr.Attrs, pr.Unknowns)
+	tfVals, tfUnk := flattenResourceValues(tv.after, tv.afterUnknown)
 
-	for p, pv := range planVals {
-		require.False(t, pathUnknown(hclUnk, p), "%s %s: plan knows %s, payload says unknown", resType, addr, p)
-		hv, ok := hclVals[p]
-		if !ok && !providerFactPath(spec, p) {
-			continue // a computed attribute the payload does not model
+	for p, v := range tfVals {
+		if pathUnknown(tfUnk, p) {
+			continue
 		}
-		require.True(t, ok, "%s %s: plan knows %s = %v, payload has no value", resType, addr, p, pv)
-		require.Equal(t, normalizeJSONForDiff(pv), normalizeJSONForDiff(hv), "%s %s: %s differs from the plan", resType, addr, p)
+		require.False(t, pathUnknown(hclUnk, p), "%s %s: Terraform knows %s, payload says unknown", resType, addr, p)
+		hv, ok := hclVals[p]
+		if !ok {
+			require.False(t, providerFactPath(spec, p), "%s %s: a provider fact claims %s but the payload has no value", resType, addr, p)
+			continue // an attribute the payload does not model
+		}
+		require.Equal(t, normalizeJSONForDiff(v), normalizeJSONForDiff(hv), "%s %s: %s differs from Terraform's plan", resType, addr, p)
 	}
-	for p := range planUnk {
+	for p := range tfUnk {
 		if pathUnknown(hclUnk, p) {
 			continue
 		}
-		_, known := hclVals[p]
-		if !known && !providerFactPath(spec, p) {
-			continue // a computed attribute the payload does not model
+		if _, known := hclVals[p]; known {
+			require.True(t, providerFactPath(spec, p),
+				"%s %s: Terraform plans %s unknown; the payload knows it without a provider fact", resType, addr, p)
 		}
-		require.True(t, known && providerFactPath(spec, p),
-			"%s %s: plan leaves %s unknown; payload must be unknown or a provider-fact refinement", resType, addr, p)
 	}
 	for p := range hclVals {
-		if _, ok := planVals[p]; ok || pathUnknown(planUnk, p) {
+		if _, ok := tfVals[p]; ok || pathUnknown(tfUnk, p) {
 			continue
 		}
-		require.Fail(t, "payload value Terraform does not have", "%s %s: %s", resType, addr, p)
+		require.Fail(t, "payload value Terraform plans as null", "%s %s: %s", resType, addr, p)
 	}
+}
+
+// plannedValues are Terraform's planned after and after_unknown of one resource.
+type plannedValues struct {
+	after, afterUnknown map[string]any
+}
+
+// terraformPlannedValues returns, by address, what `terraform show -json`
+// plans for each managed resource.
+func terraformPlannedValues(t *testing.T, planJSON []byte) map[string]plannedValues {
+	t.Helper()
+	var plan tfjson.Plan
+	require.NoError(t, json.Unmarshal(planJSON, &plan))
+	out := map[string]plannedValues{}
+	for _, rc := range plan.ResourceChanges {
+		if rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil {
+			continue
+		}
+		after, _ := rc.Change.After.(map[string]any)
+		unknown, _ := rc.Change.AfterUnknown.(map[string]any)
+		out[rc.Address] = plannedValues{after: after, afterUnknown: unknown}
+	}
+	return out
 }
 
 // flattenResourceValues returns each known leaf of attrs and each unknown
