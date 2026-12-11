@@ -1376,34 +1376,13 @@ func (pidx *planIndex) attachPlanExprMap(
 			attrPath = prefix + "." + attrName
 		}
 		if len(expr.References) > 0 {
-			if slices.ContainsFunc(expr.References, func(r string) bool { return strings.Contains(r, "[count.index]") }) {
-				for _, id := range instanceIDs {
-					instRefs := substitutePlanCountIndex(expr.References, id)
-					targets, hasOpen := pidx.resolvePlanExprRefs(instRefs, modAddr, make(map[string]bool), 0)
-					pidx.applyPlanExprRefs(unit, []string{id}, attrPath, targets, hasOpen)
-				}
-			} else {
-				targets, hasOpen := pidx.resolvePlanExprRefs(expr.References, modAddr, make(map[string]bool), 0)
-				pidx.applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen)
-			}
+			targets, hasOpen := pidx.resolvePlanExprRefs(expr.References, modAddr, make(map[string]bool), 0)
+			pidx.applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen)
 		}
 		for _, nested := range expr.NestedBlocks {
 			pidx.attachPlanExprMap(unit, nested, attrPath, modAddr, instanceIDs)
 		}
 	}
-}
-
-func substitutePlanCountIndex(refs []string, instanceID string) []string {
-	lb := strings.LastIndexByte(instanceID, '[')
-	if lb < 0 || !strings.HasSuffix(instanceID, "]") {
-		return refs
-	}
-	suffix := instanceID[lb:]
-	out := make([]string, len(refs))
-	for i, r := range refs {
-		out[i] = strings.ReplaceAll(r, "[count.index]", suffix)
-	}
-	return out
 }
 
 // applyPlanExprRefs records Plan JSON expression dependency targets. Because

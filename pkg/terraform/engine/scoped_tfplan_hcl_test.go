@@ -237,6 +237,11 @@ func TestPlanLinkCertainty(t *testing.T) {
 		{"nested block the plan does not have", "logging.target_bucket", nested, `{"logging":[]}`, none, targetUnk, `{"id":true}`, "possible"},
 		{"nested block the plan has, value unknown", "logging.target_bucket", nested, `{"logging":[{}]}`,
 			`{"logging":[{"target_bucket":true}]}`, targetUnk, `{"id":true}`, "possible"},
+		// Plan JSON flattens a set-nested attribute's references onto its outer name.
+		{"flattened nested field unknown", "logging.target_bucket", `{"logging":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`, `{"logging":[{}]}`,
+			`{"logging":[{"target_bucket":true}]}`, targetUnk, `{"id":true}`, "possible"},
+		{"flattened nested field partly unknown list", "logging.target_bucket", `{"logging":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`, `{"logging":[{}]}`,
+			`{"logging":[{"target_bucket":[true]}]}`, targetUnk, `{"id":true}`, "possible"},
 		{"nested block with unknown existence", "logging.target_bucket", nested, none, `{"logging":true}`, targetUnk, `{"id":true}`, "possible"},
 	}
 	for _, c := range cases {
