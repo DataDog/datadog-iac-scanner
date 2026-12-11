@@ -2,7 +2,6 @@ package kustomize
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,13 +11,13 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/fieldmeta"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
@@ -50,9 +49,9 @@ type patchWriter struct {
 	// keyed are the lists whose elements strategic merge patches were matched
 	// to by merge-key values in the rendered object, by patch group.
 	keyed map[int][]keyedList
-	// sourceSchema is set when the object's source may give a field its
-	// schema in a comment: no strategic merge applying to it is followed.
-	sourceSchema bool
+	// sourceSchema reports whether the object's source may give a field its
+	// schema in a comment: no strategic merge applying to it is then followed.
+	sourceSchema func() bool
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -75,7 +74,7 @@ type keyedList struct {
 // patch applied, and sourceSchema whether the object's source may give a field
 // its schema in a comment, which a strategic merge then merges by.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
-	sources map[string]*model.KustomizePatchSource, metadata, sourceSchema bool) (*model.KustomizePatches, bool) {
+	sources map[string]*model.KustomizePatchSource, metadata bool, sourceSchema func() bool) (*model.KustomizePatches, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
 		return nil, false
@@ -391,7 +390,7 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		case applies && target != nil && !sameAPIVersion(patch, w.target):
 			// A targeted patch writes the apiVersion it holds.
 			return false
-		case applies && w.sourceSchema:
+		case applies && w.sourceSchema():
 			return false
 		}
 		n := w.nodeWriter(holder, line, root, applies)
@@ -891,17 +890,12 @@ func unfollowed(m *yaml.Node) bool {
 	return false
 }
 
-// hasSchemaComment reports whether node carries a line or head comment kyaml
-// may read as the field's schema: a JSON object, its $openapi shorthand
-// included.
+// hasSchemaComment reports whether node carries a line or head comment that
+// kyaml's field metadata reads as a schema for it.
 func hasSchemaComment(node *yaml.Node) bool {
-	for _, c := range []string{node.LineComment, node.HeadComment} {
-		c = strings.TrimSpace(strings.TrimLeft(c, "#"))
-		if strings.HasPrefix(c, "{") && json.Valid([]byte(c)) {
-			return true
-		}
-	}
-	return false
+	fm := fieldmeta.FieldMeta{}
+	comments := kyaml.NewRNode(&kyaml.Node{Kind: kyaml.ScalarNode, LineComment: node.LineComment, HeadComment: node.HeadComment})
+	return fm.Read(comments) != nil || !fm.IsEmpty()
 }
 
 // schemaCommented reports whether node or a node under it carries a schema
@@ -914,24 +908,10 @@ func schemaCommented(node *yaml.Node) bool {
 }
 
 // sourceSchemaCommented reports whether the document at index of the source
-// file, indexed as sourceDocuments indexes it, may give a field its schema in
-// a comment; an unknown document may.
+// file may give a field its schema in a comment; an unknown document may.
 func (r *Renderer) sourceSchemaCommented(file string, index int) bool {
-	content, _ := r.Source(file)
-	dec := yaml.NewDecoder(bytes.NewReader(content))
-	for i := 0; ; {
-		var node yaml.Node
-		if err := dec.Decode(&node); err != nil {
-			return true
-		}
-		if yamlparser.IsSkippedDocument(&node, true) {
-			continue
-		}
-		if i == index {
-			return schemaCommented(&node)
-		}
-		i++
-	}
+	docs := r.sourceDocuments(file)
+	return index < 0 || index >= len(docs) || docs[index].schema
 }
 
 // inlineNodes are the patch fields of a kustomization as written.

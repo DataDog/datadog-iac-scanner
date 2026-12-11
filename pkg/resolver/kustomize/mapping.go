@@ -42,6 +42,9 @@ type sourceDoc struct {
 	// document stays an ordinary object, as does any custom resource named
 	// like a list.
 	list bool
+	// schema is set when a comment of the document may give a field its
+	// schema, as kyaml reads one: see hasSchemaComment.
+	schema bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -306,8 +309,9 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1, mode,
-		r.sourceSchemaCommented(doc.FileName, doc.SourceDocumentIndex))
+	file, index := doc.FileName, doc.SourceDocumentIndex
+	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
+		func() bool { return r.sourceSchemaCommented(file, index) })
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -355,7 +359,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // under its rendered identity. A generated object has no source file to
 // write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
-	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema bool) {
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema func() bool) {
 	if attr.Generator != nil {
 		return
 	}
@@ -615,7 +619,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 			break
 		}
 		if err != nil {
-			docs = append(docs, sourceDoc{})
+			docs = append(docs, sourceDoc{schema: true})
 			break
 		}
 		// Index documents as the runtime YAML parser does.
@@ -631,7 +635,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(&node, d.Kind)})
+			list: isCollection(&node, d.Kind), schema: schemaCommented(&node)})
 	}
 	r.docs[path] = docs
 	return docs

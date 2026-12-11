@@ -4182,6 +4182,11 @@ func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
 				"  openapi: '{\"$ref\": \"#/definitions/x\"}'\n---\n" + identityDeployment,
 			"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1),
 		},
+		"a comment giving no schema": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: one.yaml\n",
+			"base/deploy.yaml":     strings.Replace(identityDeployment, "      containers:\n", "      containers: # {}\n", 1),
+			"o/one.yaml":           strings.Replace(merge, "CONTAINERS", "", 1),
+		},
 		"a JSON patch": {
 			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
 				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n",
