@@ -2024,6 +2024,23 @@ func TestPlanRecordsUndecodableDirectoriesOfAnUnrenderedRoot(t *testing.T) {
 	require.Contains(t, roots[0].Undecoded, filepath.Join(dir, "child"))
 }
 
+func TestPlanRecordsUnreadableDirectoriesOfSkippedRoots(t *testing.T) {
+	// "broken" is not valid YAML: it has no node in a closure, whether a chart
+	// chain or a refused root walks to it.
+	dir, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../top]\n",
+		"top/kustomization.yaml":    "resources: [../broken]\n",
+		"broken/kustomization.yaml": "resources: [unclosed\n",
+		"root/kustomization.yaml":   "resources: [../broken, https://example.invalid/x.yaml]\n",
+	}, "chart")
+	require.Len(t, roots, 2)
+	for _, r := range roots {
+		require.Equal(t, ReasonPlanSkip, r.Skip, r.Dir)
+		require.NotContains(t, r.Closure, filepath.Join(dir, "broken"), r.Dir)
+		require.Contains(t, r.Undecoded, filepath.Join(dir, "broken"), r.Dir)
+	}
+}
+
 func TestPlanChainOnlyAChartEntersIsPlannedOnce(t *testing.T) {
 	// The names sort leaf first, so planning in name order would plan every
 	// node of the chain and keep the nodes below each once more.
