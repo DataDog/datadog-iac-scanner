@@ -30,46 +30,46 @@ func IsKustomizationFile(base string) bool {
 // when it could reach the network, run git or a plugin, read a path that is not
 // plain and local, or change global OpenAPI state.
 func decodeKustomization(content []byte) (*types.Kustomization, error) {
-	k, refused := decodeKustomizationForPlan(content)
+	k, _, refused := decodeKustomizationForPlan(content)
 	if refused || k == nil {
 		return nil, errRefused
 	}
 	return k, nil
 }
 
-func decodeKustomizationForPlan(content []byte) (*types.Kustomization, bool) {
+// decodeKustomizationForPlan decodes and normalizes a kustomization and reports
+// whether it is refused. It also returns the entries of the kustomization, as
+// refsOf reads them: the planner reuses them, so each is decoded once. A file
+// that does not decode has none.
+func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomizationRefs, bool) {
 	var k types.Kustomization
 	if err := k.Unmarshal(content); err != nil {
-		return nil, true
+		return nil, kustomizationRefs{}, true
 	}
 	k.FixKustomization()
-	return &k, validateKustomization(&k) != nil
+	refs := refsOf(&k)
+	return &k, refs, validateKustomization(&k, refs) != nil
 }
 
-func validateKustomization(k *types.Kustomization) error {
+// validateKustomization refuses k when it runs plugins, changes global OpenAPI
+// state or has a path that is not plain and local, where refs are k's entries.
+func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
 	if len(k.OpenAPI) > 0 || runsPlugins(k) || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
 		return errRefused
 	}
-	return validatePaths(k)
+	return validatePaths(k, refs)
 }
 
 // validatePaths checks every path-bearing entry of the kustomization is a
-// plain local path.
-func validatePaths(k *types.Kustomization) error {
-	for _, p := range kustomizationPaths(k) {
+// plain local path. Its entries are refs, as refsOf reads them, with the CRDs
+// of k, which the planner does not read.
+func validatePaths(k *types.Kustomization, refs kustomizationRefs) error {
+	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
 		if p != "" && !isPlainLocalPath(p) {
 			return errRefused
 		}
 	}
 	return nil
-}
-
-// kustomizationPaths lists every path-bearing entry of the kustomization, as
-// written: resources, bases, components, CRDs, configurations, patch,
-// replacement and generator files.
-func kustomizationPaths(k *types.Kustomization) []string {
-	refs := refsOf(k)
-	return slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated)
 }
 
 var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()

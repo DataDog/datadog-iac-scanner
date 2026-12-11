@@ -68,7 +68,9 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 		refs.fragments = append(refs.fragments, r.Path)
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
-		for _, g := range generatorArgs(k, kind) {
+		args := generatorArgs(k, kind)
+		for i := range args {
+			g := &args[i]
 			for _, source := range g.FileSources {
 				refs.generated = append(refs.generated, fileSourcePath(source))
 			}
@@ -198,7 +200,7 @@ func discoverDependencies(ctx context.Context, graph map[string]plannedKustomiza
 			return err
 		}
 		dir := queue[next]
-		for _, child := range canonicalChildren(dir, graph[dir], canonical) {
+		for _, child := range canonicalChildren(dir, graph[dir].refs.dependencies, canonical) {
 			if _, seen := graph[child]; seen {
 				continue
 			}
@@ -221,7 +223,7 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 	var out []PlannedRoot
 	for node := range known {
 		kustomization := kusts[node]
-		if referenced[node] || charts[node] || isComponent(kustomization) {
+		if referenced[node] || charts[node] || isComponent(kustomization.k) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -242,7 +244,7 @@ func referencedNodes(known map[string]bool, kusts map[string]plannedKustomizatio
 	canonical func(string) (string, bool)) map[string]bool {
 	referenced := map[string]bool{}
 	for dir, node := range kusts {
-		for _, child := range canonicalChildren(dir, node, canonical) {
+		for _, child := range canonicalChildren(dir, node.refs.dependencies, canonical) {
 			if known[child] && child != dir {
 				referenced[child] = true
 			}
@@ -251,8 +253,8 @@ func referencedNodes(known map[string]bool, kusts map[string]plannedKustomizatio
 	return referenced
 }
 
-func isComponent(node plannedKustomization) bool {
-	return node.k != nil && node.k.Kind == types.ComponentKind
+func isComponent(k *types.Kustomization) bool {
+	return k != nil && k.Kind == types.ComponentKind
 }
 
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
@@ -280,10 +282,10 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 			}
 			continue
 		}
-		k, refused := decodeKustomizationForPlan(content)
+		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, refs: refsOf(k), inputsKnown: !runsPlugins(k),
+				k: k, refused: refused, refs: refs, inputsKnown: !runsPlugins(k),
 				edgesKnown: true, found: true,
 			})
 			continue
@@ -294,15 +296,15 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		}
 		// The inputs come from a lenient decoding of the whole file. When that
 		// fails they are unknown, and the file drops nothing.
-		refs := kustomizationRefs{dependencies: dependencies}
+		lenientRefs := kustomizationRefs{dependencies: dependencies}
 		inputsKnown := false
 		if lenient, ok := decodePlanLenient(content); ok {
 			inputs := refsOf(lenient)
-			refs.fragments, refs.generated = inputs.fragments, inputs.generated
+			lenientRefs.fragments, lenientRefs.generated = inputs.fragments, inputs.generated
 			inputsKnown = !runsPlugins(lenient)
 		}
 		files = append(files, plannedKustomization{
-			refused: true, refs: refs, inputsKnown: inputsKnown, edgesKnown: true, found: true,
+			refused: true, refs: lenientRefs, inputsKnown: inputsKnown, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -373,8 +375,8 @@ func decodePlanDependencies(content []byte) ([]string, bool) {
 
 // canonicalChildren lists the entries a kustomization references, as paths
 // canonicalized inside the repository: entries that escape it are dropped.
-func canonicalChildren(dir string, node plannedKustomization, canonical func(string) (string, bool)) []string {
-	entries := node.refs.dependencies
+func canonicalChildren(dir string, dependencies []string, canonical func(string) (string, bool)) []string {
+	entries := dependencies
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !isPlainLocalPath(entry) {
@@ -434,7 +436,7 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 		affixes = Affixes{Prefix: outer.Prefix + node.k.NamePrefix, Suffix: node.k.NameSuffix + outer.Suffix}
 		p.closure[dir] = affixes
 	}
-	kids := canonicalChildren(dir, node, p.canonical)
+	kids := canonicalChildren(dir, node.refs.dependencies, p.canonical)
 	*p.steps += len(kids)
 	valid := !node.refused && node.k != nil && node.edgesKnown
 	for _, child := range kids {
