@@ -364,6 +364,8 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 	for name, tc := range map[string]struct {
 		scanPath, planDir, gitignore string
 		fileLink                     bool
+		// infraLink links infra/generated to generated/.
+		infraLink bool
 		// extraDir gets a copy of the plan for this case only.
 		extraDir               string
 		onlyPaths, ignorePaths []string
@@ -388,6 +390,10 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 		"ignored file link as scanned path": {
 			scanPath: "plans/latest.json", fileLink: true, ignorePaths: []string{"plans/latest.json"}, planDir: "plans", files: 1,
 		},
+		"plan dir linked out of the scanned path": {
+			scanPath: "infra", infraLink: true, extraDir: "generated/workspace/plans", onlyPaths: infra,
+			planDir: "infra/generated/workspace/plans", files: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.gitignore != "" {
@@ -400,6 +406,11 @@ func Test_E2EPlanDirFilters(t *testing.T) {
 				require.NoError(t, os.MkdirAll(dir, 0o755))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "tfplan.json"), plan, 0o600))
 				t.Cleanup(func() { require.NoError(t, os.RemoveAll(filepath.Join(repo, "generated", "workspace"))) })
+			}
+			if tc.infraLink {
+				link := filepath.Join(repo, "infra", "generated")
+				require.NoError(t, os.Symlink(filepath.Join("..", "generated"), link))
+				t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
 			}
 			if tc.fileLink {
 				link := filepath.Join(repo, "plans", "latest.json")

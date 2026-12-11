@@ -82,8 +82,10 @@ func TestPlanDirRepositoryPath(t *testing.T) {
 func TestPlanDirWalkRoots(t *testing.T) {
 	repo := t.TempDir()
 	plans := filepath.Join(repo, "plans")
+	require.NoError(t, os.MkdirAll(plans, 0o755))
 	d := NewPlanDir(repo, plans)
 
+	require.Empty(t, NewPlanDir(repo, filepath.Join(repo, "missing")).WalkRoots([]string{repo}), "missing plan dir")
 	require.Equal(t, []string{plans}, d.WalkRoots([]string{repo}), "plan dir inside the scanned path")
 	require.Equal(t, []string{plans}, d.WalkRoots([]string{plans, repo}), "deduplicated")
 	prod := filepath.Join(plans, "prod")
@@ -102,8 +104,8 @@ func TestPlanDirSymlink(t *testing.T) {
 	require.Equal(t, []string{filepath.Join(repo, "generated", "plans")}, d.WalkRoots([]string{repo}),
 		"the walk does not follow links: the target is walked")
 	self := filepath.Join(repo, "self")
-	require.Equal(t, []string{self}, NewPlanDir(repo, self).WalkRoots([]string{repo}),
-		"a link to the repository root is left to the walk, which does not follow it")
+	require.Empty(t, NewPlanDir(repo, self).WalkRoots([]string{repo}),
+		"a link to the repository root is not walked, as the walk does not follow it")
 	require.Equal(t, []string{filepath.Join(repo, "plans")}, d.WalkRoots([]string{filepath.Join(repo, "plans")}),
 		"a scan starting at the link is left to the walk, as the main walk")
 	require.Equal(t, []string{filepath.Join(repo, "plans"), filepath.Join(repo, "generated", "plans")},
@@ -136,6 +138,21 @@ func TestPlanDirWalkRootsBeneathLinkedAncestor(t *testing.T) {
 		"a scan beneath the link walks the plan directory by the link's spelling")
 	require.Equal(t, []string{filepath.Join(repo, "generated", "workspace", "plans")}, d.WalkRoots([]string{repo}),
 		"a repository scan walks the target, as the main walk")
+}
+
+func TestPlanDirWalkRootsStopAtLinksBelowTheScannedPath(t *testing.T) {
+	repo := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "infra"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "other", "plans"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("..", "other"), filepath.Join(repo, "infra", "sibling")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo, "infra", "outside")))
+
+	infra := filepath.Join(repo, "infra")
+	require.Empty(t, NewPlanDir(repo, filepath.Join(infra, "sibling", "plans")).WalkRoots([]string{infra}),
+		"a link to a sibling of the scanned path")
+	require.Empty(t, NewPlanDir(repo, filepath.Join(infra, "outside")).WalkRoots([]string{infra}),
+		"a link out of the repository")
 }
 
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {

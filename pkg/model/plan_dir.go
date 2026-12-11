@@ -127,10 +127,10 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		switch {
 		case pathWithin(base, abs), pathWithin(d.abs, abs):
 			root = abs
-		case pathWithin(abs, base):
-			root = base
+		case d.walked != "" && pathWithin(abs, d.walked):
+			root = d.walked
 		// A scanned path beneath a link reaches the plan directory by its own spelling.
-		case pathWithin(abs, d.abs):
+		case pathWithin(abs, d.abs) && d.reachedFrom(abs):
 			root = d.abs
 		}
 		if root == "" {
@@ -141,6 +141,16 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		}
 	}
 	return dropCoveredRoots(roots)
+}
+
+// reachedFrom reports whether no link lies between scanPath and the plan directory: the walk does not follow them.
+func (d *PlanDir) reachedFrom(scanPath string) bool {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(scanPath))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(scanPath, d.abs)
+	return err == nil && filepath.Join(parent, filepath.Base(scanPath), rel) == d.realDir
 }
 
 // dropCoveredRoots drops the roots whose real location lies within another root's.
