@@ -193,7 +193,7 @@ Statements:
 | `unscoped_statement(res, doc_attr, idx)` | Whether statement `idx` of `computed.doc_attr` is an Allow that no caller-limiting condition restricts. It does not check the principal. | bool | False when a Condition is unknown. |
 | `principal_scoped_by_condition(stmt)` | Whether a condition limits the caller, so a `"*"` principal is not public. | bool | Reads known condition values only. |
 | `statement_condition(stmt)` | The Condition block of the statement, under either key case, or `{}`. | object | Raw: an unknown condition reads as absent. |
-| `condition_values(stmt, op, key)` | The values of the condition with operator `op` on `key` (key compared ignoring case, as IAM does), as a list. | list | Undefined when the statement has no such condition. |
+| `condition_values(stmt, op, key)` | The values of the condition with operator `op` on `key` (key compared ignoring case, as IAM does), as a list. | list | Undefined when the statement has no such condition or it lists no value. |
 | `condition_is(stmt, op, key, value)` | Whether the condition with operator `op` on `key` lists `value`, compared as text, so `true` and `"true"` match alike. | bool | False when the statement has no such condition. |
 | `iam_actions_on_any_resource(principal, kind)` | The lower-cased actions the principal's certainly attached policies allow on any resource. | set | Possible attachments are ignored. |
 

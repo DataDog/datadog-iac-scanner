@@ -177,7 +177,7 @@ statement_condition(stmt) := cond if {
 # stmt with operator op on key (a single value as a one item list). Key names
 # are compared ignoring case, as IAM does, so aws:SecureTransport and
 # aws:securetransport are the same key. It is undefined when the statement has
-# no such condition. Compare the values as text when the type may vary: a
+# no such condition or the condition lists no value. Compare the values as text when the type may vary: a
 # boolean true and the string "true" differ.
 condition_values(stmt, op, key) := values if {
 	values := [v |

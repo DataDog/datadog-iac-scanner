@@ -537,6 +537,13 @@ test_condition_values if {
 	count(dd_policy.condition_values({"Condition": {"StringEquals": {"sts:ExternalId": "x"}}}, "StringEquals", "sts:ExternalId")) == 1
 	dd_policy.condition_values({"Condition": {"Bool": {"aws:SecureTransport": ["true"]}}}, "Bool", "aws:SecureTransport") == ["true"]
 	not dd_policy.condition_values({}, "Bool", "aws:MultiFactorAuthPresent")
+
+	# IAM condition keys are case-insensitive: any case matches, and keys that
+	# differ only in case list their values together. The operator keeps its case.
+	dd_policy.condition_values({"Condition": {"Bool": {"aws:securetransport": "false"}}}, "Bool", "aws:SecureTransport") == ["false"]
+	count(dd_policy.condition_values({"Condition": {"Bool": {"aws:SecureTransport": "true", "AWS:SECURETRANSPORT": "false"}}}, "Bool", "aws:securetransport")) == 2
+	not dd_policy.condition_values({"Condition": {"bool": {"aws:SecureTransport": "true"}}}, "Bool", "aws:SecureTransport")
+	not dd_policy.condition_values({"Condition": {"Bool": {"aws:SecureTransport": []}}}, "Bool", "aws:SecureTransport")
 }
 
 test_unscoped_statement if {
