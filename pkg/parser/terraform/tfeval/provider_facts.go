@@ -285,11 +285,12 @@ var providerFacts = withKubernetesFacts(map[string]ProviderFactSpec{
 		},
 	},
 	"google_storage_bucket": {
-		// The organization policy constraint storage.uniformBucketLevelAccess
-		// decides uniform_bucket_level_access for a new bucket that omits it.
-		ProviderVersion:    providerVerGoogle6,
-		Defaults:           map[string]any{"force_destroy": false},
-		UnknownWhenOmitted: []string{"uniform_bucket_level_access"},
+		// The provider sends uniform_bucket_level_access = false for a bucket that
+		// omits it; under the organization policy constraint
+		// storage.uniformBucketLevelAccess that create fails, so an applied bucket
+		// that omits it has it disabled.
+		ProviderVersion: providerVerGoogle6,
+		Defaults:        map[string]any{"force_destroy": false, "uniform_bucket_level_access": false},
 	},
 	"azurerm_storage_account": {
 		ProviderVersion: providerVerAzureRM4,
