@@ -2,7 +2,6 @@ package kustomize
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"gopkg.in/yaml.v3"
@@ -55,20 +55,7 @@ type sourceCache struct {
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
-	// read holds the files planRead served: the kustomizations the planner
-	// read, which the fragment pass reads again, unchanged, since what they
-	// listed decided what the renders did not replace.
-	read map[string]struct{}
 }
-
-// servedFile identifies the bytes a cache served for a file.
-type servedFile struct {
-	size int64
-	sum  [sha256.Size]byte
-}
-
-// errChanged is a file that is no longer what another cache served.
-var errChanged = errors.New("file changed during the scan")
 
 // adapter exposes a vfs.FS to Kustomize as a read-only filesystem confined to
 // root. One adapter serves one render; reads are recorded in its read set.
@@ -112,40 +99,21 @@ func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 	resolved, cached := a.cache.resolved[orig]
 	a.cache.mu.Unlock()
 	if !cached {
-		abs = realPath(a.fsys, orig)
+		if resolved, err := vfs.RealPath(a.fsys, orig); err == nil {
+			abs = resolved
+		} else if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(orig)); err == nil {
+			abs = filepath.Join(resolved, filepath.Base(orig))
+		}
 		a.cache.mu.Lock()
 		a.cache.resolved[orig] = abs
 		a.cache.mu.Unlock()
 	} else {
 		abs = resolved
 	}
-	if !inside(a.root, abs) {
+	if abs != a.root && !strings.HasPrefix(abs, a.root+string(filepath.Separator)) {
 		return "", abs, false
 	}
-	lookup = a.spell(orig, abs)
-	// A spelling saved or cached earlier may have been relinked since:
-	// confinement holds for the path read, so it must still lead to abs.
-	if lookup != abs && (cached || lookup != orig) && realPath(a.fsys, lookup) != abs {
-		return "", abs, false
-	}
-	return lookup, abs, true
-}
-
-// realPath returns the symlink-free form of p, or of its directory joined to
-// its name when p names no file.
-func realPath(fsys vfs.FS, p string) string {
-	if resolved, err := vfs.RealPath(fsys, p); err == nil {
-		return resolved
-	}
-	if resolved, err := vfs.RealPath(fsys, filepath.Dir(p)); err == nil {
-		return filepath.Join(resolved, filepath.Base(p))
-	}
-	return p
-}
-
-// inside reports whether the canonical path abs lies inside the confinement root.
-func inside(root, abs string) bool {
-	return abs == root || strings.HasPrefix(abs, root+string(filepath.Separator))
+	return a.spell(orig, abs), abs, true
 }
 
 // spell returns the spelling to read orig through, given its canonical form.
@@ -156,21 +124,14 @@ func (a *adapter) spell(orig, canon string) string {
 	if c.spelled == nil {
 		c.spelled = map[string]string{}
 	}
-	return spellThrough(c.spelled, orig, canon)
-}
-
-// spellThrough returns the spelling to read orig through, given its canonical
-// form canon, and records in spelled, which must not be nil, the first spelling
-// that reached canon.
-func spellThrough(spelled map[string]string, orig, canon string) string {
 	if orig != canon {
-		if _, seen := spelled[canon]; !seen {
-			spelled[canon] = orig
+		if _, seen := c.spelled[canon]; !seen {
+			c.spelled[canon] = orig
 		}
 		return orig
 	}
 	for p := orig; ; {
-		if s, ok := spelled[p]; ok {
+		if s, ok := c.spelled[p]; ok {
 			rel, err := filepath.Rel(p, orig)
 			if err != nil {
 				return orig
@@ -290,28 +251,6 @@ func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 	return content, nil
 }
 
-// planRead reads p for the planner: see Renderer.BoundedRead.
-func (a *adapter) planRead(p string) ([]byte, error) {
-	lookup, abs, ok := a.resolveBoth(p)
-	switch {
-	case ok:
-		content, err := a.loadForPlan(abs, lookup)
-		if err == nil {
-			a.cache.mu.Lock()
-			if a.cache.read == nil {
-				a.cache.read = map[string]struct{}{}
-			}
-			a.cache.read[abs] = struct{}{}
-			a.cache.mu.Unlock()
-		}
-		return content, err
-	case inside(a.root, abs):
-		// Its spelling was relinked: the file may exist, elsewhere.
-		return nil, &planReadError{err: errChanged}
-	}
-	return nil, fs.ErrNotExist
-}
-
 // loadForPlan serves bounded raw bytes so planning can inspect local children
 // of a readable kustomization that the renderer will refuse to execute.
 func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
@@ -322,14 +261,19 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 		return content, nil
 	}
 	info, err := a.fsys.Stat(lookup)
-	switch {
-	case err != nil && isAbsent(err):
-		return nil, fs.ErrNotExist
-	case err != nil:
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, fs.ErrNotExist
+		}
 		return nil, err
-	case !info.Mode().IsRegular(), info.Size() > c.maxFile:
+	}
+	if !info.Mode().IsRegular() {
 		return nil, errRefused
-	case c.served+info.Size() > maxServedBytes:
+	}
+	if info.Size() > c.maxFile {
+		return nil, errRefused
+	}
+	if c.served+info.Size() > maxServedBytes {
 		return nil, errRefused
 	}
 	content, err := a.fsys.ReadFile(lookup)

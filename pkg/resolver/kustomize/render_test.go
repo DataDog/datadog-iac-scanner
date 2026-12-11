@@ -33,28 +33,12 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 )
 
-// writeTree writes files, a map from slash paths to contents, into a new
-// directory and returns its real path.
 func writeTree(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := newTree(t)
-	writeFiles(t, dir, files)
-	return dir
-}
-
-// newTree returns a new empty directory, by its real path.
-func newTree(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
-	return dir
-}
-
-// writeFiles writes files, a map from slash paths below dir to contents.
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
 	for p, c := range files {
 		full := filepath.Join(dir, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -64,6 +48,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 			t.Fatal(err)
 		}
 	}
+	return dir
 }
 
 const deployment = `apiVersion: apps/v1

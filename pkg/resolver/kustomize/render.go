@@ -3,6 +3,7 @@ package kustomize
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -23,9 +24,6 @@ const (
 	rootTimeout = 30 * time.Second
 	// PhaseTimeout bounds all the renders of a scan.
 	PhaseTimeout = 60 * time.Second
-	// fragmentsTimeout bounds Fragments, which has its own budget: it decides
-	// only what the raw scan drops, never what renders.
-	fragmentsTimeout = 30 * time.Second
 )
 
 // runLock serializes renders: krusty.Run resets process-wide OpenAPI state.
@@ -167,7 +165,13 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 // bounds and nothing can block before the render watchdog.
 func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
-	return a.planRead
+	return func(p string) ([]byte, error) {
+		lookup, abs, ok := a.resolveBoth(p)
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return a.loadForPlan(abs, lookup)
+	}
 }
 
 // Plan plans the roots among dirs within the renderer's phase budget, which

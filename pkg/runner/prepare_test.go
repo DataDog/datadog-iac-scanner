@@ -133,7 +133,7 @@ func TestRenderKustomizeCanceledPlanningScansEverythingRaw(t *testing.T) {
 	require.Equal(t, files, got, "a scan whose planning was stopped keeps every file for the raw scan")
 }
 
-func TestRenderKustomizeNeverScansPatchFilesAsManifests(t *testing.T) {
+func TestRenderKustomizeDropsPatchFilesOnlyWhereRendersReplaceThem(t *testing.T) {
 	const remote = "  - https://example.invalid/extra.yaml\n"
 	for name, extra := range map[string]string{
 		"refused root":           remote,

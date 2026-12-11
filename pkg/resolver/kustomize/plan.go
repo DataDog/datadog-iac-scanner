@@ -19,11 +19,8 @@ type plannedKustomization struct {
 	refused bool
 	// refs are the entries k loads as files, as written. Its dependencies are
 	// the local graph edges, which for a k that could not be decoded for
-	// rendering come from decodePlanDependencies. inputsKnown is false when
-	// refs do not tell every file k can make an object of: its generator inputs
-	// could not be read, or it runs generators, transformers, validators or Helm.
-	refs        kustomizationRefs
-	inputsKnown bool
+	// rendering come from decodePlanDependencies.
+	refs kustomizationRefs
 	// edgesKnown is false when the edges could not be read at all; every root
 	// whose closure includes the node is then skipped.
 	edgesKnown bool
@@ -114,6 +111,11 @@ type PlannedRoot struct {
 	// kustomizations themselves: the manifests it loads directly. A root that
 	// cannot be rendered leaves them to the raw scan.
 	Files map[string]struct{}
+	// Fragments holds the local files the root's kustomizations load only into
+	// transformers: patches, replacements and configurations. A root that
+	// cannot be rendered leaves them to the raw scan too, even when another
+	// root's render read them: no render reports what they set for this root.
+	Fragments map[string]struct{}
 	// steps counts the nodes visited and the edges examined while planning
 	// the root's closure.
 	steps int
@@ -259,8 +261,9 @@ func isComponent(k *types.Kustomization) bool {
 
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool)) PlannedRoot {
-	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{}}
-	if !planClosure(dir, kusts, canonical, root.Closure, root.Files, &root.steps) {
+	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
+		Fragments: map[string]struct{}{}}
+	if !planClosure(dir, kusts, canonical, &root) {
 		root.Skip = ReasonPlanSkip
 	}
 	return root
@@ -285,8 +288,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, refs: refs, inputsKnown: !runsPlugins(k),
-				edgesKnown: true, found: true,
+				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
 			continue
 		}
@@ -294,17 +296,14 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if !ok {
 			return unknown
 		}
-		// The inputs come from a lenient decoding of the whole file. When that
-		// fails they are unknown, and the file drops nothing.
+		// Its fragments come from a lenient decoding of the whole file, and only
+		// keep files in the raw scan: none when that fails.
 		lenientRefs := kustomizationRefs{dependencies: dependencies}
-		inputsKnown := false
 		if lenient, ok := decodePlanLenient(content); ok {
-			inputs := refsOf(lenient)
-			lenientRefs.fragments, lenientRefs.generated = inputs.fragments, inputs.generated
-			inputsKnown = !runsPlugins(lenient)
+			lenientRefs.fragments = refsOf(lenient).fragments
 		}
 		files = append(files, plannedKustomization{
-			refused: true, refs: lenientRefs, inputsKnown: inputsKnown, edgesKnown: true, found: true,
+			refused: true, refs: lenientRefs, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -313,12 +312,11 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	case 1:
 		return files[0]
 	}
-	combined := plannedKustomization{refused: true, inputsKnown: true, edgesKnown: true, found: true}
+	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
 	for _, file := range files {
 		combined.refs.dependencies = append(combined.refs.dependencies, file.refs.dependencies...)
 		combined.refs.fragments = append(combined.refs.fragments, file.refs.fragments...)
 		combined.refs.generated = append(combined.refs.generated, file.refs.generated...)
-		combined.inputsKnown = combined.inputsKnown && file.inputsKnown
 	}
 	return combined
 }
@@ -397,10 +395,10 @@ func canonicalChildren(dir string, dependencies []string, canonical func(string)
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
 func planClosure(dir string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool), closure map[string]Affixes, files map[string]struct{}, steps *int) bool {
+	canonical func(string) (string, bool), root *PlannedRoot) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
-		closure: closure, files: files, steps: steps,
+		closure: root.Closure, files: root.Files, fragments: root.Fragments, steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
 	if !planner.walk(dir, Affixes{}) {
@@ -415,6 +413,7 @@ type closurePlanner struct {
 	canonical func(string) (string, bool)
 	closure   map[string]Affixes
 	files     map[string]struct{}
+	fragments map[string]struct{}
 	steps     *int
 	state     map[string]uint8 // 1 visiting, 2 done
 	postorder []string
@@ -438,6 +437,9 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	}
 	kids := canonicalChildren(dir, node.refs.dependencies, p.canonical)
 	*p.steps += len(kids)
+	for _, fragment := range canonicalChildren(dir, node.refs.fragments, p.canonical) {
+		p.fragments[fragment] = struct{}{}
+	}
 	valid := !node.refused && node.k != nil && node.edgesKnown
 	for _, child := range kids {
 		if _, reachable := p.kusts[child]; !reachable {
