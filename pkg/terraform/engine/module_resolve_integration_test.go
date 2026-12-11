@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -5277,8 +5278,9 @@ func planUnitEdges(unit *engine.ScopedUnit) map[string][]tfeval.TypedEdgeMap {
 // asserts HCL projection == Plan JSON projection on:
 //   - resource address set (including instance keys & module prefixes)
 //   - forward & reverse reference edges (confirmed vs possible)
-//   - known attribute values
-//   - unknown masks on configured expressions
+//   - every attribute: the design's P1 (requireP1): where Terraform knows a
+//     value the payload has it too, and where Terraform plans it unknown the
+//     payload is unknown or a provider-fact refinement
 func TestScopedDifferential_TerraformOracle(t *testing.T) {
 	if os.Getenv("SCANNER_TERRAFORM_ORACLE") != "1" {
 		t.Skip("set SCANNER_TERRAFORM_ORACLE=1 to run the Terraform differential oracle")
@@ -5463,6 +5465,73 @@ output "id" {
 `,
 			},
 		},
+		{
+			// The real AWS and Google providers, pinned, with mock credentials and
+			// skip flags: the plan needs no cloud access. Provider defaults (a
+			// fact the payload must carry), a conditional default, and an apply-time
+			// unknown are all in the corpus.
+			name: "aws_google_provider_defaults",
+			files: map[string]string{
+				"main.tf": `
+terraform {
+  required_providers {
+    aws    = { source = "hashicorp/aws", version = "6.75.0" }
+    google = { source = "hashicorp/google", version = "6.50.0" }
+  }
+}
+
+provider "aws" {
+  region                      = "us-east-1"
+  access_key                  = "mock"
+  secret_key                  = "mock"
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true
+  skip_region_validation      = true
+}
+
+provider "google" {
+  project      = "mock-project"
+  region       = "us-central1"
+  access_token = "mock"
+}
+
+resource "aws_s3_bucket" "b" {
+  bucket = "oracle-bucket"
+}
+
+resource "aws_s3_bucket_public_access_block" "p" {
+  bucket            = aws_s3_bucket.b.id
+  block_public_acls = true
+}
+
+resource "aws_elasticache_replication_group" "redis" {
+  replication_group_id = "redis"
+  description          = "redis"
+}
+
+resource "aws_elasticache_replication_group" "valkey" {
+  replication_group_id = "valkey"
+  description          = "valkey"
+  engine               = "valkey"
+}
+
+resource "aws_instance" "web" {
+  ami           = "ami-0123456789abcdef0"
+  instance_type = "t3.micro"
+
+  metadata_options {
+    http_tokens = "required"
+  }
+}
+
+resource "google_storage_bucket" "g" {
+  name     = "oracle-g"
+  location = "US"
+}
+`,
+			},
+		},
 	}
 
 	for _, tc := range corpus {
@@ -5552,16 +5621,7 @@ output "id" {
 				require.NotNil(t, hr, "missing HCL resource %s", addr)
 				require.NotNil(t, pr, "missing Plan resource %s", addr)
 				require.Equal(t, pr.Type, hr.Type, "resource type mismatch for %s", addr)
-
-				// Compare configured `input` map known values (normalizing JSON numbers).
-				hInput := normalizeJSONForDiff(hr.Attrs["input"])
-				pInput := normalizeJSONForDiff(pr.Attrs["input"])
-				require.Equal(t, pInput, hInput, "known input attrs mismatch for %s", addr)
-
-				// Compare unknown masks on `input` (apply-time `.id` refs must be unknown in both).
-				hUnk := normalizeJSONForDiff(hr.Unknowns["input"])
-				pUnk := normalizeJSONForDiff(pr.Unknowns["input"])
-				require.Equal(t, pUnk, hUnk, "unknown mask mismatch on input for %s", addr)
+				requireP1(t, addr, pr.Type, hr, pr)
 
 				// Compare forward reference edges on `input` (union of confirmed+possible targets per type).
 				hTargets := collectManagedEdgeTargets(hr.Refs, hr.InferredRefs)
@@ -5729,6 +5789,115 @@ func conditionalDefaultBlock(attrs map[string]any, segs []string) map[string]any
 		block = block[seg].([]any)[0].(map[string]any)
 	}
 	return block
+}
+
+// requireP1 is the design's P1 on one resource, against the plan Terraform
+// makes of the same configuration: where the plan knows an attribute, the
+// payload has the same value and knows it too; where the plan leaves it
+// unknown, the payload is unknown, or known from a provider fact that
+// materializes that attribute when it is omitted.
+func requireP1(t *testing.T, addr, resType string, hr, pr *engine.ScopedResource) {
+	t.Helper()
+	spec := tfeval.AllProviderFacts()[resType]
+	hclVals, hclUnk := flattenResourceValues(hr.Attrs, hr.Unknowns)
+	planVals, planUnk := flattenResourceValues(pr.Attrs, pr.Unknowns)
+
+	for p, pv := range planVals {
+		require.False(t, pathUnknown(hclUnk, p), "%s %s: plan knows %s, payload says unknown", resType, addr, p)
+		hv, ok := hclVals[p]
+		if !ok && !providerFactPath(spec, p) {
+			continue // a computed attribute the payload does not model
+		}
+		require.True(t, ok, "%s %s: plan knows %s = %v, payload has no value", resType, addr, p, pv)
+		require.Equal(t, normalizeJSONForDiff(pv), normalizeJSONForDiff(hv), "%s %s: %s differs from the plan", resType, addr, p)
+	}
+	for p := range planUnk {
+		if pathUnknown(hclUnk, p) {
+			continue
+		}
+		_, known := hclVals[p]
+		if !known && !providerFactPath(spec, p) {
+			continue // a computed attribute the payload does not model
+		}
+		require.True(t, known && providerFactPath(spec, p),
+			"%s %s: plan leaves %s unknown; payload must be unknown or a provider-fact refinement", resType, addr, p)
+	}
+	for p := range hclVals {
+		if _, ok := planVals[p]; ok || pathUnknown(planUnk, p) {
+			continue
+		}
+		require.Fail(t, "payload value Terraform does not have", "%s %s: %s", resType, addr, p)
+	}
+}
+
+// flattenResourceValues returns each known leaf of attrs and each unknown
+// path of unknowns, keyed by a path such as "a.b[0].c".
+func flattenResourceValues(attrs, unknowns map[string]any) (map[string]any, map[string]bool) {
+	vals := map[string]any{}
+	unk := map[string]bool{}
+	var walk func(prefix string, v any, dst func(string, any))
+	walk = func(prefix string, v any, dst func(string, any)) {
+		switch node := v.(type) {
+		case map[string]any:
+			for k, c := range node {
+				walk(joinPath(prefix, k), c, dst)
+			}
+		case []any:
+			for i, c := range node {
+				walk(fmt.Sprintf("%s[%d]", prefix, i), c, dst)
+			}
+		case nil:
+		default:
+			dst(prefix, node)
+		}
+	}
+	for k, v := range attrs {
+		walk(k, v, func(p string, leaf any) { vals[p] = leaf })
+	}
+	for k, v := range unknowns {
+		if b, ok := v.(bool); ok && b {
+			unk[k] = true
+			continue
+		}
+		walk(k, v, func(p string, leaf any) {
+			if b, ok := leaf.(bool); ok && b {
+				unk[p] = true
+			}
+		})
+	}
+	return vals, unk
+}
+
+func joinPath(prefix, k string) string {
+	if prefix == "" {
+		return k
+	}
+	return prefix + "." + k
+}
+
+// pathUnknown reports whether p, or one of its ancestors, is unknown.
+func pathUnknown(unk map[string]bool, p string) bool {
+	for q := range unk {
+		if p == q || (strings.HasPrefix(p, q) && (p[len(q)] == '.' || p[len(q)] == '[')) {
+			return true
+		}
+	}
+	return false
+}
+
+// providerFactPath reports whether a provider fact sets the attribute at p
+// (its indices removed) when it is omitted.
+func providerFactPath(spec tfeval.ProviderFactSpec, p string) bool {
+	dotted := regexp.MustCompile(`\[\d+\]`).ReplaceAllString(p, "")
+	if _, ok := spec.Defaults[dotted]; ok {
+		return true
+	}
+	for _, cd := range spec.ConditionalDefaults {
+		if cd.Path == dotted {
+			return true
+		}
+	}
+	return false
 }
 
 func managedResourceIDs(u *engine.ScopedUnit) []string {
