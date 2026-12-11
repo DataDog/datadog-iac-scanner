@@ -78,14 +78,31 @@ func (run *inventoryRun) writes() bool {
 	return run != nil && run.failure == nil
 }
 
-// sink is where the engine reports resources, nil without an inventory.
-func (run *inventoryRun) sink() engine.InventorySink {
+// sink is where the engine reports resources, nil without an inventory. It drops the
+// resources of out-of-scope files unless their call site is in scope.
+func (run *inventoryRun) sink(outOfScope func(string) bool) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
 	// or listed for it.
 	if !run.writes() {
 		return nil
 	}
-	return run.collector
+	if outOfScope == nil {
+		return run.collector
+	}
+	return &scopedSink{InventorySink: run.collector, outOfScope: outOfScope}
+}
+
+// scopedSink drops the resources the configuration's path filters exclude.
+type scopedSink struct {
+	engine.InventorySink
+	outOfScope func(string) bool
+}
+
+func (s *scopedSink) AddResource(r *inventory.Resource) {
+	if s.outOfScope(r.File) && (r.CallSiteFile == "" || s.outOfScope(r.CallSiteFile)) {
+		return
+	}
+	s.InventorySink.AddResource(r)
 }
 
 // noteModuleFailures records the remote modules the scan could not resolve.

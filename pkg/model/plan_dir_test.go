@@ -177,6 +177,20 @@ func TestPlanDirWalkRootsIgnoreCaseOnWindows(t *testing.T) {
 		"a scanned path spelled in a different case reaches the plan dir")
 }
 
+func TestPlanDirContains(t *testing.T) {
+	repo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, "generated", "plans"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join("generated", "plans"), filepath.Join(repo, "plans")))
+
+	d := NewPlanDir(repo, filepath.Join(repo, "plans"))
+	require.True(t, d.Contains(filepath.Join(repo, "plans", "prod", "tfplan.json")))
+	require.True(t, d.Contains(filepath.Join(repo, "generated", "plans", "tfplan.json")), "the target it is walked at")
+	require.True(t, d.Contains(filepath.Join(repo, "plans")))
+	require.False(t, d.Contains(filepath.Join(repo, "plans-old", "tfplan.json")))
+	require.False(t, d.Contains(filepath.Join(repo, "infra", "main.tf")))
+	require.False(t, NewPlanDir(repo, "").Contains(filepath.Join(repo, "plans", "tfplan.json")))
+}
+
 func TestPlanDirResolvesBeforeCleaning(t *testing.T) {
 	repo := t.TempDir()
 	write := func(p string) string {

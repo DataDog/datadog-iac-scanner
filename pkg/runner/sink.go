@@ -48,6 +48,33 @@ func redactErrorForLog(err error) string {
 	return model.RedactURLCredentials(err.Error())
 }
 
+// outOfScope reports a file the configuration's path filters exclude.
+func (s *Service) outOfScope(filename string) bool {
+	return s.OutOfScope != nil && s.OutOfScope(filename)
+}
+
+// tracker returns the statistics tracker of a file: none for an out-of-scope one.
+func (s *Service) tracker(filename string) Tracker {
+	if s.outOfScope(filename) {
+		return noTracker{}
+	}
+	return s.Tracker
+}
+
+// noTracker records nothing.
+type noTracker struct{}
+
+func (noTracker) TrackFileFound(string)            {}
+func (noTracker) TrackFileParse(string)            {}
+func (noTracker) TrackTerraformPlanParse(string)   {}
+func (noTracker) TrackFileFailed(string, string)   {}
+func (noTracker) TrackFileEmpty(string)            {}
+func (noTracker) TrackRenderFailed(string)         {}
+func (noTracker) TrackFileFoundCountLines(int)     {}
+func (noTracker) TrackFileParseCountLines(int)     {}
+func (noTracker) TrackFileIgnoreCountLines(int)    {}
+func (noTracker) TrackFileFoundCountResources(int) {}
+
 // logParseFailure logs a file that could not be parsed. Raw templates of a
 // failed Helm chart, template syntax outside a chart and deliberately invalid
 // test fixtures are expected not to parse, so they stay at debug level.
@@ -83,12 +110,18 @@ func (s *Service) parseFailureReason(filename string, content []byte) string {
 
 // recordParseFailure logs and tracks a file the parser gave no documents for.
 func (s *Service) recordParseFailure(ctx context.Context, filename string, content []byte, err error) {
+	if s.outOfScope(filename) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
+			Msgf("skipping unparseable file excluded by the path filters: %s", filename)
+		return
+	}
 	if errors.Is(err, yamlparser.ErrNoDocuments) {
 		// Nothing is missing from a file that holds no document (for example a
 		// comment-only values.yaml): not a failure to report.
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Msgf("skipping file with no documents: %s", filename)
-		s.Tracker.TrackFileEmpty(filename)
+		s.tracker(filename).TrackFileEmpty(filename)
 		return
 	}
 	reason := s.parseFailureReason(filename, content)
@@ -96,24 +129,24 @@ func (s *Service) recordParseFailure(ctx context.Context, filename string, conte
 	if errors.Is(err, yamlparser.ErrNoConvertibleDocuments) {
 		// Content the scan could not use stays visible in the log, but nothing
 		// in it was lost to a failure.
-		s.Tracker.TrackFileEmpty(filename)
+		s.tracker(filename).TrackFileEmpty(filename)
 		return
 	}
-	s.Tracker.TrackFileFailed(filename, reason)
+	s.tracker(filename).TrackFileFailed(filename, reason)
 }
 
 // sinkContent parses already-read file content; used when one read feeds several parsers.
 func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	c *Content, getErr error,
 	maxResolverDepth int) error {
-	s.Tracker.TrackFileFound(filename)
+	s.tracker(filename).TrackFileFound(filename)
 
 	*c.Content = resolveCRLFFile(*c.Content)
 	content := c.Content
 	err := getErr
 
-	s.Tracker.TrackFileFoundCountLines(c.CountLines)
-	s.Tracker.TrackFileFoundCountResources(c.CountResources)
+	s.tracker(filename).TrackFileFoundCountLines(c.CountLines)
+	s.tracker(filename).TrackFileFoundCountResources(c.CountResources)
 
 	if err != nil {
 		return errors.Wrapf(err, "failed to get file content: %s", filename)
@@ -156,7 +189,7 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 			linesResolved += len(*ref.LinesContent)
 		}
 	}
-	s.Tracker.TrackFileFoundCountLines(linesResolved)
+	s.tracker(filename).TrackFileFoundCountLines(linesResolved)
 
 	// The ignore-lines slice is shared by every document of this file; sort
 	// it once here instead of once per document in sinkDocument.
@@ -178,13 +211,13 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 		// files with identical content (top-level copies, children shared).
 		s.storeSharedParse(contract, s.internContentBytes(*content), &documents, sharedDocs)
 	}
-	s.Tracker.TrackFileParse(filename)
+	s.tracker(filename).TrackFileParse(filename)
 	if documents.TerraformPlan {
-		s.Tracker.TrackTerraformPlanParse(filename)
+		s.tracker(filename).TrackTerraformPlanParse(filename)
 	}
 
-	s.Tracker.TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
-	s.Tracker.TrackFileIgnoreCountLines(len(documents.IgnoreLines))
+	s.tracker(filename).TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
+	s.tracker(filename).TrackFileIgnoreCountLines(len(documents.IgnoreLines))
 
 	return nil
 }
@@ -326,9 +359,9 @@ func (s *Service) sinkSharedParse(
 		file.SetLazyLines()
 		s.saveToFile(ctx, &file)
 	}
-	s.Tracker.TrackFileParse(filename)
-	s.Tracker.TrackFileParseCountLines(shared.countLines - len(shared.ignoreLines))
-	s.Tracker.TrackFileIgnoreCountLines(len(shared.ignoreLines))
+	s.tracker(filename).TrackFileParse(filename)
+	s.tracker(filename).TrackFileParseCountLines(shared.countLines - len(shared.ignoreLines))
+	s.tracker(filename).TrackFileIgnoreCountLines(len(shared.ignoreLines))
 	return nil
 }
 

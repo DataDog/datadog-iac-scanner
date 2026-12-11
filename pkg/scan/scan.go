@@ -74,6 +74,9 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		// derive them from the pushed paths so the Helm resolver also resolves
 		// cross-chart dependencies in server mode.
 		c.chartRoots = provider.ChartRoots(c.inMemoryPaths)
+		// Pushed files are not on disk: patterns match them as text.
+		c.pathFilter = provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+		c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx))
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)
@@ -149,7 +152,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		FS:            c.fsys,
 		UseRulesCache: c.ScanParams.UseRulesCache,
 		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
-		Inventory:     c.inventory.sink(),
+		Inventory:     c.inventory.sink(c.outOfScope),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.
@@ -361,9 +364,9 @@ func (c *Client) createService(
 	if c.inMemory {
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
-		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths,
-			c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths, nil, nil)
 		filesSource, renderedFileFilter = memSource, memSource
+		reportFilter = c.pathFilter
 	} else {
 		fsSource, err := c.getFileSystemSourceProvider(ctx, paths)
 		if err != nil {
@@ -372,9 +375,9 @@ func (c *Client) createService(
 		if len(c.walkInventory) > 0 {
 			fsSource.SetPrebuiltWalk(c.walkInventory, c.chartRoots, c.contentCache)
 		}
-		if c.chartFilter != nil {
-			fsSource.SetChartFilter(c.chartFilter)
-		}
+		// Every chart renders: the path filters apply to findings. The walk's excludes
+		// list raw templates, whose rendered documents are scanned.
+		fsSource.SetChartFilter(provider.NewPathFilter(nil, nil))
 		if err := c.configureKustomizeSource(fsSource, paths); err != nil {
 			return nil, err
 		}
@@ -430,6 +433,7 @@ func (c *Client) createService(
 				Tracker:            t,
 				Resolver:           combinedResolver,
 				RenderedFileFilter: renderedFileFilter,
+				OutOfScope:         c.outOfScope,
 				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
 				PlanDir:            model.PlanDirFromContext(ctx),
 				ScanRoot:           c.ScanParams.RepoPath,
@@ -441,6 +445,17 @@ func (c *Client) createService(
 		)
 	}
 	return services, nil
+}
+
+// outOfScopeFunc reports the files the configuration's path filters exclude. Terraform
+// plans under the plan directory are always in scope.
+func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir) func(string) bool {
+	if filter == nil {
+		return nil
+	}
+	return func(path string) bool {
+		return !planDir.HoldsPlan(path) && filter.ExcludesAny(path)
+	}
 }
 
 // outputPaths are the files the scan writes itself, which it never scans.
@@ -465,7 +480,7 @@ func (c *Client) getFileSystemSourceProvider(
 		excludePaths = append(excludePaths, c.ScanParams.Config.IgnorePaths...)
 	}
 
-	filesSource, err := provider.NewFileSystemSourceProvider(ctx, paths, excludePaths, c.ScanParams.Config.OnlyPaths)
+	filesSource, err := provider.NewFileSystemSourceProvider(ctx, paths, excludePaths, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -483,8 +498,8 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 	}
 	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
 	// Built after the walk's excludes are known: Config.IgnorePaths
-	// carries the gitignore and exclude paths by now.
-	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, c.ScanParams.Config.OnlyPaths)
+	// carries the gitignore paths by now.
+	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, nil)
 	if scopeErr != nil {
 		return scopeErr
 	}

@@ -73,7 +73,12 @@ func (s *Service) storeResolvedFiles(
 			// conditionally skipped (e.g. a service disabled in prod). That's expected;
 			// skip silently rather than logging a spurious error.
 			if kind == model.KindHELM && isCommentOnlyContent(rfile.Content) {
-				s.Tracker.TrackFileEmpty(rfile.FileName)
+				s.tracker(rfile.FileName).TrackFileEmpty(rfile.FileName)
+				continue
+			}
+			if s.outOfScope(rfile.FileName) {
+				contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
+					Msgf("skipping unparseable file excluded by the path filters: %s", rfile.FileName)
 				continue
 			}
 			contextLogger.Error().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
@@ -110,14 +115,14 @@ func (s *Service) storeResolvedFiles(
 		if !tracked {
 			continue
 		}
-		s.Tracker.TrackFileParse(rfile.FileName)
-		s.Tracker.TrackFileFoundCountLines(documents.CountLines)
-		s.Tracker.TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
-		s.Tracker.TrackFileIgnoreCountLines(len(documents.IgnoreLines))
+		s.tracker(rfile.FileName).TrackFileParse(rfile.FileName)
+		s.tracker(rfile.FileName).TrackFileFoundCountLines(documents.CountLines)
+		s.tracker(rfile.FileName).TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
+		s.tracker(rfile.FileName).TrackFileIgnoreCountLines(len(documents.IgnoreLines))
 
 		if kind == model.KindTerraform {
 			resourceCount := GetCountTerraformResources(rfile.Content)
-			s.Tracker.TrackFileFoundCountResources(resourceCount)
+			s.tracker(rfile.FileName).TrackFileFoundCountResources(resourceCount)
 		}
 	}
 	return storedPaths
@@ -572,7 +577,7 @@ func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool 
 		}
 		s.kustomizeTracked[path] = struct{}{}
 	}
-	s.Tracker.TrackFileFound(path)
+	s.tracker(path).TrackFileFound(path)
 	return true
 }
 

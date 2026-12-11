@@ -12,7 +12,7 @@ import (
 )
 
 // The reporting filter drops a file the analyzer's .gitignore matcher ignores,
-// walked or not; the chart filter is unchanged.
+// walked or not.
 func TestPrepareBuildsReportFilterFromGitIgnoreMatcher(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte("# x\n"), 0o600))
@@ -33,5 +33,4 @@ func TestPrepareBuildsReportFilterFromGitIgnoreMatcher(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, client.reportFilter.ExcludesAny(hidden))
 	require.False(t, client.reportFilter.ExcludesAny(filepath.Join(dir, "elsewhere", "main.tf")))
-	require.False(t, client.chartFilter.ExcludesAny(hidden))
 }

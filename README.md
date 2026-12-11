@@ -85,10 +85,10 @@ iac:
   use-rules:
     - A
   global-config:
-    # Only analyze the following paths/files.
+    # Only report findings in the following paths/files.
     only-paths:
       - "infra/"
-    # Do not analyze the following paths/files.
+    # Do not report findings in the following paths/files.
     ignore-paths:
       - "**/*.tfvars"
     # Do not report findings with these severities.
@@ -100,7 +100,9 @@ iac:
       - "Best Practices"
 ```
 
-Terraform plans under the directory given to `--plan-dir` are always analyzed: `only-paths`, `ignore-paths` and `.gitignore` do not apply to them. Other files there keep these filters.
+`only-paths` and `ignore-paths` filter findings, not files: every file is still parsed, so the files they exclude still provide values and modules to the files in scope. They are not counted in the scan statistics or listed in the inventory, and their parse failures are not reported. A finding in a Terraform plan mapped to its HCL source is filtered by that source.
+
+Terraform plans under the directory given to `--plan-dir` are always analyzed, even when `.gitignore` excludes them, and their findings not mapped to HCL are always reported.
 
 Replace placeholders such as `A` and `B` with Code Security rule IDs. For the full schema, see the [IaC Security configuration documentation](https://docs.datadoghq.com/security/code_security/iac_security/configuration/).
 
