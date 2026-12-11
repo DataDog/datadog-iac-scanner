@@ -17,10 +17,11 @@ import (
 
 // renderKustomizeRoots renders the top-level kustomizations of a disk scan,
 // stores their documents for the Kubernetes parsers and returns files without
-// those the successful renders consumed. Anything not rendered is scanned raw,
-// except the Kubernetes files kustomizations load only as patches,
-// replacements or transformer configurations: whatever the render outcome,
-// none of them is an object anything deploys.
+// those the successful renders consumed. Anything not rendered is scanned raw.
+// The Kubernetes files kustomizations load only as patches, replacements or
+// transformer configurations are dropped too, once every kustomization that
+// loads one is covered (see consumption.allCovered): none of them is an object
+// anything deploys, and a render applied it.
 //
 // A root that is not rendered, because it failed, exceeded its time budget or
 // the phase's, is scanned as written and its findings are not bound to a
