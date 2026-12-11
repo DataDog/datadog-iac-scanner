@@ -56,7 +56,8 @@ func newFindingRouting(
 // for them. It runs per rule rather than over the whole scan so the copies it
 // makes are a rule's findings rather than every finding of the scan.
 func (r *findingRouting) Route(
-	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability,
+	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, callerExcluded func(string) bool,
+	vulns []model.Vulnerability,
 ) []model.Vulnerability {
 	if r == nil {
 		return vulns
@@ -75,6 +76,12 @@ func (r *findingRouting) Route(
 				engine.RulePathExcluded(caller.FilePath, rc.IgnorePaths, rc.OnlyPaths) {
 				contextLogger := logger.FromContext(ctx)
 				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (rule path filter)",
+					caller.FilePath, v.QueryID)
+				continue
+			}
+			if callerExcluded != nil && callerExcluded(caller.FilePath) {
+				contextLogger := logger.FromContext(ctx)
+				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (global path filter)",
 					caller.FilePath, v.QueryID)
 				continue
 			}

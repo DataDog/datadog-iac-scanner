@@ -17,9 +17,11 @@ import (
 // FindingRouter transforms a rule's decoded findings into reportable scan
 // findings (e.g. expanding deduplicated module findings to extra callers,
 // attributing external module file findings, resolving call-site locations,
-// and applying caller-level path filters and suppressions).
+// and applying caller-level path filters and suppressions). callerExcluded reports a
+// caller file the global path filters exclude.
 type FindingRouter interface {
-	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
+	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, callerExcluded func(string) bool,
+		vulns []model.Vulnerability) []model.Vulnerability
 }
 
 // FindingLocator places a finding raised on a document that stands for other source files (a

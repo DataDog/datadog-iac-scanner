@@ -6,6 +6,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
+	"github.com/rs/zerolog"
 )
 
 // contentCacheMu guards concurrent deletes from the shared contentCache map
@@ -216,8 +218,14 @@ func reportRenderFailure(ctx context.Context, services []*Service, kind model.Fi
 		// The render failed even if the chart's files parse elsewhere, such
 		// as a dependency rendered on its own.
 		if len(services) > 0 && services[0].Tracker != nil {
-			services[0].Tracker.TrackRenderFailed(chartPath)
+			services[0].tracker(chartPath).TrackRenderFailed(chartPath)
 		}
+	}
+	if len(services) > 0 && services[0].outOfScope(chartPath) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
+			Msgf("skipping unrenderable chart excluded by the path filters: %s", chartPath)
+		return
 	}
 	logResolveError(ctx, kind, chartPath, err)
 }
@@ -367,6 +375,13 @@ func dispatchFile(ctx context.Context,
 		return nil
 	}
 	c, contentErr, err := src.readContent(ctx, filePath, services[0].PlanDir.MaxFileSize(filePath, services[0].MaxFileSize))
+	if readErr := cmp.Or(err, contentErr); readErr != nil && services[0].outOfScope(filePath) {
+		// Read for context only: an excluded file that cannot be read does not fail the scan.
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(readErr)).
+			Msgf("skipping unreadable file excluded by the path filters: %s", filePath)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

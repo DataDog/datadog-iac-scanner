@@ -92,7 +92,6 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	}
 
 	c.ScanParams.Platform = pathTypes.Types
-	c.inventory.noteTooLarge(pathTypes.TooLarge)
 	c.ScanParams.PreAnalysisExcludePaths = c.ScanParams.Config.IgnorePaths
 	c.ScanParams.Config.IgnorePaths = pathTypes.Exc
 	c.walkInventory = pathTypes.Inventory
@@ -101,7 +100,8 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.kustomizeRoots = pathTypes.KustomizeRoots
 	c.kustomizeFileTargets = pathTypes.KustomizeFileTargets
 	c.pathFilter = pathFilter
-	c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx))
+	c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx), c.ScanParams.RepoPath)
+	c.inventory.noteTooLarge(inScope(pathTypes.TooLarge, c.outOfScope))
 	c.reportFilter = pathFilter.WithIgnored(pathTypes.Ignored)
 	if pathTypes.GitIgnored != nil {
 		c.reportFilter = c.reportFilter.WithIgnoredFunc(pathTypes.GitIgnored)
@@ -284,4 +284,18 @@ func defaultQueryPath(queriesPath string) string {
 		return queriesPath
 	}
 	return filepath.Join(filepath.Dir(execPath), queriesPath)
+}
+
+// inScope returns the entries of files whose path outOfScope keeps; files when it is nil.
+func inScope(files map[string]string, outOfScope func(string) bool) map[string]string {
+	if outOfScope == nil {
+		return files
+	}
+	kept := make(map[string]string, len(files))
+	for path, v := range files {
+		if !outOfScope(path) {
+			kept[path] = v
+		}
+	}
+	return kept
 }

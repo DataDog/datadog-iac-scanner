@@ -277,9 +277,12 @@ type Inspector struct {
 	// vulnerability-build error)
 	failedQueriesMu sync.Mutex
 	ruleConfigs     map[string]config.IacRuleConfig
-	// pathFilter holds the scan's global ignore-paths and only-paths; nil means none.
+	// pathFilter holds the scan's global ignore-paths and only-paths plus the files
+	// discovery skipped, for the file a Terragrunt finding is reported on; nil means none.
 	pathFilter provider.FileFilter
-	detector   *detector.DetectLine
+	// globalFilter holds the scan's global ignore-paths and only-paths alone; nil means none.
+	globalFilter provider.FileFilter
+	detector     *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -313,10 +316,15 @@ type Inspector struct {
 	compactFindingsAtDecode bool
 }
 
-// SetPathFilter supplies the scan's global path filters, which also apply to the
-// file a Terragrunt unit's finding is reported on.
+// SetPathFilter supplies the scan's global path filters and the files discovery skipped,
+// which apply to the file a Terragrunt unit's finding is reported on.
 func (c *Inspector) SetPathFilter(f provider.FileFilter) {
 	c.pathFilter = f
+}
+
+// SetGlobalPathFilter supplies the scan's global path filters, which apply to every finding.
+func (c *Inspector) SetGlobalPathFilter(f provider.FileFilter) {
+	c.globalFilter = f
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -1842,19 +1850,23 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 // Every file is still parsed and evaluated: the filters only drop findings. A plan
 // finding in the plan directory is kept unless it maps to excluded HCL.
 func (c *Inspector) reportedFileExcluded(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) bool {
-	if c.pathFilter == nil {
+	// A Terragrunt unit's finding is matched on the file it is reported on alone.
+	if file.TerragruntTranslation != nil && v.FileName != "" && v.FileName != file.FilePath {
+		return c.pathFilter != nil && c.pathFilter.ExcludesAny(v.FileName)
+	}
+	if c.globalFilter == nil {
 		return false
 	}
 	if file.Kind == model.KindTerraformPlan && model.PlanDirFromContext(ctx).Contains(file.FilePath) && !mappedPlanFinding(file, v) {
 		return false
 	}
-	paths := findingPaths(file, v)
-	// A Terragrunt unit's finding is matched on the file it is reported on alone.
-	if file.TerragruntTranslation != nil && v.FileName != "" && v.FileName != file.FilePath {
-		paths = []string{v.FileName}
-	}
-	paths = slices.DeleteFunc(paths, c.isExternalModulePath)
-	return len(paths) > 0 && c.pathFilter.ExcludesAny(paths...)
+	paths := slices.DeleteFunc(findingPaths(file, v), c.isExternalModulePath)
+	return len(paths) > 0 && c.globalFilter.ExcludesAny(paths...)
+}
+
+// globalPathExcluded reports a file the global path filters exclude.
+func (c *Inspector) globalPathExcluded(path string) bool {
+	return c.globalFilter != nil && !c.isExternalModulePath(path) && c.globalFilter.ExcludesAny(path)
 }
 
 // mappedPlanFinding reports a plan finding mapped to another file, its HCL source.

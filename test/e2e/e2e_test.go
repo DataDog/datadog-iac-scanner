@@ -548,6 +548,186 @@ func Test_E2EGlobalPathFiltersOnFindings(t *testing.T) {
 	}
 }
 
+// Test_E2EGlobalPathFiltersModuleCallers checks that the global path filters drop the findings
+// of a shared module at the callers they exclude, as the rule filters do.
+func Test_E2EGlobalPathFiltersModuleCallers(t *testing.T) {
+	rules := planDirRules(t)
+	repo := t.TempDir()
+	call := "module \"b\" {\n  source = \"../modules/bucket\"\n}\n"
+	for p, content := range map[string]string{
+		"modules/bucket/main.tf": "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n",
+		"app/main.tf":            call,
+		"ignored/main.tf":        call,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+	}
+	for name, tc := range map[string]struct {
+		ignorePaths []string
+		uris        []string
+	}{
+		"no filter":      {uris: []string{"app/main.tf", "ignored/main.tf"}},
+		"ignored caller": {ignorePaths: []string{"ignored"}, uris: []string{"app/main.tf"}},
+		"ignored module": {ignorePaths: []string{"modules"}, uris: nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			for _, p := range tc.ignorePaths {
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			params.Platform = []string{"terraform"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+			_, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.Equal(t, tc.uris, sarifURIs(t, params.OutputPath))
+		})
+	}
+}
+
+// Test_E2EGlobalPathFiltersInventoryFailures checks that what fails in excluded files, an
+// oversized file or a chart that does not render, leaves the inventory complete.
+func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
+	rules := planDirRules(t)
+	repo := t.TempDir()
+	for p, content := range map[string]string{
+		"infra/main.tf":                      "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n",
+		"legacy/big.tf":                      "# " + strings.Repeat("x", 2<<20) + "\n",
+		"legacy/chart/Chart.yaml":            "apiVersion: v2\nname: broken\nversion: 0.1.0\n",
+		"legacy/chart/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+	}
+	for name, tc := range map[string]struct {
+		ignorePaths []string
+		status      string
+		failed      int
+		unresolved  int
+	}{
+		"no filter":      {status: "partial", failed: 1, unresolved: 1},
+		"legacy ignored": {ignorePaths: []string{"legacy"}, status: "complete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.MaxFileSizeFlag = 1
+			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
+			for _, p := range tc.ignorePaths {
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			params.Platform = []string{"terraform", "kubernetes"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+			metadata, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			require.NotNil(t, metadata.Inventory)
+			require.Equal(t, tc.failed, metadata.Inventory.FilesFailed)
+			data, err := os.ReadFile(params.InventoryPath)
+			require.NoError(t, err)
+			var inv inventory.Inventory
+			require.NoError(t, json.Unmarshal(data, &inv))
+			require.Equal(t, tc.status, inv.Status)
+			require.Len(t, inv.UnresolvedSources, tc.unresolved)
+		})
+	}
+}
+
+// Test_E2EGitIgnoredHelmTemplateKeepsFindings checks that a chart's rendered template keeps its
+// findings when .gitignore leaves the raw template out of the walk: .gitignore is not a path filter.
+func Test_E2EGitIgnoredHelmTemplateKeepsFindings(t *testing.T) {
+	repo := t.TempDir()
+	for p, content := range map[string]string{
+		".gitignore":                      "chart/templates/\n",
+		"chart/Chart.yaml":                "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"chart/templates/deployment.yaml": privilegedDeployment,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+	}
+	params, ctx := scan.GetDefaultParameters(context.Background(), "")
+	params.Path = []string{repo}
+	params.RepoPath = repo
+	params.OutputPath = t.TempDir()
+	params.QueriesPath = []string{mustAbs(t, filepath.Join("testdata", "rules", "k8s"))}
+	params.ChangedDefaultQueryPath = true
+	params.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url"}}
+	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	_, err := executeScan(ctx, params)
+	require.NoError(t, err)
+	require.Equal(t, []string{"chart/templates/deployment.yaml"}, sarifURIs(t, params.OutputPath))
+}
+
+// Test_E2EUnreadableExcludedFile checks that an excluded file the scanner cannot read does not
+// fail the scan: it is read for context only.
+func Test_E2EUnreadableExcludedFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	rules := planDirRules(t)
+	repo := t.TempDir()
+	bucket := "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n"
+	for _, p := range []string{"infra/main.tf", "legacy/main.tf"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(bucket), 0o600))
+	}
+	unreadable := filepath.Join(repo, "legacy", "main.tf")
+	require.NoError(t, os.Chmod(unreadable, 0))
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
+
+	params, ctx := scan.GetDefaultParameters(context.Background(), "")
+	params.Path = []string{repo}
+	params.RepoPath = repo
+	params.OutputPath = t.TempDir()
+	params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
+	params.Platform = []string{"terraform"}
+	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.SCIInfo = model.SCIInfo{
+		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+	}
+	_, err := executeScan(ctx, params, rules)
+	require.NoError(t, err)
+	require.Equal(t, []string{"infra/main.tf"}, sarifURIs(t, params.OutputPath))
+}
+
+// sarifURIs returns the sorted, distinct URIs of the results of the scan written to outputPath.
+func sarifURIs(t *testing.T, outputPath string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(outputPath, "kics-result.sarif"))
+	require.NoError(t, err)
+	var report struct {
+		Runs []struct {
+			Results []struct {
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct {
+							URI string `json:"uri"`
+						} `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &report))
+	var uris []string
+	for _, r := range report.Runs[0].Results {
+		if uri := r.Locations[0].PhysicalLocation.ArtifactLocation.URI; !slices.Contains(uris, uri) {
+			uris = append(uris, uri)
+		}
+	}
+	slices.Sort(uris)
+	return uris
+}
+
 // Test_E2EGlobalPathFiltersKeepContext checks that a file the path filters exclude is still
 // evaluated: an ignored tfvars still sets the variables of the files in scope.
 func Test_E2EGlobalPathFiltersKeepContext(t *testing.T) {
@@ -1700,6 +1880,29 @@ func Test_E2EKustomize(t *testing.T) {
 			}
 		}
 		require.Equal(t, 2, fromBase, "the shared source is one resource per render root, not one or three")
+		require.NotEmpty(t, inv.FindingLinks)
+		for _, link := range inv.FindingLinks {
+			require.True(t, refs[link.ResourceRef], "finding links to unknown resource %s", link.ResourceRef)
+		}
+	})
+
+	t.Run("inventory keeps the resources of an overlay only-paths selects", func(t *testing.T) {
+		inventoryPath := filepath.Join(t.TempDir(), "inventory.json")
+		got, _, _ := scanKustomizeTweaked(t, tree(nil), true, []model.KustomizeIdentity{devIdentity},
+			func(p *scan.Parameters) {
+				p.InventoryPath = inventoryPath
+				p.Config.OnlyPaths = []string{filepath.Join(p.RepoPath, "overlays", "dev")}
+			})
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 4}}, got)
+		data, err := os.ReadFile(inventoryPath)
+		require.NoError(t, err)
+		var inv inventory.Inventory
+		require.NoError(t, json.Unmarshal(data, &inv))
+		refs := map[string]bool{}
+		for _, r := range inv.Resources {
+			refs[r.ResourceRef] = true
+		}
+		require.NotEmpty(t, refs, "the overlay renders the base's resources")
 		require.NotEmpty(t, inv.FindingLinks)
 		for _, link := range inv.FindingLinks {
 			require.True(t, refs[link.ResourceRef], "finding links to unknown resource %s", link.ResourceRef)

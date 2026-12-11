@@ -9,6 +9,8 @@ package scan
 
 import (
 	"context"
+	"path/filepath"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
@@ -76,7 +78,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		c.chartRoots = provider.ChartRoots(c.inMemoryPaths)
 		// Pushed files are not on disk: patterns match them as text.
 		c.pathFilter = provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
-		c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx))
+		c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx), "")
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)
@@ -394,6 +396,7 @@ func (c *Client) createService(
 	}
 	if inspector != nil {
 		inspector.SetPathFilter(reportFilter)
+		inspector.SetGlobalPathFilter(c.pathFilter)
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
@@ -448,13 +451,25 @@ func (c *Client) createService(
 }
 
 // outOfScopeFunc reports the files the configuration's path filters exclude. Terraform
-// plans under the plan directory are always in scope.
-func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir) func(string) bool {
+// plans under the plan directory are always in scope. A relative path is resolved against
+// root when set, as the inventory names call sites.
+func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root string) func(string) bool {
 	if filter == nil {
 		return nil
 	}
+	// Each file is asked about once per counter update: decide it once.
+	var decided sync.Map
 	return func(path string) bool {
-		return !planDir.HoldsPlan(path) && filter.ExcludesAny(path)
+		if out, ok := decided.Load(path); ok {
+			return out.(bool)
+		}
+		abs := path
+		if root != "" && abs != "" && !filepath.IsAbs(abs) {
+			abs = filepath.Join(root, filepath.FromSlash(abs))
+		}
+		out := !planDir.HoldsPlan(abs) && filter.ExcludesAny(abs)
+		decided.Store(path, out)
+		return out
 	}
 }
 

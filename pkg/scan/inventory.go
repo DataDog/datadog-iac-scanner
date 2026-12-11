@@ -79,7 +79,8 @@ func (run *inventoryRun) writes() bool {
 }
 
 // sink is where the engine reports resources, nil without an inventory. It drops the
-// resources of out-of-scope files unless their call site is in scope.
+// Terraform resources of out-of-scope files unless their call site is in scope; the
+// inspector filters document resources by every path of their document.
 func (run *inventoryRun) sink(outOfScope func(string) bool) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
 	// or listed for it.
@@ -92,14 +93,14 @@ func (run *inventoryRun) sink(outOfScope func(string) bool) engine.InventorySink
 	return &scopedSink{InventorySink: run.collector, outOfScope: outOfScope}
 }
 
-// scopedSink drops the resources the configuration's path filters exclude.
+// scopedSink drops the Terraform resources the configuration's path filters exclude.
 type scopedSink struct {
 	engine.InventorySink
 	outOfScope func(string) bool
 }
 
 func (s *scopedSink) AddResource(r *inventory.Resource) {
-	if s.outOfScope(r.File) && (r.CallSiteFile == "" || s.outOfScope(r.CallSiteFile)) {
+	if r.Platform == platforms.Terraform && s.outOfScope(r.File) && (r.CallSiteFile == "" || s.outOfScope(r.CallSiteFile)) {
 		return
 	}
 	s.InventorySink.AddResource(r)
