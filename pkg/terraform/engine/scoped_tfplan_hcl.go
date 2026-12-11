@@ -531,18 +531,6 @@ func (o *Orchestrator) evaluateHCLRootEdges(
 	return edges
 }
 
-// planHCLEdgeStats counts, for one plan unit, the edges merging its HCL root's
-// edges upgraded, by kind, and the attributes it left as the plan has them.
-type planHCLEdgeStats struct {
-	confirmed int // possible edges the HCL evaluation confirms
-	resolved  int // open references the HCL evaluation resolves
-	narrowed  int // candidate instances dropped for the one the HCL evaluation names
-	// skippedOpen counts the attributes the HCL evaluation leaves open,
-	// skippedAbsent those it links to a target the plan does not have, and
-	// skippedDisagree those whose HCL edges contradict the plan's.
-	skippedOpen, skippedAbsent, skippedDisagree int
-}
-
 // mergeHCLEdges upgrades the plan edges of unit with the edges root's HCL
 // evaluation traced for the same resources, attribute by attribute: a possible
 // edge it confirms becomes confirmed, an open reference it resolves takes its
@@ -553,8 +541,7 @@ type planHCLEdgeStats struct {
 // resource the plan does not have, or contradicts the plan (a confirmed plan
 // edge it does not confirm, a target the plan neither references nor leaves
 // open). Values stay the plan's: only edges are merged.
-func (pidx *planIndex) mergeHCLEdges(ctx context.Context, unit *engine.ScopedUnit, root *hclRootEdges) planHCLEdgeStats {
-	var stats planHCLEdgeStats
+func (pidx *planIndex) mergeHCLEdges(ctx context.Context, unit *engine.ScopedUnit, root *hclRootEdges) {
 	resolvedKeys := make(map[string]bool)
 	instances := unexpandedPlanInstances(unit, root.unexpanded)
 	for _, id := range slices.Sorted(maps.Keys(unit.ByID)) {
@@ -577,7 +564,7 @@ func (pidx *planIndex) mergeHCLEdges(ctx context.Context, unit *engine.ScopedUni
 			}
 		}
 		for _, attr := range slices.Sorted(maps.Keys(attrs)) {
-			if pidx.mergeHCLAttrEdges(ctx, unit, res, &hclEdges, attr, root, instances, &stats) {
+			if pidx.mergeHCLAttrEdges(ctx, unit, res, &hclEdges, attr, root, instances) {
 				resolvedKeys[res.Type+"."+attr] = true
 			}
 		}
@@ -593,7 +580,6 @@ func (pidx *planIndex) mergeHCLEdges(ctx context.Context, unit *engine.ScopedUni
 	if len(unit.Incomplete.Refs) == 0 {
 		unit.Incomplete.Refs = nil
 	}
-	return stats
 }
 
 // mergeHCLAttrEdges merges the HCL edges of attr into res (see mergeHCLEdges)
@@ -606,7 +592,6 @@ func (pidx *planIndex) mergeHCLAttrEdges(
 	attr string,
 	root *hclRootEdges,
 	instances map[string][]string,
-	stats *planHCLEdgeStats,
 ) bool {
 	m := hclAttrMerge{
 		attr:          attr,
@@ -619,12 +604,11 @@ func (pidx *planIndex) mergeHCLAttrEdges(
 	}
 	m.expandTargets(instances, hclEdges.plainRefs[attr])
 	m.markIdentityContradictions(unit, res)
-	counter, why := &stats.skippedOpen, "the HCL evaluation leaves the reference open"
+	why := "the HCL evaluation leaves the reference open"
 	if !root.openRefs[hclEdges.resType+"."+attr] {
-		counter, why = m.conflict(unit, stats)
+		why = m.conflict(unit)
 	}
 	if why != "" {
-		*counter++
 		log := logger.FromContext(ctx)
 		log.Debug().Str("resource", res.ID).Str("attribute", attr).Msgf("TFPlan: HCL edges not merged: %s", why)
 		return false
@@ -632,11 +616,10 @@ func (pidx *planIndex) mergeHCLAttrEdges(
 	if len(m.hclConfirmed)+len(m.hclPossible) == 0 {
 		return false
 	}
-	m.apply(unit, res, stats)
+	m.apply(unit, res)
 	if !m.opened {
 		return false
 	}
-	stats.resolved++
 	delete(pidx.openedBy[res.Type+"."+attr], res.ID)
 	return true
 }
@@ -757,32 +740,31 @@ func (m *hclAttrMerge) markIdentityContradictions(unit *engine.ScopedUnit, res *
 	}
 }
 
-// conflict returns why the HCL targets cannot be merged, and the counter
-// recording it; why is "" when they can.
-func (m *hclAttrMerge) conflict(unit *engine.ScopedUnit, stats *planHCLEdgeStats) (counter *int, why string) {
+// conflict returns why the HCL targets cannot be merged; why is "" when they can.
+func (m *hclAttrMerge) conflict(unit *engine.ScopedUnit) (why string) {
 	for _, t := range slices.Concat(m.hclConfirmed, m.hclPossible) {
 		if unit.ByID[t] == nil {
-			return &stats.skippedAbsent, "the HCL evaluation links " + t + ", which the plan does not have"
+			return "the HCL evaluation links " + t + ", which the plan does not have"
 		}
 		if m.contradicted[t] {
-			return &stats.skippedDisagree, "the HCL evaluation links " + t + ", which the plan's value is not"
+			return "the HCL evaluation links " + t + ", which the plan's value is not"
 		}
 		if !m.opened && !slices.Contains(m.planConfirmed, t) && !slices.Contains(m.planPossible, t) {
-			return &stats.skippedDisagree, "the HCL evaluation links " + t + ", which the plan does not reference"
+			return "the HCL evaluation links " + t + ", which the plan does not reference"
 		}
 	}
 	for _, t := range m.planConfirmed {
 		if !slices.Contains(m.hclConfirmed, t) {
-			return &stats.skippedDisagree, "the plan confirms " + t + ", which the HCL evaluation does not"
+			return "the plan confirms " + t + ", which the HCL evaluation does not"
 		}
 	}
-	return nil, ""
+	return ""
 }
 
 // apply confirms the targets the HCL evaluation confirms, adds the possible
 // ones it finds where the plan leaves the reference open, and drops the plan's
 // candidate instances of a collection it narrows to other instances.
-func (m *hclAttrMerge) apply(unit *engine.ScopedUnit, res *engine.ScopedResource, stats *planHCLEdgeStats) {
+func (m *hclAttrMerge) apply(unit *engine.ScopedUnit, res *engine.ScopedResource) {
 	hclTargets := make(map[string]bool, len(m.hclConfirmed)+len(m.hclPossible))
 	for _, t := range slices.Concat(m.hclConfirmed, m.hclPossible) {
 		hclTargets[t] = true
@@ -792,7 +774,6 @@ func (m *hclAttrMerge) apply(unit *engine.ScopedUnit, res *engine.ScopedResource
 			continue
 		}
 		if slices.Contains(m.planPossible, t) {
-			stats.confirmed++
 			removeTypedEdge(res.InferredRefs, m.attr, t)
 		}
 		tfeval.AddTypedEdge(&res.Refs, unit.ByID[t].Type, m.attr, t)
@@ -804,7 +785,6 @@ func (m *hclAttrMerge) apply(unit *engine.ScopedUnit, res *engine.ScopedResource
 	}
 	for _, t := range m.planPossible {
 		if !hclTargets[t] && !m.expanded[t] && instanceOfAny(t, hclTargets) {
-			stats.narrowed++
 			removeTypedEdge(res.InferredRefs, m.attr, t)
 		}
 	}

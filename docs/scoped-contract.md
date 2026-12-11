@@ -55,7 +55,9 @@ Resource = {
 - `refs` are the links the scanner resolved: `refs[<type>][<dotted attribute
   path>]` lists the addresses this resource references. `inferred_refs` are
   the possible links (a literal that matches one of several instances, a plan
-  reference through an unknown value). `referenced_by` and
+  reference that is not a direct reference to one instance, or one made by a
+  conditional module call). A plan reference is certain when it is direct and
+  the value is unknown, or known to be the target's identity. `referenced_by` and
   `inferred_referenced_by` are the same edges read from the other side:
   `referenced_by[<from type>][<dotted path>]` lists the resources that reference
   this one.

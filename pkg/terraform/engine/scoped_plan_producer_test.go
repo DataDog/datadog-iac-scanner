@@ -4,10 +4,18 @@
 package tfengine
 
 import (
+	"context"
+	"fmt"
 	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/google/uuid"
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/stretchr/testify/require"
 )
@@ -74,4 +82,142 @@ func TestMarkIdentityContradictions(t *testing.T) {
 	m.markIdentityContradictions(u, res)
 	require.True(t, m.contradicted[managed.ID])
 	require.False(t, m.contradicted[same.ID])
+}
+
+// certaintyPlan is a plan of the target aws_s3_bucket.b and of aws_s3_bucket_policy.p, whose
+// bucket is the expression exprs. Each argument is the JSON of one value.
+func certaintyPlan(exprs, after, unknown, targetAfter, targetUnknown string) string {
+	return fmt.Sprintf(`{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "values": %[1]s},
+    {"address": "aws_s3_bucket_policy.p", "mode": "managed", "type": "aws_s3_bucket_policy", "name": "p",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "values": %[3]s}
+  ]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": %[1]s, "after_unknown": %[2]s}},
+    {"address": "aws_s3_bucket_policy.p", "mode": "managed", "type": "aws_s3_bucket_policy", "name": "p",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": %[3]s, "after_unknown": %[4]s}}
+  ],
+  "configuration": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "provider_config_key": "aws", "expressions": {"bucket": {"constant_value": "b"}}, "schema_version": 0},
+    {"address": "aws_s3_bucket_policy.p", "mode": "managed", "type": "aws_s3_bucket_policy", "name": "p",
+     "provider_config_key": "aws", "expressions": %[5]s, "schema_version": 0}
+  ]}}
+}`, targetAfter, targetUnknown, after, unknown, exprs)
+}
+
+// planCertaintyUnit builds the scoped unit of a plan JSON, as a scan of the plan alone does.
+func planCertaintyUnit(t *testing.T, planJSON string) *engine.ScopedUnit {
+	t.Helper()
+	root := t.TempDir()
+	lines := strings.Split(planJSON, "\n")
+	fm := &model.FileMetadata{
+		ID: uuid.NewString(), ScanID: "test", OriginalData: planJSON, Kind: model.KindTerraformPlan,
+		FilePath: filepath.Join(root, "plan.tfplan.json"), LinesOriginalData: &lines,
+	}
+	unit, ok := buildSinglePlanScopedUnit(context.Background(), fm, root, nil)
+	require.True(t, ok)
+	require.NotNil(t, unit)
+	return unit
+}
+
+// TestPlanLinkCertainty: a plan reference is a certain link exactly when the value it
+// writes is the target's identity whatever the plan says of it: a direct reference, with
+// the value unknown or known to match, in a block the plan has. Anything else is a possible
+// link (or none, when a known value contradicts it).
+func TestPlanLinkCertainty(t *testing.T) {
+	const (
+		direct     = `{"bucket":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
+		withVar    = `{"bucket":{"references":["var.enabled","aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
+		withCount  = `{"bucket":{"references":["count.index","aws_s3_bucket.b.id","aws_s3_bucket.b"]}}`
+		nested     = `{"logging":[{"target_bucket":{"references":["aws_s3_bucket.b.id","aws_s3_bucket.b"]}}]}`
+		targetKnow = `{"bucket":"b","id":"b-id"}`
+		targetUnk  = `{"bucket":"b"}`
+		none       = `{}`
+	)
+	cases := []struct {
+		name, attr, exprs, after, unknown, targetAfter, targetUnknown string
+		want                                                          string // certain, possible or none
+	}{
+		{"unknown value of a direct reference", "bucket", direct, none, `{"bucket":true}`, targetUnk, `{"id":true}`, "certain"},
+		{"known value matching the identity", "bucket", direct, `{"bucket":"b-id"}`, none, targetKnow, none, "certain"},
+		{"known value matching none of the identities contradicts", "bucket", direct, `{"bucket":"other"}`, none, targetKnow, none, "none"},
+		{"known list holding the identity", "bucket", direct, `{"bucket":["x","b-id"]}`, none, targetKnow, none, "certain"},
+		{"list with an unknown element is the reference's value", "bucket", direct, `{"bucket":["x"]}`, `{"bucket":[true]}`, targetKnow, none, "certain"},
+		{"variable in the expression", "bucket", withVar, none, `{"bucket":true}`, targetUnk, `{"id":true}`, "possible"},
+		{"count.index in the expression", "bucket", withCount, none, `{"bucket":true}`, targetUnk, `{"id":true}`, "possible"},
+		{"nested block the plan does not have", "logging.target_bucket", nested, `{"logging":[]}`, none, targetUnk, `{"id":true}`, "possible"},
+		{"nested block the plan has, value unknown", "logging.target_bucket", nested, `{"logging":[{}]}`,
+			`{"logging":[{"target_bucket":true}]}`, targetUnk, `{"id":true}`, "certain"},
+		{"nested block with unknown existence", "logging.target_bucket", nested, none, `{"logging":true}`, targetUnk, `{"id":true}`, "possible"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			unit := planCertaintyUnit(t, certaintyPlan(c.exprs, c.after, c.unknown, c.targetAfter, c.targetUnknown))
+			res := unit.ByID["aws_s3_bucket_policy.p"]
+			require.NotNil(t, res)
+			const target = "aws_s3_bucket.b"
+			inRefs := slices.Contains(res.Refs["aws_s3_bucket"][c.attr], target)
+			inInferred := slices.Contains(res.InferredRefs["aws_s3_bucket"][c.attr], target)
+			switch c.want {
+			case "certain":
+				require.True(t, inRefs, "certain link")
+				require.False(t, inInferred)
+			case "possible":
+				require.False(t, inRefs, "not certain")
+				require.True(t, inInferred, "possible link")
+			default:
+				require.False(t, inRefs)
+				require.False(t, inInferred)
+			}
+		})
+	}
+}
+
+// TestPlanLinkCertaintyThroughVariable: a variable passed a direct reference is that
+// reference's value in the module, so a link from the module's resource is certain.
+func TestPlanLinkCertaintyThroughVariable(t *testing.T) {
+	const plan = `{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "values": {"bucket": "b"}}
+  ], "child_modules": [{"address": "module.m", "resources": [
+    {"address": "module.m.aws_s3_bucket_policy.p", "mode": "managed", "type": "aws_s3_bucket_policy", "name": "p",
+     "provider_name": "registry.terraform.io/hashicorp/aws", "values": {}}
+  ]}]}},
+  "resource_changes": [
+    {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+     "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {"bucket": "b"}, "after_unknown": {"id": true}}},
+    {"address": "module.m.aws_s3_bucket_policy.p", "module_address": "module.m", "mode": "managed",
+     "type": "aws_s3_bucket_policy", "name": "p", "provider_name": "registry.terraform.io/hashicorp/aws",
+     "change": {"actions": ["create"], "before": null, "after": {}, "after_unknown": {"bucket": true}}}
+  ],
+  "configuration": {"root_module": {
+    "resources": [
+      {"address": "aws_s3_bucket.b", "mode": "managed", "type": "aws_s3_bucket", "name": "b",
+       "provider_config_key": "aws", "expressions": {"bucket": {"constant_value": "b"}}, "schema_version": 0}
+    ],
+    "module_calls": {"m": {"source": "./m",
+      "expressions": {"bucket": {"references": ["aws_s3_bucket.b.id", "aws_s3_bucket.b"]}},
+      "module": {"resources": [
+        {"address": "aws_s3_bucket_policy.p", "mode": "managed", "type": "aws_s3_bucket_policy", "name": "p",
+         "provider_config_key": "m:aws", "expressions": {"bucket": {"references": ["var.bucket"]}}, "schema_version": 0}
+      ]}}}
+  }}
+}`
+	unit := planCertaintyUnit(t, plan)
+	res := unit.ByID["module.m.aws_s3_bucket_policy.p"]
+	require.NotNil(t, res)
+	require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.b"}}}, res.Refs)
+	require.Nil(t, res.InferredRefs)
 }
