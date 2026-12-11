@@ -16,6 +16,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/google/uuid"
@@ -23,11 +24,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The truth table of the scoped value helpers: what each returns for an
-// argument in each state a configuration can put it in, written as HCL, as
-// .tf.json and, where a plan can hold the state, planned by Terraform.
-// testdata/helper_truth/<state>/{hcl,json,plan} hold the fixtures; the table
-// is testdata/helper_truth/table.golden (HELPER_TRUTH_UPDATE=1 rewrites it).
+// The scoped value helpers read each state of a configuration the same way
+// whether it is written as HCL, as .tf.json or as the plan Terraform makes of
+// the HCL. testdata/helper_truth/<state>/{hcl,json,plan} hold one fixture per
+// format the state can be in; the helpers' own answers are asserted by
+// testdata/scoped_libraries/scoped_test.rego.
 //
 // The subject is aws_instance.s (aws_subnet.s for a provider default): its
 // argument ebs_optimized (map_public_ip_on_launch) and block metadata_options.
@@ -69,36 +70,31 @@ row["blocks"] := json.marshal(count(dd.blocks(subject, block)))
 
 `
 
-func TestScopedHelperTruthTable(t *testing.T) {
+func TestScopedHelperTruthFormatParity(t *testing.T) {
 	root := filepath.Join("testdata", "helper_truth")
 	states, err := os.ReadDir(root)
 	require.NoError(t, err)
-	var lines []string
 	for _, st := range states {
 		if !st.IsDir() {
 			continue
 		}
-		for _, format := range []string{"hcl", "json", "plan"} {
-			dir := filepath.Join(root, st.Name(), format)
-			if _, err := os.Stat(dir); err != nil {
-				lines = append(lines, fmt.Sprintf("%-24s %-4s  (the format cannot hold this state)", st.Name(), format))
-				continue
+		t.Run(st.Name(), func(t *testing.T) {
+			var want string
+			for _, format := range []string{"hcl", "json", "plan"} {
+				dir := filepath.Join(root, st.Name(), format)
+				if _, err := os.Stat(dir); err != nil {
+					continue // the format cannot hold this state
+				}
+				got := helperTruthRow(t, dir, format)
+				if want == "" {
+					want = got
+					continue
+				}
+				require.Equal(t, want, got, "%s: %s reads the helpers differently", st.Name(), format)
 			}
-			row := helperTruthRow(t, dir, format)
-			lines = append(lines, fmt.Sprintf("%-24s %-4s  %s", st.Name(), format, row))
-		}
+			require.NotEmpty(t, want)
+		})
 	}
-	got := strings.Join(lines, "\n") + "\n"
-	golden := filepath.Join(root, "table.golden")
-	if os.Getenv("HELPER_TRUTH_UPDATE") == "1" {
-		require.NoError(t, os.WriteFile(golden, []byte(got), 0o600))
-		return
-	}
-	want, err := os.ReadFile(golden)
-	require.NoError(t, err)
-	// A Windows checkout may write the golden file with CRLF line ends.
-	want = []byte(strings.ReplaceAll(string(want), "\r\n", "\n"))
-	require.Equal(t, string(want), got, "a scoped helper changed behavior: review the diff, then HELPER_TRUTH_UPDATE=1")
 }
 
 // helperTruthRow evaluates the probe on the unit holding the subject in dir.
@@ -176,5 +172,88 @@ func helperTruthFiles(t *testing.T, dir, format string) model.FileMetadatas {
 		return nil
 	})
 	require.NoError(t, err)
+	return out
+}
+
+// TestScopedConditionalDefaults_FormatParity: the conditional defaults of the
+// facts table read the same in HCL, .tf.json and the Plan Terraform makes of
+// the HCL. testdata/conditional_defaults/<type>/{hcl,json,plan} hold one
+// configuration each, and testdata/conditional_defaults/<type>/want the value
+// of each conditionally defaulted path of each resource of <type>, "absent"
+// where no default applies.
+func TestScopedConditionalDefaults_FormatParity(t *testing.T) {
+	root := filepath.Join("testdata", "conditional_defaults")
+	dirs, err := os.ReadDir(root)
+	require.NoError(t, err)
+	facts := tfeval.AllProviderFacts()
+	for _, d := range dirs {
+		resType := d.Name()
+		spec, ok := facts[resType]
+		require.True(t, ok, "%s has no provider facts", resType)
+		require.NotEmpty(t, spec.ConditionalDefaults, "%s has no conditional defaults", resType)
+		t.Run(resType, func(t *testing.T) {
+			want, err := os.ReadFile(filepath.Join(root, resType, "want"))
+			require.NoError(t, err)
+			for _, format := range []string{"hcl", "json", "plan"} {
+				got := conditionalDefaultValues(t, filepath.Join(root, resType, format), format, resType, spec)
+				// A Windows checkout may write the golden file with CRLF line ends.
+				require.Equal(t, strings.ReplaceAll(string(want), "\r\n", "\n"), got, "%s %s", resType, format)
+			}
+		})
+	}
+}
+
+// conditionalDefaultValues lists, for each resource of resType in dir, the
+// value at each conditionally defaulted path of spec, one line each.
+func conditionalDefaultValues(t *testing.T, dir, format, resType string, spec tfeval.ProviderFactSpec) string {
+	t.Helper()
+	abs, err := filepath.Abs(dir)
+	require.NoError(t, err)
+	plan, err := NewOrchestrator().PrepareEval(context.Background(), &engine.PlatformEvalRequest{
+		Files: helperTruthFiles(t, abs, format), Platforms: []string{"Terraform"}, RepoPath: abs, FS: vfs.DiskFS{}, NeedsScoped: true,
+	})
+	require.NoError(t, err)
+	paths := map[string]bool{}
+	for _, cd := range spec.ConditionalDefaults {
+		paths[cd.Path] = true
+	}
+	var lines []string
+	require.NoError(t, plan.ProduceScopedUnits(context.Background(), func(u *engine.ScopedUnit) error {
+		for _, r := range u.Resources[resType] {
+			for path := range paths {
+				for _, v := range valuesAtDottedPath(r.Attrs, strings.Split(path, "."), "") {
+					lines = append(lines, r.ID+" "+v)
+				}
+			}
+		}
+		return nil
+	}))
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// valuesAtDottedPath renders the value at segs in each element of the blocks
+// on the way, as "<path with indices> = <JSON value>", or "absent".
+func valuesAtDottedPath(attrs map[string]any, segs []string, prefix string) []string {
+	val, present := attrs[segs[0]]
+	name := prefix + segs[0]
+	if len(segs) == 1 {
+		if !present {
+			return []string{name + " = absent"}
+		}
+		b, _ := json.Marshal(val)
+		return []string{name + " = " + string(b)}
+	}
+	var out []string
+	switch child := val.(type) {
+	case map[string]any:
+		out = append(out, valuesAtDottedPath(child, segs[1:], name+".")...)
+	case []any:
+		for i, elem := range child {
+			if m, ok := elem.(map[string]any); ok {
+				out = append(out, valuesAtDottedPath(m, segs[1:], fmt.Sprintf("%s[%d].", name, i))...)
+			}
+		}
+	}
 	return out
 }

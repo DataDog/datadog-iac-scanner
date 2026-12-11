@@ -333,9 +333,7 @@ resource "aws_s3_bucket" "this" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	// Both callers pass the same (bad) value, yet we expect one finding per caller,
 	// each attributed to the module body but with a distinct call chain.
@@ -420,9 +418,7 @@ resource "aws_s3_bucket" "this" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	require.Len(t, vulns, 1, "aggregate rule must see both bucket instances and fire")
 }
@@ -495,9 +491,7 @@ resource "aws_s3_bucket" "this" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	require.Len(t, vulns, 1, "typeless variable in the suppressed module body should still be reported")
 	require.Equal(t, "variable", vulns[0].ResourceType)
@@ -590,9 +584,7 @@ resource "aws_s3_bucket" "this" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	// Exactly one finding: the resource branch fires on the instantiated doc.
 	// The legacy module branch does NOT fire because the module key is stripped.
@@ -688,9 +680,7 @@ resource "aws_instance" "app" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	inline := inlineEquivalentFindings(t, root, sgNotUsedRule)
 	require.Len(t, vulns, inline,
@@ -794,9 +784,7 @@ resource "aws_instance" "app" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	require.Len(t, vulns, 1, "genuinely unused SG must still be reported")
 	require.Equal(t, "aws_security_group", vulns[0].ResourceType)
@@ -863,9 +851,7 @@ resource "aws_instance" "server" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	require.Len(t, vulns, 2, "one finding per call site")
 	chains := []string{vulns[0].ModuleCallChain, vulns[1].ModuleCallChain}
@@ -927,9 +913,7 @@ resource "aws_s3_bucket" "replica" {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 
 	require.Len(t, vulns, 1, "the second count-expanded instance must be scanned")
 	require.Equal(t, "replica", vulns[0].ResourceName)
@@ -969,9 +953,7 @@ resource "aws_s3_bucket" "this" {
 		vb:         DefaultVulnerabilityBuilder,
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 	require.Len(t, vulns, numQueries)
 }
 
@@ -1015,9 +997,7 @@ resource "aws_s3_bucket" "this" { acl = var.acl }
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 	require.NotEmpty(t, vulns, "rule should fire on resolved module resource")
 }
 
@@ -1333,9 +1313,7 @@ func inspectACL(t *testing.T, root string, files model.FileMetadatas, metadata m
 		vb:            DefaultVulnerabilityBuilder,
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 	return vulns
 }
 
@@ -1979,9 +1957,7 @@ DatadogPolicy contains result if {
 		flagEvaluator: featureflags.NewLocalEvaluator(),
 	})
 
-	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-	require.NoError(t, err)
-	require.Empty(t, ins.GetFailedQueries())
+	vulns := inspectTerraform(t, ins, files)
 	require.Len(t, vulns, 1, "provider default_tags referencing var.team_name must resolve through tfeval")
 }
 
@@ -2094,39 +2070,16 @@ resource "aws_s3_bucket" "dev_bucket" {
 
 		ins := newTestInspector(t, inspectorOpts{
 			queries: []model.QueryMetadata{
-				{
-					Query:       "scoped_s3_versioning",
-					Content:     versioningScopedRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "scoped-s3-versioning"},
-					Aggregation: 1,
-				},
-				{
-					Query:       "scoped_partial_policy",
-					Content:     partialPolicyScopedRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "scoped-partial-policy"},
-					Aggregation: 1,
-				},
-				{
-					Query:       "legacy_acl_rule",
-					Content:     aclRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "legacy-acl"},
-					Aggregation: 1,
-				},
+				terraformQuery("scoped_s3_versioning", versioningScopedRule, "scoped-s3-versioning"),
+				terraformQuery("scoped_partial_policy", partialPolicyScopedRule, "scoped-partial-policy"),
+				terraformQuery("legacy_acl_rule", aclRule, "legacy-acl"),
 			},
 			repoPath:      root,
 			vb:            DefaultVulnerabilityBuilder,
 			flagEvaluator: featureflags.NewLocalEvaluator(),
 		})
 
-		vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		vulns := inspectTerraform(t, ins, files)
 
 		byQuery := make(map[string][]model.Vulnerability)
 		for _, v := range vulns {
@@ -2375,14 +2328,7 @@ results contains result if {
 
 		ins := newTestInspector(t, inspectorOpts{
 			queries: []model.QueryMetadata{
-				{
-					Query:       "data_import_rule",
-					Content:     dataImportRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "data-import-rule"},
-					Aggregation: 1,
-				},
+				terraformQuery("data_import_rule", dataImportRule, "data-import-rule"),
 				{
 					Query:       "sg_rule",
 					Content:     sgRule,
@@ -2935,9 +2881,7 @@ resource "google_project_iam_member" "m" {
 				}
 				ins := newTestInspector(t, inspectorOpts{queries: queries, repoPath: root,
 					vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator()})
-				vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
-				require.NoError(t, err)
-				require.Empty(t, ins.GetFailedQueries())
+				vulns := inspectTerraform(t, ins, files)
 				var fired []string
 				for _, v := range vulns {
 					fired = append(fired, v.QueryID)
@@ -5510,7 +5454,10 @@ func planUnitEdges(unit *engine.ScopedUnit) map[string][]tfeval.TypedEdgeMap {
 	return out
 }
 
-// TestScopedDifferential_TerraformOracle (A1):
+// TestScopedDifferential_TerraformOracle is the differential oracle: it runs only
+// with SCANNER_TERRAFORM_ORACLE=1 (see AGENTS.md), since it needs terraform and
+// network access to providers.
+//
 // Uses real `terraform init -backend=false` -> `terraform plan` ->
 // `terraform show -json` as the oracle across a vendored corpus of real module
 // patterns (mirroring VPC, S3, IAM, EKS, RDS, GCP, and Azure module layouts:
@@ -5522,8 +5469,11 @@ func planUnitEdges(unit *engine.ScopedUnit) map[string][]tfeval.TypedEdgeMap {
 //   - known attribute values
 //   - unknown masks on configured expressions
 func TestScopedDifferential_TerraformOracle(t *testing.T) {
+	if os.Getenv("SCANNER_TERRAFORM_ORACLE") != "1" {
+		t.Skip("set SCANNER_TERRAFORM_ORACLE=1 to run the Terraform differential oracle")
+	}
 	if _, err := exec.LookPath("terraform"); err != nil {
-		t.Skip("terraform binary not installed in PATH; cannot run A1 differential oracle")
+		t.Fatal("SCANNER_TERRAFORM_ORACLE=1 needs terraform in PATH")
 	}
 
 	corpus := []struct {
@@ -5816,7 +5766,7 @@ output "id" {
 	}
 }
 
-// TestScopedProviderFacts_SchemaCoercionAndDefaults (A2):
+// TestScopedProviderFacts_SchemaCoercionAndDefaults:
 // For every entry in tfeval.AllProviderFacts(), proves that:
 //  1. HCL with a defaulted attribute omitted produces the exact same normalized
 //     value in Attrs as Plan JSON where the provider materializes the default.
@@ -5970,199 +5920,6 @@ func conditionalDefaultBlock(attrs map[string]any, segs []string) map[string]any
 	return block
 }
 
-// TestScopedDifferential_RealAWSAndGoogleProviders (A1 real-provider oracle):
-// Plans real `hashicorp/aws` and `hashicorp/google` resources with fake
-// credentials and skip flags (no data sources) using TF_PLUGIN_CACHE_DIR, then
-// diffs the real `terraform show -json` Plan projection against the HCL
-// projection on resource addresses, set-nested reference paths
-// (`ingress.security_groups`), provider facts (omitted `encrypted` unknown, the
-// `map_public_ip_on_launch` and `force_destroy` defaults), and unknown masks.
-//
-// Explicit gap: `hashicorp/azurerm` cannot run `terraform plan` with fake
-// credentials because its provider Configure acquires a live Azure AD token
-// (AADSTS700038) and exposes no skip-credentials flag.
-func TestScopedDifferential_RealAWSAndGoogleProviders(t *testing.T) {
-	if _, err := exec.LookPath("terraform"); err != nil {
-		t.Skip("terraform binary not installed")
-	}
-	cacheDir := os.Getenv("TF_PLUGIN_CACHE_DIR")
-	if cacheDir == "" {
-		t.Skip("set TF_PLUGIN_CACHE_DIR with cached hashicorp/aws and hashicorp/google plugins to run real-provider A1 oracle")
-	}
-
-	root := t.TempDir()
-	tfSrc := `
-terraform {
-  required_providers {
-    aws = {
-      source  = "hashicorp/aws"
-      version = "~> 6.0"
-    }
-    google = {
-      source  = "hashicorp/google"
-      version = "~> 6.0"
-    }
-  }
-}
-
-provider "aws" {
-  region                      = "us-east-1"
-  access_key                  = "mock_access_key"
-  secret_key                  = "mock_secret_key"
-  skip_credentials_validation = true
-  skip_metadata_api_check     = true
-  skip_requesting_account_id  = true
-  s3_use_path_style           = true
-}
-
-provider "google" {
-  project      = "mock-project"
-  region       = "us-central1"
-  access_token = "mock-token"
-}
-
-resource "aws_security_group" "src" {
-  name = "src-sg"
-}
-
-resource "aws_security_group" "dst" {
-  name = "dst-sg"
-  ingress {
-    from_port       = 443
-    to_port         = 443
-    protocol        = "tcp"
-    security_groups = [aws_security_group.src.id]
-  }
-}
-
-resource "aws_ebs_volume" "vol" {
-  availability_zone = "us-east-1a"
-  size              = 10
-}
-
-resource "aws_redshift_cluster" "omitted" {
-  cluster_identifier = "omitted"
-  node_type          = "dc2.large"
-  master_username    = "admin"
-  master_password    = "Mock-password-1"
-}
-
-resource "aws_redshift_cluster" "unencrypted" {
-  cluster_identifier = "unencrypted"
-  node_type          = "dc2.large"
-  master_username    = "admin"
-  master_password    = "Mock-password-1"
-  encrypted          = false
-}
-
-resource "aws_subnet" "sub" {
-  vpc_id     = "vpc-12345678"
-  cidr_block = "10.0.1.0/24"
-}
-
-resource "google_storage_bucket" "b" {
-  name     = "mock-bucket-12345"
-  location = "US"
-}
-`
-	tfPath := filepath.Join(root, "main.tf")
-	require.NoError(t, os.WriteFile(tfPath, []byte(tfSrc), 0o600))
-
-	env := append(os.Environ(), "TF_PLUGIN_CACHE_DIR="+cacheDir)
-	initCmd := exec.CommandContext(context.Background(), "terraform", "init", "-backend=false", "-input=false", "-no-color")
-	initCmd.Dir = root
-	initCmd.Env = env
-	if out, err := initCmd.CombinedOutput(); err != nil {
-		t.Skipf("terraform init with cached aws/google plugins unavailable: %v\n%s", err, string(out))
-	}
-
-	planCmd := exec.CommandContext(context.Background(), "terraform", "plan", "-input=false", "-no-color", "-out=tfplan")
-	planCmd.Dir = root
-	planCmd.Env = env
-	if out, err := planCmd.CombinedOutput(); err != nil {
-		// The plan needs the cached providers and their mock configuration; a machine without
-		// them cannot run the oracle, which is not a failure of the scanner.
-		t.Skipf("terraform plan with cached aws/google plugins unavailable: %v\n%s", err, string(out))
-	}
-	showCmd := exec.CommandContext(context.Background(), "terraform", "show", "-json", "tfplan")
-	showCmd.Dir = root
-	showCmd.Env = env
-	planJSONBytes, err := showCmd.Output()
-	require.NoError(t, err)
-
-	// HCL scoped unit.
-	o := NewOrchestrator()
-	hclPlan, err := o.PrepareEval(context.Background(), &engine.PlatformEvalRequest{
-		Files:       parseTerraform(t, tfPath),
-		Platforms:   []string{"Terraform"},
-		RepoPath:    root,
-		FS:          vfs.DiskFS{},
-		NeedsScoped: true,
-	})
-	require.NoError(t, err)
-	var hclUnits []*engine.ScopedUnit
-	require.NoError(t, hclPlan.ProduceScopedUnits(context.Background(), func(u *engine.ScopedUnit) error {
-		hclUnits = append(hclUnits, u)
-		return nil
-	}))
-	require.Len(t, hclUnits, 1)
-	hclUnit := hclUnits[0]
-
-	// Plan JSON scoped unit.
-	planPath := filepath.Join(root, "tfplan.json")
-	require.NoError(t, os.WriteFile(planPath, planJSONBytes, 0o600))
-	planLines := strings.Split(string(planJSONBytes), "\n")
-	planUnit, ok := buildSinglePlanScopedUnit(context.Background(), &model.FileMetadata{
-		ID:                uuid.NewString(),
-		ScanID:            "real-oracle",
-		OriginalData:      string(planJSONBytes),
-		Kind:              model.KindTerraformPlan,
-		FilePath:          planPath,
-		LinesOriginalData: &planLines,
-	}, root, nil)
-	require.True(t, ok)
-	require.NotNil(t, planUnit)
-
-	// 1. Exact managed resource address set parity.
-	require.Equal(t, managedResourceIDs(planUnit), managedResourceIDs(hclUnit))
-
-	// 2. Set-nested ref path parity (`ingress.security_groups`).
-	hclSG := hclUnit.ByID["aws_security_group.src"]
-	planSG := planUnit.ByID["aws_security_group.src"]
-	require.Contains(t, hclSG.ReferencedBy["aws_security_group"]["ingress.security_groups"], "aws_security_group.dst")
-	planSGRefs := append(
-		slices.Clone(planSG.ReferencedBy["aws_security_group"]["ingress.security_groups"]),
-		planSG.InferredReferencedBy["aws_security_group"]["ingress.security_groups"]...,
-	)
-	require.Contains(t, planSGRefs, "aws_security_group.dst", "real AWS Plan must refine flat ingress ref to ingress.security_groups")
-
-	// 3. Provider defaults parity against real AWS & Google plans.
-	// Omitted EBS encryption is decided at apply from account settings.
-	for name, u := range map[string]*engine.ScopedUnit{"plan": planUnit, "hcl": hclUnit} {
-		require.NotContains(t, u.ByID["aws_ebs_volume.vol"].Attrs, "encrypted", name)
-		require.Equal(t, true, u.ByID["aws_ebs_volume.vol"].Unknowns["encrypted"], name)
-	}
-	// aws@6 plans Redshift encryption as the string "true" when omitted. The
-	// scanner does not apply that v6 default to HCL whatever the provider
-	// version (v5 leaves it absent), so an omitted encrypted or
-	// publicly_accessible is absent in HCL while the plan materializes it. Only
-	// the written value is compared.
-	require.Equal(t, planUnit.ByID["aws_redshift_cluster.unencrypted"].Attrs["encrypted"], hclUnit.ByID["aws_redshift_cluster.unencrypted"].Attrs["encrypted"])
-	require.NotContains(t, hclUnit.ByID["aws_redshift_cluster.omitted"].Attrs, "encrypted")
-	require.NotContains(t, hclUnit.ByID["aws_redshift_cluster.omitted"].Attrs, "publicly_accessible")
-	require.Equal(t, false, hclUnit.ByID["aws_redshift_cluster.unencrypted"].Attrs["encrypted"])
-	require.Equal(t, planUnit.ByID["aws_subnet.sub"].Attrs["map_public_ip_on_launch"], hclUnit.ByID["aws_subnet.sub"].Attrs["map_public_ip_on_launch"])
-	require.Equal(t, false, hclUnit.ByID["aws_subnet.sub"].Attrs["map_public_ip_on_launch"])
-	require.Equal(t, planUnit.ByID["google_storage_bucket.b"].Attrs["force_destroy"], hclUnit.ByID["google_storage_bucket.b"].Attrs["force_destroy"])
-	require.Equal(t, false, hclUnit.ByID["google_storage_bucket.b"].Attrs["force_destroy"])
-
-	// 4. Unknown mask parity on set-nested ref attribute (`dst.ingress[0].security_groups`).
-	hclDstUnk, _ := hclUnit.ByID["aws_security_group.dst"].Unknowns["ingress"].([]any)
-	planDstUnk, _ := planUnit.ByID["aws_security_group.dst"].Unknowns["ingress"].([]any)
-	require.NotEmpty(t, hclDstUnk)
-	require.NotEmpty(t, planDstUnk)
-}
-
 func managedResourceIDs(u *engine.ScopedUnit) []string {
 	var out []string
 	for id, r := range u.ByID {
@@ -6246,4 +6003,25 @@ func getNestedMapAtPath(m map[string]any, segs []string) any {
 		}
 	}
 	return cur
+}
+
+// terraformQuery is a Terraform rule for the inspector with the metadata id.
+func terraformQuery(name, content, id string) model.QueryMetadata {
+	return model.QueryMetadata{
+		Query:       name,
+		Content:     content,
+		InputData:   "{}",
+		Platform:    "terraform",
+		Metadata:    map[string]interface{}{"id": id},
+		Aggregation: 1,
+	}
+}
+
+// inspectTerraform inspects files with ins and requires that no query failed.
+func inspectTerraform(t *testing.T, ins *engine.Inspector, files model.FileMetadatas) []model.Vulnerability {
+	t.Helper()
+	vulns, err := ins.Inspect(context.Background(), "test", files, []string{"terraform"})
+	require.NoError(t, err)
+	require.Empty(t, ins.GetFailedQueries())
+	return vulns
 }

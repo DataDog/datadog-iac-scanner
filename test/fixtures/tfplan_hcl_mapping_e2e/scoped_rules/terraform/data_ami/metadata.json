@@ -1,1 +1,0 @@
-{"id":"review-data_ami","legacyId":"review-data_ami","queryName":"Review data_ami","severity":"HIGH","category":"Insecure Configurations","descriptionText":"review","descriptionUrl":"https://example.com","platform":"Terraform","descriptionID":"04ab29d7","cloudProvider":"aws","cwe":"693"}

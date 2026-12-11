@@ -67,6 +67,7 @@ Run every command from the repository root.
 | One test | `go test ./pkg/scan/ -run TestName -count=1 -v` | `--- PASS` |
 | Binary end-to-end tests | `make test-e2e` builds the binary and runs the suite. With an existing build: `go test ./e2e -count=1 -run Test_E2E_Config` | `ok` (about 35 s). CI never fails this job (`\|\| cat results.json`), so read the results yourself. |
 | Rule tests against this engine | `./bin/datadog-iac-scanner test-rules -t Dockerfile` (omit `-t` for all platforms) | `PASS: <n> rules` |
+| Terraform differential oracle (needs `terraform` in PATH) | `SCANNER_TERRAFORM_ORACLE=1 go test ./pkg/terraform/engine -run TestScopedDifferential_TerraformOracle -count=1` | `ok`; without the variable the test skips |
 | Go lint | `golangci-lint run -c .golangci.yml --timeout 20m` | No issues. CI pins v2.9.0; use the same version if results differ. |
 | Rego changes | `opa fmt --fail .` and `regal lint` with the flags from `.github/workflows/lint-rego.yml` | Exit code 0 |
 | New dependency | Update `LICENSE-3rdparty.csv` | The CI `lint-licenses` job passes |

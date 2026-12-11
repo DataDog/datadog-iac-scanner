@@ -1,1 +1,0 @@
-{"id":"review-db_encryption","legacyId":"review-db_encryption","queryName":"Review db_encryption","severity":"HIGH","category":"Insecure Configurations","descriptionText":"review","descriptionUrl":"https://example.com","platform":"Terraform","descriptionID":"ffd4dad4","cloudProvider":"aws","cwe":"693"}

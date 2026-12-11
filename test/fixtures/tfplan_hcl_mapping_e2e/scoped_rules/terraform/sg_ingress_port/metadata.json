@@ -1,1 +1,0 @@
-{"id":"terraform-sg-ingress-port","queryName":"Security group ingress port open to the internet","severity":"HIGH","category":"Networking and Firewall","descriptionText":"A security group allows ingress from 0.0.0.0/0.","descriptionUrl":"https://example.invalid/sg-open-ingress","platform":"Terraform","descriptionID":"d4e5f6a7","cwe":"284"}

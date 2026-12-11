@@ -11,19 +11,21 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/open-policy-agent/opa/v1/ast"
-	"github.com/open-policy-agent/opa/v1/rego"
-	"github.com/stretchr/testify/require"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/google/uuid"
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/format"
+	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/tester"
+	"github.com/stretchr/testify/require"
 )
 
 const aclRule = `package datadog
@@ -694,4 +696,59 @@ DatadogPolicy contains result if {
 	require.Len(t, optimizedIDs, 6)
 	require.Contains(t, baselineFailed, "malformed_decode_rule")
 	require.Contains(t, optimizedFailed, "malformed_decode_rule")
+}
+
+// TestScopedLibraryRegoTests runs the Rego tests of the scoped libraries
+// (testdata/scoped_libraries/*_test.rego) against the libraries the scanner
+// embeds, their only source.
+func TestScopedLibraryRegoTests(t *testing.T) {
+	modules := map[string]*ast.Module{}
+	for name, code := range BuiltinScopedLibrarySources() {
+		mod, err := ast.ParseModuleWithOpts(name+".rego", code, ast.ParserOptions{RegoVersion: ast.RegoV1})
+		require.NoError(t, err)
+		modules[name+".rego"] = mod
+	}
+	files, err := filepath.Glob(filepath.Join("testdata", "scoped_libraries", "*_test.rego"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		require.NoError(t, err)
+		mod, err := ast.ParseModuleWithOpts(f, string(raw), ast.ParserOptions{RegoVersion: ast.RegoV1})
+		require.NoError(t, err)
+		modules[f] = mod
+	}
+	// OPA's default of 5s per test is too short under -race for the
+	// CloudWatch tests, which evaluate the policy library many times; speed is
+	// checked by the rules repository's perf job, not here.
+	ch, err := tester.NewRunner().SetModules(modules).SetTimeout(time.Minute).RunTests(context.Background(), nil)
+	require.NoError(t, err)
+	passed := 0
+	var failed []string
+	for r := range ch {
+		switch {
+		case r.Error != nil:
+			failed = append(failed, r.Package+"."+r.Name+": "+r.Error.Error())
+		case r.Fail:
+			failed = append(failed, r.Package+"."+r.Name)
+		default:
+			passed++
+		}
+	}
+	require.Empty(t, failed, "failing library tests:\n%s", strings.Join(failed, "\n"))
+	t.Logf("%d library tests passed", passed)
+}
+
+// TestScopedLibrariesAreFormatted checks that the embedded libraries are as
+// `opa fmt` writes them: the rules repo lints them, exported, with Regal.
+func TestScopedLibrariesAreFormatted(t *testing.T) {
+	for name, code := range map[string]string{
+		"output.rego": DDOutputLibraryCode,
+		"scoped.rego": DDScopedLibraryCode,
+		"policy.rego": DDPolicyLibraryCode,
+	} {
+		formatted, err := format.SourceWithOpts(name, []byte(code), format.Opts{RegoVersion: ast.RegoV1})
+		require.NoError(t, err, name)
+		require.Equal(t, string(formatted), code, "%s is not formatted as opa fmt writes it", name)
+	}
 }
