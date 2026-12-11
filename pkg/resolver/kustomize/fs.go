@@ -250,6 +250,15 @@ func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 	return content, nil
 }
 
+// planRead reads p for the planner: see Renderer.BoundedRead.
+func (a *adapter) planRead(p string) ([]byte, error) {
+	lookup, abs, ok := a.resolveBoth(p)
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return a.loadForPlan(abs, lookup)
+}
+
 // loadForPlan serves bounded raw bytes so planning can inspect local children
 // of a readable kustomization that the renderer will refuse to execute.
 func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {

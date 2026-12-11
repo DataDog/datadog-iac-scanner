@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -4393,4 +4394,169 @@ func (c *cancelOnStat) Stat(name string) (fs.FileInfo, error) {
 		c.cancel()
 	}
 	return c.FS.Stat(name)
+}
+
+func TestFragmentsReturnWhileTheFilesystemStalls(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		"app/deploy.yaml":          deployment,
+		"app/replicas.yaml":        deployment,
+		"other/kustomization.yaml": "resources:\n  - deploy.yaml\n",
+		"other/deploy.yaml":        deployment,
+	})
+	dirs := []string{filepath.Join(dir, "app")}
+	other := filepath.Join(dir, "other")
+	for name, s := range map[string]*stallOn{
+		// Outside the scanned directory: the pass lists the whole repository.
+		"listing a directory": {FS: vfs.Default(), dir: other, readDir: true},
+		// The adapter holds its cache's lock while it reads.
+		"reading a kustomization": {FS: vfs.Default(), dir: other, readFile: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.entered, s.release = make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { close(s.release) })
+			r := NewRenderer(s, dir, 5<<20)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			got := make(chan map[string]struct{}, 1)
+			go func() { got <- r.Fragments(ctx, dirs) }()
+			select {
+			case <-s.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("nothing stalled")
+			}
+			cancel()
+			select {
+			case fragments := <-got:
+				require.Nil(t, fragments, "a repository not read in full cannot prove a file is never a resource")
+			case <-time.After(10 * time.Second):
+				t.Fatal("Fragments waits for a stalled filesystem call")
+			}
+			released := make(chan struct{})
+			go func() {
+				r.Release()
+				close(released)
+			}()
+			select {
+			case <-released:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the stalled pass holds the renderer's cache")
+			}
+		})
+	}
+
+	free := &stallOn{FS: vfs.Default(), dir: other, readDir: true, readFile: true,
+		entered: make(chan struct{}), release: make(chan struct{})}
+	close(free.release)
+	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}},
+		NewRenderer(free, dir, 5<<20).Fragments(context.Background(), dirs), "the same tree, answered")
+}
+
+func TestFragmentsReadWithinTheRendersBudget(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		"app/deploy.yaml":        deployment,
+		"app/replicas.yaml":      deployment,
+	})
+	dirs := []string{filepath.Join(dir, "app")}
+	want := map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}
+
+	// What the renders read is not read again, and the pass leaves the
+	// renderer's cache as the renders left it.
+	refuse := &refuseReads{FS: vfs.Default()}
+	r := NewRenderer(refuse, dir, 5<<20)
+	_, err := r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	refuse.on.Store(true)
+	served, files := r.cache.served, maps.Clone(r.cache.files)
+	require.Equal(t, want, r.Fragments(context.Background(), dirs))
+	require.Equal(t, served, r.cache.served)
+	require.Equal(t, files, r.cache.files)
+
+	r = NewRenderer(nil, dir, 5<<20)
+	require.Equal(t, want, r.Fragments(context.Background(), dirs))
+	require.Zero(t, r.cache.served, "what the pass reads stays in its copy")
+	require.Empty(t, r.cache.files)
+
+	// What the renders left of the budget bounds the pass.
+	r = NewRenderer(nil, dir, 5<<20)
+	r.cache.served = maxServedBytes - 1
+	require.Nil(t, r.Fragments(context.Background(), dirs), "a kustomization over the budget is unread")
+}
+
+func TestFragmentsReadWhatTheRendersRead(t *testing.T) {
+	repo := writeTree(t, map[string]string{
+		"app/kustomization.yaml":      "resources:\n  - ../link\n",
+		"real/kustomization.yaml":     "resources:\n  - cm.yaml\n",
+		"real/cm.yaml":                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n",
+		"real/replicas.yaml":          deployment,
+		"real/sub/kustomization.yaml": "resources:\n  - deploy.yaml\n",
+		"real/sub/deploy.yaml":        deployment,
+		"real/sub/replicas.yaml":      deployment,
+	})
+	repo, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	if err := os.Symlink(filepath.Join(repo, "real"), filepath.Join(repo, "link")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	// The view serves other kustomizations under the link than under real.
+	patched := "resources:\n  - %s\npatches:\n  - path: replicas.yaml\n"
+	fsys := overlayOf(t, vfs.DiskFS{}, map[string][]byte{
+		filepath.Join(repo, "link/kustomization.yaml"):     []byte(fmt.Sprintf(patched, "cm.yaml")),
+		filepath.Join(repo, "link/sub/kustomization.yaml"): []byte(fmt.Sprintf(patched, "deploy.yaml")),
+	})
+	r := NewRenderer(fsys, repo, 5<<20)
+	dirs := []string{filepath.Join(repo, "app")}
+	_, err = r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	// The pass lists real before it meets the link, and still reads the
+	// kustomization the renders read there, and one no render reached under
+	// the spelling they met.
+	require.Equal(t, map[string]struct{}{
+		filepath.Join(repo, "real", "replicas.yaml"):        {},
+		filepath.Join(repo, "real", "sub", "replicas.yaml"): {},
+	}, r.Fragments(context.Background(), dirs))
+}
+
+// stallOn blocks the listing (readDir) or the reads (readFile) of dir until
+// release is closed, as a filesystem that stopped answering does, and closes
+// entered on the first.
+type stallOn struct {
+	vfs.FS
+	dir               string
+	readDir, readFile bool
+	entered, release  chan struct{}
+	once              sync.Once
+}
+
+func (s *stallOn) stall() {
+	s.once.Do(func() { close(s.entered) })
+	<-s.release
+}
+
+func (s *stallOn) ReadDir(name string) ([]fs.DirEntry, error) {
+	if s.readDir && name == s.dir {
+		s.stall()
+	}
+	return s.FS.ReadDir(name)
+}
+
+func (s *stallOn) ReadFile(name string) ([]byte, error) {
+	if s.readFile && filepath.Dir(name) == s.dir {
+		s.stall()
+	}
+	return s.FS.ReadFile(name)
+}
+
+// refuseReads fails every read once on is set.
+type refuseReads struct {
+	vfs.FS
+	on atomic.Bool
+}
+
+func (r *refuseReads) ReadFile(name string) ([]byte, error) {
+	if r.on.Load() {
+		return nil, errors.New("refused")
+	}
+	return r.FS.ReadFile(name)
 }

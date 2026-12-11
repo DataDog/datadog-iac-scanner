@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"sigs.k8s.io/kustomize/api/types"
 )
 
 // Fragments returns the files the kustomizations of the repository load only
@@ -20,21 +23,50 @@ import (
 // resource. It walks the whole repository, so it has its own time budget
 // rather than the renders' phase budget, and never trips the safety net. It
 // returns nil, dropping nothing, when it cannot tell: when the budget or ctx
-// ends first, and see findFragments.
+// ends first, even inside a filesystem call that never returns, and see
+// findFragments.
 func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]struct{} {
 	ctx, cancel := context.WithTimeout(ctx, fragmentsTimeout)
 	defer cancel()
+	done := make(chan map[string]struct{}, 1)
+	go func() { done <- r.fragments(ctx, dirs) }()
+	select {
+	case fragments := <-done:
+		return fragments
+	case <-ctx.Done():
+		// A stalled call holds the pass, not the scan: the pass reads through
+		// its own cache, and does nothing more once that call returns.
+		return nil
+	}
+}
+
+func (r *Renderer) fragments(ctx context.Context, dirs []string) map[string]struct{} {
+	a := r.detached()
 	others, err := r.kustomizationDirs(ctx)
 	if err != nil {
 		return nil
 	}
-	read, canonical := stoppable(ctx, r.BoundedRead(), r.Canonical)
+	read, canonical := stoppable(ctx, a.planRead, a.resolve)
 	fragments := findFragments(ctx, append(append([]string(nil), dirs...), others...), read, canonical, r.fsys.Stat)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
 		return nil
 	}
 	return fragments
+}
+
+// detached returns an adapter over a copy of the renderer's cache, as the
+// renders left it. What the pass reads stays in the copy, within the read
+// budget the renders left: the adapter holds the copy's lock while it reads,
+// so a read of the pass that never returns leaves Source and Release free.
+func (r *Renderer) detached() *adapter {
+	c := r.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &adapter{fsys: r.fsys, root: r.confine, reads: map[string]struct{}{}, cache: &sourceCache{
+		files: maps.Clone(c.files), kusts: map[string]*types.Kustomization{}, served: c.served,
+		maxFile: c.maxFile, resolved: maps.Clone(c.resolved), spelled: maps.Clone(c.spelled),
+	}}
 }
 
 // kustomizationDirs lists every directory of the repository holding a file

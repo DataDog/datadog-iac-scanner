@@ -3,7 +3,6 @@ package kustomize
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -168,13 +167,7 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 // bounds and nothing can block before the render watchdog.
 func (r *Renderer) BoundedRead() func(string) ([]byte, error) {
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
-	return func(p string) ([]byte, error) {
-		lookup, abs, ok := a.resolveBoth(p)
-		if !ok {
-			return nil, fs.ErrNotExist
-		}
-		return a.loadForPlan(abs, lookup)
-	}
+	return a.planRead
 }
 
 // Plan plans the roots among dirs within the renderer's phase budget, which
