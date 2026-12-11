@@ -143,8 +143,8 @@ type ScopedResource struct {
 
 const scopedFieldRemediation = "remediation"
 
-// ScopedUnitPayload is the input a scoped rule receives for u. Tools and tests
-// use it to evaluate the scoped libraries on the units the scanner builds.
+// ScopedUnitPayload is the input a scoped rule receives for u, for the
+// producers' tests in other packages, which compare it across formats.
 func ScopedUnitPayload(u *ScopedUnit) map[string]any { return u.toPayloadMap() }
 
 func (u *ScopedUnit) toPayloadMap() map[string]any {
