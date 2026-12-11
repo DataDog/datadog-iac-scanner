@@ -306,10 +306,22 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
+	if mode == renameNone && schemaCommented(r, doc.FileName) {
+		// kyaml merges by the schema a comment of the source gives.
+		mode = renameAny
+	}
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1, mode)
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
+}
+
+// schemaCommented reports whether the source file may give a field its
+// schema through a comment, as kyaml reads one: patches would then not merge
+// as the built-in schema says.
+func schemaCommented(r *Renderer, file string) bool {
+	content, _ := r.Source(file)
+	return bytes.Contains(content, []byte("$openapi")) || bytes.Contains(content, []byte("$ref"))
 }
 
 // attributeSource maps a rendered resource to the file a developer edits: the

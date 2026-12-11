@@ -4111,6 +4111,10 @@ func TestRenderPatchWritesKeepWhatOthersCannotChange(t *testing.T) {
 				"    - op: replace\n      path: /spec/replicas\n      value: 2\n",
 			"base/deploy.yaml": labeled + "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n",
 		},
+		"a strategic merge above the list": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: c.yaml\n- path: replicas.yaml\n",
+			"o/c.yaml":             smp("web", container("c")), "o/replicas.yaml": smp("web", "  replicas: 2\n"),
+		},
 		"an apiVersion only read": {
 			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
 				"    - op: test\n      path: /apiVersion\n      value: apps/v1\n    - op: copy\n      from: /apiVersion\n" +
@@ -4131,6 +4135,33 @@ func TestRenderPatchWritesKeepWhatOthersCannotChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRenderPatchWritesDistrustOtherMergeRules: a later strategic merge of a
+// list by other rules than the built-in schema's may move what an earlier
+// patch merged by keys, and a source giving a field its schema in a comment
+// merges by rules not followed.
+func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
+	merge := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:CONTAINERS\n      - name: c\n        image: x\n"
+	a := deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n- path: two.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n", "base/deploy.yaml": identityDeployment,
+		"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1),
+		// It merges another list by keys too: that keeps only that list's.
+		"o/two.yaml": strings.Replace(merge, "CONTAINERS", " # {\"$openapi\":\"containers\"}", 1) +
+			"      volumes:\n      - name: v\n        emptyDir: {}\n",
+	})
+	require.Contains(t, patchedNodes(a), "spec.template.spec.containers opaque o/one.yaml:0 root")
+
+	a = deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        strings.Replace(identityDeployment, "      containers:\n", "      containers: # {\"$ref\": \"#/definitions/x\"}\n", 1),
+		"o/one.yaml":              strings.Replace(merge, "CONTAINERS", "", 1),
+	})
+	require.Nil(t, a.Patches)
+	require.True(t, a.Writers.Any)
 }
 
 // TestRenderPatchWritesReplaceSchemalessLists: Kustomize merges no list of a

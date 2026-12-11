@@ -195,7 +195,7 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 				continue
 			}
 			content := []byte(strings.Join(src.Lines, "\n"))
-			ignore, err := s.getOriginalIgnoreLines(ctx, name, content, model.KindKUSTOMIZE, false, maxResolverDepth)
+			ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth)
 			if err != nil {
 				continue
 			}
@@ -220,10 +220,10 @@ func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded
 	for i := range embedded {
 		patch := &embedded[i]
 		shift := 0
-		lines, err := s.getOriginalIgnoreLines(ctx, name, []byte(patch.Text), model.KindKUSTOMIZE, false, maxResolverDepth)
+		lines, err := s.patchIgnoreLines(ctx, name, []byte(patch.Text), maxResolverDepth)
 		if err != nil {
 			wrapped := "patch:\n  " + strings.ReplaceAll(patch.Text, "\n", "\n  ")
-			lines, err = s.getOriginalIgnoreLines(ctx, name, []byte(wrapped), model.KindKUSTOMIZE, false, maxResolverDepth)
+			lines, err = s.patchIgnoreLines(ctx, name, []byte(wrapped), maxResolverDepth)
 			shift = 1
 		}
 		if err != nil {
@@ -235,6 +235,17 @@ func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded
 		}
 	}
 	return ignore
+}
+
+// patchIgnoreLines returns the ignore lines of a file holding patches, read as
+// written: a patch is no Helm template, and the Helm preprocessing of rendered
+// sources would blank what follows a stray "{{" in it, ignore comments too.
+func (s *Service) patchIgnoreLines(ctx context.Context, name string, content []byte, maxResolverDepth int) ([]int, error) {
+	parsed, err := s.parseResolvedFile(ctx, name, blankPlainComments(content), model.KindKUSTOMIZE, false, maxResolverDepth)
+	if err != nil {
+		return nil, err
+	}
+	return parsed.IgnoreLines, nil
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope

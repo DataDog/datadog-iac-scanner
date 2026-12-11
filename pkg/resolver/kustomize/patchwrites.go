@@ -46,10 +46,8 @@ type patchWriter struct {
 	// Kustomize applied it, matched labels the object no longer has.
 	metadataWritten bool
 	// keyed are the lists whose elements strategic merge patches were matched
-	// to by merge-key values in the rendered object, and strategic the groups
-	// of strategic merge patches, which keep the keys they match by.
-	keyed     []keyedList
-	strategic map[int]bool
+	// to by merge-key values in the rendered object.
+	keyed []keyedList
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -81,8 +79,7 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 		return nil, false
 	}
 	w := &patchWriter{r: r, sources: sources, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		strategic: map[int]bool{},
-		schema:    openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+		schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
@@ -108,13 +105,15 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 }
 
 // rekeyed makes unknown the lists strategic merge patches merged elements
-// into by keys whose values a JSON patch may have changed since: its matches
-// in the rendered object may name other elements than it merged into.
+// into by keys whose values another patch may have changed since: its matches
+// in the rendered object may name other elements than it merged into. A
+// strategic merge of the same list by the same keys keeps them.
 func (w *patchWriter) rekeyed() {
 	for i := range w.keyed {
 		list := &w.keyed[i]
-		for _, n := range w.out.Nodes {
-			if n.Group != list.group && !w.strategic[n.Group] && changesKey(n.Path, list) {
+		for j := range w.out.Nodes {
+			n := &w.out.Nodes[j]
+			if n.Group != list.group && changesKey(n, list) && !w.keepsKeys(n.Group, list) {
 				w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
 					Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
 				})
@@ -124,14 +123,27 @@ func (w *patchWriter) rekeyed() {
 	}
 }
 
-// changesKey reports whether a node at path may write a merge key of an
-// element of list: the key itself, or the whole element.
-func changesKey(path []model.KustomizePatchStep, list *keyedList) bool {
+// keepsKeys reports whether group is a strategic merge of list by its keys,
+// which matches elements by their values and so leaves them.
+func (w *patchWriter) keepsKeys(group int, list *keyedList) bool {
+	return slices.ContainsFunc(w.keyed, func(other keyedList) bool {
+		return other.group == group && len(other.path) == len(list.path) && model.Overlaps(other.path, list.path) &&
+			slices.Equal(other.keys, list.keys)
+	})
+}
+
+// changesKey reports whether node n may write a merge key of an element of
+// list: the key itself or the whole element, or, above them, the list or what
+// holds it, by any but a merge into it.
+func changesKey(n *model.KustomizePatchNode, list *keyedList) bool {
 	at := len(list.path)
-	if len(path) <= at || !model.Overlaps(path[:at], list.path) {
+	if len(n.Path) <= at {
+		return n.Kind != model.PatchMerge && model.Overlaps(n.Path, list.path)
+	}
+	if !model.Overlaps(n.Path[:at], list.path) {
 		return false
 	}
-	return len(path) == at+1 || path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, path[at+1].Key)
+	return len(n.Path) == at+1 || n.Path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, n.Path[at+1].Key)
 }
 
 // pinElements tells, from the rendered object obj, the name of the list
@@ -373,7 +385,6 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 			return false
 		}
 		n := w.nodeWriter(holder, line, root, applies)
-		w.strategic[w.group] = true
 		n.strategicDocument(docs[i])
 		w.recorded(n, applies, maybe)
 	}

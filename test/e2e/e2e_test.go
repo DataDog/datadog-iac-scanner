@@ -1112,6 +1112,24 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
 	})
 
+	t.Run("an ignore comment after templating braces in an inline patch", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n  - settings.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"base/settings.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n",
+			"app/kustomization.yaml": "resources:\n  - ../base\npatches:\n  - patch: |-\n" +
+				"      apiVersion: v1\n      kind: ConfigMap\n      metadata:\n        name: settings\n" +
+				"      data:\n        greeting: hello\n      ---\n" +
+				"      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n" +
+				"        annotations:\n          greeting: \"{{\"\n      spec:\n" +
+				"        template:\n          spec:\n            containers:\n              - name: web\n" +
+				"                securityContext:\n                  # dd-iac-scan ignore-line\n                  privileged: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 25}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
 	t.Run("a rule's path filters see the patch a finding is reported in", func(t *testing.T) {
 		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
 		files := map[string]string{
