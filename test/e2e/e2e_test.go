@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1135,6 +1136,152 @@ func Test_E2EKustomize(t *testing.T) {
 			require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 4}}, got)
 		})
 	}
+
+	// The base is not privileged, so a finding can only come from the patch.
+	plainDeployment := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+	privilegedPatch := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n" +
+		"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+	for name, extra := range map[string]string{
+		"refused by the planner":   "  - https://example.invalid/extra.yaml\n",
+		"refused as a remote base": "  - github.com/example/repo//base?ref=v1\n",
+		"failing to render":        "  - missing.yaml\n",
+	} {
+		t.Run("a patch of a root "+name+" is scanned as written", func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":              plainDeployment,
+				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\n" + extra + "patches:\n  - path: privileged.yaml\n",
+				"overlays/stage/privileged.yaml":    privilegedPatch,
+			}, true, nil)
+			require.Equal(t, []kustomizeFinding{{"overlays/stage/privileged.yaml", "", 11}}, got)
+		})
+	}
+
+	t.Run("a full patch over a remote base is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"overlays/stage/kustomization.yaml": "resources:\n  - github.com/example/repo//base?ref=v1\npatchesStrategicMerge:\n  - deploy.yaml\n",
+			"overlays/stage/deploy.yaml":        privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"overlays/stage/deploy.yaml", "", 12}}, got)
+	})
+
+	t.Run("a patch of a stale kustomization that Kustomize refuses is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"legacy/kustomization.yaml": "resorces:\n  - x.yaml\npatches:\n  - path: ../apps/web/deployment.yaml\n",
+			"apps/web/deployment.yaml":  privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"apps/web/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("a patch of a base an unrendered root also reaches is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\npatches:\n  - path: privileged.yaml\n",
+			"base/deployment.yaml":            plainDeployment,
+			"base/privileged.yaml":            privilegedPatch,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"legacy/kustomization.yaml":       "resources:\n  - ../base\n" + "  - https://example.invalid/extra.yaml\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		// The render of dev applies the patch too: its finding is the overlay's.
+		require.Equal(t, []kustomizeFinding{{"base/privileged.yaml", "", 11}, {"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
+	})
+
+	for name, edge := range map[string]map[string]string{
+		"that does not render": {"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n" +
+			"  - https://example.invalid/extra.yaml\npatches:\n  - path: ../../shared/privileged.yaml\n"},
+		"that Kustomize cannot decode": {"overlays/edge/kustomization.yaml": "resorces:\n  - ../../base\n" +
+			"patches:\n  - path: ../../shared/privileged.yaml\n"},
+		// The render refuses a path with an @; Kustomize's file loader reads it.
+		"that names it with an @": {
+			"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n" +
+				"patches:\n  - path: ../../shared/privileged@v1.yaml\n",
+			"shared/privileged@v1.yaml": "symlink:privileged.yaml",
+		},
+		"in a cycle no root reaches": {
+			"overlays/edge/kustomization.yaml":      "resources:\n  - ../../base\n  - ../edge-loop\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"overlays/edge-loop/kustomization.yaml": "resources:\n  - ../edge\n",
+		},
+	} {
+		t.Run("a patch a rendered root shares with one "+name+" is scanned as written", func(t *testing.T) {
+			tree := map[string]string{
+				"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":              plainDeployment,
+				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+				"shared/privileged.yaml":            privilegedPatch,
+			}
+			maps.Copy(tree, edge)
+			got, _ := scanKustomize(t, tree, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+			// The edge overlay has no render: only the patch scanned as written
+			// reports what it sets there.
+			require.Contains(t, got, kustomizeFinding{"shared/privileged.yaml", "", 11})
+		})
+	}
+
+	t.Run("a patch in a directory only an unrendered root reaches through an undecodable kustomization is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../child/privileged.yaml\n",
+			"overlays/edge/kustomization.yaml":  "resources:\n  - ../../child\n  - https://example.invalid/extra.yaml\n",
+			// Kustomize refuses it, so no render builds this directory.
+			"child/kustomization.yaml": "resorces:\n  - x.yaml\n",
+			"child/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"child/privileged.yaml", "", 11})
+	})
+
+	t.Run("a patch of a kustomization linked to an ordinary file name is not scanned as a manifest", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "symlink:settings.yaml",
+			"overlays/stage/settings.yaml":      "resources:\n  - ../../base\npatches:\n  - path: privileged.yaml\n",
+			"overlays/stage/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		for _, f := range got {
+			require.NotEqual(t, "overlays/stage/privileged.yaml", f.file, "the render covers the patch: %v", got)
+		}
+		require.NotEmpty(t, got)
+	})
+
+	t.Run("a component's own patch stays when only a link to it renders", func(t *testing.T) {
+		component := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: patch.yaml\n"
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml":  "resources:\n  - ../base\ncomponents:\n  - ../linked\n",
+			// Kustomize reads the linked component's patch beside the link.
+			"linked/kustomization.yaml":    "symlink:../component/kustomization.yaml",
+			"linked/patch.yaml":            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n",
+			"component/kustomization.yaml": component,
+			"component/patch.yaml":         privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"component/patch.yaml", "", 11})
+	})
+
+	t.Run("a patch of a rendered root beside an unrendered one stays in the raw scan", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"shared/kustomization.yaml":         "resources:\n  - https://example.invalid/extra.yaml\n",
+			"shared/privileged.yaml":            privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		// The unrendered root has no render to fall back on for the files of
+		// its directory, so the patch stays raw there, as on main.
+		require.Equal(t, []kustomizeFinding{
+			{"overlays/stage/kustomization.yaml", "overlays/stage", 2}, {"shared/privileged.yaml", "", 11},
+		}, got)
+	})
+
+	t.Run("a patch of a rendered root is not scanned as a manifest", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: privileged.yaml\n",
+			"overlays/stage/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"overlays/stage/kustomization.yaml", "overlays/stage", 2}}, got)
+	})
 
 	t.Run("a failed root does not duplicate manifests it lists outside its directories", func(t *testing.T) {
 		got, _ := scanKustomize(t, tree(map[string]string{

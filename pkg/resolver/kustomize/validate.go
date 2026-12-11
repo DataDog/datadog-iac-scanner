@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/kustomize/api/provider"
@@ -29,72 +30,46 @@ func IsKustomizationFile(base string) bool {
 // when it could reach the network, run git or a plugin, read a path that is not
 // plain and local, or change global OpenAPI state.
 func decodeKustomization(content []byte) (*types.Kustomization, error) {
-	k, refused := decodeKustomizationForPlan(content)
+	k, _, refused := decodeKustomizationForPlan(content)
 	if refused || k == nil {
 		return nil, errRefused
 	}
 	return k, nil
 }
 
-func decodeKustomizationForPlan(content []byte) (*types.Kustomization, bool) {
+// decodeKustomizationForPlan decodes and normalizes a kustomization and reports
+// whether it is refused. It also returns the entries of the kustomization, as
+// refsOf reads them: the planner reuses them, so each is decoded once. A file
+// that does not decode has none.
+func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomizationRefs, bool) {
 	var k types.Kustomization
 	if err := k.Unmarshal(content); err != nil {
-		return nil, true
+		return nil, kustomizationRefs{}, true
 	}
 	k.FixKustomization()
-	return &k, validateKustomization(&k) != nil
+	refs := refsOf(&k)
+	return &k, refs, validateKustomization(&k, refs) != nil
 }
 
-func validateKustomization(k *types.Kustomization) error {
-	if len(k.OpenAPI) > 0 || len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 ||
-		len(k.HelmCharts) > 0 || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
+// validateKustomization refuses k when it runs plugins, changes global OpenAPI
+// state or has a path that is not plain and local, where refs are k's entries.
+func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
+	if len(k.OpenAPI) > 0 || runsPlugins(k) || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
 		return errRefused
 	}
-	return validatePaths(k)
+	return validatePaths(k, refs)
 }
 
 // validatePaths checks every path-bearing entry of the kustomization is a
-// plain local path.
-func validatePaths(k *types.Kustomization) error {
-	for _, p := range kustomizationPaths(k) {
+// plain local path. Its entries are refs, as refsOf reads them, with the CRDs
+// of k, which the planner does not read.
+func validatePaths(k *types.Kustomization, refs kustomizationRefs) error {
+	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
 		if p != "" && !isPlainLocalPath(p) {
 			return errRefused
 		}
 	}
 	return nil
-}
-
-// kustomizationPaths lists every path-bearing entry of the kustomization, as
-// written: resources, bases, components, CRDs, configurations, patch,
-// replacement and generator files.
-func kustomizationPaths(k *types.Kustomization) []string {
-	paths := make([]string, 0, len(k.Resources)+len(k.Components))
-	paths = append(paths, k.Resources...)
-	paths = append(paths, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
-	paths = append(paths, k.Components...)
-	paths = append(paths, k.Crds...)
-	paths = append(paths, k.Configurations...)
-	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
-		if !IsInlinePatch(string(p)) {
-			paths = append(paths, string(p))
-		}
-	}
-	for _, p := range k.Patches {
-		paths = append(paths, p.Path)
-	}
-	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
-		paths = append(paths, p.Path)
-	}
-	for _, r := range k.Replacements {
-		paths = append(paths, r.Path)
-	}
-	for i := range k.ConfigMapGenerator {
-		paths = appendGeneratorPaths(paths, &k.ConfigMapGenerator[i].GeneratorArgs)
-	}
-	for i := range k.SecretGenerator {
-		paths = appendGeneratorPaths(paths, &k.SecretGenerator[i].GeneratorArgs)
-	}
-	return paths
 }
 
 var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()
@@ -105,20 +80,6 @@ var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()
 func IsInlinePatch(entry string) bool {
 	_, err := resourceFactory.SliceFromBytes([]byte(entry))
 	return err == nil
-}
-
-func appendGeneratorPaths(paths []string, g *types.GeneratorArgs) []string {
-	for _, f := range g.FileSources {
-		if i := strings.Index(f, "="); i >= 0 {
-			f = f[i+1:]
-		}
-		paths = append(paths, f)
-	}
-	paths = append(paths, g.EnvSources...)
-	if g.EnvSource != "" {
-		paths = append(paths, g.EnvSource)
-	}
-	return paths
 }
 
 // isPlainLocalPath accepts only relative paths that neither the HTTP loader nor
