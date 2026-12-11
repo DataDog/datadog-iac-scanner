@@ -218,18 +218,6 @@ func LiteralMatchIsCertain(refType, refAttr, refProvider string, refRegion Effec
 	return refRegion.Known && cand.Region.Known && refRegion.Name == cand.Region.Name
 }
 
-// ArgumentNamesType reports whether the argument attr (its last path segment)
-// names a resource of type resType, as for a literal-name link
-// (literalArgNamesType). A Plan JSON reference cannot tell a bare reference from
-// a template that embeds it, so the plan producer certifies a reference only
-// through such an argument.
-func ArgumentNamesType(attr, resType string) bool {
-	if i := strings.LastIndex(attr, "."); i >= 0 {
-		attr = attr[i+1:]
-	}
-	return literalArgNamesType(attr, resType)
-}
-
 // literalArgNamesType reports whether the argument attr names a resource of
 // type resType: it is one of the identity arguments, or it names the type by
 // one of the short names of the type (the type minus its provider prefix, minus
@@ -255,9 +243,12 @@ func literalArgNamesType(attr, resType string) bool {
 	if i := strings.LastIndex(resType, "_"); i >= 0 {
 		shorts = append(shorts, resType[i+1:])
 	}
+	// aws_lb and aws_alb are named by load_balancer_arn; a bare load_balancer
+	// argument names a classic ELB, so only the ARN forms take the long name.
 	for _, short := range shorts {
-		if long, ok := literalShortNameAliases[short]; ok {
-			shorts = append(shorts, long)
+		if _, ok := literalShortNameAliases[short]; ok && (strings.HasSuffix(attr, loadBalancerName+"_arn") ||
+			strings.HasSuffix(attr, loadBalancerName+"_arns")) {
+			return true
 		}
 	}
 	for _, short := range shorts {
@@ -271,9 +262,9 @@ func literalArgNamesType(attr, resType string) bool {
 	return false
 }
 
-// literalShortNameAliases are the spelled-out names arguments use for the
-// abbreviated types: aws_lb and aws_alb are named by load_balancer_arn.
-var literalShortNameAliases = map[string]string{"lb": loadBalancerName, "alb": loadBalancerName}
+// literalShortNameAliases are the abbreviated short names whose types arguments
+// name spelled out: aws_lb and aws_alb by load_balancer_arn.
+var literalShortNameAliases = map[string]bool{"lb": true, "alb": true}
 
 const loadBalancerName = "load_balancer"
 

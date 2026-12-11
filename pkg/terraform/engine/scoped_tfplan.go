@@ -915,7 +915,7 @@ func (pidx *planIndex) attachConfigResource(unit *engine.ScopedUnit, cr *tfjson.
 		res.Unknowns = tfeval.ApplyProviderFacts(res.Type, res.Attrs, res.Unknowns)
 		res.Unknowns = restoreUnresolvedConditionalDefaults(res.Attrs, res.Unknowns, pendingCond)
 	}
-	pidx.attachPlanExprMap(unit, cr.Expressions, "", modAddr, instanceIDs, true)
+	pidx.attachPlanExprMap(unit, cr.Expressions, "", modAddr, instanceIDs)
 }
 
 // conditionalDefaultAttrs maps each resource type with a conditional provider default to the
@@ -1174,7 +1174,7 @@ func (pidx *planIndex) attachPlanConfigOutputs(
 		unit.Resources[tfeval.ScopedTypeOutput] = append(unit.Resources[tfeval.ScopedTypeOutput], res)
 		unit.ByID[id] = res
 		if out.Expression != nil {
-			pidx.attachPlanExprMap(unit, map[string]*tfjson.Expression{planAttrValue: out.Expression}, "", modAddr, []string{id}, true)
+			pidx.attachPlanExprMap(unit, map[string]*tfjson.Expression{planAttrValue: out.Expression}, "", modAddr, []string{id})
 		}
 	}
 }
@@ -1220,7 +1220,7 @@ func (pidx *planIndex) attachPlanConfigModules(
 		// Keep disabled `terraform.module` declarations for source-pinning checks
 		// (matching HCL) while omitting dependency edges for zero-instance calls.
 		if !disabled && len(mc.Expressions) > 0 {
-			pidx.attachPlanExprMap(unit, mc.Expressions, "", modAddr, []string{id}, !conditional)
+			pidx.attachPlanExprMap(unit, mc.Expressions, "", modAddr, []string{id})
 		}
 	}
 }
@@ -1361,14 +1361,11 @@ func stripPlannedNestedBlockNulls(attrs map[string]any, exprs map[string]*tfjson
 }
 
 // attachPlanExprMap records the references of exprs on the instances of one block.
-// certain says whether those instances certainly exist: a conditional module call
-// may not, and a reference from it is then never a certain link.
 func (pidx *planIndex) attachPlanExprMap(
 	unit *engine.ScopedUnit,
 	exprs map[string]*tfjson.Expression,
 	prefix, modAddr string,
 	instanceIDs []string,
-	certain bool,
 ) {
 	for attrName, expr := range exprs {
 		if expr == nil {
@@ -1383,15 +1380,15 @@ func (pidx *planIndex) attachPlanExprMap(
 				for _, id := range instanceIDs {
 					instRefs := substitutePlanCountIndex(expr.References, id)
 					targets, hasOpen := pidx.resolvePlanExprRefs(instRefs, modAddr, make(map[string]bool), 0)
-					pidx.applyPlanExprRefs(unit, []string{id}, attrPath, targets, hasOpen, certain && pidx.planRefsDirect(instRefs, modAddr, 0))
+					pidx.applyPlanExprRefs(unit, []string{id}, attrPath, targets, hasOpen)
 				}
 			} else {
 				targets, hasOpen := pidx.resolvePlanExprRefs(expr.References, modAddr, make(map[string]bool), 0)
-				pidx.applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen, certain && pidx.planRefsDirect(expr.References, modAddr, 0))
+				pidx.applyPlanExprRefs(unit, instanceIDs, attrPath, targets, hasOpen)
 			}
 		}
 		for _, nested := range expr.NestedBlocks {
-			pidx.attachPlanExprMap(unit, nested, attrPath, modAddr, instanceIDs, certain)
+			pidx.attachPlanExprMap(unit, nested, attrPath, modAddr, instanceIDs)
 		}
 	}
 }
@@ -1413,15 +1410,15 @@ func substitutePlanCountIndex(refs []string, instanceID string) []string {
 // Terraform Plan JSON serializes only flat dependency lists (making `b.id` and
 // `"${b.id}-archive"` indistinguishable when planned values are unknown),
 // targets are promoted to confirmed `refs` ONLY when the consumer's known
-// string matches a target self-identity attribute, or when the consumer's value
-// is unknown and the expression is direct (see applyPlanSingleTarget); otherwise
-// they are recorded as `inferred_refs` (or `incomplete.refs` if ambiguous/contradicted).
+// string matches a target self-identity attribute; otherwise they are recorded
+// as `inferred_refs` (or `incomplete.refs` if ambiguous/contradicted). A plan
+// scanned with its HCL root gets the certain links of HCL (mergeHCLEdges).
 func (pidx *planIndex) applyPlanExprRefs(
 	unit *engine.ScopedUnit,
 	instanceIDs []string,
 	attrPath string,
 	targets []string,
-	hasOpen, direct bool,
+	hasOpen bool,
 ) {
 	for _, id := range instanceIDs {
 		res := unit.ByID[id]
@@ -1430,7 +1427,7 @@ func (pidx *planIndex) applyPlanExprRefs(
 		}
 		if len(targets) > 0 {
 			if len(targets) == 1 {
-				pidx.applyPlanSingleTarget(unit, res, attrPath, targets[0], hasOpen, direct)
+				pidx.applyPlanSingleTarget(unit, res, attrPath, targets[0], hasOpen)
 			} else {
 				pidx.applyPlanMultiTargets(unit, res, attrPath, targets)
 			}
@@ -1441,18 +1438,14 @@ func (pidx *planIndex) applyPlanExprRefs(
 	}
 }
 
-// applyPlanSingleTarget records a link from res.attrPath to its only target. The
-// link is certain when the value is known to match the target, or when the value
-// is unknown in a block the plan has, the expression is direct, and the argument
-// names the target's type (tfeval.ArgumentNamesType): Plan JSON lists the
-// references of an expression, not its shape, so a template that embeds the
-// target's ID (`"${aws_s3_bucket.b.id}-logs"`) reads like a bare reference, and
-// only an argument meant to name such a resource makes the reference its
-// identity. The target is one instance only because an unindexed reference to a
-// counted or for_each block resolves to several. A known value that does not
-// match is contradicted and never a link.
+// applyPlanSingleTarget records a link from res.attrPath to its only target:
+// certain when the value is known to match the target, possible otherwise. An
+// unknown value stays possible even for a direct reference: Plan JSON lists an
+// expression's references, not its shape, so `"${aws_s3_bucket.b.id}-x"` and
+// `lower(aws_s3_bucket.b.id)` read like `aws_s3_bucket.b.id`. A known value that
+// does not match is contradicted and never a link.
 func (pidx *planIndex) applyPlanSingleTarget(
-	unit *engine.ScopedUnit, res *engine.ScopedResource, attrPath, targetID string, hasOpen, direct bool,
+	unit *engine.ScopedUnit, res *engine.ScopedResource, attrPath, targetID string, hasOpen bool,
 ) {
 	attrPath = refinePlanFlatBlockAttrPath(res, attrPath)
 	target := unit.ByID[targetID]
@@ -1462,12 +1455,7 @@ func (pidx *planIndex) applyPlanSingleTarget(
 		}
 		return
 	}
-	kind := planTargetMatchKind(res, attrPath, target)
-	if kind == planMatchPossible && direct && !strings.HasPrefix(target.Type, "terraform.") &&
-		tfeval.ArgumentNamesType(attrPath, target.Type) && planValueUnknownInPlace(res, attrPath) {
-		kind = planMatchConfirmed
-	}
-	switch kind {
+	switch planTargetMatchKind(res, attrPath, target) {
 	case planMatchConfirmed:
 		if hasOpen {
 			tfeval.AddTypedEdge(&res.InferredRefs, target.Type, attrPath, target.ID)
@@ -1542,30 +1530,6 @@ func refinePlanFlatBlockAttrPath(res *engine.ScopedResource, attrPath string) st
 	return attrPath + "." + soleField
 }
 
-// planValueUnknownInPlace reports whether the plan leaves the value at the dotted
-// attrPath unknown, inside a block the plan has: an unknown ancestor or element
-// counts. A block the plan does not have holds no reference at all.
-func planValueUnknownInPlace(res *engine.ScopedResource, attrPath string) bool {
-	segs := strings.Split(attrPath, ".")
-	return planPathPresent(res.Attrs, segs[:len(segs)-1]) && planUnknownAt(res.Unknowns, segs)
-}
-
-// planPathPresent reports whether the plan's values hold the path segs: each block
-// on it is a list with an element that holds the rest of the path.
-func planPathPresent(v any, segs []string) bool {
-	if len(segs) == 0 {
-		return true
-	}
-	switch x := v.(type) {
-	case []any:
-		return slices.ContainsFunc(x, func(e any) bool { return planPathPresent(e, segs) })
-	case map[string]any:
-		child, ok := x[segs[0]]
-		return ok && child != nil && planPathPresent(child, segs[1:])
-	}
-	return false
-}
-
 // planUnknownAt reports whether the value at the path segs is unknown in the
 // plan's unknowns u: the path or an ancestor is unknown, or a list on the path
 // holds an unknown element.
@@ -1583,45 +1547,6 @@ func planUnknownAt(u any, segs []string) bool {
 		return ok && planUnknownAt(child, segs[1:])
 	}
 	return false
-}
-
-// planRefsDirect reports whether the value of an expression in modAddr is the value of
-// the resource or data source it references: every reference names one, directly or
-// through a variable or module output whose own expression does. Anything else (a
-// local, each, count, path, terraform or self, or a variable or output that is not a
-// plain reference) can make the value something other than the target, as in
-// `var.x ? aws_a.b.id : null`.
-func (pidx *planIndex) planRefsDirect(refs []string, modAddr string, depth int) bool {
-	if len(refs) == 0 || depth > maxPlanRefDepth {
-		return false
-	}
-	for _, ref := range refs {
-		trav, diags := hclsyntax.ParseTraversalAbs([]byte(ref), "", hcl.InitialPos)
-		if diags.HasErrors() || len(trav) < 2 || !pidx.planTraversalDirect(trav, modAddr, depth) {
-			return false
-		}
-	}
-	return true
-}
-
-// planTraversalDirect is planRefsDirect for one reference of at least two steps.
-func (pidx *planIndex) planTraversalDirect(trav hcl.Traversal, modAddr string, depth int) bool {
-	switch trav.RootName() {
-	case moduleVariableRoot:
-		varName := traversalPartName(trav[1])
-		return len(trav) == 2 && modAddr != "" && varName != "" &&
-			pidx.planRefsDirect(pidx.callExprsByChild[modAddr][varName], pidx.parentByModAddr[modAddr], depth+1)
-	case moduleCallRoot:
-		if len(trav) < 3 {
-			return false
-		}
-		childAddr, outIdx := pidx.matchPlanChildModule(modAddr, traversalPartName(trav[1]), trav)
-		return childAddr != "" && len(trav) == outIdx+1 &&
-			pidx.planRefsDirect(pidx.outputsByModAddr[childAddr][traversalPartName(trav[outIdx])], childAddr, depth+1)
-	case moduleLocalRoot, resourceEachRoot, planRefCount, planRefPath, planRefTerraform, planRefSelf:
-		return false
-	}
-	return true
 }
 
 func planUnknownHasTrue(v any) bool {

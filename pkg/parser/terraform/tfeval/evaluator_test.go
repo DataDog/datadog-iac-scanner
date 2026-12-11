@@ -5422,6 +5422,7 @@ func TestLiteralArgNamesType(t *testing.T) {
 		{"load_balancer_arn", "aws_alb", true},
 		{"storage_share_url", "azurerm_storage_share", true},
 		{"load_balancer_arn", "aws_iam_role", false},
+		{"load_balancer", "aws_lb", false},
 	} {
 		require.Equal(t, tc.want, literalArgNamesType(tc.attr, tc.resType), "%s for %s", tc.attr, tc.resType)
 	}

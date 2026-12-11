@@ -2590,8 +2590,7 @@ results contains result if {
 			return out
 		}
 
-		// Scanned alone the plan's own link is certain too: the finding is the plan's.
-		require.Equal(t, []string{"plans/app.tfplan.json:28 main"}, findings(t, t.TempDir()))
+		require.Empty(t, findings(t, t.TempDir()), "scanned alone, the plan only makes the link possible")
 
 		root := t.TempDir()
 		writePlanOnHCLFixture(t, root, "app")
@@ -3805,10 +3804,10 @@ output "echo_sg" {
 		}
 		require.NotContains(t, unit.Incomplete.Refs, "aws_s3_bucket_versioning.bucket")
 
-		// `fixed` is a direct reference the plan certifies; the HCL evaluation
-		// leaves `picked` open (through var.pick), so it keeps the plan's possible edges.
-		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]"}}}, ref("aws_s3_bucket_policy.fixed").Refs)
-		require.Nil(t, ref("aws_s3_bucket_policy.fixed").InferredRefs)
+		// The HCL evaluation leaves aws_s3_bucket_policy.bucket open (through
+		// var.pick): both policies keep the plan's possible edges.
+		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]"}}}, ref("aws_s3_bucket_policy.fixed").InferredRefs)
+		require.Nil(t, ref("aws_s3_bucket_policy.fixed").Refs)
 		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]", "aws_s3_bucket.logs[1]"}}},
 			ref("aws_s3_bucket_policy.picked").InferredRefs)
 		require.True(t, unit.Incomplete.Refs["aws_s3_bucket_policy.bucket"])
@@ -3864,8 +3863,8 @@ output "echo_sg" {
 		bucket := tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.main"}}}
 
 		alone := planUnit(NewOrchestrator()).ByID["aws_s3_bucket_public_access_block.main"]
-		require.Equal(t, bucket, alone.Refs, "a direct reference the plan leaves unknown is certain, with or without the registry")
-		require.Nil(t, alone.InferredRefs)
+		require.Nil(t, alone.Refs)
+		require.Equal(t, bucket, alone.InferredRefs, "without the scan's registry, the plan is alone")
 
 		o := NewOrchestrator()
 		o.SetAddressRegistry(reg)

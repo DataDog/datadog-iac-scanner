@@ -59,14 +59,11 @@ Resource = {
   path>]` lists the addresses this resource references. `inferred_refs` are
   the possible links (a literal that matches one of several instances, a plan
   reference that is not a direct reference to one instance, or one made by a
-  conditional module call). A plan reference is certain when its value is known
-  to be the target's identity, or when it is unknown, the reference is direct (a
-  resource or data source, or a variable or module output passing one on, to a
-  single instance) and the argument names the target's type, as for a literal
-  link: Plan JSON lists an expression's references, not its shape, so a template
-  embedding an ID reads like a bare reference. A plan reference to every
-  instance of a counted resource, or to a `terraform.*` pseudo type, stays
-  possible. `referenced_by` and
+  conditional module call). A plan reference is certain when the plan knows its
+  value and it is the target's identity. An unknown value stays possible: Plan
+  JSON lists an expression's references, not its shape, so
+  `"${aws_s3_bucket.b.id}-x"` reads like `aws_s3_bucket.b.id`. A plan scanned
+  with its HCL root takes the certain links of the HCL evaluation. `referenced_by` and
   `inferred_referenced_by` are the same edges read from the other side:
   `referenced_by[<from type>][<dotted path>]` lists the resources that reference
   this one.
