@@ -53,7 +53,6 @@ type hclRootEntry struct {
 // and the addresses its configuration declares.
 type hclRootEdges struct {
 	resources map[string]hclResourceEdges // resource ID -> its forward edges
-	openRefs  map[string]bool             // the root's incomplete.refs
 	// declared holds the root module's resource, data source and module call
 	// addresses ("aws_s3_bucket.logs", "data.aws_ami.a", "module.vpc").
 	declared map[string]bool
@@ -164,7 +163,6 @@ func newHCLRootEdges(
 	}
 	edges := &hclRootEdges{
 		resources:  make(map[string]hclResourceEdges, len(resources)+len(decls)),
-		openRefs:   maps.Clone(graph.edges.Incomplete.Refs),
 		declared:   make(map[string]bool, len(rootBlocks)),
 		unexpanded: unexpandedIDs(resources, graph.resIDs),
 	}
@@ -564,7 +562,7 @@ func (pidx *planIndex) mergeHCLEdges(ctx context.Context, unit *engine.ScopedUni
 			}
 		}
 		for _, attr := range slices.Sorted(maps.Keys(attrs)) {
-			if pidx.mergeHCLAttrEdges(ctx, unit, res, &hclEdges, attr, root, instances) {
+			if pidx.mergeHCLAttrEdges(ctx, unit, res, &hclEdges, attr, instances) {
 				resolvedKeys[res.Type+"."+attr] = true
 			}
 		}
@@ -590,7 +588,6 @@ func (pidx *planIndex) mergeHCLAttrEdges(
 	res *engine.ScopedResource,
 	hclEdges *hclResourceEdges,
 	attr string,
-	root *hclRootEdges,
 	instances map[string][]string,
 ) bool {
 	m := hclAttrMerge{
@@ -604,11 +601,10 @@ func (pidx *planIndex) mergeHCLAttrEdges(
 	}
 	m.expandTargets(instances, hclEdges.plainRefs[attr])
 	m.markIdentityContradictions(unit, res)
-	why := "the HCL evaluation leaves the reference open"
-	if !root.openRefs[hclEdges.resType+"."+attr] {
-		why = m.conflict(unit)
-	}
-	if why != "" {
+	// The HCL evaluation's edges of this instance are merged as HCL reports them,
+	// even when another instance of the type leaves the attribute open
+	// (incomplete.refs is per type and path): an HCL-only scan keeps them too.
+	if why := m.conflict(unit); why != "" {
 		log := logger.FromContext(ctx)
 		log.Debug().Str("resource", res.ID).Str("attribute", attr).Msgf("TFPlan: HCL edges not merged: %s", why)
 		return false

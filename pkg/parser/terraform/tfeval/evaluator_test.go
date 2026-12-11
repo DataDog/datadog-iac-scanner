@@ -5480,7 +5480,7 @@ resource "aws_cloudfront_distribution" "cdn" {
 }
 
 // literalArgNamesType: an argument names a resource type by its short name,
-// singular or plural, with or without an identifier, name, ARN or URL suffix,
+// singular or plural, with or without an identifier, name or ARN suffix,
 // spelled out for an abbreviated type, and by the identity arguments; an
 // argument naming something else does not.
 func TestLiteralArgNamesType(t *testing.T) {
@@ -5501,7 +5501,7 @@ func TestLiteralArgNamesType(t *testing.T) {
 		{"role_definition_resource_id", "azurerm_role_definition", true},
 		{"load_balancer_arn", "aws_lb", true},
 		{"load_balancer_arn", "aws_alb", true},
-		{"storage_share_url", "azurerm_storage_share", true},
+		{"policy_url", "aws_iam_policy", false},
 		{"load_balancer_arn", "aws_iam_role", false},
 		{"load_balancer", "aws_lb", false},
 	} {

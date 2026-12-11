@@ -3804,10 +3804,11 @@ output "echo_sg" {
 		}
 		require.NotContains(t, unit.Incomplete.Refs, "aws_s3_bucket_versioning.bucket")
 
-		// The HCL evaluation leaves aws_s3_bucket_policy.bucket open (through
-		// var.pick): both policies keep the plan's possible edges.
-		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]"}}}, ref("aws_s3_bucket_policy.fixed").InferredRefs)
-		require.Nil(t, ref("aws_s3_bucket_policy.fixed").Refs)
+		// The HCL evaluation confirms `fixed` and leaves `picked` open (through
+		// var.pick): each instance takes its own HCL edges, as an HCL scan does,
+		// though the type's bucket path stays open.
+		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]"}}}, ref("aws_s3_bucket_policy.fixed").Refs)
+		require.Nil(t, ref("aws_s3_bucket_policy.fixed").InferredRefs)
 		require.Equal(t, tfeval.TypedEdgeMap{"aws_s3_bucket": {"bucket": {"aws_s3_bucket.logs[0]", "aws_s3_bucket.logs[1]"}}},
 			ref("aws_s3_bucket_policy.picked").InferredRefs)
 		require.True(t, unit.Incomplete.Refs["aws_s3_bucket_policy.bucket"])

@@ -225,7 +225,9 @@ func LiteralMatchIsCertain(refType, refAttr, refProvider string, refRegion Effec
 // literalNameSuffixes: the bare name, or with a suffix such as "_id" or
 // "_names". The argument may also end with "_" and such a form, as in
 // `virtual_network_subnet_ids` for azurerm_subnet. `aws_iam_role` is named by
-// `role`, `role_id` or `role_arn`; `aws_cloudwatch_log_group` by `log_group_name`.
+// `role`, `role_id` or `role_arn`; `aws_cloudwatch_log_group` by `log_group_name`;
+// `aws_lb` and `aws_alb` by `load_balancer_arn` (a bare `load_balancer` names a
+// classic ELB).
 func literalArgNamesType(attr, resType string) bool {
 	// role_definition_resource_id is the one identity argument that names its
 	// type by a form the short names do not give (azurerm_role_definition).
@@ -271,7 +273,7 @@ const loadBalancerName = "load_balancer"
 // literalNameSuffixes are the suffixes an argument naming a resource by a short
 // type name may carry: the name itself, and its identifier, name or ARN, singular
 // or plural.
-var literalNameSuffixes = []string{"", "_id", "_ids", "_name", "_names", "_arn", "_arns", "_url"}
+var literalNameSuffixes = []string{"", "_id", "_ids", "_name", "_names", "_arn", "_arns"}
 
 // isAWSType reports whether resType is an AWS resource, which is region-scoped.
 func isAWSType(resType string) bool {

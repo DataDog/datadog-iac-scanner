@@ -58,12 +58,12 @@ Resource = {
 - `refs` are the links the scanner resolved: `refs[<type>][<dotted attribute
   path>]` lists the addresses this resource references. `inferred_refs` are
   the possible links (a literal that matches one of several instances, a plan
-  reference that is not a direct reference to one instance, or one made by a
-  conditional module call). A plan reference is certain when the plan knows its
+  reference whose value is unknown, or one made by a conditional module call). A plan reference is certain when the plan knows its
   value and it is the target's identity. An unknown value stays possible: Plan
   JSON lists an expression's references, not its shape, so
   `"${aws_s3_bucket.b.id}-x"` reads like `aws_s3_bucket.b.id`. A plan scanned
-  with its HCL root takes the certain links of the HCL evaluation. `referenced_by` and
+  with its HCL root takes, for each resource, the certain links the HCL
+  evaluation gives it. `referenced_by` and
   `inferred_referenced_by` are the same edges read from the other side:
   `referenced_by[<from type>][<dotted path>]` lists the resources that reference
   this one.
@@ -195,6 +195,9 @@ only when the edit is safe to make in the file:
   instantiated: no `count` or `for_each`, and not an instance of one;
 - the edit does not lie inside a `dynamic` block: the renderer refuses those,
   and uses the internal open-block record for that check.
+- the value set, and the value replaced or removed, are a string, a bool or a
+  non-negative number (or a list element for `remove`): lists, objects and
+  negative numbers are not rendered.
 
 A finding whose fix is refused still reports, without a fix.
 
