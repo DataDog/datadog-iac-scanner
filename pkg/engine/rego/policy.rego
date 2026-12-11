@@ -174,10 +174,19 @@ statement_condition(stmt) := cond if {
 } else := {}
 
 # condition_values(stmt, op, key) is the list of values of the condition of
-# stmt with operator op on key (a single value as a one item list). It is
-# undefined when the statement has no such condition. Compare the values as
-# text when the type may vary: a boolean true and the string "true" differ.
-condition_values(stmt, op, key) := _as_list(statement_condition(stmt)[op][key])
+# stmt with operator op on key (a single value as a one item list). Key names
+# are compared ignoring case, as IAM does, so aws:SecureTransport and
+# aws:securetransport are the same key. It is undefined when the statement has
+# no such condition. Compare the values as text when the type may vary: a
+# boolean true and the string "true" differ.
+condition_values(stmt, op, key) := values if {
+	values := [v |
+		some k, raw in statement_condition(stmt)[op]
+		lower(k) == lower(key)
+		some v in _as_list(raw)
+	]
+	count(values) > 0
+}
 
 # condition_is(stmt, op, key, value) is true when the condition of stmt with
 # operator op on key lists value, compared as text, so a boolean true and the
