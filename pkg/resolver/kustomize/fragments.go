@@ -95,7 +95,8 @@ func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
 		return nil
 	}
 	read, canonical := stoppable(ctx, p.planRead, p.canonical)
-	fragments := findFragments(ctx, append(append([]string(nil), p.dirs...), others...), read, canonical, p.fsys.Stat)
+	stat, same := stoppableFiles(ctx, p.fsys.Stat, os.SameFile)
+	fragments := findFragments(append(append([]string(nil), p.dirs...), others...), read, canonical, stat, same)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
 		return nil
@@ -263,11 +264,14 @@ func isKustomizationName(name string) bool {
 // which the planner never probes; a repository cloned from a file:// URL; an
 // entry that leaves the repository; a kustomization that cannot be read, whose
 // generator inputs cannot be read or that runs plugins; a kustomization file
-// name that resolves outside the repository, as a link out of it does; a
-// kept file it cannot stat or compare; or ctx ending first. A file is kept when the path of an
-// entry names it, by whatever spelling, link or case: stat tells.
-func findFragments(ctx context.Context, dirs []string, read func(string) ([]byte, error),
-	canonical func(string) (string, bool), stat func(string) (fs.FileInfo, error)) map[string]struct{} {
+// name that resolves outside the repository, as a link out of it does; or a
+// kept file it cannot stat or compare. A file is kept when the path of an entry
+// names it, by whatever spelling, link or case: stat and same tell. Once the
+// caller's context ends, read, canonical, stat and same stop doing I/O (see
+// stoppable and stoppableFiles), and the caller discards the result.
+func findFragments(dirs []string, read func(string) ([]byte, error),
+	canonical func(string) (string, bool), stat func(string) (fs.FileInfo, error),
+	same func(a, b fs.FileInfo) bool) map[string]struct{} {
 	f := &fragmentFinder{
 		read: read, canonical: canonical, nodes: map[string]plannedKustomization{},
 		kept: map[string]struct{}{}, candidates: map[string]struct{}{},
@@ -286,7 +290,7 @@ func findFragments(ctx context.Context, dirs []string, read func(string) ([]byte
 			return nil
 		}
 	}
-	return f.fragments(ctx, stat)
+	return f.fragments(stat, same)
 }
 
 type fragmentFinder struct {
@@ -380,18 +384,13 @@ func (f *fragmentFinder) keep(path string) {
 
 // fragments returns the candidates that are not a kept file. Two paths name
 // one file when they are equal or stat as the same file, as a hard link, a
-// case-insensitive or a normalization-insensitive filesystem allows. It
-// returns nil when a kept file cannot be compared: a filesystem that does not
-// serve the operating system's file information cannot tell a hard link. It
-// also returns nil once ctx ends, checked before every stat and comparison:
-// either can take long on a slow filesystem, and on Windows a comparison
-// opens the files.
-func (f *fragmentFinder) fragments(ctx context.Context, stat func(string) (fs.FileInfo, error)) map[string]struct{} {
+// case-insensitive or a normalization-insensitive filesystem allows. It returns
+// nil when a kept file cannot be compared: a filesystem that does not serve the
+// operating system's file information cannot tell a hard link.
+func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
+	same func(a, b fs.FileInfo) bool) map[string]struct{} {
 	bySize := map[int64][]fs.FileInfo{}
 	for p := range f.kept {
-		if ctx.Err() != nil {
-			return nil
-		}
 		info, err := stat(p)
 		if err != nil {
 			if isAbsent(err) {
@@ -399,45 +398,60 @@ func (f *fragmentFinder) fragments(ctx context.Context, stat func(string) (fs.Fi
 			}
 			return nil
 		}
-		if ctx.Err() != nil || !sameFile(info, info) {
+		if !selfComparable(info, same) {
 			return nil
 		}
 		bySize[info.Size()] = append(bySize[info.Size()], info)
 	}
 	out := map[string]struct{}{}
 	for p := range f.candidates {
-		if ctx.Err() != nil {
-			return nil
-		}
 		if _, kept := f.kept[p]; kept {
 			continue
 		}
 		info, err := stat(p)
-		if err != nil || !info.Mode().IsRegular() || sameAsAny(ctx, info, bySize[info.Size()]) {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		out[p] = struct{}{}
-	}
-	if ctx.Err() != nil {
-		return nil
+		kept := false
+		for _, o := range bySize[info.Size()] {
+			if same(info, o) {
+				kept = true
+				break
+			}
+		}
+		if !kept {
+			out[p] = struct{}{}
+		}
 	}
 	return out
 }
 
-// sameAsAny reports whether info is the same file as one of others. It
-// compares nothing once ctx ends and reports true, so the caller keeps the
-// file; the caller then returns nil.
-func sameAsAny(ctx context.Context, info fs.FileInfo, others []fs.FileInfo) bool {
-	for _, o := range others {
-		if ctx.Err() != nil || sameFile(info, o) {
-			return true
-		}
-	}
-	return false
+// selfComparable reports whether same can compare info with itself, which
+// tells a FileInfo that os.SameFile does not serve.
+func selfComparable(info fs.FileInfo, same func(a, b fs.FileInfo) bool) bool {
+	return same(info, info)
 }
 
-// sameFile is os.SameFile; tests count the comparisons through it.
-var sameFile = os.SameFile
+// stoppableFiles makes stat and same do no work once ctx has ended, as stoppable
+// does for read and canonical: stat then returns ctx.Err(), and same answers
+// that the files are the same, so the caller keeps the file it compares. The
+// caller discards its result once ctx has ended.
+func stoppableFiles(ctx context.Context, stat func(string) (fs.FileInfo, error),
+	same func(a, b fs.FileInfo) bool) (stopStat func(string) (fs.FileInfo, error), stopSame func(a, b fs.FileInfo) bool) {
+	stopStat = func(p string) (fs.FileInfo, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return stat(p)
+	}
+	stopSame = func(a, b fs.FileInfo) bool {
+		if ctx.Err() != nil {
+			return true
+		}
+		return same(a, b)
+	}
+	return stopStat, stopSame
+}
 
 // isAbsoluteEntry reports whether Kustomize does not join entry to its
 // directory: an absolute path, or on Windows one with a volume. The planner
