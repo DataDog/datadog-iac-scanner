@@ -79,23 +79,162 @@ has_wildcard_resource(stmt) if {
 	r == "*"
 }
 
-# unconditional(res, doc_attr, stmt_idx) is true when statement stmt_idx of
-# the policy document computed.doc_attr of res has no Condition and no
-# Condition that is unknown.
-unconditional(res, doc_attr, stmt_idx) if {
-	stmt := res.computed[doc_attr].Statement[stmt_idx]
-	not _has_condition(stmt)
-	not dd.has_unknown_under(res, "computed", [doc_attr, "Statement", stmt_idx, "Condition"])
+# action_matches(pattern, action) is true when the IAM action pattern matches
+# the action name, ignoring case. As in IAM, the pattern may use the * and ?
+# wildcards: s3:Get* matches s3:GetObject, and * matches every action.
+action_matches(pattern, action) if {
+	# Only IAM's * and ? wildcards reach glob.match, as in
+	# _iam_stringlike_matches_anonymous.
+	regex.match(`^[A-Za-z0-9:*?_.-]+$`, pattern)
+	glob.match(lower(pattern), [], lower(action))
 }
 
-_has_condition(stmt) if count(_condition(stmt)) > 0
+# allows_action(stmt, action) is true when the Allow statement stmt grants the
+# IAM action name action, such as s3:GetObject: one of its Action patterns
+# matches it, or, for a statement with NotAction, none of its patterns does.
+allows_action(stmt, action) if {
+	is_allow(stmt)
+	some pattern in _as_list(stmt.Action)
+	is_string(pattern)
+	action_matches(pattern, action)
+}
 
-# _condition(stmt) is the Condition block of a policy statement, under either
-# key case, or {} when it has none.
-_condition(stmt) := cond if {
+allows_action(stmt, action) if {
+	is_allow(stmt)
+	stmt.NotAction
+	not _matches_any_action(stmt.NotAction, action)
+}
+
+_matches_any_action(patterns, action) if {
+	some pattern in _as_list(patterns)
+	is_string(pattern)
+	action_matches(pattern, action)
+}
+
+# allows_all_actions(stmt) is true when the Allow statement stmt grants every
+# action with Action "*".
+allows_all_actions(stmt) if {
+	is_allow(stmt)
+	"*" in _as_list(stmt.Action)
+}
+
+# allows_action_family(stmt, service, verb) is true when the Allow statement stmt
+# grants some action of service whose name starts with verb, such as delete for
+# s3:DeleteObject or s3:DeleteBucket. The name of an action is matched as an IAM
+# glob: the literal part of its pattern before the first wildcard must start with
+# verb, or be a prefix of it (s3:* and s3:Del* both name a delete action). A
+# NotAction statement grants the family unless its NotAction covers the family.
+allows_action_family(stmt, service, verb) if {
+	is_allow(stmt)
+	some pattern in _as_list(stmt.Action)
+	is_string(pattern)
+	_pattern_names_family(lower(pattern), lower(service), lower(verb))
+}
+
+allows_action_family(stmt, service, verb) if {
+	is_allow(stmt)
+	stmt.NotAction
+	not _matches_any_action(stmt.NotAction, sprintf("%s:%s*", [service, verb]))
+}
+
+_pattern_names_family("*", _, _)
+
+_pattern_names_family(pattern, service, verb) if {
+	startswith(pattern, sprintf("%s:", [service]))
+	literal := _literal_prefix(substring(pattern, count(service) + 1, -1))
+	startswith(literal, verb)
+}
+
+_pattern_names_family(pattern, service, verb) if {
+	startswith(pattern, sprintf("%s:", [service]))
+	literal := _literal_prefix(substring(pattern, count(service) + 1, -1))
+	startswith(verb, literal)
+}
+
+_literal_prefix(name) := split(split(name, "*")[0], "?")[0]
+
+# allows_service_wildcard(stmt) is true when the Allow statement stmt grants every
+# action of a service ("<service>:*") or every action ("*").
+allows_service_wildcard(stmt) if {
+	is_allow(stmt)
+	some act in _as_list(stmt.Action)
+	act == "*"
+}
+
+allows_service_wildcard(stmt) if {
+	is_allow(stmt)
+	some act in _as_list(stmt.Action)
+	is_string(act)
+	endswith(act, ":*")
+}
+
+# action_in_service(stmt, service) is true when an Action of stmt is an action
+# of service, such as s3:GetObject or s3:*, or the "*" wildcard, which covers
+# every service.
+action_in_service(stmt, _) if {
+	some act in _as_list(stmt.Action)
+	is_string(act)
+	lower(act) == "*"
+}
+
+action_in_service(stmt, service) if {
+	some act in _as_list(stmt.Action)
+	is_string(act)
+	startswith(lower(act), sprintf("%s:", [lower(service)]))
+}
+
+# has_not_action(stmt) is true when stmt has a NotAction instead of an Action.
+has_not_action(stmt) if stmt.NotAction
+
+# aws_principal(stmt) is the value of Principal.AWS of stmt, or null when it has
+# none.
+aws_principal(stmt) := object.get(stmt, ["Principal", "AWS"], null)
+
+# has_wildcard_service_principal(stmt) is true when Principal.Service of stmt is
+# or lists "*".
+has_wildcard_service_principal(stmt) if _is_or_lists_wildcard(object.get(stmt, ["Principal", "Service"], null))
+
+# has_non_aws_principal(stmt) is true when stmt grants to principals other than
+# AWS accounts and roles: NotPrincipal grants every principal but those listed,
+# and a Principal of another type, such as Service, names other principals.
+has_non_aws_principal(stmt) if stmt.NotPrincipal
+
+has_non_aws_principal(stmt) if {
+	is_object(object.get(stmt, "Principal", null))
+	some principal_type, _ in stmt.Principal
+	principal_type != "AWS"
+}
+
+# unscoped(res, doc_attr, stmt_idx) is true when statement stmt_idx of the
+# policy document computed.doc_attr of res does not limit its principal by a
+# condition (see principal_scoped_by_condition), and no Condition of it is
+# unknown. A condition that does not limit the caller, such as one on
+# aws:SecureTransport, leaves the statement public, so it does not count.
+unscoped(res, doc_attr, stmt_idx) if {
+	stmt := res.computed[doc_attr].Statement[stmt_idx]
+	not dd.has_unknown_under(res, "computed", [doc_attr, "Statement", stmt_idx, "Condition"])
+	not principal_scoped_by_condition(stmt)
+}
+
+# statement_condition(stmt) is the Condition block of a policy statement, under
+# either key case, or {} when it has none.
+statement_condition(stmt) := cond if {
 	cond := object.get(stmt, "Condition", object.get(stmt, "condition", null))
 	is_object(cond)
 } else := {}
+
+# condition_values(stmt, op, key) is the list of values of the condition of
+# stmt with operator op on key (a single value as a one item list). It is
+# undefined when the statement has no such condition.
+condition_values(stmt, op, key) := _as_list(statement_condition(stmt)[op][key])
+
+# condition_has_value(stmt, op, key, value) is true when a value of the
+# condition of stmt with operator op on key equals value once printed as text,
+# so the boolean true and the string "true" match alike.
+condition_has_value(stmt, op, key, value) if {
+	some v in condition_values(stmt, op, key)
+	sprintf("%v", [v]) == sprintf("%v", [value])
+}
 
 # is_managed_kms_alias matches an AWS managed KMS alias at the exact alias or
 # ARN ":alias/..." boundary (never matching customer aliases containing it).
@@ -258,6 +397,7 @@ principal_scoping_condition_keys := {
 	"aws:PrincipalOrgPaths",
 	"aws:PrincipalServiceName",
 	"aws:PrincipalServiceNamesList",
+	"kms:CallerAccount",
 }
 
 _principal_scoping_condition_keys_lower contains lower(k) if some k in principal_scoping_condition_keys
@@ -271,7 +411,7 @@ _principal_scoping_condition_keys_lower contains lower(k) if some k in principal
 # "*", be an unrestricted CIDR, be an IAM policy variable, or match anonymous
 # callers (see is_unrestricted_iam_account_condition).
 principal_scoped_by_condition(stmt) if {
-	some op, block in _condition(stmt)
+	some op, block in statement_condition(stmt)
 	some key, value in block
 	op_normalized := lower(regex.replace(op, `^(?:ForAllValues:|ForAnyValue:)`, ""))
 	some family in {"string", "arn", "ipaddress"}
@@ -308,7 +448,7 @@ _forallvalues_operator_is_safe(op, _, _) if {
 
 _forallvalues_operator_is_safe(op, key, stmt) if {
 	startswith(lower(op), "forallvalues:")
-	null_block := _condition(stmt).Null
+	null_block := statement_condition(stmt).Null
 	some null_key, null_value in null_block
 	lower(null_key) == lower(key)
 	some v in _as_list(null_value)

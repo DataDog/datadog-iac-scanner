@@ -304,6 +304,7 @@ test_principal_scoped_by_condition if {
 # P-3: service principals scope a wildcard principal, and CIDRs that together
 # cover a whole address family do not.
 test_principal_scoped_by_service_and_address_family if {
+	dd_policy.principal_scoped_by_condition({"Condition": {"StringEquals": {"kms:CallerAccount": "123456789012"}}})
 	dd_policy.principal_scoped_by_condition({"Condition": {"StringEquals": {"aws:PrincipalServiceName": "lambda.amazonaws.com"}}})
 	dd_policy.principal_scoped_by_condition({"Condition": {"ForAnyValue:StringEquals": {"aws:PrincipalServiceNamesList": ["lambda.amazonaws.com"]}}})
 	dd_policy.principal_scoped_by_condition({"Condition": {"IpAddress": {"aws:SourceIp": ["10.0.0.0/8"]}}})
@@ -487,21 +488,97 @@ test_azure_web_app_types if {
 	not "azurerm_linux_function_app" in dd_policy.azure_web_app_types
 }
 
-test_unconditional if {
-	# The Condition key is read under either case, and Statement may be a list of
-	# values under any key.
-	not dd_policy.unconditional({"computed": {"policy_doc": {"Statement": [{"Effect": "Allow", "condition": {"Bool": {"aws:SecureTransport": "true"}}}]}}}, "policy_doc", 0)
+test_unscoped if {
+	# A condition that does not limit the caller, such as SecureTransport, leaves
+	# the statement public. The Condition key is read under either case.
+	dd_policy.unscoped({"computed": {"policy_doc": {"Statement": [{"Effect": "Allow", "condition": {"Bool": {"aws:SecureTransport": "true"}}}]}}}, "policy_doc", 0)
 	doc := {"Statement": [
 		{"Effect": "Allow"},
 		{"Effect": "Allow", "Condition": {"Bool": {"aws:SecureTransport": "true"}}},
+		{"Effect": "Allow", "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}},
 		{"Effect": "Allow", "Condition": {}},
 	]}
 	res := {"computed": {"policy_doc": doc}}
-	dd_policy.unconditional(res, "policy_doc", 0)
-	not dd_policy.unconditional(res, "policy_doc", 1)
-	dd_policy.unconditional(res, "policy_doc", 2)
+	dd_policy.unscoped(res, "policy_doc", 0)
+	dd_policy.unscoped(res, "policy_doc", 1)
+	not dd_policy.unscoped(res, "policy_doc", 2)
+	dd_policy.unscoped(res, "policy_doc", 3)
 
 	# A Condition that is not known may limit the statement.
 	unknown := {"computed": {"policy_doc": {"Statement": [{"Effect": "Allow"}]}}, "computed_unknowns": {"policy_doc": {"Statement": [{"Condition": true}]}}}
-	not dd_policy.unconditional(unknown, "policy_doc", 0)
+	not dd_policy.unscoped(unknown, "policy_doc", 0)
+}
+
+test_action_matches_iam_globs if {
+	dd_policy.action_matches("s3:Get*", "s3:GetObject")
+	dd_policy.action_matches("S3:GETOBJECT", "s3:GetObject")
+	dd_policy.action_matches("s3:Get?bject", "s3:GetObject")
+	dd_policy.action_matches("s3:*", "s3:PutObject")
+	dd_policy.action_matches("*", "kms:Decrypt")
+	not dd_policy.action_matches("s3:Get*", "s3:PutObject")
+	not dd_policy.action_matches("s3:GetBucketAcl", "s3:GetObject")
+	not dd_policy.action_matches("s3:GetObject", "s3:GetObjectAcl")
+	not dd_policy.action_matches("kms:*", "s3:GetObject")
+}
+
+test_allows_action if {
+	dd_policy.allows_action({"Effect": "Allow", "Action": ["s3:Get*"]}, "s3:GetObject")
+	dd_policy.allows_action({"Action": "*"}, "iam:PassRole")
+	dd_policy.allows_action({"Effect": "Allow", "Action": "iam:*"}, "iam:PassRole")
+	not dd_policy.allows_action({"Effect": "Deny", "Action": "*"}, "s3:GetObject")
+	not dd_policy.allows_action({"Effect": "Allow", "Action": "s3:GetBucketAcl"}, "s3:GetObject")
+
+	# NotAction grants every action its patterns do not match.
+	dd_policy.allows_action({"Effect": "Allow", "NotAction": "s3:PutObject"}, "s3:GetObject")
+	not dd_policy.allows_action({"Effect": "Allow", "NotAction": ["s3:*"]}, "s3:GetObject")
+}
+
+test_allows_action_family if {
+	dd_policy.allows_action_family({"Action": "s3:DeleteBucket"}, "s3", "delete")
+	dd_policy.allows_action_family({"Action": ["s3:Del*"]}, "s3", "delete")
+	dd_policy.allows_action_family({"Action": "*"}, "s3", "delete")
+	dd_policy.allows_action_family({"Action": "S3:*"}, "s3", "put")
+	not dd_policy.allows_action_family({"Action": "s3:GetObject"}, "s3", "delete")
+	not dd_policy.allows_action_family({"Action": "s3:Put*"}, "s3", "delete")
+	not dd_policy.allows_action_family({"Effect": "Deny", "Action": "s3:*"}, "s3", "delete")
+	not dd_policy.allows_action_family({"Action": "ec2:*"}, "s3", "delete")
+	dd_policy.allows_action_family({"NotAction": "s3:GetObject"}, "s3", "delete")
+	not dd_policy.allows_action_family({"NotAction": "s3:Delete*"}, "s3", "delete")
+}
+
+test_allows_service_wildcard if {
+	dd_policy.allows_service_wildcard({"Action": "*"})
+	dd_policy.allows_service_wildcard({"Action": ["oss:*"]})
+	not dd_policy.allows_service_wildcard({"Action": "oss:Get*"})
+	not dd_policy.allows_service_wildcard({"Effect": "Deny", "Action": "*"})
+}
+
+test_allows_all_actions_and_service if {
+	dd_policy.allows_all_actions({"Action": ["*"]})
+	not dd_policy.allows_all_actions({"Action": "s3:*"})
+	dd_policy.action_in_service({"Action": "*"}, "s3")
+	dd_policy.action_in_service({"Action": ["S3:GetObject"]}, "s3")
+	not dd_policy.action_in_service({"Action": "ec2:*"}, "s3")
+	dd_policy.has_not_action({"NotAction": "s3:GetObject"})
+	not dd_policy.has_not_action({"Action": "s3:GetObject"})
+}
+
+test_condition_values_and_has_value if {
+	dd_policy.condition_has_value({"Condition": {"Bool": {"aws:SecureTransport": false}}}, "Bool", "aws:SecureTransport", "false")
+	dd_policy.condition_has_value({"Condition": {"Bool": {"aws:SecureTransport": "false"}}}, "Bool", "aws:SecureTransport", "false")
+	dd_policy.condition_has_value({"Condition": {"Bool": {"aws:SecureTransport": ["true"]}}}, "Bool", "aws:SecureTransport", "true")
+	not dd_policy.condition_has_value({"Condition": {"Bool": {"aws:SecureTransport": "true"}}}, "Bool", "aws:SecureTransport", "false")
+	not dd_policy.condition_has_value({"Condition": {"Bool": {"aws:SecureTransport": "true"}}}, "StringEquals", "aws:SecureTransport", "true")
+	count(dd_policy.condition_values({"Condition": {"StringEquals": {"sts:ExternalId": "x"}}}, "StringEquals", "sts:ExternalId")) == 1
+	not dd_policy.condition_values({}, "Bool", "aws:MultiFactorAuthPresent")
+}
+
+test_principal_accessors if {
+	dd_policy.aws_principal({"Principal": {"AWS": "*"}}) == "*"
+	dd_policy.aws_principal({"Principal": "*"}) == null
+	dd_policy.has_wildcard_service_principal({"Principal": {"Service": ["*"]}})
+	not dd_policy.has_wildcard_service_principal({"Principal": {"AWS": "*"}})
+	dd_policy.has_non_aws_principal({"NotPrincipal": {"AWS": "arn:aws:iam::123456789012:root"}})
+	dd_policy.has_non_aws_principal({"Principal": {"Service": "s3.amazonaws.com"}})
+	not dd_policy.has_non_aws_principal({"Principal": {"AWS": "arn:aws:iam::123456789012:root"}})
 }
