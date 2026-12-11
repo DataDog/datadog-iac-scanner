@@ -18,6 +18,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/google/uuid"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -265,4 +266,39 @@ func TestPlanLinkCertainty(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPlanRootOutputValues: a root output whose value is not a constant takes
+// the value Terraform plans when no part of it is unknown, and stays unknown
+// otherwise; a sensitive output's value is not read.
+func TestPlanRootOutputValues(t *testing.T) {
+	plan := `{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "planned_values": {"outputs": {
+    "known": {"sensitive": false, "value": true},
+    "secret": {"sensitive": true, "value": "s"}
+  }, "root_module": {}},
+  "output_changes": {
+    "known": {"actions": ["create"], "before": null, "after": true, "after_unknown": false},
+    "pending": {"actions": ["create"], "before": null, "after_unknown": true},
+    "secret": {"actions": ["create"], "before": null, "after": "s", "after_unknown": false}
+  },
+  "variables": {"expose": {"value": true}},
+  "configuration": {"root_module": {"outputs": {
+    "known": {"expression": {"references": ["var.expose"]}},
+    "pending": {"expression": {"references": ["aws_s3_bucket.b.arn", "aws_s3_bucket.b"]}},
+    "secret": {"sensitive": true, "expression": {"references": ["var.s"]}}
+  }}}
+}`
+	unit := planCertaintyUnit(t, plan)
+	byName := map[string]*engine.ScopedResource{}
+	for _, r := range unit.Resources[tfeval.ScopedTypeOutput] {
+		byName[r.Name] = r
+	}
+	require.Equal(t, true, byName["known"].Attrs[planAttrValue])
+	require.Nil(t, byName["known"].Unknowns)
+	require.NotContains(t, byName["pending"].Attrs, planAttrValue)
+	require.Equal(t, true, byName["pending"].Unknowns[planAttrValue])
+	require.NotContains(t, byName["secret"].Attrs, planAttrValue)
 }

@@ -48,6 +48,7 @@ const (
 )
 
 type planIndex struct {
+	rootOutputVals     map[string]any // root output name -> value Terraform plans as known
 	deletedAddrs       map[string]bool
 	afterUnknownByAddr map[string]any
 	// providerKeyByID is each resource's provider configuration key, from
@@ -247,6 +248,7 @@ func newPlanIndex(plan *tfjson.Plan, cfgMeta planRawConfigMeta) *planIndex {
 		openedBy:           make(map[string]map[string]bool),
 		contradicted:       make(map[string]map[string]bool),
 	}
+	pidx.rootOutputVals = plannedRootOutputs(plan)
 	for _, rc := range plan.ResourceChanges {
 		if rc == nil || rc.Change == nil || rc.DeposedKey != "" {
 			continue
@@ -260,6 +262,27 @@ func newPlanIndex(plan *tfjson.Plan, cfgMeta planRawConfigMeta) *planIndex {
 		}
 	}
 	return pidx
+}
+
+// plannedRootOutputs returns the root outputs whose value Terraform plans as
+// known: planned_values.outputs holds the value, and output_changes must say
+// that no part of its after is unknown (after_unknown is false; a value with
+// unknown parts has an object there). A sensitive output's value is not kept.
+func plannedRootOutputs(plan *tfjson.Plan) map[string]any {
+	if plan.PlannedValues == nil {
+		return nil
+	}
+	out := make(map[string]any)
+	for name, o := range plan.PlannedValues.Outputs {
+		if o == nil || o.Sensitive || o.Value == nil {
+			continue
+		}
+		if ch := plan.OutputChanges[name]; ch == nil || ch.AfterUnknown != false {
+			continue
+		}
+		out[name] = o.Value
+	}
+	return out
 }
 
 func (pidx *planIndex) assignID(addr string) string {
@@ -1155,6 +1178,8 @@ func (pidx *planIndex) attachPlanConfigOutputs(
 				} else {
 					attrs[planAttrValue] = out.Expression.ConstantValue
 				}
+			} else if v, ok := pidx.rootOutputVals[name]; ok && modAddr == "" {
+				attrs[planAttrValue] = v
 			} else if !pidx.explicitNullExprs[outKey] {
 				unknowns = map[string]any{planAttrValue: true}
 			}
