@@ -55,19 +55,10 @@ type sourceCache struct {
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
-	// transient makes resolveBoth resolve every path afresh, and loadForPlan
-	// count the bytes it serves without keeping them in files. seen holds
-	// the files another cache already served, as it served them: serving one
-	// again charges nothing, and fails unless the file is still what that
-	// cache served.
-	transient bool
-	seen      map[string]servedFile
 	// read holds the files planRead served: the kustomizations the planner
-	// read, which the renders read in turn. A transient cache records in it
-	// those it reads, and in want those another cache read: the pass must
-	// read each again, unchanged, since what they listed decided what the
-	// renders did not replace.
-	read, want map[string]struct{}
+	// read, which the fragment pass reads again, unchanged, since what they
+	// listed decided what the renders did not replace.
+	read map[string]struct{}
 }
 
 // servedFile identifies the bytes a cache served for a file.
@@ -120,24 +111,21 @@ func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 	a.cache.mu.Lock()
 	resolved, cached := a.cache.resolved[orig]
 	a.cache.mu.Unlock()
-	// The fragment pass resolves few paths, after the renders: each is
-	// resolved as it is used, not as it was first.
-	cached = cached && !a.cache.transient
 	if !cached {
-		abs = a.realPath(orig)
+		abs = realPath(a.fsys, orig)
 		a.cache.mu.Lock()
 		a.cache.resolved[orig] = abs
 		a.cache.mu.Unlock()
 	} else {
 		abs = resolved
 	}
-	if !a.inside(abs) {
+	if !inside(a.root, abs) {
 		return "", abs, false
 	}
 	lookup = a.spell(orig, abs)
 	// A spelling saved or cached earlier may have been relinked since:
 	// confinement holds for the path read, so it must still lead to abs.
-	if lookup != abs && (cached || lookup != orig) && a.realPath(lookup) != abs {
+	if lookup != abs && (cached || lookup != orig) && realPath(a.fsys, lookup) != abs {
 		return "", abs, false
 	}
 	return lookup, abs, true
@@ -145,19 +133,19 @@ func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 
 // realPath returns the symlink-free form of p, or of its directory joined to
 // its name when p names no file.
-func (a *adapter) realPath(p string) string {
-	if resolved, err := vfs.RealPath(a.fsys, p); err == nil {
+func realPath(fsys vfs.FS, p string) string {
+	if resolved, err := vfs.RealPath(fsys, p); err == nil {
 		return resolved
 	}
-	if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(p)); err == nil {
+	if resolved, err := vfs.RealPath(fsys, filepath.Dir(p)); err == nil {
 		return filepath.Join(resolved, filepath.Base(p))
 	}
 	return p
 }
 
 // inside reports whether the canonical path abs lies inside the confinement root.
-func (a *adapter) inside(abs string) bool {
-	return abs == a.root || strings.HasPrefix(abs, a.root+string(filepath.Separator))
+func inside(root, abs string) bool {
+	return abs == root || strings.HasPrefix(abs, root+string(filepath.Separator))
 }
 
 // spell returns the spelling to read orig through, given its canonical form.
@@ -168,14 +156,21 @@ func (a *adapter) spell(orig, canon string) string {
 	if c.spelled == nil {
 		c.spelled = map[string]string{}
 	}
+	return spellThrough(c.spelled, orig, canon)
+}
+
+// spellThrough returns the spelling to read orig through, given its canonical
+// form canon, and records in spelled, which must not be nil, the first spelling
+// that reached canon.
+func spellThrough(spelled map[string]string, orig, canon string) string {
 	if orig != canon {
-		if _, seen := c.spelled[canon]; !seen {
-			c.spelled[canon] = orig
+		if _, seen := spelled[canon]; !seen {
+			spelled[canon] = orig
 		}
 		return orig
 	}
 	for p := orig; ; {
-		if s, ok := c.spelled[p]; ok {
+		if s, ok := spelled[p]; ok {
 			rel, err := filepath.Rel(p, orig)
 			if err != nil {
 				return orig
@@ -310,7 +305,7 @@ func (a *adapter) planRead(p string) ([]byte, error) {
 			a.cache.mu.Unlock()
 		}
 		return content, err
-	case a.inside(abs):
+	case inside(a.root, abs):
 		// Its spelling was relinked: the file may exist, elsewhere.
 		return nil, &planReadError{err: errChanged}
 	}
@@ -325,9 +320,6 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 	defer c.mu.Unlock()
 	if content, ok := c.files[abs]; ok {
 		return content, nil
-	}
-	if want, seen := c.seen[abs]; seen {
-		return a.reread(lookup, want)
 	}
 	info, err := a.fsys.Stat(lookup)
 	switch {
@@ -345,26 +337,7 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 		return nil, &planReadError{err: err}
 	}
 	c.served += int64(len(content))
-	if !c.transient {
-		c.files[abs] = content
-	}
-	return content, nil
-}
-
-// reread serves again a file another cache served, charging nothing, and
-// fails unless it is still the file that cache served. a.cache.mu is held.
-func (a *adapter) reread(lookup string, want servedFile) ([]byte, error) {
-	info, err := a.fsys.Stat(lookup)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != want.size {
-		return nil, &planReadError{err: errChanged}
-	}
-	content, err := a.fsys.ReadFile(lookup)
-	if err != nil {
-		return nil, &planReadError{err: err}
-	}
-	if sha256.Sum256(content) != want.sum {
-		return nil, &planReadError{err: errChanged}
-	}
+	c.files[abs] = content
 	return content, nil
 }
 

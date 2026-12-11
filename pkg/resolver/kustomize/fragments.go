@@ -13,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
-	"sigs.k8s.io/kustomize/api/types"
 )
 
 // Fragments returns the files the kustomizations of the repository load only
@@ -30,7 +29,7 @@ import (
 func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]struct{} {
 	ctx, cancel := context.WithTimeout(ctx, fragmentsTimeout)
 	defer cancel()
-	p := &fragmentPass{fsys: r.fsys, root: r.confine, cache: r.cache, dirs: dirs}
+	p := r.newFragmentPass(dirs)
 	done := make(chan map[string]struct{}, 1)
 	go func() { done <- p.run(ctx) }()
 	select {
@@ -43,33 +42,66 @@ func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]stru
 }
 
 // fragmentPass is the work of Fragments, which a filesystem call that never
-// returns can hold forever. So it holds nothing of the renderer once it has
-// started: it reads through its own adapter, which keeps none of the bytes it
-// reads, and holds only the paths it found and the entries of the
-// kustomizations it read, not their decoding.
+// returns can hold forever. So it holds nothing of the renderer: the renders
+// hand it the digests of the files they served, the kustomizations the planner
+// read and the budget they left, and it keeps no bytes of its own. It reads
+// through its own spellings and budget, and checks the digests of what the
+// renders served before it serves it again.
 type fragmentPass struct {
-	fsys  vfs.FS
-	root  string
-	cache *sourceCache // the renderer's, until the pass has started
-	dirs  []string
+	fsys    vfs.FS
+	root    string
+	dirs    []string
+	maxFile int64
+	// budget is the bytes served so far: the renders' and then the pass's.
+	budget int64
+	// seen holds the digests of the files the renders served, as they served
+	// them: a file in it is served again only unchanged, and charges nothing.
+	seen map[string]servedFile
+	// planned holds the kustomizations the planner read, which the pass must
+	// read again: what they list decided what the renders did not replace.
+	planned map[string]struct{}
+	// read holds the files the pass read, and spelled the spellings it met.
+	read    map[string]struct{}
+	spelled map[string]string
+}
+
+// newFragmentPass hands the renders' state over to a new pass. It copies what
+// it takes, digests and names only, and the renderer's lock is held just for
+// the copy.
+func (r *Renderer) newFragmentPass(dirs []string) *fragmentPass {
+	c := r.cache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := &fragmentPass{
+		fsys: r.fsys, root: r.confine, dirs: dirs, maxFile: c.maxFile, budget: c.served,
+		seen: make(map[string]servedFile, len(c.files)), planned: map[string]struct{}{},
+		read: map[string]struct{}{}, spelled: map[string]string{},
+	}
+	for f, content := range c.files {
+		p.seen[f] = servedFile{size: int64(len(content)), sum: sha256.Sum256(content)}
+	}
+	for f := range c.read {
+		if _, ok := p.seen[f]; ok {
+			p.planned[f] = struct{}{}
+		}
+	}
+	maps.Copy(p.spelled, c.spelled)
+	return p
 }
 
 func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
-	a := p.adapter()
 	others, err := kustomizationDirs(ctx, p.fsys, p.root)
 	if err != nil {
 		return nil
 	}
-	read, canonical := stoppable(ctx, a.planRead, a.resolve)
+	read, canonical := stoppable(ctx, p.planRead, p.canonical)
 	fragments := findFragments(ctx, append(append([]string(nil), p.dirs...), others...), read, canonical, p.fsys.Stat)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
 		return nil
 	}
-	a.cache.mu.Lock()
-	defer a.cache.mu.Unlock()
-	for f := range a.cache.want {
-		if _, ok := a.cache.read[f]; !ok {
+	for f := range p.planned {
+		if _, ok := p.read[f]; !ok {
 			// Moved or relinked since: what it listed is unread.
 			return nil
 		}
@@ -77,36 +109,94 @@ func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
 	return fragments
 }
 
-// adapter returns the pass's adapter and lets go of the renderer's cache. The
-// adapter keeps no bytes, so a kustomization the planner or the renders read
-// is read again, though charged once against the budget they left, and
-// through the symlinked spellings they met: a view may serve it only there.
-// It keeps their digests instead: a file they read that changed since, or is
-// gone, is unreadable to the pass, and a kustomization the planner read that
-// the pass does not read again, as a relink leaves, makes it drop nothing:
-// what such a file listed decided what stays in the raw scan. Its lock is its
-// own, held while it reads, so a read of the pass that never returns leaves
-// Source and Release free; a render's own stalled read does not.
-func (p *fragmentPass) adapter() *adapter {
-	c := p.cache
-	p.cache = nil
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	seen := make(map[string]servedFile, len(c.files))
-	for f, content := range c.files {
-		seen[f] = servedFile{size: int64(len(content)), sum: sha256.Sum256(content)}
+// canonical returns the absolute, symlink-free form of path when it lies inside
+// the repository, as the planner's canonical function does.
+func (p *fragmentPass) canonical(path string) (string, bool) {
+	_, abs, ok := p.resolve(path)
+	return abs, ok
+}
+
+// resolve returns the spelling to read path through, with its absolute,
+// symlink-free form, and whether path lies inside the repository and the
+// spelling still leads there. Nothing is cached: a link may have changed since
+// a render resolved the path.
+func (p *fragmentPass) resolve(path string) (lookup, abs string, ok bool) {
+	orig, err := p.fsys.Abs(path)
+	if err != nil {
+		return "", "", false
 	}
-	want := map[string]struct{}{}
-	for f := range c.read {
-		if _, ok := seen[f]; ok {
-			want[f] = struct{}{}
+	orig = filepath.Clean(orig)
+	abs = realPath(p.fsys, orig)
+	if !inside(p.root, abs) {
+		return "", abs, false
+	}
+	lookup = spellThrough(p.spelled, orig, abs)
+	// A spelling saved earlier may have been relinked since: confinement holds
+	// for the path read, so it must still lead to abs.
+	if lookup != abs && lookup != orig && realPath(p.fsys, lookup) != abs {
+		return "", abs, false
+	}
+	return lookup, abs, true
+}
+
+// planRead reads path for the planner, as the renders' BoundedRead does.
+func (p *fragmentPass) planRead(path string) ([]byte, error) {
+	lookup, abs, ok := p.resolve(path)
+	switch {
+	case ok:
+		content, err := p.load(abs, lookup)
+		if err == nil {
+			p.read[abs] = struct{}{}
 		}
+		return content, err
+	case inside(p.root, abs):
+		// Its spelling was relinked: the file may exist, elsewhere.
+		return nil, &planReadError{err: errChanged}
 	}
-	return &adapter{fsys: p.fsys, root: p.root, reads: map[string]struct{}{}, cache: &sourceCache{
-		files: map[string][]byte{}, kusts: map[string]*types.Kustomization{}, served: c.served,
-		maxFile: c.maxFile, resolved: map[string]string{}, spelled: maps.Clone(c.spelled),
-		transient: true, seen: seen, want: want,
-	}}
+	return nil, fs.ErrNotExist
+}
+
+// load returns the bytes of abs, read through lookup. A file the renders served
+// is served again only when it is still what they served, and charges nothing;
+// any other is charged to the budget, under the same limits as a render.
+func (p *fragmentPass) load(abs, lookup string) ([]byte, error) {
+	if want, seen := p.seen[abs]; seen {
+		return p.reread(lookup, want)
+	}
+	info, err := p.fsys.Stat(lookup)
+	switch {
+	case err != nil && isAbsent(err):
+		return nil, fs.ErrNotExist
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular(), info.Size() > p.maxFile:
+		return nil, errRefused
+	case p.budget+info.Size() > maxServedBytes:
+		return nil, errRefused
+	}
+	content, err := p.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, &planReadError{err: err}
+	}
+	p.budget += int64(len(content))
+	return content, nil
+}
+
+// reread serves again a file the renders served, and fails unless it is still
+// the file they served.
+func (p *fragmentPass) reread(lookup string, want servedFile) ([]byte, error) {
+	info, err := p.fsys.Stat(lookup)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != want.size {
+		return nil, &planReadError{err: errChanged}
+	}
+	content, err := p.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, &planReadError{err: err}
+	}
+	if sha256.Sum256(content) != want.sum {
+		return nil, &planReadError{err: errChanged}
+	}
+	return content, nil
 }
 
 // kustomizationDirs lists every directory under root holding a file named

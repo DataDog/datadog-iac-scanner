@@ -981,8 +981,8 @@ func TestFragmentPassReadsNoRelinkedDirectory(t *testing.T) {
 			deploy := filepath.Join(dir, "deploy.yaml")
 			_, ok := r.Canonical(deploy)
 			require.True(t, ok)
-			a := (&fragmentPass{fsys: vfs.Default(), root: repo, cache: r.cache}).adapter()
-			_, ok = a.resolve(deploy)
+			p := r.newFragmentPass([]string{dir})
+			_, _, ok = p.resolve(deploy)
 			require.True(t, ok)
 			require.NoError(t, os.RemoveAll(dir))
 			if err := os.Symlink(filepath.Join(base, target), dir); err != nil {
@@ -991,7 +991,7 @@ func TestFragmentPassReadsNoRelinkedDirectory(t *testing.T) {
 			require.Nil(t, r.Fragments(context.Background(), []string{dir}),
 				"what the plan saw a/ list is no longer where the pass reads")
 			// The pass resolves every path as it uses it.
-			got, ok := a.resolve(deploy)
+			_, got, ok := p.resolve(deploy)
 			require.Equal(t, target != "outside", ok, got)
 			require.NotEqual(t, deploy, got)
 		})
