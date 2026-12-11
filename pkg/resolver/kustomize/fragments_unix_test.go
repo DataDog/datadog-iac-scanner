@@ -26,6 +26,6 @@ func TestFragmentsReadNoFIFOThePlanReadAsAFile(t *testing.T) {
 	require.NoError(t, syscall.Mkfifo(kust, 0o600))
 	reads.n.Store(0)
 	// Reading it would block until a writer opens it.
-	require.Nil(t, r.Fragments(context.Background(), dirs))
+	require.Nil(t, result(r.Fragments(context.Background(), dirs)))
 	require.Zero(t, reads.n.Load())
 }

@@ -24,6 +24,11 @@ import (
 // fragmentsOf returns the fragments of the repository dir/repo holding files,
 // with every kustomization of it scanned but those listed in unscanned, as
 // slash paths relative to the repository; nil when nothing may be dropped.
+// result returns the fragments of a pass, and nil for a pass that gives none.
+func result(fragments map[string]struct{}, _ error) map[string]struct{} {
+	return fragments
+}
+
 func fragmentsOf(t *testing.T, files map[string]string, unscanned ...string) []string {
 	t.Helper()
 	dir := newTree(t)
@@ -37,7 +42,7 @@ func fragmentsOf(t *testing.T, files map[string]string, unscanned ...string) []s
 		}
 	}
 	writeFiles(t, dir, tree)
-	return relFragments(t, repo, NewRenderer(nil, repo, 5<<20).Fragments(context.Background(), dirs))
+	return relFragments(t, repo, result(NewRenderer(nil, repo, 5<<20).Fragments(context.Background(), dirs)))
 }
 
 func relFragments(t *testing.T, repo string, fragments map[string]struct{}) []string {
@@ -270,7 +275,7 @@ func TestFragmentsCompareFilesNotSpellings(t *testing.T) {
 				t.Skipf("hard links unsupported: %v", err)
 			}
 		}
-		got := relFragments(t, dir, NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
+		got := relFragments(t, dir, result(NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")})))
 		require.Equal(t, []string{"app/replicas.yaml"}, got)
 	})
 	t.Run("a kustomization named in another case", func(t *testing.T) {
@@ -297,7 +302,7 @@ func TestFragmentsCompareFilesNotSpellings(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "app", nfc)); err != nil {
 			t.Skip("the filesystem tells the normalizations apart")
 		}
-		got := relFragments(t, dir, NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
+		got := relFragments(t, dir, result(NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")})))
 		require.Equal(t, []string{"app/replicas.yaml"}, got)
 	})
 }
@@ -310,7 +315,7 @@ func TestFragmentsThroughSymlink(t *testing.T) {
 	if err := os.Symlink(filepath.Join("..", "patches", "replicas.yaml"), filepath.Join(dir, "app", "link.yaml")); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
-	fragments := NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")})
+	fragments := result(NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
 	require.Equal(t, map[string]struct{}{filepath.Join(dir, "patches", "replicas.yaml"): {}}, fragments,
 		"a patch reached through a symlink is its target")
 }
@@ -356,7 +361,7 @@ func TestFragmentsKeepAResourceThroughASymlink(t *testing.T) {
 			if err := os.Symlink(tt.target, filepath.Join(dir, "app", tt.link)); err != nil {
 				t.Skipf("symlinks unsupported: %v", err)
 			}
-			fragments := NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")})
+			fragments := result(NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
 			require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}, fragments,
 				"Kustomize deploys the file the resource names")
 		})
@@ -398,9 +403,9 @@ func TestFragmentsNeedEveryKustomization(t *testing.T) {
 				dirs = append(dirs, filepath.Join(repo, d))
 			}
 			r := NewRenderer(nil, repo, 5<<20)
-			require.Nil(t, r.Fragments(context.Background(), dirs),
+			require.Nil(t, result(r.Fragments(context.Background(), dirs)),
 				"a kustomization the planner may not read might list the patch as a resource")
-			require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat, os.SameFile),
+			require.Nil(t, result(findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat, os.SameFile)),
 				"whether or not the repository walk reaches it first")
 		})
 	}
@@ -430,7 +435,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 	r := NewRenderer(nil, dir, 5<<20)
 	dirs := []string{filepath.Join(dir, "app")}
 	replicas := map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}
-	require.Equal(t, replicas, findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat, os.SameFile))
+	require.Equal(t, replicas, result(findFragments(dirs, r.BoundedRead(), r.Canonical, os.Stat, os.SameFile)))
 
 	// An info os.SameFile cannot compare cannot tell the link from another file.
 	opaque := func(p string) (fs.FileInfo, error) {
@@ -440,7 +445,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 		}
 		return struct{ fs.FileInfo }{info}, nil
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, opaque, os.SameFile), "a kept file that cannot be compared")
+	require.Nil(t, result(findFragments(dirs, r.BoundedRead(), r.Canonical, opaque, os.SameFile)), "a kept file that cannot be compared")
 
 	denied := func(p string) (fs.FileInfo, error) {
 		if filepath.Base(p) == "deploy.yaml" {
@@ -448,7 +453,7 @@ func TestFragmentsNeedEveryKeptFileCompared(t *testing.T) {
 		}
 		return os.Stat(p)
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), r.Canonical, denied, os.SameFile), "a kept file that cannot be compared")
+	require.Nil(t, result(findFragments(dirs, r.BoundedRead(), r.Canonical, denied, os.SameFile)), "a kept file that cannot be compared")
 }
 
 func TestFragmentsNeedEveryDirectoryListed(t *testing.T) {
@@ -463,7 +468,7 @@ func TestFragmentsNeedEveryDirectoryListed(t *testing.T) {
 	locked := filepath.Join(dir, "locked")
 	require.NoError(t, os.Chmod(locked, 0))
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
-	require.Nil(t, NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")}),
+	require.Nil(t, result(NewRenderer(nil, dir, 5<<20).Fragments(context.Background(), []string{filepath.Join(dir, "app")})),
 		"a directory that cannot be listed might hold a kustomization")
 }
 
@@ -474,11 +479,11 @@ func TestFragmentsStopWithTheirContext(t *testing.T) {
 	})
 	dirs := []string{filepath.Join(dir, "app")}
 	r := NewRenderer(nil, dir, 5<<20)
-	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}, r.Fragments(context.Background(), dirs))
+	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}, result(r.Fragments(context.Background(), dirs)))
 
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	require.Nil(t, r.Fragments(canceled, dirs), "a repository not read in full cannot prove a file is never a resource")
+	require.Nil(t, result(r.Fragments(canceled, dirs)), "a repository not read in full cannot prove a file is never a resource")
 
 	// A canonicalization refused mid-way, as after the end, could hide a resource.
 	calls := 0
@@ -489,17 +494,58 @@ func TestFragmentsStopWithTheirContext(t *testing.T) {
 		}
 		return r.Canonical(p)
 	}
-	require.Nil(t, findFragments(dirs, r.BoundedRead(), refuseLast, os.Stat, os.SameFile))
+	require.Nil(t, result(findFragments(dirs, r.BoundedRead(), refuseLast, os.Stat, os.SameFile)))
 	require.Positive(t, calls)
 
 	// The context ends once the graph is walked: what was skipped is unknown.
 	ctx, cancelLate := context.WithCancel(context.Background())
 	defer cancelLate()
 	late := NewRenderer(&cancelOnStat{FS: vfs.Default(), base: "replicas.yaml", cancel: cancelLate}, dir, 5<<20)
-	require.Nil(t, late.Fragments(ctx, dirs))
+	require.Nil(t, result(late.Fragments(ctx, dirs)))
 
-	require.Nil(t, r.Fragments(context.Background(), []string{filepath.Dir(dir)}), "a scanned directory outside the repository")
-	require.Nil(t, NewRenderer(nil, dir, 8).Fragments(context.Background(), dirs), "a kustomization the reader refuses")
+	require.Nil(t, result(r.Fragments(context.Background(), []string{filepath.Dir(dir)})), "a scanned directory outside the repository")
+	require.Nil(t, result(NewRenderer(nil, dir, 8).Fragments(context.Background(), dirs)), "a kustomization the reader refuses")
+}
+
+func TestFragmentsNameTheirCause(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/replicas.yaml":        deployment,
+		"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		"app/deploy.yaml":          deployment,
+		"other/kustomization.yaml": "generators: [gen.yaml]\n",
+	})
+	app := filepath.Join(dir, "app")
+	r := NewRenderer(nil, dir, 5<<20)
+	for name, tt := range map[string]struct {
+		dirs []string
+		ctx  func() context.Context
+		want string
+	}{
+		"a kustomization that runs plugins":          {dirs: []string{app}, want: "other runs plugins"},
+		"a scanned directory outside the repository": {dirs: []string{filepath.Dir(dir)}, want: "outside the repository"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := r.Fragments(context.Background(), tt.dirs)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+	t.Run("a context that ended", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := r.Fragments(ctx, []string{app})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+	t.Run("a kept file that cannot be compared", func(t *testing.T) {
+		opaque := func(p string) (fs.FileInfo, error) {
+			info, err := os.Stat(p)
+			if err != nil {
+				return nil, err
+			}
+			return struct{ fs.FileInfo }{info}, nil
+		}
+		_, err := findFragments([]string{app}, r.BoundedRead(), r.Canonical, opaque, os.SameFile)
+		require.ErrorContains(t, err, "cannot be compared")
+	})
 }
 
 func TestFragmentPassReturnsNothingWhenItsContextEndsInTheWalk(t *testing.T) {
@@ -512,7 +558,9 @@ func TestFragmentPassReturnsNothingWhenItsContextEndsInTheWalk(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := NewRenderer(&cancelOnStat{FS: vfs.Default(), base: "replicas.yaml", cancel: cancel}, dir, 5<<20)
-	require.Nil(t, r.newFragmentPass([]string{filepath.Join(dir, "app")}).run(ctx))
+	fragments, err := r.newFragmentPass([]string{filepath.Join(dir, "app")}).run(ctx)
+	require.Nil(t, fragments)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestFragmentsStopComparingWhenTheirContextEnds(t *testing.T) {
@@ -568,7 +616,7 @@ func TestFragmentsStopComparingWhenTheirContextEnds(t *testing.T) {
 			}
 			stopStat, stopSame := stoppableFiles(ctx, stat, same)
 			read, canonical := stoppable(ctx, r.BoundedRead(), r.Canonical)
-			findFragments(dirs, read, canonical, stopStat, stopSame)
+			result(findFragments(dirs, read, canonical, stopStat, stopSame))
 			require.Zero(t, after, "no stat after the end")
 			require.Zero(t, compared, "no comparison after the end")
 		})
@@ -626,7 +674,7 @@ func TestFragmentsReturnWhileTheFilesystemStalls(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			got := make(chan map[string]struct{}, 1)
-			go func() { got <- r.Fragments(ctx, dirs) }()
+			go func() { got <- result(r.Fragments(ctx, dirs)) }()
 			select {
 			case <-s.entered:
 			case <-time.After(10 * time.Second):
@@ -656,7 +704,7 @@ func TestFragmentsReturnWhileTheFilesystemStalls(t *testing.T) {
 		entered: make(chan struct{}), release: make(chan struct{})}
 	close(free.release)
 	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}},
-		NewRenderer(free, dir, 5<<20).Fragments(context.Background(), dirs), "the same tree, answered")
+		result(NewRenderer(free, dir, 5<<20).Fragments(context.Background(), dirs)), "the same tree, answered")
 }
 
 func TestFragmentsReadWithinTheRendersBudget(t *testing.T) {
@@ -680,23 +728,23 @@ func TestFragmentsReadWithinTheRendersBudget(t *testing.T) {
 	require.Len(t, r.cache.files, 1)
 	r.cache.served = maxServedBytes - int64(len(other))
 	served, files := r.cache.served, maps.Clone(r.cache.files)
-	require.Equal(t, want, r.Fragments(context.Background(), dirs))
+	require.Equal(t, want, result(r.Fragments(context.Background(), dirs)))
 	require.Equal(t, served, r.cache.served)
 	require.Equal(t, files, r.cache.files)
 
 	// One byte less and the other kustomization does not fit.
 	r.cache.served++
-	require.Nil(t, r.Fragments(context.Background(), dirs), "the other kustomization does not fit")
+	require.Nil(t, result(r.Fragments(context.Background(), dirs)), "the other kustomization does not fit")
 
 	r = NewRenderer(nil, dir, 5<<20)
-	require.Equal(t, want, r.Fragments(context.Background(), dirs))
+	require.Equal(t, want, result(r.Fragments(context.Background(), dirs)))
 	require.Zero(t, r.cache.served, "what the pass reads is its own")
 	require.Empty(t, r.cache.files)
 
 	// What the renders left of the budget bounds the pass.
 	r = NewRenderer(nil, dir, 5<<20)
 	r.cache.served = maxServedBytes - 1
-	require.Nil(t, r.Fragments(context.Background(), dirs), "a kustomization over the budget is unread")
+	require.Nil(t, result(r.Fragments(context.Background(), dirs)), "a kustomization over the budget is unread")
 }
 
 func TestFragmentsReadWhatTheRendersRead(t *testing.T) {
@@ -730,7 +778,7 @@ func TestFragmentsReadWhatTheRendersRead(t *testing.T) {
 	require.Equal(t, map[string]struct{}{
 		filepath.Join(repo, "real", "replicas.yaml"):        {},
 		filepath.Join(repo, "real", "sub", "replicas.yaml"): {},
-	}, r.Fragments(context.Background(), dirs))
+	}, result(r.Fragments(context.Background(), dirs)))
 }
 
 func TestFragmentsStalledPinNothing(t *testing.T) {
@@ -765,7 +813,7 @@ func TestFragmentsStalledPinNothing(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			got := make(chan map[string]struct{}, 1)
-			go func(r *Renderer) { got <- r.Fragments(ctx, dirs) }(r)
+			go func(r *Renderer) { got <- result(r.Fragments(ctx, dirs)) }(r)
 			cached, r = nil, nil
 			select {
 			case <-s.entered:
@@ -797,7 +845,7 @@ func TestFragmentsStalledPinNothing(t *testing.T) {
 	// Nor the decoding of what it read: only the entries count.
 	r := NewRenderer(nil, dir, 5<<20)
 	f := &fragmentFinder{read: r.BoundedRead(), canonical: r.Canonical, nodes: map[string]plannedKustomization{}}
-	require.True(t, f.probe(dirs[0]))
+	require.NoError(t, f.probe(dirs[0]))
 	require.True(t, f.nodes[dirs[0]].found)
 	require.NotEmpty(t, f.nodes[dirs[0]].refs.dependencies)
 	require.Nil(t, f.nodes[dirs[0]].k)
@@ -867,7 +915,7 @@ func TestFragmentsNeedWhatThePlanSaw(t *testing.T) {
 			}
 			// The plan scans as written whatever it saw a root list as a
 			// resource: a role read after the plan cannot drop it.
-			require.Nil(t, r.Fragments(context.Background(), dirs))
+			require.Nil(t, result(r.Fragments(context.Background(), dirs)))
 		})
 	}
 
@@ -881,7 +929,7 @@ func TestFragmentsNeedWhatThePlanSaw(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "app", "kustomization.yaml"), []byte(kustomization+"# grown\n"), 0o600))
 	reads.n.Store(0)
-	require.Nil(t, r.Fragments(context.Background(), dirs))
+	require.Nil(t, result(r.Fragments(context.Background(), dirs)))
 	require.Zero(t, reads.n.Load())
 
 	// A kustomization the plan never read is read as it is.
@@ -890,7 +938,7 @@ func TestFragmentsNeedWhatThePlanSaw(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "app", "kustomization.yaml"),
 		[]byte("patches:\n  - path: replicas.yaml\n"), 0o600))
 	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}},
-		r.Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
+		result(r.Fragments(context.Background(), []string{filepath.Join(dir, "app")})))
 }
 
 func TestReadsThroughARelinkedSpelling(t *testing.T) {
@@ -963,7 +1011,7 @@ func TestFragmentsReadNoRelinkedSpelling(t *testing.T) {
 	// beside one that would make real/sub/deploy.yaml a patch.
 	require.NoError(t, os.Remove(link))
 	require.NoError(t, os.Symlink(filepath.Join(repo, "decoy"), link))
-	require.Nil(t, r.Fragments(context.Background(), dirs), "real is no longer where its spelling leads")
+	require.Nil(t, result(r.Fragments(context.Background(), dirs)), "real is no longer where its spelling leads")
 }
 
 // countReads counts the files read through it.
@@ -1007,7 +1055,7 @@ func TestFragmentPassReadsNoRelinkedDirectory(t *testing.T) {
 			if err := os.Symlink(filepath.Join(base, target), dir); err != nil {
 				t.Skipf("symlink: %v", err)
 			}
-			require.Nil(t, r.Fragments(context.Background(), []string{dir}),
+			require.Nil(t, result(r.Fragments(context.Background(), []string{dir})),
 				"what the plan saw a/ list is no longer where the pass reads")
 			// The pass resolves every path as it uses it.
 			_, got, ok := p.resolve(deploy)

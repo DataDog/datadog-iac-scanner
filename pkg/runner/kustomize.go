@@ -94,10 +94,8 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
 	}
 	// After the renders, which it must not delay: it only decides what the raw scan drops.
-	consumed.fragments = renderer.Fragments(ctx, dirs)
-	if consumed.fragments == nil {
-		contextLogger.Debug().Msg("Kustomize fragments unknown: patch files stay in the raw scan")
-	}
+	fragments, fragmentsErr := renderer.Fragments(ctx, dirs)
+	consumed.fragments = fragments
 	safetyNetTripped := renderer.SafetyNetTripped()
 	for _, s := range k8s {
 		s.kustomizeSources = nil
@@ -106,7 +104,13 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	logKustomizeSummary(ctx, stats.rendered, stats.docs, stats.mappingFailures,
 		reasons, safetyNetTripped, time.Since(start), stats.runNs, stats.mapNs, stats.storeNs, planDone.Sub(start))
 
-	return consumed.without(files)
+	kept, fragmentFiles := consumed.without(files)
+	if fragmentsErr != nil {
+		contextLogger.Info().Msgf("Kustomize patch files stay in the raw scan: %v", fragmentsErr)
+	} else {
+		contextLogger.Info().Int("fragment_files", fragmentFiles).Msg("Kustomize patch files left the raw scan")
+	}
+	return kept
 }
 
 // kustomizeStats aggregates the per-root counters of a render phase.
@@ -322,16 +326,17 @@ func (c *consumption) rendered(generated map[string]struct{}, reads []string, pr
 // reaches is dropped only when a document of a render stands for it: otherwise
 // that root has no render to fall back on, and a render that removed its
 // objects or fields would hide what the scan without rendering reports.
-func (c *consumption) without(files []provider.InventoryFile) []provider.InventoryFile {
+func (c *consumption) without(files []provider.InventoryFile) (kept []provider.InventoryFile, fragmentFiles int) {
 	if len(c.read) == 0 && len(c.fragments) == 0 {
-		return files
+		return files, 0
 	}
-	kept := files[:0]
+	kept = files[:0]
 	for _, f := range files {
 		p := absPath(f.Path)
 		kubernetes := isKubernetesPlatform(sharedFilePlatform(c.services, f.Path))
 		kustomization := kustomize.IsKustomizationFile(filepath.Base(f.Path))
 		if _, fragment := c.fragments[p]; fragment && kubernetes {
+			fragmentFiles++
 			continue
 		}
 		_, read := c.read[p]
@@ -345,7 +350,7 @@ func (c *consumption) without(files []provider.InventoryFile) []provider.Invento
 			kept = append(kept, f)
 		}
 	}
-	return kept
+	return kept, fragmentFiles
 }
 
 // sourceFiles returns the canonical source files of the rendered documents.

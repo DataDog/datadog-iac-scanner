@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -23,22 +24,31 @@ import (
 // counts too, scanned or not, since any of them might list a file as a
 // resource. It walks the whole repository, so it has its own time budget
 // rather than the renders' phase budget, and never trips the safety net. It
-// returns nil, dropping nothing, when it cannot tell: when the budget or ctx
-// ends first, even inside a filesystem call that never returns, and see
-// findFragments.
-func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]struct{} {
+// returns no fragments, and an error saying why, when it cannot tell: when the
+// budget or ctx ends first, even inside a filesystem call that never returns,
+// and see findFragments. The caller then drops nothing.
+func (r *Renderer) Fragments(ctx context.Context, dirs []string) (map[string]struct{}, error) {
 	ctx, cancel := context.WithTimeout(ctx, fragmentsTimeout)
 	defer cancel()
 	p := r.newFragmentPass(dirs)
-	done := make(chan map[string]struct{}, 1)
-	go func() { done <- p.run(ctx) }()
+	done := make(chan fragmentsOutcome, 1)
+	go func() {
+		fragments, err := p.run(ctx)
+		done <- fragmentsOutcome{fragments: fragments, err: err}
+	}()
 	select {
-	case fragments := <-done:
-		return fragments
+	case outcome := <-done:
+		return outcome.fragments, outcome.err
 	case <-ctx.Done():
 		// A stalled call holds the pass, not the scan: see fragmentPass.
-		return nil
+		return nil, fmt.Errorf("stopped before it finished: %w", ctx.Err())
 	}
+}
+
+// fragmentsOutcome is what the pass returns, once it finishes.
+type fragmentsOutcome struct {
+	fragments map[string]struct{}
+	err       error
 }
 
 // fragmentPass is the work of Fragments, which a filesystem call that never
@@ -89,25 +99,27 @@ func (r *Renderer) newFragmentPass(dirs []string) *fragmentPass {
 	return p
 }
 
-func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
+func (p *fragmentPass) run(ctx context.Context) (map[string]struct{}, error) {
 	others, err := kustomizationDirs(ctx, p.fsys, p.root)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("listing the repository: %w", err)
 	}
 	read, canonical := stoppable(ctx, p.planRead, p.canonical)
 	stat, same := stoppableFiles(ctx, p.fsys.Stat, os.SameFile)
-	fragments := findFragments(append(append([]string(nil), p.dirs...), others...), read, canonical, stat, same)
+	fragments, err := findFragments(append(append([]string(nil), p.dirs...), others...), read, canonical, stat, same)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
-		return nil
+		return nil, fmt.Errorf("stopped before it finished: %w", ctx.Err())
+	}
+	if err != nil {
+		return nil, err
 	}
 	for f := range p.planned {
 		if _, ok := p.read[f]; !ok {
-			// Moved or relinked since: what it listed is unread.
-			return nil
+			return nil, fmt.Errorf("%s moved or changed since the plan read it", f)
 		}
 	}
-	return fragments
+	return fragments, nil
 }
 
 // canonical returns the absolute, symlink-free form of path when it lies inside
@@ -260,18 +272,19 @@ func isKustomizationName(name string) bool {
 // would be cloned from instead. That keeps more than Kustomize loads, never
 // less. A generator file input is kept the same way.
 //
-// It returns nil when it cannot tell: an absolute resource or generator entry,
-// which the planner never probes; a repository cloned from a file:// URL; an
-// entry that leaves the repository; a kustomization that cannot be read, whose
-// generator inputs cannot be read or that runs plugins; a kustomization file
-// name that resolves outside the repository, as a link out of it does; or a
-// kept file it cannot stat or compare. A file is kept when the path of an entry
-// names it, by whatever spelling, link or case: stat and same tell. Once the
-// caller's context ends, read, canonical, stat and same stop doing I/O (see
-// stoppable and stoppableFiles), and the caller discards the result.
+// It returns an error naming the cause when it cannot tell: an absolute
+// resource or generator entry, which the planner never probes; a repository
+// cloned from a file:// URL; an entry that leaves the repository; a
+// kustomization that cannot be read, whose generator inputs cannot be read or
+// that runs plugins; a kustomization file name that resolves outside the
+// repository, as a link out of it does; or a kept file it cannot stat or
+// compare. A file is kept when the path of an entry names it, by whatever
+// spelling, link or case: stat and same tell. Once the caller's context ends,
+// read, canonical, stat and same stop doing I/O (see stoppable and
+// stoppableFiles), and the caller discards the result.
 func findFragments(dirs []string, read func(string) ([]byte, error),
 	canonical func(string) (string, bool), stat func(string) (fs.FileInfo, error),
-	same func(a, b fs.FileInfo) bool) map[string]struct{} {
+	same func(a, b fs.FileInfo) bool) (map[string]struct{}, error) {
 	f := &fragmentFinder{
 		read: read, canonical: canonical, nodes: map[string]plannedKustomization{},
 		kept: map[string]struct{}{}, candidates: map[string]struct{}{},
@@ -279,15 +292,15 @@ func findFragments(dirs []string, read func(string) ([]byte, error),
 	for _, d := range dirs {
 		dir, ok := canonical(d)
 		if !ok {
-			return nil
+			return nil, fmt.Errorf("scanned directory %s is outside the repository", d)
 		}
-		if !f.probe(dir) {
-			return nil
+		if err := f.probe(dir); err != nil {
+			return nil, err
 		}
 	}
 	for i := 0; i < len(f.queue); i++ {
-		if !f.visit(f.queue[i]) {
-			return nil
+		if err := f.visit(f.queue[i]); err != nil {
+			return nil, err
 		}
 	}
 	return f.fragments(stat, same)
@@ -306,16 +319,16 @@ type fragmentFinder struct {
 }
 
 // probe loads the kustomization of the canonical directory dir once and
-// queues it when there is one. It reports false when it cannot tell: a
+// queues it when there is one. It returns an error when it cannot tell: a
 // kustomization file name there resolves outside the repository, which the
 // planner's reader reports as absent.
-func (f *fragmentFinder) probe(dir string) bool {
+func (f *fragmentFinder) probe(dir string) error {
 	if _, seen := f.nodes[dir]; seen {
-		return true
+		return nil
 	}
 	for _, n := range KustomizationFileNames {
 		if _, inside := f.canonical(filepath.Join(dir, n)); !inside {
-			return false
+			return fmt.Errorf("kustomization file %s resolves outside the repository", filepath.Join(dir, n))
 		}
 	}
 	node := loadKustomization(dir, f.read)
@@ -324,26 +337,26 @@ func (f *fragmentFinder) probe(dir string) bool {
 	if node.found {
 		f.queue = append(f.queue, dir)
 	}
-	return true
+	return nil
 }
 
-func (f *fragmentFinder) visit(dir string) bool {
+func (f *fragmentFinder) visit(dir string) error {
 	node := f.nodes[dir]
 	if !node.inputsKnown {
 		// Never set when the edges are unknown either.
-		return false
+		return fmt.Errorf("kustomization %s runs plugins or its files cannot be read", dir)
 	}
 	for _, n := range KustomizationFileNames {
 		f.keep(filepath.Join(dir, n))
 	}
 	for _, entry := range node.refs.dependencies {
-		if !f.resource(dir, entry) {
-			return false
+		if err := f.resource(dir, entry); err != nil {
+			return err
 		}
 	}
 	for _, entry := range node.refs.generated {
 		if isAbsoluteEntry(entry) {
-			return false
+			return fmt.Errorf("generator file %q of %s is absolute", entry, dir)
 		}
 		f.keep(filepath.Join(dir, filepath.FromSlash(entry)))
 	}
@@ -357,18 +370,18 @@ func (f *fragmentFinder) visit(dir string) bool {
 			f.candidates[p] = struct{}{}
 		}
 	}
-	return true
+	return nil
 }
 
 // resource keeps what a resources, bases or components entry of the
-// kustomization in dir can load, and reports false when it cannot tell.
-func (f *fragmentFinder) resource(dir, entry string) bool {
+// kustomization in dir can load, and returns an error when it cannot tell.
+func (f *fragmentFinder) resource(dir, entry string) error {
 	if isAbsoluteEntry(entry) || isFileRepoSpec(entry) {
-		return false
+		return fmt.Errorf("resource %q of %s is absolute or cloned from a file URL", entry, dir)
 	}
 	p, ok := f.canonical(filepath.Join(dir, filepath.FromSlash(entry)))
 	if !ok {
-		return false
+		return fmt.Errorf("resource %q of %s leaves the repository", entry, dir)
 	}
 	f.kept[p] = struct{}{}
 	return f.probe(p)
@@ -385,10 +398,10 @@ func (f *fragmentFinder) keep(path string) {
 // fragments returns the candidates that are not a kept file. Two paths name
 // one file when they are equal or stat as the same file, as a hard link, a
 // case-insensitive or a normalization-insensitive filesystem allows. It returns
-// nil when a kept file cannot be compared: a filesystem that does not serve the
-// operating system's file information cannot tell a hard link.
+// an error when a kept file cannot be compared: a filesystem that does not serve
+// the operating system's file information cannot tell a hard link.
 func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
-	same func(a, b fs.FileInfo) bool) map[string]struct{} {
+	same func(a, b fs.FileInfo) bool) (map[string]struct{}, error) {
 	bySize := map[int64][]fs.FileInfo{}
 	for p := range f.kept {
 		info, err := stat(p)
@@ -396,10 +409,10 @@ func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
 			if isAbsent(err) {
 				continue
 			}
-			return nil
+			return nil, fmt.Errorf("kept file %s cannot be stat: %w", p, err)
 		}
 		if !selfComparable(info, same) {
-			return nil
+			return nil, fmt.Errorf("kept file %s cannot be compared", p)
 		}
 		bySize[info.Size()] = append(bySize[info.Size()], info)
 	}
@@ -423,7 +436,7 @@ func (f *fragmentFinder) fragments(stat func(string) (fs.FileInfo, error),
 			out[p] = struct{}{}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // selfComparable reports whether same can compare info with itself, which
