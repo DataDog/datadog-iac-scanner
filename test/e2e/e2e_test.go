@@ -978,6 +978,17 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"dev/all.yaml", "dev", 17}}, got)
 	})
 
+	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+			"app/kustomization.yaml": "resources:\n  - all.yaml\npatches:\n  - patch: |-\n" +
+				"      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n      spec:\n        replicas: 3\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		// A patch may write any field, so the finding is at the start of the
+		// Deployment's document, line 6, no longer at the file's first line.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 6}}, got)
+	})
+
 	t.Run("a patched render reports the file that holds the finding, not a document", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"replaced/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
