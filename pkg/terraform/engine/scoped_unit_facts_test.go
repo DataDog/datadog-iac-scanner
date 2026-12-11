@@ -132,6 +132,45 @@ func TestRoutingFact_PossibleGatewayEdgeIsUnknown(t *testing.T) {
 	}
 }
 
+// TestRoutingFact_PossibleAssociationIsUnknown: a subnet only possibly associated with a table
+// that routes to an internet gateway, or a gateway route only possibly in its table, may not use
+// that route: the fact is unknown, never true. Certain links give a true fact.
+func TestRoutingFact_PossibleAssociationIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		assocPossible, route bool
+		state                string
+	}{
+		{name: "certain", state: "yes"},
+		{name: "possible association", assocPossible: true, state: "unknown"},
+		{name: "possible route table", route: true, state: "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subnet, table := subnetAndTable("aws_route_table.rt")
+			assocEdges := map[string]map[string][]string{
+				"aws_subnet":      {"subnet_id": {subnet.ID}},
+				"aws_route_table": {"route_table_id": {table.ID}},
+			}
+			association := &engine.ScopedResource{ID: "aws_route_table_association.a", Type: "aws_route_table_association", Attrs: map[string]any{}}
+			if tc.assocPossible {
+				association.InferredRefs = assocEdges
+			} else {
+				association.Refs = assocEdges
+			}
+			route := &engine.ScopedResource{ID: "aws_route.r", Type: "aws_route", Attrs: map[string]any{"gateway_id": "igw-0123"}}
+			routeEdges := map[string]map[string][]string{"aws_route_table": {"route_table_id": {table.ID}}}
+			if tc.route {
+				route.InferredRefs = routeEdges
+			} else {
+				route.Refs = routeEdges
+			}
+			u := unitOfResources(subnet, table, association, route)
+			attachInternetGatewayRoutes(u)
+			require.Equal(t, tc.state, subnetRoutingState(t, u, subnet.ID))
+		})
+	}
+}
+
 func withRefs(refs, edges map[string]map[string][]string) map[string]map[string][]string {
 	for typ, attrs := range edges {
 		if refs[typ] == nil {

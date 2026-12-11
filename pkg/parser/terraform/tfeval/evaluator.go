@@ -82,7 +82,7 @@ type ResolvedResource struct {
 	DynamicCounts DynamicCounts
 	documentScope *documentScope
 	// scoped is the view the scoped contract reads when the resource is a JSON
-	// block whose dynamic blocks are lifted (see liftJSONDynamicTree). Nil
+	// block (see jsonScopedBody). Nil
 	// otherwise, when the scoped contract reads Body, DynamicCounts and
 	// Attributes as they are.
 	scoped *scopedView
@@ -310,6 +310,13 @@ func (e *Evaluator) RootFileProviders() []*ProviderConfig {
 // skipped files, unresolved module sources, or failed/cyclic module calls.
 func (e *Evaluator) ScopeComplete() bool {
 	return e.scopeGaps == 0
+}
+
+// ModulesComplete reports whether every module call of the most recent
+// EvaluateModule call was read and evaluated, whatever the files that did not
+// parse.
+func (e *Evaluator) ModulesComplete() bool {
+	return e.scopeGaps&gapModule == 0
 }
 
 // ParseComplete reports whether every configuration file the most recent
@@ -1841,15 +1848,16 @@ func (e *Evaluator) expandBlock(
 	// Attributes that ignore each/count evaluate identically in every instance.
 	memo := newInvariantMemo()
 	views := e.fileViews(ctx, evalCtx, rb.Body, inputs)
-	// A JSON block with dynamic blocks is also evaluated lifted, for the scoped
-	// contract only: the legacy document keeps the body as it was converted.
+	// A JSON block is also evaluated with its nested and dynamic blocks as
+	// blocks, for the scoped contract only: the legacy document keeps every key
+	// an attribute, as before the scoped contract.
 	var lifted *hclsyntax.Body
 	if tfpath.IsJSONConfig(rb.TypeRange.Filename) {
 		schemaType := typeName
 		if data {
 			schemaType = tfaddress.KindData + "." + typeName
 		}
-		if body, changed := liftJSONDynamicTree(rb.Body, providerSchema(schemaType)); changed {
+		if body, changed := jsonScopedBody(rb.Body, providerSchema(schemaType)); changed {
 			lifted = body
 		}
 	}

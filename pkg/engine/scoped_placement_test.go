@@ -22,13 +22,13 @@ func TestPlaceMappedFinding(t *testing.T) {
 
 	t.Run("mapped to HCL wins", func(t *testing.T) {
 		mapped := model.VulnerabilityLines{Line: 3, ResolvedFile: "main.tf", TFPlanResource: resource}
-		got := placeMappedFinding(located, mapped, plan)
+		got := placeMappedFinding(&located, &mapped, plan)
 		require.Equal(t, 3, got.Line)
 		require.Equal(t, "main.tf", got.ResolvedFile)
 	})
 	t.Run("fallback in the plan keeps the precise located line", func(t *testing.T) {
 		mapped := model.VulnerabilityLines{Line: 2, ResolvedFile: "plan.json", TFPlanResource: resource, TransformedSearchKey: "k"}
-		got := placeMappedFinding(located, mapped, plan)
+		got := placeMappedFinding(&located, &mapped, plan)
 		require.Equal(t, 12, got.Line)
 		require.Equal(t, resource, got.TFPlanResource, "the mapper's resource metadata carries over")
 		require.Equal(t, "k", got.TransformedSearchKey)
@@ -36,11 +36,11 @@ func TestPlaceMappedFinding(t *testing.T) {
 	t.Run("fallback in the plan takes the mapper line when the located one is only line 1", func(t *testing.T) {
 		unlocated := model.VulnerabilityLines{Line: 1, ResolvedFile: "plan.json"}
 		mapped := model.VulnerabilityLines{Line: 2, ResolvedFile: "plan.json", TFPlanResource: resource}
-		require.Equal(t, 2, placeMappedFinding(unlocated, mapped, plan).Line)
+		require.Equal(t, 2, placeMappedFinding(&unlocated, &mapped, plan).Line)
 	})
 	t.Run("an undetected mapper line never drops the finding", func(t *testing.T) {
 		mapped := model.VulnerabilityLines{Line: -1, TFPlanResource: resource}
-		got := placeMappedFinding(located, mapped, plan)
+		got := placeMappedFinding(&located, &mapped, plan)
 		require.Equal(t, 12, got.Line)
 		require.Equal(t, resource, got.TFPlanResource)
 	})

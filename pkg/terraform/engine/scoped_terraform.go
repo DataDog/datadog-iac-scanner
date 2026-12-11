@@ -121,7 +121,7 @@ type unparsedConfigGap struct {
 	// type as is, a data source as data.<type>, and the declarations as the
 	// terraform.module/variable/output pseudo types.
 	types map[string]bool
-	// unknown is set when a file that does not parse declares no recognisable
+	// unknown is set when a file that does not parse declares no recognizable
 	// header, so that the scan cannot tell which types it holds.
 	unknown bool
 }
@@ -132,26 +132,15 @@ var (
 	jsonKindPattern   = regexp.MustCompile(`"(module|variable|output)"\s*:\s*\{`)
 )
 
-// unparsedConfigFilesGap returns the gap of the configuration files in files
-// that do not parse.
-func unparsedConfigFilesGap(files model.FileMetadatas) unparsedConfigGap {
-	gap := unparsedConfigGap{types: make(map[string]bool)}
-	for _, f := range files {
-		if f == nil || !tfpath.IsConfig(f.FilePath) || f.OriginalData == "" {
-			continue
-		}
-		if !configFileFailsToParse(f) {
-			continue
-		}
-		headers := headerTypes(f)
-		if len(headers) == 0 {
-			gap.unknown = true
-		}
-		for t := range headers {
-			gap.types[t] = true
-		}
+// unparsedConfigFileGap returns the gap of f when it is a configuration file
+// that does not parse: the types its block headers declare, or unknown when
+// none can be recovered.
+func unparsedConfigFileGap(f *model.FileMetadata) (unparsedConfigGap, bool) {
+	if f == nil || !tfpath.IsConfig(f.FilePath) || f.OriginalData == "" || !configFileFailsToParse(f) {
+		return unparsedConfigGap{}, false
 	}
-	return gap
+	headers := headerTypes(f)
+	return unparsedConfigGap{unknown: len(headers) == 0, types: headers}, true
 }
 
 func configFileFailsToParse(f *model.FileMetadata) bool {
@@ -176,7 +165,7 @@ func headerTypes(f *model.FileMetadata) map[string]bool {
 		return out
 	}
 	for _, m := range hclHeaderPattern.FindAllStringSubmatch(f.OriginalData, -1) {
-		if m[1] == "resource" || m[1] == "data" {
+		if m[1] == terraformResourceBlock || m[1] == dataRoot {
 			out[dataOrResourceType(m[1], m[2])] = true
 		} else {
 			out[declarationType(m[1])] = true
@@ -186,7 +175,7 @@ func headerTypes(f *model.FileMetadata) map[string]bool {
 }
 
 func dataOrResourceType(kind, typ string) string {
-	if kind == "data" {
+	if kind == dataRoot {
 		return tfaddress.KindData + "." + typ
 	}
 	return typ
@@ -376,18 +365,6 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 
 	decls := evaluator.ResourceDeclarations(ctx, dir)
 	rootDeclarationsUnique := uniqueRootDeclarations(decls)
-	// A file that does not parse leaves its declarations out of the root: only the types it
-	// declares are incomplete, unless its headers cannot be recovered. Other gaps of the
-	// scope (unresolved module sources, failed calls) are incomplete for the whole unit.
-	parseIncomplete := !rootDeclarationsUnique
-	parseGap := !evaluator.ParseComplete()
-	if parseGap {
-		if gap := parseGaps.get(); gap.unknown || len(gap.types) == 0 {
-			parseIncomplete = true
-		}
-	} else if !evaluator.ScopeComplete() {
-		parseIncomplete = true
-	}
 
 	// Scope override preparation strictly to directories participating in this
 	// unit so unevaluated roots are never reparsed into dirCache.
@@ -400,6 +377,7 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 			}
 		}
 	}
+	parseIncomplete, gapTypes := scopedParseCompleteness(evaluator, rootDeclarationsUnique, parseGaps, unitFilesByDir)
 	if overrides := scanTerraformOverrides(ctx, evaluator, byAbsPath, unitFilesByDir, repoPath); overrides != nil {
 		overrides.record(ctx, evaluator, resources)
 		overrides.prepare(ctx, evaluator, &moduleResolutionResult{successfulRoots: map[string]bool{dir: true}}, nil)
@@ -416,10 +394,8 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 
 	scopedDecls := evaluator.ScopedDeclarations(ctx, resources)
 	graph := resolveTerraformScopedGraph(ctx, resources, scopedDecls)
-	if parseGap && !parseIncomplete {
-		for t := range parseGaps.get().types {
-			graph.edges.Incomplete.MarkType(t)
-		}
+	for t := range gapTypes {
+		graph.edges.Incomplete.MarkType(t)
 	}
 	if registerRoot {
 		o.registerPlanRoot(ctx, repoPath, decls, resources, scopedDecls)
@@ -435,17 +411,62 @@ func (o *Orchestrator) evaluateOneHCLScopedRoot(
 	return unit, true
 }
 
-// lazyParseGap computes the gap of the configuration files that do not parse once, when a
-// root first needs it: the scan reads each file again, which only a scan with such a file pays.
-type lazyParseGap struct {
-	files model.FileMetadatas
-	once  sync.Once
-	gap   unparsedConfigGap
+// scopedParseCompleteness is what a root unit's evaluation could not read.
+// A file of the unit's directories that does not parse leaves its
+// declarations out: only the types it declares are incomplete (gapTypes),
+// unless its headers cannot be recovered or the gap is in a directory with no
+// resource of the unit. Duplicate root declarations and unresolved module
+// sources or failed calls are incomplete for the whole unit.
+func scopedParseCompleteness(
+	evaluator *tfeval.Evaluator,
+	rootDeclarationsUnique bool,
+	parseGaps *lazyParseGap,
+	unitFilesByDir map[string][]*model.FileMetadata,
+) (parseIncomplete bool, gapTypes map[string]bool) {
+	parseIncomplete = !rootDeclarationsUnique || !evaluator.ModulesComplete()
+	if evaluator.ParseComplete() || parseIncomplete {
+		return parseIncomplete, nil
+	}
+	gap := parseGaps.get(unitFilesByDir)
+	if gap.unknown || len(gap.types) == 0 {
+		return true, nil
+	}
+	return false, gap.types
 }
 
-func (l *lazyParseGap) get() unparsedConfigGap {
-	l.once.Do(func() { l.gap = unparsedConfigFilesGap(l.files) })
-	return l.gap
+// lazyParseGap computes the gap of each configuration file that does not
+// parse once, when a root first needs it: the scan reads each file again,
+// which only a scan with such a file pays.
+type lazyParseGap struct {
+	files  model.FileMetadatas
+	once   sync.Once
+	byFile map[string]unparsedConfigGap
+}
+
+// get is the gap of the files of filesByDir that do not parse.
+func (l *lazyParseGap) get(filesByDir map[string][]*model.FileMetadata) unparsedConfigGap {
+	l.once.Do(func() {
+		l.byFile = make(map[string]unparsedConfigGap)
+		for _, f := range l.files {
+			if gap, ok := unparsedConfigFileGap(f); ok {
+				l.byFile[f.FilePath] = gap
+			}
+		}
+	})
+	out := unparsedConfigGap{types: make(map[string]bool)}
+	for _, files := range filesByDir {
+		for _, f := range files {
+			gap, ok := l.byFile[f.FilePath]
+			if !ok {
+				continue
+			}
+			out.unknown = out.unknown || gap.unknown
+			for t := range gap.types {
+				out.types[t] = true
+			}
+		}
+	}
+	return out
 }
 
 // terraformScopedGraph is the edge graph of an evaluated Terraform root: the

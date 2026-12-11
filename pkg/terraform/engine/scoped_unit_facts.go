@@ -27,17 +27,21 @@ const (
 	factProviderRegion = "provider_region"
 )
 
-// attachEffectiveRegion sets computed.region on every resource: the region it
-// is created in. That is its own region argument (AWS provider 6) when it sets
-// one, unknown (computed_unknowns) when that argument is unknown, else its
+// attachEffectiveRegion sets computed.region on every AWS resource: the region
+// it is created in. That is its own region argument (AWS provider 6) when it
+// sets one, unknown (computed_unknowns) when that argument is unknown, else its
 // provider's region, unknown when the provider's is. No region is recorded
-// when neither says.
+// when neither says. Other providers place a resource by its own zone or
+// location, which the provider's region does not give, so they get none.
 func attachEffectiveRegion(u *engine.ScopedUnit) {
 	for _, r := range u.ByID {
 		providerRegion, hasProvider := r.Computed[factProviderRegion]
 		providerUnknown := r.ComputedUnknowns[factProviderRegion] == true
 		delete(r.Computed, factProviderRegion)
 		delete(r.ComputedUnknowns, factProviderRegion)
+		if !strings.HasPrefix(strings.TrimPrefix(r.Type, dataRoot+"."), "aws_") {
+			continue
+		}
 		switch own, _ := r.Attrs[factRegion].(string); {
 		case own != "":
 			setComputed(r, factRegion, own)
@@ -72,9 +76,9 @@ func setComputedUnknown(r *engine.ScopedResource, key string, val any) {
 // gateway, false when it provably has none, unknown (computed_unknowns) when
 // a link or the gateway is not known. A subnet uses the route table an
 // aws_route_table_association gives it, or its VPC's main route table, whose
-// default has only the local route. Links are the edges the scanner records,
-// confirmed or possible: a Plan records references through unknown values as
-// possible.
+// default has only the local route. Links are the edges the scanner records:
+// a possible one (a Plan reference through an unknown value) makes what it
+// leads to only possible, so it never makes the fact true.
 func attachInternetGatewayRoutes(u *engine.ScopedUnit) {
 	subnets := u.Resources["aws_subnet"]
 	if len(subnets) == 0 {
@@ -113,6 +117,15 @@ func (s factState) or(o factState) factState {
 	return factNo
 }
 
+// maybe is the state of s through a possible link: what is true of the linked
+// resource is only possibly true here, so yes becomes unknown.
+func (s factState) maybe() factState {
+	if s == factYes {
+		return factUnknown
+	}
+	return s
+}
+
 type routeGraph struct {
 	u *engine.ScopedUnit
 	// associations by subnet ID: route table IDs
@@ -120,7 +133,7 @@ type routeGraph struct {
 	// main route tables by VPC ID
 	main map[string][]link
 	// routes by route table ID, from aws_route
-	routes map[string][]*engine.ScopedResource
+	routes map[string][]routeLink
 	// mainUnresolved is set when a main route table of the unit cannot be tied
 	// to its VPC, so it may be any unassociated subnet's
 	mainUnresolved bool
@@ -129,13 +142,21 @@ type routeGraph struct {
 	unresolvedAssoc map[string]bool
 }
 
+// link is an edge to id; possible when the scanner records it as a possible
+// edge only, which can never make a fact certain.
 type link struct {
-	id string
+	id       string
+	possible bool
+}
+
+type routeLink struct {
+	route    *engine.ScopedResource
+	possible bool
 }
 
 func newRouteGraph(u *engine.ScopedUnit) *routeGraph {
 	g := &routeGraph{
-		u: u, assoc: map[string][]link{}, main: map[string][]link{}, routes: map[string][]*engine.ScopedResource{},
+		u: u, assoc: map[string][]link{}, main: map[string][]link{}, routes: map[string][]routeLink{},
 		unresolvedAssoc: map[string]bool{},
 	}
 	for _, a := range u.Resources["aws_route_table_association"] {
@@ -151,14 +172,14 @@ func newRouteGraph(u *engine.ScopedUnit) *routeGraph {
 		}
 		for _, sn := range subnets {
 			for _, rt := range tables {
-				g.assoc[sn.id] = append(g.assoc[sn.id], link{id: rt.id})
+				g.assoc[sn.id] = append(g.assoc[sn.id], link{id: rt.id, possible: sn.possible || rt.possible})
 			}
 		}
 	}
 	for _, m := range u.Resources["aws_main_route_table_association"] {
 		for _, vpc := range edgeLinks(m, "aws_vpc", "vpc_id") {
 			for _, rt := range edgeLinks(m, "aws_route_table", "route_table_id") {
-				g.main[vpc.id] = append(g.main[vpc.id], link{id: rt.id})
+				g.main[vpc.id] = append(g.main[vpc.id], link{id: rt.id, possible: vpc.possible || rt.possible})
 			}
 		}
 	}
@@ -167,10 +188,10 @@ func newRouteGraph(u *engine.ScopedUnit) *routeGraph {
 	g.mainUnresolved = len(u.Resources["aws_default_route_table"]) > 0
 	for _, r := range u.Resources["aws_route"] {
 		for _, rt := range edgeLinks(r, "aws_route_table", "route_table_id") {
-			g.routes[rt.id] = append(g.routes[rt.id], r)
+			g.routes[rt.id] = append(g.routes[rt.id], routeLink{route: r, possible: rt.possible})
 		}
 		for _, rt := range edgeLinks(r, "aws_default_route_table", "route_table_id") {
-			g.routes[rt.id] = append(g.routes[rt.id], r)
+			g.routes[rt.id] = append(g.routes[rt.id], routeLink{route: r, possible: rt.possible})
 		}
 	}
 	return g
@@ -180,26 +201,58 @@ func (g *routeGraph) subnetState(s *engine.ScopedResource) factState {
 	if g.unresolvedAssoc[s.ID] {
 		return factUnknown
 	}
-	tables, associated := g.assoc[s.ID]
-	if !associated {
-		if associationsOpen(g.u) {
-			return factUnknown // an unresolved association may be this subnet's
-		}
-		// The VPC's main route table; without one in the unit, the VPC's
-		// default main route table has only the local route.
-		vpcs := edgeLinks(s, "aws_vpc", "vpc_id")
-		if g.mainUnresolved || (len(vpcs) == 0 && len(g.main) > 0) {
+	tables := g.assoc[s.ID]
+	if !anyCertain(tables) {
+		// Without a certain association, the subnet may use its VPC's main
+		// route table.
+		mains, ok := g.mainTables(s)
+		if !ok {
 			return factUnknown
 		}
-		for _, vpc := range vpcs {
-			tables = append(tables, g.main[vpc.id]...)
+		for _, m := range mains {
+			m.possible = m.possible || len(tables) > 0
+			tables = append(tables, m)
 		}
 	}
 	state := factNo
 	for _, t := range tables {
-		state = state.or(g.tableState(t.id))
+		st := g.tableState(t.id)
+		if t.possible {
+			st = st.maybe()
+		}
+		state = state.or(st)
 	}
 	return state
+}
+
+// mainTables are the main route tables of s's VPC; without one in the unit,
+// the VPC's default main route table has only the local route. ok is false
+// when the main table cannot be known: an unresolved association may be s's,
+// or a main route table is not tied to its VPC.
+func (g *routeGraph) mainTables(s *engine.ScopedResource) (tables []link, ok bool) {
+	if associationsOpen(g.u) {
+		return nil, false
+	}
+	vpcs := edgeLinks(s, "aws_vpc", "vpc_id")
+	if g.mainUnresolved || (len(vpcs) == 0 && len(g.main) > 0) {
+		return nil, false
+	}
+	for _, vpc := range vpcs {
+		for _, m := range g.main[vpc.id] {
+			m.possible = m.possible || vpc.possible
+			tables = append(tables, m)
+		}
+	}
+	return tables, true
+}
+
+func anyCertain(links []link) bool {
+	for _, l := range links {
+		if !l.possible {
+			return true
+		}
+	}
+	return false
 }
 
 // associationsOpen reports whether a route table association of the unit has
@@ -243,13 +296,18 @@ func (g *routeGraph) tableState(id string) factState {
 			}
 		}
 	}
-	for _, r := range g.routes[id] {
-		state = state.or(gatewayLinkState(r, "gateway_id"))
+	for _, rl := range g.routes[id] {
+		r := rl.route
+		st := gatewayLinkState(r, "gateway_id")
 		if isInternetGatewayID(r.Attrs["gateway_id"]) {
-			state = state.or(factYes)
+			st = st.or(factYes)
 		} else if hasUnknownAttr(r, "gateway_id") {
-			state = state.or(factUnknown)
+			st = st.or(factUnknown)
 		}
+		if rl.possible {
+			st = st.maybe()
+		}
+		state = state.or(st)
 	}
 	return state
 }
@@ -280,7 +338,7 @@ func edgeLinks(r *engine.ScopedResource, targetType, attr string) []link {
 		out = append(out, link{id: id})
 	}
 	for _, id := range r.InferredRefs[targetType][attr] {
-		out = append(out, link{id: id})
+		out = append(out, link{id: id, possible: true})
 	}
 	return out
 }

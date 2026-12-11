@@ -618,52 +618,63 @@ func stripTemplateSentinelKeep(v any, sentinel string, keep bool) (clean, unk an
 		}
 		return tv, nil, true
 	case map[string]any:
-		out := make(map[string]any, len(tv))
-		unkOut := make(map[string]any)
-		unknownKey := false
-		for k, mv := range tv {
-			if strings.Contains(k, sentinel) {
-				unknownKey = true
-				continue
-			}
-			cv, cu, ch := stripTemplateSentinelKeep(mv, sentinel, keep || isPrincipalKey(k))
-			if ch {
-				out[k] = cv
-			}
-			if cu != nil {
-				unkOut[k] = cu
-			}
-		}
-		if unknownKey {
-			return out, true, len(out) > 0
-		}
-		if len(unkOut) == 0 {
-			return out, nil, true
-		}
-		return out, unkOut, len(out) > 0
+		return stripTemplateSentinelMap(tv, sentinel, keep)
 	case []any:
-		out := make([]any, 0, len(tv))
-		unkOut := make([]any, len(tv))
-		hasUnk := false
-		for i, elem := range tv {
-			cv, cu, ch := stripTemplateSentinelKeep(elem, sentinel, keep)
-			if ch {
-				out = append(out, cv)
-			} else {
-				out = append(out, nil)
-			}
-			if cu != nil {
-				hasUnk = true
-				unkOut[i] = cu
-			}
-		}
-		if !hasUnk {
-			return out, nil, true
-		}
-		return out, unkOut, true
+		return stripTemplateSentinelList(tv, sentinel, keep)
 	default:
 		return v, nil, true
 	}
+}
+
+// stripTemplateSentinelMap is stripTemplateSentinelKeep for an object: a key
+// holding the sentinel makes the object unknown, as its keys are.
+func stripTemplateSentinelMap(tv map[string]any, sentinel string, keep bool) (clean, unk any, hasVal bool) {
+	out := make(map[string]any, len(tv))
+	unkOut := make(map[string]any)
+	unknownKey := false
+	for k, mv := range tv {
+		if strings.Contains(k, sentinel) {
+			unknownKey = true
+			continue
+		}
+		cv, cu, ch := stripTemplateSentinelKeep(mv, sentinel, keep || isPrincipalKey(k))
+		if ch {
+			out[k] = cv
+		}
+		if cu != nil {
+			unkOut[k] = cu
+		}
+	}
+	if unknownKey {
+		return out, true, len(out) > 0
+	}
+	if len(unkOut) == 0 {
+		return out, nil, true
+	}
+	return out, unkOut, len(out) > 0
+}
+
+// stripTemplateSentinelList is stripTemplateSentinelKeep for a list, element by element.
+func stripTemplateSentinelList(tv []any, sentinel string, keep bool) (clean, unk any, hasVal bool) {
+	out := make([]any, 0, len(tv))
+	unkOut := make([]any, len(tv))
+	hasUnk := false
+	for i, elem := range tv {
+		cv, cu, ch := stripTemplateSentinelKeep(elem, sentinel, keep)
+		if ch {
+			out = append(out, cv)
+		} else {
+			out = append(out, nil)
+		}
+		if cu != nil {
+			hasUnk = true
+			unkOut[i] = cu
+		}
+	}
+	if !hasUnk {
+		return out, nil, true
+	}
+	return out, unkOut, true
 }
 
 func evalExprPartialScoped(expr hclsyntax.Expression, evalCtx *hcl.EvalContext) (val, unk any, hasVal bool) {

@@ -119,25 +119,31 @@ type documentScope struct {
 	children  map[*hclsyntax.Block]*documentScope
 }
 
-// liftFields lifts the fields of one block or of the resource: each field's own
-// dynamic blocks, and the blocks the dynamic field generates. A dynamic block
-// of unknown for_each is the one block it stands for, built from its content and
-// placed after the static blocks of its type. The evaluator keeps such a block
-// under the as-written dynamic key, which the documents read, so the fields it
-// is given are not changed.
-func liftFields(fields map[string]cty.Value) map[string]cty.Value {
+// liftFields lifts the fields of one block or of the resource, whose written
+// nested blocks are schema (buildBlockSchema; nil when it has none): each
+// nested block's own dynamic blocks, and the blocks the dynamic field
+// generates. A dynamic block of unknown for_each is the one block it stands
+// for, built from its content and placed after the static blocks of its type.
+// Attribute values are never lifted: an object attribute may hold a "dynamic"
+// key that is data. The evaluator keeps such a block under the as-written
+// dynamic key, which the documents read, so the fields it is given are not
+// changed.
+func liftFields(fields map[string]cty.Value, schema *blockSchema) map[string]cty.Value {
 	out := make(map[string]cty.Value, len(fields))
 	for k, field := range fields {
-		out[k] = liftUnknownDynamicValue(field)
+		if child, isBlock := schemaChild(schema, k); isBlock {
+			field = liftUnknownDynamicValue(field, child)
+		}
+		out[k] = field
 	}
-	if dyn, ok := fields[blockTypeDynamic]; ok {
-		for gen, generated := range unknownDynamicBlocks(dyn) {
+	if dyn, ok := fields[blockTypeDynamic]; ok && schema != nil {
+		for gen, generated := range unknownDynamicBlocks(dyn, schema) {
 			out[gen] = appendBlockValue(out[gen], generated)
 		}
-		// A labelled dynamic block cannot be lifted: its labels are unknown, so
+		// A labeled dynamic block cannot be lifted: its labels are unknown, so
 		// its blocks have no known key. Their existence is unknown, though, so
 		// the block is marked unknown unless written blocks of its type exist.
-		for _, gen := range labelledUnknownDynamicTypes(dyn) {
+		for _, gen := range labeledUnknownDynamicTypes(dyn) {
 			if _, written := out[gen]; !written {
 				out[gen] = cty.DynamicVal
 			}
@@ -146,9 +152,17 @@ func liftFields(fields map[string]cty.Value) map[string]cty.Value {
 	return out
 }
 
-// labelledUnknownDynamicTypes lists the generated types of the labelled dynamic
+func schemaChild(schema *blockSchema, name string) (*blockSchema, bool) {
+	if schema == nil {
+		return nil, false
+	}
+	child, ok := schema.children[name]
+	return child, ok
+}
+
+// labeledUnknownDynamicTypes lists the generated types of the labeled dynamic
 // blocks in the as-written dynamic value dyn.
-func labelledUnknownDynamicTypes(dyn cty.Value) []string {
+func labeledUnknownDynamicTypes(dyn cty.Value) []string {
 	var out []string
 	if dyn.IsNull() || !dyn.Type().IsObjectType() {
 		return nil
@@ -165,10 +179,10 @@ func labelledUnknownDynamicTypes(dyn cty.Value) []string {
 	return out
 }
 
-// liftUnknownDynamicValue lifts the dynamic blocks of v, the value of a block
-// or of an object within one. Maps and sequences of values are walked through
-// their elements, and anything else is returned as it is.
-func liftUnknownDynamicValue(v cty.Value) cty.Value {
+// liftUnknownDynamicValue lifts the dynamic blocks of v, the value of a nested
+// block whose written nested blocks are schema: one block, or a sequence of
+// them. Anything else is returned as it is.
+func liftUnknownDynamicValue(v cty.Value, schema *blockSchema) cty.Value {
 	if v == cty.NilVal {
 		return v
 	}
@@ -181,18 +195,19 @@ func liftUnknownDynamicValue(v cty.Value) cty.Value {
 		elems := v.AsValueSlice()
 		lifted := make([]cty.Value, len(elems))
 		for i, elem := range elems {
-			lifted[i] = liftUnknownDynamicValue(elem)
+			lifted[i] = liftUnknownDynamicValue(elem, schema)
 		}
 		return cty.TupleVal(lifted)
 	case ty.IsObjectType():
-		return cty.ObjectVal(liftFields(v.AsValueMap()))
+		return cty.ObjectVal(liftFields(v.AsValueMap(), schema))
 	}
 	return v
 }
 
 // unknownDynamicBlocks returns, per generated type, the content of each dynamic
-// block of the as-written dynamic value dyn that has no labels.
-func unknownDynamicBlocks(dyn cty.Value) map[string]cty.Value {
+// block of the as-written dynamic value dyn that has no labels, in a block
+// whose written nested blocks are schema.
+func unknownDynamicBlocks(dyn cty.Value, schema *blockSchema) map[string]cty.Value {
 	out := make(map[string]cty.Value)
 	if dyn.IsNull() || !dyn.Type().IsObjectType() {
 		return out
@@ -202,7 +217,8 @@ func unknownDynamicBlocks(dyn cty.Value) map[string]cty.Value {
 			if !d.Type().IsObjectType() || d.Type().HasAttribute("labels") || !d.Type().HasAttribute(scopedBlockContent) {
 				continue
 			}
-			content := liftUnknownDynamicValue(d.GetAttr(scopedBlockContent))
+			child, _ := schemaChild(schema, gen)
+			content := liftUnknownDynamicValue(d.GetAttr(scopedBlockContent), child)
 			if content.Type().IsObjectType() {
 				out[gen] = appendBlockValue(out[gen], content)
 			}

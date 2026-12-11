@@ -144,10 +144,13 @@ test_cloudwatch_metric_monitored_through_the_metrics_the_alarm_evaluates if {
 test_cloudwatch_metric_monitored_through_a_query_whose_id_is_unknown if {
 	# The expression of e1 may read m1, whose id is unknown, so m1's metric is
 	# evaluated and monitored.
-	inp := {"attrs": {"metric_query": [
-		{"return_data": false, "metric": [_cw_query_metric]},
-		{"id": "e1", "return_data": true, "expression": "m1 * 2"},
-	]}, "unknowns": {"metric_query": [{"id": true}]}}
+	inp := {
+		"attrs": {"metric_query": [
+			{"return_data": false, "metric": [_cw_query_metric]},
+			{"id": "e1", "return_data": true, "expression": "m1 * 2"},
+		]},
+		"unknowns": {"metric_query": [{"id": true}]},
+	}
 	_cw_monitored({}, inp)
 }
 
@@ -166,6 +169,7 @@ test_cloudwatch_metric_monitored_through_metric_queries_not_known if {
 	# the filter's metric.
 	unknown := {"attrs": {}, "unknowns": {"metric_query": true}}
 	_cw_monitored({}, unknown)
+
 	# A dynamic block generates a metric query with an unknown part.
 	_cw_monitored({}, {"attrs": {"metric_query": [{"id": "q1"}]}, "unknowns": {"metric_query": [{"metric": true}]}})
 
@@ -374,6 +378,7 @@ test_tcp_port_open_to_internet if {
 	ingress := {"protocol": "tcp", "from_port": 20, "to_port": 25, "cidr_blocks": ["0.0.0.0/0"]}
 	dd_policy.tcp_port_open_to_internet(ingress, 22)
 	not dd_policy.tcp_port_open_to_internet(ingress, 80)
+
 	# A TCP rule from 0 to 0 is port 0 only; all-protocol rules cover every port.
 	not dd_policy.tcp_port_open_to_internet(object.union(ingress, {"from_port": 0, "to_port": 0}), 22)
 	not dd_policy.tcp_port_open_to_internet(object.union(ingress, {"from_port": 0, "to_port": 0}), 80)

@@ -8,6 +8,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime"
 	"strconv"
@@ -62,6 +63,31 @@ type ScopedUnit struct {
 // malformed resource_id or path, or a resource the unit does not have. The engine drops such an
 // item, so a validator runs before it does; it reports what it finds itself.
 type ScopedResultValidator func(unit *ScopedUnit, item any)
+
+// ScopedResultShapeErrors returns the shape errors of an item a scoped rule returned for unit:
+// an item that is not an object, has no resource_id or one the unit lacks, or a path that is not
+// an array. Each is a result the engine would drop. Test runners report them
+// through SetScopedResultValidator.
+func ScopedResultShapeErrors(unit *ScopedUnit, item any) []string {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return []string{fmt.Sprintf("Scoped result is %T, not an object", item)}
+	}
+	id, _ := m["resource_id"].(string)
+	var errs []string
+	switch {
+	case id == "":
+		errs = append(errs, "Scoped result has no resource_id")
+	case unit != nil && unit.ByID[id] == nil:
+		errs = append(errs, fmt.Sprintf("Scoped result resource_id %q is not a resource of the unit", id))
+	}
+	if raw, present := m["path"]; present {
+		if _, isArray := raw.([]any); !isArray {
+			errs = append(errs, fmt.Sprintf("Scoped result path is %T, not an array", raw))
+		}
+	}
+	return errs
+}
 
 // ScopedFixRenderer validates and renders a declarative remediation payload
 // from `dd_output.format(resource, path, remediation)` directly into a
@@ -370,11 +396,11 @@ func (c *Inspector) executeScopedQueriesStreaming(
 	prepared, loadErrs := c.prepareIsolatedScopedQueries(ctx, scopedQueries, prepared, baseStores, baseDataHashes)
 
 	var allVulns []model.Vulnerability
-	tracked := make([]bool, len(scopedQueries))
+	outcomes := make([]scopedOutcome, len(scopedQueries))
 
 	streamErr := produce(ctx, func(unit *ScopedUnit) error {
 		vulns, evalErr := c.evalScopedUnit(
-			ctx, scanID, filesMap, unit, scopedQueries, prepared, loadErrs, tracked, routing, locator, occurrences,
+			ctx, scanID, filesMap, unit, scopedQueries, prepared, loadErrs, outcomes, routing, locator, occurrences,
 		)
 		if evalErr != nil {
 			return evalErr
@@ -382,6 +408,7 @@ func (c *Inspector) executeScopedQueriesStreaming(
 		allVulns = append(allVulns, vulns...)
 		return nil
 	})
+	trackExecutedScopedQueries(c.tracker, scopedQueries, outcomes)
 	if streamErr != nil {
 		return allVulns, streamErr
 	}
@@ -399,7 +426,7 @@ func (c *Inspector) evalScopedUnit(
 	scopedQueries []model.QueryMetadata,
 	prepared map[int]*rego.PreparedEvalQuery,
 	loadErrs map[int]error,
-	tracked []bool,
+	outcomes []scopedOutcome,
 	routing FindingRouter,
 	locator FindingLocator,
 	occurrences DocumentOccurrenceIndex,
@@ -445,20 +472,38 @@ func (c *Inspector) evalScopedUnit(
 	if evalErr != nil {
 		return nil, evalErr
 	}
-	trackExecutedScopedQueries(c.tracker, scopedQueries, matching, loadErrs, tracked)
+	recordScopedOutcomes(outcomes, results, matching, loadErrs)
 	return c.collectScopedUnitResults(results, scopedQueries, matching), nil
 }
 
-func trackExecutedScopedQueries(
-	t Tracker,
-	scopedQueries []model.QueryMetadata,
-	matching []int,
-	loadErrs map[int]error,
-	tracked []bool,
-) {
-	for _, si := range matching {
-		if loadErrs[si] == nil && !tracked[si] {
-			tracked[si] = true
+// scopedOutcome is how a scoped query fared on the units of a scan so far.
+type scopedOutcome uint8
+
+const (
+	scopedNotRun scopedOutcome = iota
+	scopedRan
+	scopedFailed
+)
+
+// recordScopedOutcomes records how each query that matched a unit fared on
+// it: an evaluation error on any unit makes the query failed for the scan.
+func recordScopedOutcomes(outcomes []scopedOutcome, results []QueryResult, matching []int, loadErrs map[int]error) {
+	for idx, si := range matching {
+		switch {
+		case loadErrs[si] != nil:
+		case results[idx].err != nil:
+			outcomes[si] = scopedFailed
+		case outcomes[si] == scopedNotRun:
+			outcomes[si] = scopedRan
+		}
+	}
+}
+
+// trackExecutedScopedQueries counts the queries that ran on at least one unit
+// and failed on none as executed, once per scan.
+func trackExecutedScopedQueries(t Tracker, scopedQueries []model.QueryMetadata, outcomes []scopedOutcome) {
+	for si, o := range outcomes {
+		if o == scopedRan {
 			t.TrackQueryExecution(scopedQueries[si].Aggregation)
 		}
 	}
@@ -556,8 +601,11 @@ func (c *Inspector) evalScopedQueryOnUnit(
 	}
 
 	items, err := resultItems(rs)
-	if err != nil {
+	if errors.Is(err, ErrNoResult) {
 		return QueryResult{}
+	}
+	if err != nil {
+		return QueryResult{err: err}
 	}
 	findings := newFindingSet(c.compactFindingsAtDecode, routing)
 	findings.recordDuplicates = c.inventory != nil
@@ -620,7 +668,7 @@ func (c *Inspector) decodeScopedFinding(
 	platform := canonicalScopedPlatform(getMetaString(query.Metadata, "platform"), unit.Platform)
 	searchKey := formatScopedSearchKey(res, path)
 	if mapped, ok := locateWithPlatformLocator(ctx, locator, file, platform, searchKey, res, c.detector); ok {
-		lines = placeMappedFinding(lines, mapped, file)
+		lines = placeMappedFinding(&lines, &mapped, file)
 	}
 
 	var sarifFix *model.SarifFix
@@ -703,15 +751,16 @@ func (c *Inspector) decodeScopedFinding(
 // after_unknown entry rather than the resource header the mapper falls back to). A mapper line
 // that is not detected never replaces the located one: the finding is never dropped for lack of a
 // line. The mapper's resource and change metadata carries over either way.
-func placeMappedFinding(located, mapped model.VulnerabilityLines, file *model.FileMetadata) model.VulnerabilityLines {
+func placeMappedFinding(located, mapped *model.VulnerabilityLines, file *model.FileMetadata) model.VulnerabilityLines {
 	samePlan := mapped.ResolvedFile == "" || mapped.ResolvedFile == file.FilePath
 	if mapped.Line > 0 && (!samePlan || located.Line <= 1) {
-		return mapped
+		return *mapped
 	}
-	located.TFPlanResource = mapped.TFPlanResource
-	located.TransformedSearchKey = mapped.TransformedSearchKey
-	located.ReportedComments = mapped.ReportedComments
-	return located
+	out := *located
+	out.TFPlanResource = mapped.TFPlanResource
+	out.TransformedSearchKey = mapped.TransformedSearchKey
+	out.ReportedComments = mapped.ReportedComments
+	return out
 }
 
 // locateWithPlatformLocator gives locator, the platform's, a finding on file

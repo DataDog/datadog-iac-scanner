@@ -52,17 +52,10 @@ func parseJSONAsHCLBody(src []byte, filename string) (*hclsyntax.Body, bool) {
 }
 
 func jsonBlockToHCL(block *hcl.Block, src []byte) *hclsyntax.Block {
-	var schema *schemaBlock
-	switch {
-	case block.Type == scheduledResource && len(block.Labels) == 2:
-		schema = providerSchema(block.Labels[0])
-	case block.Type == "data" && len(block.Labels) == 2:
-		schema = providerSchema(tfaddress.KindData + "." + block.Labels[0])
-	}
 	return &hclsyntax.Block{
 		Type:            block.Type,
 		Labels:          block.Labels,
-		Body:            jsonSchemaBlocksToHCL(block.Body, src, block.DefRange, schema),
+		Body:            jsonBodyToHCL(block.Body, src, block.DefRange),
 		TypeRange:       block.TypeRange,
 		LabelRanges:     block.LabelRanges,
 		OpenBraceRange:  block.DefRange,
@@ -70,78 +63,43 @@ func jsonBlockToHCL(block *hcl.Block, src []byte) *hclsyntax.Block {
 	}
 }
 
-// jsonSchemaBodyToHCL converts a JSON body whose provider schema is known:
-// the keys the schema declares as nested blocks become blocks, one per object
-// (a JSON object, or each object of an array), as Terraform reads them, so
-// expressions index them as in HCL (`x.metadata.0.name`). Without a schema,
-// or when a nested block is not written as objects, the body is converted as
-// attributes only (jsonBodyToHCL).
-// liftJSONDynamicTree returns a copy of body, a JSON body converted against
-// schema, with its `dynamic` attributes at every level lifted into dynamic
-// blocks (liftJSONDynamicBlocks). changed reports whether any was. The
-// evaluation of the legacy document reads the body as converted; only the
-// scoped view reads the lifted copy.
-func liftJSONDynamicTree(body *hclsyntax.Body, schema *schemaBlock) (lifted *hclsyntax.Body, changed bool) {
+// jsonScopedBody returns the body the scoped contract reads for body, the
+// body of a JSON resource or data block as the legacy document reads it (every
+// key an attribute), and changed reports whether it differs. The keys schema
+// declares as nested blocks become blocks, one per object (a JSON object, or
+// each object of an array), as Terraform reads them, and `dynamic` keys become
+// dynamic blocks (liftJSONDynamicBlocks), at every level. A nested block not
+// written as objects stays an attribute.
+func jsonScopedBody(body *hclsyntax.Body, schema *schemaBlock) (scoped *hclsyntax.Body, changed bool) {
 	if body == nil {
 		return nil, false
 	}
-	out := &hclsyntax.Body{Attributes: make(hclsyntax.Attributes, len(body.Attributes)), SrcRange: body.SrcRange, EndRange: body.EndRange}
-	for name, attr := range body.Attributes {
-		if name == blockTypeDynamic {
-			if obj, ok := attr.Expr.(*hclsyntax.ObjectConsExpr); ok {
-				changed = true
-				for _, item := range obj.Items {
-					gen, ok := jsonLiteralString(item.KeyExpr)
-					if !ok {
-						continue
-					}
-					for _, decl := range jsonObjectElems(item.ValueExpr) {
-						out.Blocks = append(out.Blocks, jsonDynamicBlock(gen, decl, schema))
-					}
-				}
-				continue
-			}
+	obj := &hclsyntax.ObjectConsExpr{SrcRange: body.SrcRange}
+	for _, name := range sortedAttrNames(body.Attributes) {
+		attr := body.Attributes[name]
+		if _, isBlock := jsonChildSchemaOK(schema, name); name == blockTypeDynamic || (isBlock && len(jsonObjectElems(attr.Expr)) > 0) {
+			changed = true
 		}
-		out.Attributes[name] = attr
+		obj.Items = append(obj.Items, hclsyntax.ObjectConsItem{
+			KeyExpr:   &hclsyntax.LiteralValueExpr{Val: cty.StringVal(name), SrcRange: attr.NameRange},
+			ValueExpr: attr.Expr,
+		})
 	}
-	for _, b := range body.Blocks {
-		child, childChanged := liftJSONDynamicTree(b.Body, jsonChildSchema(schema, b.Type))
-		changed = changed || childChanged
-		nb := *b
-		nb.Body = child
-		out.Blocks = append(out.Blocks, &nb)
+	if !changed {
+		return body, false
 	}
-	return out, changed
+	scoped = jsonObjectBlockBody(obj, schema)
+	scoped.SrcRange, scoped.EndRange = body.SrcRange, body.EndRange
+	return scoped, true
 }
 
-func jsonSchemaBlocksToHCL(body hcl.Body, src []byte, defRange hcl.Range, schema *schemaBlock) *hclsyntax.Body {
-	if schema == nil || len(schema.Blocks) == 0 {
-		return jsonBodyToHCL(body, src, defRange)
-	}
-	names := make([]string, 0, len(schema.Blocks))
-	for name := range schema.Blocks {
+func sortedAttrNames(attrs hclsyntax.Attributes) []string {
+	names := make([]string, 0, len(attrs))
+	for name := range attrs {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	headers := &hcl.BodySchema{}
-	for _, name := range names {
-		headers.Blocks = append(headers.Blocks, hcl.BlockHeaderSchema{Type: name})
-	}
-	content, rest, diags := body.PartialContent(headers)
-	if diags.HasErrors() {
-		return jsonBodyToHCL(body, src, defRange)
-	}
-	out := jsonBodyToHCL(rest, src, defRange)
-	for _, child := range content.Blocks {
-		out.Blocks = append(out.Blocks, &hclsyntax.Block{
-			Type:            child.Type,
-			Body:            jsonSchemaBlocksToHCL(child.Body, src, child.DefRange, schema.Blocks[child.Type]),
-			TypeRange:       child.TypeRange,
-			OpenBraceRange:  child.DefRange,
-			CloseBraceRange: child.DefRange,
-		})
-	}
-	return out
+	return names
 }
 
 // liftJSONDynamicBlocks turns the `dynamic` key of a JSON body into dynamic
@@ -212,6 +170,9 @@ func jsonDynamicBlock(gen string, obj *hclsyntax.ObjectConsExpr, schema *schemaB
 	}
 }
 
+// jsonCommentKey is the key CDKTF writes metadata comments under.
+const jsonCommentKey = "//"
+
 // jsonObjectBlockBody converts the JSON object of a block whose schema is
 // schema (nil when unknown) to a body: the keys the schema declares as nested
 // blocks become blocks, one per object, and the other keys attributes.
@@ -219,7 +180,7 @@ func jsonObjectBlockBody(obj *hclsyntax.ObjectConsExpr, schema *schemaBlock) *hc
 	body := &hclsyntax.Body{Attributes: make(hclsyntax.Attributes), SrcRange: obj.SrcRange}
 	for _, item := range obj.Items {
 		name, ok := jsonLiteralString(item.KeyExpr)
-		if !ok || name == "//" {
+		if !ok || name == jsonCommentKey {
 			continue
 		}
 		if _, isBlock := jsonChildSchemaOK(schema, name); isBlock {
@@ -296,7 +257,7 @@ func jsonBodyToHCL(body hcl.Body, src []byte, defRange hcl.Range) *hclsyntax.Bod
 		SrcRange:   defRange,
 	}
 	for name, attr := range attrs {
-		if name == "//" {
+		if name == jsonCommentKey {
 			// Skip CDKTF metadata comment keys (`"//": {...}`).
 			continue
 		}

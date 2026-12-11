@@ -140,7 +140,7 @@ The keys of `computed` and `computed_unknowns` the scanner writes:
 | `string_templates` | For each attribute whose string is a partly unknown template: `{prefix, suffix}`, the known literal parts. |
 | `effective_tags` | The tags of the resource merged with the provider's default tags, with the keys whose value is unknown in `computed_unknowns`. |
 | `filter_expr` | For a CloudWatch log metric filter, the parsed pattern. |
-| `provider_region` | The region of the resource's provider. |
+| `region` | For an AWS resource, the region it is created in: its own `region` argument, else its provider's region; unknown when the one that applies is. |
 | `provisioners` | The provisioner blocks of the resource. |
 
 ## Pseudo types

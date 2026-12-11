@@ -223,7 +223,10 @@ linked(resource, target_type, path) := _ids(resource, "refs", target_type, _edge
 
 # maybe_linked(resource, type, path) is the set of IDs resource may link to:
 # confirmed and possible edges.
-maybe_linked(resource, target_type, path) := linked(resource, target_type, path) | _ids(resource, "inferred_refs", target_type, _edge_key(path))
+maybe_linked(resource, target_type, path) := linked(resource, target_type, path) | _ids(
+	resource, "inferred_refs", target_type,
+	_edge_key(path),
+)
 
 # linking(resource, from_type, path) is the set of IDs of resources of
 # from_type that certainly link to resource through their path.
@@ -231,7 +234,10 @@ linking(resource, from_type, path) := _ids(resource, "referenced_by", from_type,
 
 # maybe_linking(resource, from_type, path) is the set of IDs of resources of
 # from_type that may link to resource through their path.
-maybe_linking(resource, from_type, path) := linking(resource, from_type, path) | _ids(resource, "inferred_referenced_by", from_type, _edge_key(path))
+maybe_linking(resource, from_type, path) := linking(resource, from_type, path) | _ids(
+	resource, "inferred_referenced_by", from_type,
+	_edge_key(path),
+)
 
 # linking_state(resource, from_type, path) is "linked" when a resource of
 # from_type certainly links to resource through path, "unknown" when one may,

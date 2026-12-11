@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/format"
@@ -36,7 +37,10 @@ func TestScopedLibraryRegoTests(t *testing.T) {
 		require.NoError(t, err)
 		modules[f] = mod
 	}
-	ch, err := tester.NewRunner().SetModules(modules).RunTests(context.Background(), nil)
+	// OPA's default of 5s per test is too short under -race for the
+	// CloudWatch tests, which evaluate the policy library many times; speed is
+	// checked by the rules repository's perf job, not here.
+	ch, err := tester.NewRunner().SetModules(modules).SetTimeout(time.Minute).RunTests(context.Background(), nil)
 	require.NoError(t, err)
 	passed := 0
 	var failed []string

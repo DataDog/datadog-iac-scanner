@@ -219,7 +219,7 @@ func ScopedAttributes(ctx context.Context, r *ResolvedResource) ScopedResourceDa
 	evalCtx := scopedEvalContext(r)
 
 	resType := ScopedResourceType(r)
-	for k, v := range convertToSchema(resType, liftFields(r.scopeAttributes())) {
+	for k, v := range convertToSchema(resType, liftFields(r.scopeAttributes(), schema)) {
 		if k == blockTypeDynamic {
 			// A raw dynamic key is never an attribute: its blocks are lifted
 			// (liftUnknownDynamic) or it is recorded as open.

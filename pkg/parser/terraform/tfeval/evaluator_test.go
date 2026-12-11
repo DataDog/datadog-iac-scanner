@@ -303,10 +303,11 @@ resource "aws_cloudwatch_log_metric_filter" "not_named" {
 	}
 }
 
-// The legacy document of a .tf.json resource with dynamic blocks is what it was
-// before the scoped contract lifted them: the as-written dynamic key, unexpanded
-// and unchanged by the scoped view.
-func TestAttributesToDocument_JSONDynamicLegacyUnchanged(t *testing.T) {
+// The legacy document of a .tf.json resource is what it was before the scoped
+// contract: nested blocks keep their written shape, a one-object array stays an
+// array, and dynamic keys stay as written, unexpanded and unchanged by the
+// scoped view.
+func TestAttributesToDocument_JSONLegacyUnchanged(t *testing.T) {
 	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf.json": `{
   "variable": {"rules": {}, "cidrs": {"default": ["10.0.0.0/8"]}},
   "resource": {
@@ -317,7 +318,8 @@ func TestAttributesToDocument_JSONDynamicLegacyUnchanged(t *testing.T) {
         "content": {"from_port": "${ingress.value.port}", "to_port": 443}}}},
       "nested": {"dynamic": {"ingress": [{"for_each": "${var.rules}",
         "content": {"from_port": 22, "dynamic": {"egress": {"for_each": "${var.rules}", "content": {"to_port": 1}}}}}]}},
-      "static": {"ingress": {"from_port": 80}}
+      "static": {"ingress": {"from_port": 80}},
+      "listed": {"ingress": [{"from_port": 81}]}
     }
   }
 }`})
@@ -332,6 +334,7 @@ func TestAttributesToDocument_JSONDynamicLegacyUnchanged(t *testing.T) {
 	slices.Sort(got)
 	require.Equal(t, []string{
 		`known {"dynamic":{"ingress":{"content":{"cidr_blocks":["${c.value}"],"from_port":443},"for_each":["10.0.0.0/8"],"iterator":"c"}},"name":"k"}`,
+		`listed {"ingress":[{"from_port":81}]}`,
 		`nested {"dynamic":{"ingress":[{"content":{"dynamic":{"egress":{"content":{"to_port":1},"for_each":"${var.rules}"}},"from_port":22},"for_each":"${var.rules}"}]}}`,
 		`static {"ingress":{"from_port":80}}`,
 		`unknown {"dynamic":{"ingress":{"content":{"from_port":"${ingress.value.port}","to_port":443},"for_each":"${var.rules}"}},"name":"u"}`,
@@ -374,6 +377,7 @@ resource "aws_s3_bucket_policy" "bp" {
 // A labelled dynamic block with unknown for_each cannot be lifted (its labels
 // are unknown), but its existence is unknown: the block is unknown, not absent.
 // A raw dynamic key never reaches the scoped attributes, even with no schema.
+// An object attribute holding a "dynamic" key is data, never lifted.
 func TestScopedAttributes_UnknownDynamicShapes(t *testing.T) {
 	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
 variable "u" {}
@@ -405,6 +409,10 @@ resource "zz_unknown_type" "unlabelled" {
     }
   }
 }
+
+resource "terraform_data" "data" {
+  input = { dynamic = { setting = { content = { enabled = true } } } }
+}
 `})
 	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
 	require.NoError(t, err)
@@ -421,6 +429,10 @@ resource "zz_unknown_type" "unlabelled" {
 	require.Equal(t, []any{map[string]any{"inner": []any{map[string]any{"b": int64(2)}}}}, unl.Attrs["nest"],
 		"a nested unknown dynamic block is lifted, not leaked as a dynamic key")
 	require.NotContains(t, unl.Attrs, "dynamic")
+
+	data := findResource(t, res, "terraform_data", "data")
+	require.Equal(t, map[string]any{"dynamic": map[string]any{"setting": map[string]any{"content": map[string]any{"enabled": true}}}},
+		ScopedAttributes(t.Context(), &data).Attrs["input"])
 }
 
 // A dynamic block the evaluation did not count (untracked: whether it exists is

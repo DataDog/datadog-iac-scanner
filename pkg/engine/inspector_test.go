@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1662,5 +1663,37 @@ func TestInspectorQueryConcurrency(t *testing.T) {
 	for _, workers := range []int{1, 2, utils.AvailableCPUs() + 1} {
 		inspector := &Inspector{numWorkers: workers}
 		require.Equal(t, min(workers, utils.AvailableCPUs()), inspector.QueryConcurrency())
+	}
+}
+
+// A scoped query that fails on any unit of the scan is not executed, even when
+// it ran on others; one that ran on a unit without error is.
+func TestRecordScopedOutcomes(t *testing.T) {
+	outcomes := make([]scopedOutcome, 3)
+	failed := QueryResult{err: errors.New("eval")}
+	recordScopedOutcomes(outcomes, []QueryResult{{}, failed}, []int{0, 1}, nil)
+	recordScopedOutcomes(outcomes, []QueryResult{failed, {}, {}}, []int{0, 1, 2}, map[int]error{2: errors.New("load")})
+	require.Equal(t, []scopedOutcome{scopedFailed, scopedFailed, scopedNotRun}, outcomes)
+}
+
+// TestScopedResultShapeErrors: a malformed scoped result is reported, so a fixture fails on it
+// rather than on a missing finding alone.
+func TestScopedResultShapeErrors(t *testing.T) {
+	unit := &ScopedUnit{ByID: map[string]*ScopedResource{"aws_s3_bucket.b": {ID: "aws_s3_bucket.b"}}}
+	for _, tc := range []struct {
+		name string
+		item any
+		want int
+	}{
+		{name: "well formed", item: map[string]any{"resource_id": "aws_s3_bucket.b", "path": []any{"acl"}}, want: 0},
+		{name: "no path", item: map[string]any{"resource_id": "aws_s3_bucket.b"}, want: 0},
+		{name: "missing resource_id", item: map[string]any{"path": []any{"acl"}}, want: 1},
+		{name: "unknown resource_id", item: map[string]any{"resource_id": "aws_s3_bucket.x"}, want: 1},
+		{name: "path not an array", item: map[string]any{"resource_id": "aws_s3_bucket.b", "path": "acl"}, want: 1},
+		{name: "not an object", item: "finding", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Len(t, ScopedResultShapeErrors(unit, tc.item), tc.want)
+		})
 	}
 }

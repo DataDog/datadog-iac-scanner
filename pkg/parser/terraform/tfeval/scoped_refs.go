@@ -561,38 +561,56 @@ func traceBodyRefs(
 	}
 	for _, b := range body.Blocks {
 		if b.Type == blockTypeDynamic {
-			gen := dynamicblock.GeneratedType(b)
-			if gen == "" {
-				continue
-			}
-			count, tracked := counts[b]
-			if tracked && count == 0 {
-				continue
-			}
-			content := dynamicContentBody(b)
-			// An expanded dynamic block's content depends on per-iteration
-			// bindings that cannot be correlated without re-running expansion;
-			// mark any attribute inside it that references variables as open so
-			// absence rules never false-positive. A dynamic block with unknown
-			// for_each is one block of its content: its references trace as
-			// those of any block.
-			if tracked && count != unknownDynamicCount && count != keptAsWritten {
-				markDynamicContentRefsOpen(content, joinBlockPath(prefix, gen), resType, incomplete)
-				continue
-			}
-			if !tracked {
-				// Untracked: whether the block exists is unknown, so its
-				// references are possible links only.
-				certain := TypedEdgeMap{}
-				traceBodyRefs(idx, modAddr, content, counts, joinBlockPath(prefix, gen), evalCtx, resType, isJSON, &certain, inferred, incomplete)
-				demoteEdges(&certain, inferred)
-				continue
-			}
-			traceBodyRefs(idx, modAddr, content, counts, joinBlockPath(prefix, gen), evalCtx, resType, isJSON, confirmed, inferred, incomplete)
+			traceDynamicBlockRefs(idx, modAddr, b, counts, prefix, evalCtx, resType, isJSON, confirmed, inferred, incomplete)
 			continue
 		}
 		traceBodyRefs(idx, modAddr, b.Body, counts, joinBlockPath(prefix, b.Type), evalCtx, resType, isJSON, confirmed, inferred, incomplete)
 	}
+}
+
+// traceDynamicBlockRefs traces the references of the content of b, a dynamic
+// block of body at prefix (traceBodyRefs).
+func traceDynamicBlockRefs(
+	idx *rootRefIndex,
+	modAddr string,
+	b *hclsyntax.Block,
+	counts DynamicCounts,
+	prefix string,
+	evalCtx *hcl.EvalContext,
+	resType string,
+	isJSON bool,
+	confirmed *TypedEdgeMap,
+	inferred *TypedEdgeMap,
+	incomplete *ScopedIncomplete,
+) {
+	gen := dynamicblock.GeneratedType(b)
+	if gen == "" {
+		return
+	}
+	count, tracked := counts[b]
+	if tracked && count == 0 {
+		return
+	}
+	content := dynamicContentBody(b)
+	// An expanded dynamic block's content depends on per-iteration
+	// bindings that cannot be correlated without re-running expansion;
+	// mark any attribute inside it that references variables as open so
+	// absence rules never false-positive. A dynamic block with unknown
+	// for_each is one block of its content: its references trace as
+	// those of any block.
+	if tracked && count != unknownDynamicCount && count != keptAsWritten {
+		markDynamicContentRefsOpen(content, joinBlockPath(prefix, gen), resType, incomplete)
+		return
+	}
+	if !tracked {
+		// Untracked: whether the block exists is unknown, so its
+		// references are possible links only.
+		certain := TypedEdgeMap{}
+		traceBodyRefs(idx, modAddr, content, counts, joinBlockPath(prefix, gen), evalCtx, resType, isJSON, &certain, inferred, incomplete)
+		demoteEdges(&certain, inferred)
+		return
+	}
+	traceBodyRefs(idx, modAddr, content, counts, joinBlockPath(prefix, gen), evalCtx, resType, isJSON, confirmed, inferred, incomplete)
 }
 
 // isJSONOrdinaryMapAttr reports attribute names that represent free-form maps
@@ -931,7 +949,9 @@ func (idx *rootRefIndex) registerResource(r *ResolvedResource, resID string) {
 			if !val.IsKnown() || val.IsNull() || val.Type() != cty.String {
 				continue
 			}
-			idx.literals.AddCandidate(val.AsString(), LiteralCandidate{ID: resID, Type: resType, Provider: ProviderKey(r.Provider), Region: ResourceRegion(r)})
+			idx.literals.AddCandidate(val.AsString(), LiteralCandidate{
+				ID: resID, Type: resType, Provider: ProviderKey(r.Provider), Region: ResourceRegion(r),
+			})
 		}
 		if key, ok := AzureIDKey(resType, func(name string) (string, bool) {
 			return knownStringAttr(r.scopeAttributes(), name)

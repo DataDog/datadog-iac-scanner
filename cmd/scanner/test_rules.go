@@ -587,7 +587,7 @@ func runFiles(
 	// A scoped rule's malformed result is dropped by the engine: the fixture fails on it instead.
 	var scopedMu sync.Mutex
 	inspector.SetScopedResultValidator(func(unit *engine.ScopedUnit, item any) {
-		msgs := validateScopedResultShape(unit, item)
+		msgs := engine.ScopedResultShapeErrors(unit, item)
 		if len(msgs) == 0 {
 			return
 		}
@@ -634,30 +634,6 @@ func wrapShapeValidator(
 		}
 		return engine.DefaultVulnerabilityBuilder(ctx, qCtx, tracker, v, dl, queryDuration)
 	}
-}
-
-// validateScopedResultShape returns the shape errors of an item a scoped rule returned for unit:
-// an item that is not an object, has no resource_id or one the unit lacks, or a path that is not
-// an array. Each is a result the engine would drop.
-func validateScopedResultShape(unit *engine.ScopedUnit, item any) []string {
-	m, ok := item.(map[string]any)
-	if !ok {
-		return []string{fmt.Sprintf("Scoped result is %T, not an object", item)}
-	}
-	id, _ := m["resource_id"].(string)
-	var errs []string
-	switch {
-	case id == "":
-		errs = append(errs, "Scoped result has no resource_id")
-	case unit != nil && unit.ByID[id] == nil:
-		errs = append(errs, fmt.Sprintf("Scoped result resource_id %q is not a resource of the unit", id))
-	}
-	if raw, present := m["path"]; present {
-		if _, isArray := raw.([]any); !isArray {
-			errs = append(errs, fmt.Sprintf("Scoped result path is %T, not an array", raw))
-		}
-	}
-	return errs
 }
 
 func validateResultShape(m map[string]interface{}, platform, ruleID string) []string {

@@ -69,14 +69,27 @@ func TestScopedRootDiscovery_PathSourceModuleIsNotRoot(t *testing.T) {
 }
 
 // TestScopedParseGap_UnparsedFileMarksOnlyItsTypes: a configuration file that does not parse
-// makes only the types it declares incomplete; the other types stay certain, and the unit
-// keeps its resources.
+// makes only the types it declares incomplete, in its own root only; the other types stay
+// certain, and the unit keeps its resources. An unresolved module source still makes the
+// whole unit incomplete when a file also fails to parse.
 func TestScopedParseGap_UnparsedFileMarksOnlyItsTypes(t *testing.T) {
 	units := scopedUnitsOfDir(t, filepath.Join("testdata", "scoped_parse_gap"))
-	require.Len(t, units, 1)
-	u := units[0]
+	byID := map[string]*engine.ScopedUnit{}
+	for _, u := range units {
+		byID[u.ID] = u
+	}
+	require.Len(t, byID, 3)
+
+	u := byID["recoverable"]
 	require.False(t, u.Incomplete.Parse, "a recoverable parse gap must not be unit-wide")
 	require.True(t, u.Incomplete.Types["aws_instance"])
 	require.False(t, u.Incomplete.Types["aws_s3_bucket"])
+	require.False(t, u.Incomplete.Types["aws_kms_key"], "another root's broken file is not this root's gap")
 	require.Len(t, u.Resources["aws_s3_bucket"], 1)
+
+	other := byID["other"]
+	require.True(t, other.Incomplete.Types["aws_kms_key"])
+	require.False(t, other.Incomplete.Types["aws_instance"])
+
+	require.True(t, byID["unresolved_module"].Incomplete.Parse)
 }
