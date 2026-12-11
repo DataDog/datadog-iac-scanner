@@ -43,6 +43,9 @@ type PlatformEvalRequest struct {
 	Files         model.FileMetadatas
 	Platforms     []string
 	Queries       []model.QueryMetadata
+	LegacyQueries []model.QueryMetadata
+	NeedsLegacy   bool
+	NeedsScoped   bool
 	RepoPath      string
 	FS            vfs.FS
 	Inventory     InventorySink
@@ -50,12 +53,18 @@ type PlatformEvalRequest struct {
 	RuleLibraries func(platform string) []string
 }
 
-// PlatformEvalPlan holds the pre-eval outputs and post-eval finding router
-// produced by a PlatformHook for a single Inspect call.
+// ScopedUnitProducer streams ScopedUnits one at a time after legacy evaluation
+// has finished and released its input.document payload so Peak RSS stays
+// bounded by max(legacy, one scoped unit).
+type ScopedUnitProducer func(ctx context.Context, emit func(*ScopedUnit) error) error
+
+// PlatformEvalPlan holds the pre-eval outputs, lazy scoped unit producer, and
+// post-eval finding router produced by a PlatformHook for a single Inspect call.
 type PlatformEvalPlan struct {
-	ExtraDocs      []model.Document
-	SyntheticFiles []*model.FileMetadata
-	Router         FindingRouter
+	ExtraDocs          []model.Document
+	SyntheticFiles     []*model.FileMetadata
+	ProduceScopedUnits ScopedUnitProducer
+	Router             FindingRouter
 	// Locator, which may be nil, places the findings raised on documents standing for other
 	// source files.
 	Locator FindingLocator

@@ -165,7 +165,7 @@ func (m *Mapper) Locate(
 	if file.Kind != model.KindTerraformPlan || !strings.EqualFold(platform, terraformPlatform) {
 		return model.VulnerabilityLines{}, false
 	}
-	scope := m.scopeFor(file)
+	scope := m.scopeFor(ctx, file)
 	// The finding's line in the plan, detected at most once: to locate its resource, then to report it
 	// in the plan file when it is not mapped.
 	detect := planLineDetection(ctx, file, searchKey, d)
@@ -194,15 +194,27 @@ func (m *Mapper) MapResource(
 ) (lines model.VulnerabilityLines, mapped bool) {
 	located := *res
 	located.elementValue, located.readsChange, located.searchKey = trailingAnchorValue(searchKey), readsChange(searchKey), searchKey
-	return m.mapResource(ctx, m.scopeFor(plan), plan, &located, planLineDetection(ctx, plan, searchKey, d), d)
+	return m.mapResource(ctx, m.scopeFor(ctx, plan), plan, &located, planLineDetection(ctx, plan, searchKey, d), d)
 }
 
 // terraformPlatform is the platform of the rules whose plan findings are mapped.
 const terraformPlatform = "terraform"
 
+// PlanRootDir returns the directory the root module of the plan in file resolves to, as Locate
+// resolves it, "" when it resolves to none (see ScopeForPlan). It reads the plan's line-info
+// document as Locate does.
+func (m *Mapper) PlanRootDir(ctx context.Context, file *model.FileMetadata) string {
+	var dir string
+	_ = file.UseLineInfoDocumentSections(ctx, m.LineInfoSections(file), func(map[string]interface{}) error {
+		dir = m.scopeFor(ctx, file).RootDir()
+		return nil
+	})
+	return dir
+}
+
 // scopeFor returns the scope of the plan file.
-func (m *Mapper) scopeFor(file *model.FileMetadata) *PlanScope {
-	return m.ScopeForPlan(file.FilePath, func() *ConfigModule { return planConfigModule(file.LineInfoDocument) })
+func (m *Mapper) scopeFor(ctx context.Context, file *model.FileMetadata) *PlanScope {
+	return m.ScopeForPlan(ctx, file.FilePath, func() *ConfigModule { return planConfigModule(file.LineInfoDocument) })
 }
 
 // planResourceIndex returns the plan's resource index, built once per scope: the raw plan is
@@ -831,6 +843,12 @@ func planConfigModule(doc map[string]interface{}) *ConfigModule {
 		return configModuleFromAddresses(doc, nil)
 	}
 	return configModuleFromAddresses(doc, configModule(root))
+}
+
+// ConfigModuleOf reads a plan's configuration.root_module, decoded from JSON, into the module tree
+// ScopeForPlan matches directories against.
+func ConfigModuleOf(rootModule map[string]interface{}) *ConfigModule {
+	return configModule(rootModule)
 }
 
 func configModule(module map[string]interface{}) *ConfigModule {

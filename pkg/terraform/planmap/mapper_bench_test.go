@@ -222,7 +222,7 @@ func BenchmarkTFPlanChangeOnlyActions(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				mapper := newTestRegistry().mapping(nil, d).mapper
-				scope := mapper.scopeFor(file)
+				scope := mapper.scopeFor(context.Background(), file)
 				for i := range resources {
 					if action := planChange(scope, file, &resources[i]).action; action != "delete" {
 						b.Fatalf("%s: %q", resources[i].Address, action)
@@ -250,7 +250,7 @@ func BenchmarkTFPlanChangePositionResources(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				scope := newTestRegistry().mapping(nil, d).mapper.scopeFor(file)
+				scope := newTestRegistry().mapping(nil, d).mapper.scopeFor(context.Background(), file)
 				for _, searchKey := range searchKeys {
 					comps := planSearchKeyComponents(searchKey)
 					position, _ := resourceChangesPosition(comps)
@@ -320,7 +320,7 @@ func BenchmarkTFPlanDeletedModuleTargets(b *testing.B) {
 			b.ResetTimer()
 			for range b.N {
 				mapper := newTestRegistry().mapping(nil, d).mapper
-				scope := mapper.scopeFor(file)
+				scope := mapper.scopeFor(context.Background(), file)
 				for i := range resources {
 					if _, found := mapper.target(ctx, file, scope, &resources[i]); found {
 						b.Fatalf("%s: no HCL declares it", resources[i].Address)

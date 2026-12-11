@@ -1,0 +1,1904 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "azurerm_kubernetes_cluster.azure",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "azure",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 2,
+          "values": {
+            "aci_connector_linux": [],
+            "ai_toolchain_operator_enabled": false,
+            "api_server_access_profile": [],
+            "automatic_upgrade_channel": null,
+            "azure_active_directory_role_based_access_control": [],
+            "azure_policy_enabled": null,
+            "confidential_computing": [],
+            "cost_analysis_enabled": null,
+            "custom_ca_trust_certificates_base64": null,
+            "default_node_pool": [
+              {
+                "auto_scaling_enabled": null,
+                "capacity_reservation_group_id": null,
+                "fips_enabled": null,
+                "gpu_driver": null,
+                "gpu_instance": null,
+                "host_encryption_enabled": null,
+                "host_group_id": null,
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "max_count": null,
+                "min_count": null,
+                "name": "default",
+                "node_count": 1,
+                "node_network_profile": [],
+                "node_public_ip_enabled": null,
+                "node_public_ip_prefix_id": null,
+                "only_critical_addons_enabled": null,
+                "os_disk_type": "Managed",
+                "pod_subnet_id": null,
+                "proximity_placement_group_id": null,
+                "scale_down_mode": "Delete",
+                "snapshot_id": null,
+                "tags": null,
+                "temporary_name_for_rotation": null,
+                "type": "VirtualMachineScaleSets",
+                "ultra_ssd_enabled": false,
+                "upgrade_settings": [],
+                "vm_size": "Standard_D2_v2",
+                "vnet_subnet_id": null,
+                "zones": null
+              }
+            ],
+            "disk_encryption_set_id": null,
+            "dns_prefix": "aksazure",
+            "dns_prefix_private_cluster": null,
+            "edge_zone": null,
+            "http_application_routing_enabled": null,
+            "http_proxy_config": [],
+            "identity": [
+              {
+                "identity_ids": null,
+                "type": "SystemAssigned"
+              }
+            ],
+            "image_cleaner_enabled": null,
+            "image_cleaner_interval_hours": null,
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "linux_profile": [],
+            "local_account_disabled": null,
+            "location": "westeurope",
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "name": "aks-azure",
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "load_balancer_sku": "standard",
+                "network_data_plane": "azure",
+                "network_plugin": "azure",
+                "network_plugin_mode": null,
+                "outbound_type": "loadBalancer"
+              }
+            ],
+            "node_os_upgrade_channel": "NodeImage",
+            "oms_agent": [],
+            "open_service_mesh_enabled": null,
+            "private_cluster_enabled": false,
+            "private_cluster_public_fqdn_enabled": false,
+            "resource_group_name": "rg",
+            "role_based_access_control_enabled": true,
+            "run_command_enabled": true,
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "sku_tier": "Free",
+            "storage_profile": [],
+            "support_plan": "KubernetesOfficial",
+            "tags": null,
+            "timeouts": null,
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "workload_autoscaler_profile": [],
+            "workload_identity_enabled": false
+          },
+          "sensitive_values": {
+            "aci_connector_linux": [],
+            "api_server_access_profile": [],
+            "auto_scaler_profile": [],
+            "azure_active_directory_role_based_access_control": [],
+            "bootstrap_profile": [],
+            "confidential_computing": [],
+            "default_node_pool": [
+              {
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "node_labels": {},
+                "node_network_profile": [],
+                "upgrade_settings": []
+              }
+            ],
+            "http_proxy_config": [],
+            "identity": [
+              {}
+            ],
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "kube_admin_config": true,
+            "kube_admin_config_raw": true,
+            "kube_config": true,
+            "kube_config_raw": true,
+            "kubelet_identity": [],
+            "linux_profile": [],
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "ip_versions": [],
+                "load_balancer_profile": [],
+                "nat_gateway_profile": [],
+                "pod_cidrs": [],
+                "service_cidrs": []
+              }
+            ],
+            "node_provisioning_profile": [],
+            "oms_agent": [],
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "storage_profile": [],
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "windows_profile": [],
+            "workload_autoscaler_profile": []
+          }
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.cilium",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "cilium",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 2,
+          "values": {
+            "aci_connector_linux": [],
+            "ai_toolchain_operator_enabled": false,
+            "api_server_access_profile": [],
+            "automatic_upgrade_channel": null,
+            "azure_active_directory_role_based_access_control": [],
+            "azure_policy_enabled": null,
+            "confidential_computing": [],
+            "cost_analysis_enabled": null,
+            "custom_ca_trust_certificates_base64": null,
+            "default_node_pool": [
+              {
+                "auto_scaling_enabled": null,
+                "capacity_reservation_group_id": null,
+                "fips_enabled": null,
+                "gpu_driver": null,
+                "gpu_instance": null,
+                "host_encryption_enabled": null,
+                "host_group_id": null,
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "max_count": null,
+                "min_count": null,
+                "name": "default",
+                "node_count": 1,
+                "node_network_profile": [],
+                "node_public_ip_enabled": null,
+                "node_public_ip_prefix_id": null,
+                "only_critical_addons_enabled": null,
+                "os_disk_type": "Managed",
+                "pod_subnet_id": null,
+                "proximity_placement_group_id": null,
+                "scale_down_mode": "Delete",
+                "snapshot_id": null,
+                "tags": null,
+                "temporary_name_for_rotation": null,
+                "type": "VirtualMachineScaleSets",
+                "ultra_ssd_enabled": false,
+                "upgrade_settings": [],
+                "vm_size": "Standard_D2_v2",
+                "vnet_subnet_id": null,
+                "zones": null
+              }
+            ],
+            "disk_encryption_set_id": null,
+            "dns_prefix": "akscilium",
+            "dns_prefix_private_cluster": null,
+            "edge_zone": null,
+            "http_application_routing_enabled": null,
+            "http_proxy_config": [],
+            "identity": [
+              {
+                "identity_ids": null,
+                "type": "SystemAssigned"
+              }
+            ],
+            "image_cleaner_enabled": null,
+            "image_cleaner_interval_hours": null,
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "linux_profile": [],
+            "local_account_disabled": null,
+            "location": "westeurope",
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "name": "aks-cilium",
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "load_balancer_sku": "standard",
+                "network_data_plane": "cilium",
+                "network_plugin": "azure",
+                "network_plugin_mode": "overlay",
+                "outbound_type": "loadBalancer"
+              }
+            ],
+            "node_os_upgrade_channel": "NodeImage",
+            "oms_agent": [],
+            "open_service_mesh_enabled": null,
+            "private_cluster_enabled": false,
+            "private_cluster_public_fqdn_enabled": false,
+            "resource_group_name": "rg",
+            "role_based_access_control_enabled": true,
+            "run_command_enabled": true,
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "sku_tier": "Free",
+            "storage_profile": [],
+            "support_plan": "KubernetesOfficial",
+            "tags": null,
+            "timeouts": null,
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "workload_autoscaler_profile": [],
+            "workload_identity_enabled": false
+          },
+          "sensitive_values": {
+            "aci_connector_linux": [],
+            "api_server_access_profile": [],
+            "auto_scaler_profile": [],
+            "azure_active_directory_role_based_access_control": [],
+            "bootstrap_profile": [],
+            "confidential_computing": [],
+            "default_node_pool": [
+              {
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "node_labels": {},
+                "node_network_profile": [],
+                "upgrade_settings": []
+              }
+            ],
+            "http_proxy_config": [],
+            "identity": [
+              {}
+            ],
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "kube_admin_config": true,
+            "kube_admin_config_raw": true,
+            "kube_config": true,
+            "kube_config_raw": true,
+            "kubelet_identity": [],
+            "linux_profile": [],
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "ip_versions": [],
+                "load_balancer_profile": [],
+                "nat_gateway_profile": [],
+                "pod_cidrs": [],
+                "service_cidrs": []
+              }
+            ],
+            "node_provisioning_profile": [],
+            "oms_agent": [],
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "storage_profile": [],
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "windows_profile": [],
+            "workload_autoscaler_profile": []
+          }
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.cilium_written",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "cilium_written",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 2,
+          "values": {
+            "aci_connector_linux": [],
+            "ai_toolchain_operator_enabled": false,
+            "api_server_access_profile": [],
+            "automatic_upgrade_channel": null,
+            "azure_active_directory_role_based_access_control": [],
+            "azure_policy_enabled": null,
+            "confidential_computing": [],
+            "cost_analysis_enabled": null,
+            "custom_ca_trust_certificates_base64": null,
+            "default_node_pool": [
+              {
+                "auto_scaling_enabled": null,
+                "capacity_reservation_group_id": null,
+                "fips_enabled": null,
+                "gpu_driver": null,
+                "gpu_instance": null,
+                "host_encryption_enabled": null,
+                "host_group_id": null,
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "max_count": null,
+                "min_count": null,
+                "name": "default",
+                "node_count": 1,
+                "node_network_profile": [],
+                "node_public_ip_enabled": null,
+                "node_public_ip_prefix_id": null,
+                "only_critical_addons_enabled": null,
+                "os_disk_type": "Managed",
+                "pod_subnet_id": null,
+                "proximity_placement_group_id": null,
+                "scale_down_mode": "Delete",
+                "snapshot_id": null,
+                "tags": null,
+                "temporary_name_for_rotation": null,
+                "type": "VirtualMachineScaleSets",
+                "ultra_ssd_enabled": false,
+                "upgrade_settings": [],
+                "vm_size": "Standard_D2_v2",
+                "vnet_subnet_id": null,
+                "zones": null
+              }
+            ],
+            "disk_encryption_set_id": null,
+            "dns_prefix": "aksciliumwritten",
+            "dns_prefix_private_cluster": null,
+            "edge_zone": null,
+            "http_application_routing_enabled": null,
+            "http_proxy_config": [],
+            "identity": [
+              {
+                "identity_ids": null,
+                "type": "SystemAssigned"
+              }
+            ],
+            "image_cleaner_enabled": null,
+            "image_cleaner_interval_hours": null,
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "linux_profile": [],
+            "local_account_disabled": null,
+            "location": "westeurope",
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "name": "aks-cilium-written",
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "load_balancer_sku": "standard",
+                "network_data_plane": "cilium",
+                "network_plugin": "azure",
+                "network_plugin_mode": "overlay",
+                "network_policy": "cilium",
+                "outbound_type": "loadBalancer"
+              }
+            ],
+            "node_os_upgrade_channel": "NodeImage",
+            "oms_agent": [],
+            "open_service_mesh_enabled": null,
+            "private_cluster_enabled": false,
+            "private_cluster_public_fqdn_enabled": false,
+            "resource_group_name": "rg",
+            "role_based_access_control_enabled": true,
+            "run_command_enabled": true,
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "sku_tier": "Free",
+            "storage_profile": [],
+            "support_plan": "KubernetesOfficial",
+            "tags": null,
+            "timeouts": null,
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "workload_autoscaler_profile": [],
+            "workload_identity_enabled": false
+          },
+          "sensitive_values": {
+            "aci_connector_linux": [],
+            "api_server_access_profile": [],
+            "auto_scaler_profile": [],
+            "azure_active_directory_role_based_access_control": [],
+            "bootstrap_profile": [],
+            "confidential_computing": [],
+            "default_node_pool": [
+              {
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "node_labels": {},
+                "node_network_profile": [],
+                "upgrade_settings": []
+              }
+            ],
+            "http_proxy_config": [],
+            "identity": [
+              {}
+            ],
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "kube_admin_config": true,
+            "kube_admin_config_raw": true,
+            "kube_config": true,
+            "kube_config_raw": true,
+            "kubelet_identity": [],
+            "linux_profile": [],
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "ip_versions": [],
+                "load_balancer_profile": [],
+                "nat_gateway_profile": [],
+                "pod_cidrs": [],
+                "service_cidrs": []
+              }
+            ],
+            "node_provisioning_profile": [],
+            "oms_agent": [],
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "storage_profile": [],
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "windows_profile": [],
+            "workload_autoscaler_profile": []
+          }
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.plane_omitted",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "plane_omitted",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 2,
+          "values": {
+            "aci_connector_linux": [],
+            "ai_toolchain_operator_enabled": false,
+            "api_server_access_profile": [],
+            "automatic_upgrade_channel": null,
+            "azure_active_directory_role_based_access_control": [],
+            "azure_policy_enabled": null,
+            "confidential_computing": [],
+            "cost_analysis_enabled": null,
+            "custom_ca_trust_certificates_base64": null,
+            "default_node_pool": [
+              {
+                "auto_scaling_enabled": null,
+                "capacity_reservation_group_id": null,
+                "fips_enabled": null,
+                "gpu_driver": null,
+                "gpu_instance": null,
+                "host_encryption_enabled": null,
+                "host_group_id": null,
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "max_count": null,
+                "min_count": null,
+                "name": "default",
+                "node_count": 1,
+                "node_network_profile": [],
+                "node_public_ip_enabled": null,
+                "node_public_ip_prefix_id": null,
+                "only_critical_addons_enabled": null,
+                "os_disk_type": "Managed",
+                "pod_subnet_id": null,
+                "proximity_placement_group_id": null,
+                "scale_down_mode": "Delete",
+                "snapshot_id": null,
+                "tags": null,
+                "temporary_name_for_rotation": null,
+                "type": "VirtualMachineScaleSets",
+                "ultra_ssd_enabled": false,
+                "upgrade_settings": [],
+                "vm_size": "Standard_D2_v2",
+                "vnet_subnet_id": null,
+                "zones": null
+              }
+            ],
+            "disk_encryption_set_id": null,
+            "dns_prefix": "aksplaneomitted",
+            "dns_prefix_private_cluster": null,
+            "edge_zone": null,
+            "http_application_routing_enabled": null,
+            "http_proxy_config": [],
+            "identity": [
+              {
+                "identity_ids": null,
+                "type": "SystemAssigned"
+              }
+            ],
+            "image_cleaner_enabled": null,
+            "image_cleaner_interval_hours": null,
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "linux_profile": [],
+            "local_account_disabled": null,
+            "location": "westeurope",
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "name": "aks-plane-omitted",
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "load_balancer_sku": "standard",
+                "network_data_plane": "azure",
+                "network_plugin": "azure",
+                "network_plugin_mode": null,
+                "outbound_type": "loadBalancer"
+              }
+            ],
+            "node_os_upgrade_channel": "NodeImage",
+            "oms_agent": [],
+            "open_service_mesh_enabled": null,
+            "private_cluster_enabled": false,
+            "private_cluster_public_fqdn_enabled": false,
+            "resource_group_name": "rg",
+            "role_based_access_control_enabled": true,
+            "run_command_enabled": true,
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "sku_tier": "Free",
+            "storage_profile": [],
+            "support_plan": "KubernetesOfficial",
+            "tags": null,
+            "timeouts": null,
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "workload_autoscaler_profile": [],
+            "workload_identity_enabled": false
+          },
+          "sensitive_values": {
+            "aci_connector_linux": [],
+            "api_server_access_profile": [],
+            "auto_scaler_profile": [],
+            "azure_active_directory_role_based_access_control": [],
+            "bootstrap_profile": [],
+            "confidential_computing": [],
+            "default_node_pool": [
+              {
+                "kubelet_config": [],
+                "linux_os_config": [],
+                "node_labels": {},
+                "node_network_profile": [],
+                "upgrade_settings": []
+              }
+            ],
+            "http_proxy_config": [],
+            "identity": [
+              {}
+            ],
+            "ingress_application_gateway": [],
+            "key_management_service": [],
+            "key_vault_secrets_provider": [],
+            "kube_admin_config": true,
+            "kube_admin_config_raw": true,
+            "kube_config": true,
+            "kube_config_raw": true,
+            "kubelet_identity": [],
+            "linux_profile": [],
+            "maintenance_window": [],
+            "maintenance_window_auto_upgrade": [],
+            "maintenance_window_node_os": [],
+            "microsoft_defender": [],
+            "monitor_metrics": [],
+            "network_profile": [
+              {
+                "advanced_networking": [],
+                "ip_versions": [],
+                "load_balancer_profile": [],
+                "nat_gateway_profile": [],
+                "pod_cidrs": [],
+                "service_cidrs": []
+              }
+            ],
+            "node_provisioning_profile": [],
+            "oms_agent": [],
+            "service_mesh_profile": [],
+            "service_principal": [],
+            "storage_profile": [],
+            "upgrade_override": [],
+            "web_app_routing": [],
+            "windows_profile": [],
+            "workload_autoscaler_profile": []
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "azurerm_kubernetes_cluster.azure",
+      "mode": "managed",
+      "type": "azurerm_kubernetes_cluster",
+      "name": "azure",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "aci_connector_linux": [],
+          "ai_toolchain_operator_enabled": false,
+          "api_server_access_profile": [],
+          "automatic_upgrade_channel": null,
+          "azure_active_directory_role_based_access_control": [],
+          "azure_policy_enabled": null,
+          "confidential_computing": [],
+          "cost_analysis_enabled": null,
+          "custom_ca_trust_certificates_base64": null,
+          "default_node_pool": [
+            {
+              "auto_scaling_enabled": null,
+              "capacity_reservation_group_id": null,
+              "fips_enabled": null,
+              "gpu_driver": null,
+              "gpu_instance": null,
+              "host_encryption_enabled": null,
+              "host_group_id": null,
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "max_count": null,
+              "min_count": null,
+              "name": "default",
+              "node_count": 1,
+              "node_network_profile": [],
+              "node_public_ip_enabled": null,
+              "node_public_ip_prefix_id": null,
+              "only_critical_addons_enabled": null,
+              "os_disk_type": "Managed",
+              "pod_subnet_id": null,
+              "proximity_placement_group_id": null,
+              "scale_down_mode": "Delete",
+              "snapshot_id": null,
+              "tags": null,
+              "temporary_name_for_rotation": null,
+              "type": "VirtualMachineScaleSets",
+              "ultra_ssd_enabled": false,
+              "upgrade_settings": [],
+              "vm_size": "Standard_D2_v2",
+              "vnet_subnet_id": null,
+              "zones": null
+            }
+          ],
+          "disk_encryption_set_id": null,
+          "dns_prefix": "aksazure",
+          "dns_prefix_private_cluster": null,
+          "edge_zone": null,
+          "http_application_routing_enabled": null,
+          "http_proxy_config": [],
+          "identity": [
+            {
+              "identity_ids": null,
+              "type": "SystemAssigned"
+            }
+          ],
+          "image_cleaner_enabled": null,
+          "image_cleaner_interval_hours": null,
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "linux_profile": [],
+          "local_account_disabled": null,
+          "location": "westeurope",
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "name": "aks-azure",
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "load_balancer_sku": "standard",
+              "network_data_plane": "azure",
+              "network_plugin": "azure",
+              "network_plugin_mode": null,
+              "outbound_type": "loadBalancer"
+            }
+          ],
+          "node_os_upgrade_channel": "NodeImage",
+          "oms_agent": [],
+          "open_service_mesh_enabled": null,
+          "private_cluster_enabled": false,
+          "private_cluster_public_fqdn_enabled": false,
+          "resource_group_name": "rg",
+          "role_based_access_control_enabled": true,
+          "run_command_enabled": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "sku_tier": "Free",
+          "storage_profile": [],
+          "support_plan": "KubernetesOfficial",
+          "tags": null,
+          "timeouts": null,
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "workload_autoscaler_profile": [],
+          "workload_identity_enabled": false
+        },
+        "after_unknown": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": true,
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": true,
+          "confidential_computing": [],
+          "current_kubernetes_version": true,
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "kubelet_disk_type": true,
+              "linux_os_config": [],
+              "max_pods": true,
+              "node_labels": true,
+              "node_network_profile": [],
+              "orchestrator_version": true,
+              "os_disk_size_gb": true,
+              "os_sku": true,
+              "upgrade_settings": [],
+              "workload_runtime": true
+            }
+          ],
+          "fqdn": true,
+          "http_application_routing_zone_name": true,
+          "http_proxy_config": [],
+          "id": true,
+          "identity": [
+            {
+              "principal_id": true,
+              "tenant_id": true
+            }
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": true,
+          "kubernetes_version": true,
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "dns_service_ip": true,
+              "ip_versions": true,
+              "load_balancer_profile": true,
+              "nat_gateway_profile": true,
+              "network_mode": true,
+              "network_policy": true,
+              "pod_cidr": true,
+              "pod_cidrs": true,
+              "service_cidr": true,
+              "service_cidrs": true
+            }
+          ],
+          "node_provisioning_profile": true,
+          "node_resource_group": true,
+          "node_resource_group_id": true,
+          "oidc_issuer_enabled": true,
+          "oidc_issuer_url": true,
+          "oms_agent": [],
+          "portal_fqdn": true,
+          "private_dns_zone_id": true,
+          "private_fqdn": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": true,
+          "workload_autoscaler_profile": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": [],
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": [],
+          "confidential_computing": [],
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "node_labels": {},
+              "node_network_profile": [],
+              "upgrade_settings": []
+            }
+          ],
+          "http_proxy_config": [],
+          "identity": [
+            {}
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": [],
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "ip_versions": [],
+              "load_balancer_profile": [],
+              "nat_gateway_profile": [],
+              "pod_cidrs": [],
+              "service_cidrs": []
+            }
+          ],
+          "node_provisioning_profile": [],
+          "oms_agent": [],
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": [],
+          "workload_autoscaler_profile": []
+        }
+      }
+    },
+    {
+      "address": "azurerm_kubernetes_cluster.cilium",
+      "mode": "managed",
+      "type": "azurerm_kubernetes_cluster",
+      "name": "cilium",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "aci_connector_linux": [],
+          "ai_toolchain_operator_enabled": false,
+          "api_server_access_profile": [],
+          "automatic_upgrade_channel": null,
+          "azure_active_directory_role_based_access_control": [],
+          "azure_policy_enabled": null,
+          "confidential_computing": [],
+          "cost_analysis_enabled": null,
+          "custom_ca_trust_certificates_base64": null,
+          "default_node_pool": [
+            {
+              "auto_scaling_enabled": null,
+              "capacity_reservation_group_id": null,
+              "fips_enabled": null,
+              "gpu_driver": null,
+              "gpu_instance": null,
+              "host_encryption_enabled": null,
+              "host_group_id": null,
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "max_count": null,
+              "min_count": null,
+              "name": "default",
+              "node_count": 1,
+              "node_network_profile": [],
+              "node_public_ip_enabled": null,
+              "node_public_ip_prefix_id": null,
+              "only_critical_addons_enabled": null,
+              "os_disk_type": "Managed",
+              "pod_subnet_id": null,
+              "proximity_placement_group_id": null,
+              "scale_down_mode": "Delete",
+              "snapshot_id": null,
+              "tags": null,
+              "temporary_name_for_rotation": null,
+              "type": "VirtualMachineScaleSets",
+              "ultra_ssd_enabled": false,
+              "upgrade_settings": [],
+              "vm_size": "Standard_D2_v2",
+              "vnet_subnet_id": null,
+              "zones": null
+            }
+          ],
+          "disk_encryption_set_id": null,
+          "dns_prefix": "akscilium",
+          "dns_prefix_private_cluster": null,
+          "edge_zone": null,
+          "http_application_routing_enabled": null,
+          "http_proxy_config": [],
+          "identity": [
+            {
+              "identity_ids": null,
+              "type": "SystemAssigned"
+            }
+          ],
+          "image_cleaner_enabled": null,
+          "image_cleaner_interval_hours": null,
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "linux_profile": [],
+          "local_account_disabled": null,
+          "location": "westeurope",
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "name": "aks-cilium",
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "load_balancer_sku": "standard",
+              "network_data_plane": "cilium",
+              "network_plugin": "azure",
+              "network_plugin_mode": "overlay",
+              "outbound_type": "loadBalancer"
+            }
+          ],
+          "node_os_upgrade_channel": "NodeImage",
+          "oms_agent": [],
+          "open_service_mesh_enabled": null,
+          "private_cluster_enabled": false,
+          "private_cluster_public_fqdn_enabled": false,
+          "resource_group_name": "rg",
+          "role_based_access_control_enabled": true,
+          "run_command_enabled": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "sku_tier": "Free",
+          "storage_profile": [],
+          "support_plan": "KubernetesOfficial",
+          "tags": null,
+          "timeouts": null,
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "workload_autoscaler_profile": [],
+          "workload_identity_enabled": false
+        },
+        "after_unknown": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": true,
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": true,
+          "confidential_computing": [],
+          "current_kubernetes_version": true,
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "kubelet_disk_type": true,
+              "linux_os_config": [],
+              "max_pods": true,
+              "node_labels": true,
+              "node_network_profile": [],
+              "orchestrator_version": true,
+              "os_disk_size_gb": true,
+              "os_sku": true,
+              "upgrade_settings": [],
+              "workload_runtime": true
+            }
+          ],
+          "fqdn": true,
+          "http_application_routing_zone_name": true,
+          "http_proxy_config": [],
+          "id": true,
+          "identity": [
+            {
+              "principal_id": true,
+              "tenant_id": true
+            }
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": true,
+          "kubernetes_version": true,
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "dns_service_ip": true,
+              "ip_versions": true,
+              "load_balancer_profile": true,
+              "nat_gateway_profile": true,
+              "network_mode": true,
+              "network_policy": true,
+              "pod_cidr": true,
+              "pod_cidrs": true,
+              "service_cidr": true,
+              "service_cidrs": true
+            }
+          ],
+          "node_provisioning_profile": true,
+          "node_resource_group": true,
+          "node_resource_group_id": true,
+          "oidc_issuer_enabled": true,
+          "oidc_issuer_url": true,
+          "oms_agent": [],
+          "portal_fqdn": true,
+          "private_dns_zone_id": true,
+          "private_fqdn": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": true,
+          "workload_autoscaler_profile": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": [],
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": [],
+          "confidential_computing": [],
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "node_labels": {},
+              "node_network_profile": [],
+              "upgrade_settings": []
+            }
+          ],
+          "http_proxy_config": [],
+          "identity": [
+            {}
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": [],
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "ip_versions": [],
+              "load_balancer_profile": [],
+              "nat_gateway_profile": [],
+              "pod_cidrs": [],
+              "service_cidrs": []
+            }
+          ],
+          "node_provisioning_profile": [],
+          "oms_agent": [],
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": [],
+          "workload_autoscaler_profile": []
+        }
+      }
+    },
+    {
+      "address": "azurerm_kubernetes_cluster.cilium_written",
+      "mode": "managed",
+      "type": "azurerm_kubernetes_cluster",
+      "name": "cilium_written",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "aci_connector_linux": [],
+          "ai_toolchain_operator_enabled": false,
+          "api_server_access_profile": [],
+          "automatic_upgrade_channel": null,
+          "azure_active_directory_role_based_access_control": [],
+          "azure_policy_enabled": null,
+          "confidential_computing": [],
+          "cost_analysis_enabled": null,
+          "custom_ca_trust_certificates_base64": null,
+          "default_node_pool": [
+            {
+              "auto_scaling_enabled": null,
+              "capacity_reservation_group_id": null,
+              "fips_enabled": null,
+              "gpu_driver": null,
+              "gpu_instance": null,
+              "host_encryption_enabled": null,
+              "host_group_id": null,
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "max_count": null,
+              "min_count": null,
+              "name": "default",
+              "node_count": 1,
+              "node_network_profile": [],
+              "node_public_ip_enabled": null,
+              "node_public_ip_prefix_id": null,
+              "only_critical_addons_enabled": null,
+              "os_disk_type": "Managed",
+              "pod_subnet_id": null,
+              "proximity_placement_group_id": null,
+              "scale_down_mode": "Delete",
+              "snapshot_id": null,
+              "tags": null,
+              "temporary_name_for_rotation": null,
+              "type": "VirtualMachineScaleSets",
+              "ultra_ssd_enabled": false,
+              "upgrade_settings": [],
+              "vm_size": "Standard_D2_v2",
+              "vnet_subnet_id": null,
+              "zones": null
+            }
+          ],
+          "disk_encryption_set_id": null,
+          "dns_prefix": "aksciliumwritten",
+          "dns_prefix_private_cluster": null,
+          "edge_zone": null,
+          "http_application_routing_enabled": null,
+          "http_proxy_config": [],
+          "identity": [
+            {
+              "identity_ids": null,
+              "type": "SystemAssigned"
+            }
+          ],
+          "image_cleaner_enabled": null,
+          "image_cleaner_interval_hours": null,
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "linux_profile": [],
+          "local_account_disabled": null,
+          "location": "westeurope",
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "name": "aks-cilium-written",
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "load_balancer_sku": "standard",
+              "network_data_plane": "cilium",
+              "network_plugin": "azure",
+              "network_plugin_mode": "overlay",
+              "network_policy": "cilium",
+              "outbound_type": "loadBalancer"
+            }
+          ],
+          "node_os_upgrade_channel": "NodeImage",
+          "oms_agent": [],
+          "open_service_mesh_enabled": null,
+          "private_cluster_enabled": false,
+          "private_cluster_public_fqdn_enabled": false,
+          "resource_group_name": "rg",
+          "role_based_access_control_enabled": true,
+          "run_command_enabled": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "sku_tier": "Free",
+          "storage_profile": [],
+          "support_plan": "KubernetesOfficial",
+          "tags": null,
+          "timeouts": null,
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "workload_autoscaler_profile": [],
+          "workload_identity_enabled": false
+        },
+        "after_unknown": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": true,
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": true,
+          "confidential_computing": [],
+          "current_kubernetes_version": true,
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "kubelet_disk_type": true,
+              "linux_os_config": [],
+              "max_pods": true,
+              "node_labels": true,
+              "node_network_profile": [],
+              "orchestrator_version": true,
+              "os_disk_size_gb": true,
+              "os_sku": true,
+              "upgrade_settings": [],
+              "workload_runtime": true
+            }
+          ],
+          "fqdn": true,
+          "http_application_routing_zone_name": true,
+          "http_proxy_config": [],
+          "id": true,
+          "identity": [
+            {
+              "principal_id": true,
+              "tenant_id": true
+            }
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": true,
+          "kubernetes_version": true,
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "dns_service_ip": true,
+              "ip_versions": true,
+              "load_balancer_profile": true,
+              "nat_gateway_profile": true,
+              "network_mode": true,
+              "pod_cidr": true,
+              "pod_cidrs": true,
+              "service_cidr": true,
+              "service_cidrs": true
+            }
+          ],
+          "node_provisioning_profile": true,
+          "node_resource_group": true,
+          "node_resource_group_id": true,
+          "oidc_issuer_enabled": true,
+          "oidc_issuer_url": true,
+          "oms_agent": [],
+          "portal_fqdn": true,
+          "private_dns_zone_id": true,
+          "private_fqdn": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": true,
+          "workload_autoscaler_profile": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": [],
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": [],
+          "confidential_computing": [],
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "node_labels": {},
+              "node_network_profile": [],
+              "upgrade_settings": []
+            }
+          ],
+          "http_proxy_config": [],
+          "identity": [
+            {}
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": [],
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "ip_versions": [],
+              "load_balancer_profile": [],
+              "nat_gateway_profile": [],
+              "pod_cidrs": [],
+              "service_cidrs": []
+            }
+          ],
+          "node_provisioning_profile": [],
+          "oms_agent": [],
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": [],
+          "workload_autoscaler_profile": []
+        }
+      }
+    },
+    {
+      "address": "azurerm_kubernetes_cluster.plane_omitted",
+      "mode": "managed",
+      "type": "azurerm_kubernetes_cluster",
+      "name": "plane_omitted",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "aci_connector_linux": [],
+          "ai_toolchain_operator_enabled": false,
+          "api_server_access_profile": [],
+          "automatic_upgrade_channel": null,
+          "azure_active_directory_role_based_access_control": [],
+          "azure_policy_enabled": null,
+          "confidential_computing": [],
+          "cost_analysis_enabled": null,
+          "custom_ca_trust_certificates_base64": null,
+          "default_node_pool": [
+            {
+              "auto_scaling_enabled": null,
+              "capacity_reservation_group_id": null,
+              "fips_enabled": null,
+              "gpu_driver": null,
+              "gpu_instance": null,
+              "host_encryption_enabled": null,
+              "host_group_id": null,
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "max_count": null,
+              "min_count": null,
+              "name": "default",
+              "node_count": 1,
+              "node_network_profile": [],
+              "node_public_ip_enabled": null,
+              "node_public_ip_prefix_id": null,
+              "only_critical_addons_enabled": null,
+              "os_disk_type": "Managed",
+              "pod_subnet_id": null,
+              "proximity_placement_group_id": null,
+              "scale_down_mode": "Delete",
+              "snapshot_id": null,
+              "tags": null,
+              "temporary_name_for_rotation": null,
+              "type": "VirtualMachineScaleSets",
+              "ultra_ssd_enabled": false,
+              "upgrade_settings": [],
+              "vm_size": "Standard_D2_v2",
+              "vnet_subnet_id": null,
+              "zones": null
+            }
+          ],
+          "disk_encryption_set_id": null,
+          "dns_prefix": "aksplaneomitted",
+          "dns_prefix_private_cluster": null,
+          "edge_zone": null,
+          "http_application_routing_enabled": null,
+          "http_proxy_config": [],
+          "identity": [
+            {
+              "identity_ids": null,
+              "type": "SystemAssigned"
+            }
+          ],
+          "image_cleaner_enabled": null,
+          "image_cleaner_interval_hours": null,
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "linux_profile": [],
+          "local_account_disabled": null,
+          "location": "westeurope",
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "name": "aks-plane-omitted",
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "load_balancer_sku": "standard",
+              "network_data_plane": "azure",
+              "network_plugin": "azure",
+              "network_plugin_mode": null,
+              "outbound_type": "loadBalancer"
+            }
+          ],
+          "node_os_upgrade_channel": "NodeImage",
+          "oms_agent": [],
+          "open_service_mesh_enabled": null,
+          "private_cluster_enabled": false,
+          "private_cluster_public_fqdn_enabled": false,
+          "resource_group_name": "rg",
+          "role_based_access_control_enabled": true,
+          "run_command_enabled": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "sku_tier": "Free",
+          "storage_profile": [],
+          "support_plan": "KubernetesOfficial",
+          "tags": null,
+          "timeouts": null,
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "workload_autoscaler_profile": [],
+          "workload_identity_enabled": false
+        },
+        "after_unknown": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": true,
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": true,
+          "confidential_computing": [],
+          "current_kubernetes_version": true,
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "kubelet_disk_type": true,
+              "linux_os_config": [],
+              "max_pods": true,
+              "node_labels": true,
+              "node_network_profile": [],
+              "orchestrator_version": true,
+              "os_disk_size_gb": true,
+              "os_sku": true,
+              "upgrade_settings": [],
+              "workload_runtime": true
+            }
+          ],
+          "fqdn": true,
+          "http_application_routing_zone_name": true,
+          "http_proxy_config": [],
+          "id": true,
+          "identity": [
+            {
+              "principal_id": true,
+              "tenant_id": true
+            }
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": true,
+          "kubernetes_version": true,
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "dns_service_ip": true,
+              "ip_versions": true,
+              "load_balancer_profile": true,
+              "nat_gateway_profile": true,
+              "network_mode": true,
+              "network_policy": true,
+              "pod_cidr": true,
+              "pod_cidrs": true,
+              "service_cidr": true,
+              "service_cidrs": true
+            }
+          ],
+          "node_provisioning_profile": true,
+          "node_resource_group": true,
+          "node_resource_group_id": true,
+          "oidc_issuer_enabled": true,
+          "oidc_issuer_url": true,
+          "oms_agent": [],
+          "portal_fqdn": true,
+          "private_dns_zone_id": true,
+          "private_fqdn": true,
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": true,
+          "workload_autoscaler_profile": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "aci_connector_linux": [],
+          "api_server_access_profile": [],
+          "auto_scaler_profile": [],
+          "azure_active_directory_role_based_access_control": [],
+          "bootstrap_profile": [],
+          "confidential_computing": [],
+          "default_node_pool": [
+            {
+              "kubelet_config": [],
+              "linux_os_config": [],
+              "node_labels": {},
+              "node_network_profile": [],
+              "upgrade_settings": []
+            }
+          ],
+          "http_proxy_config": [],
+          "identity": [
+            {}
+          ],
+          "ingress_application_gateway": [],
+          "key_management_service": [],
+          "key_vault_secrets_provider": [],
+          "kube_admin_config": true,
+          "kube_admin_config_raw": true,
+          "kube_config": true,
+          "kube_config_raw": true,
+          "kubelet_identity": [],
+          "linux_profile": [],
+          "maintenance_window": [],
+          "maintenance_window_auto_upgrade": [],
+          "maintenance_window_node_os": [],
+          "microsoft_defender": [],
+          "monitor_metrics": [],
+          "network_profile": [
+            {
+              "advanced_networking": [],
+              "ip_versions": [],
+              "load_balancer_profile": [],
+              "nat_gateway_profile": [],
+              "pod_cidrs": [],
+              "service_cidrs": []
+            }
+          ],
+          "node_provisioning_profile": [],
+          "oms_agent": [],
+          "service_mesh_profile": [],
+          "service_principal": [],
+          "storage_profile": [],
+          "upgrade_override": [],
+          "web_app_routing": [],
+          "windows_profile": [],
+          "workload_autoscaler_profile": []
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "azurerm": {
+        "name": "azurerm",
+        "full_name": "registry.terraform.io/hashicorp/azurerm",
+        "version_constraint": "4.81.0",
+        "expressions": {
+          "features": [
+            {}
+          ],
+          "metadata_host": {
+            "constant_value": "localhost:8443"
+          },
+          "resource_provider_registrations": {
+            "constant_value": "none"
+          },
+          "subscription_id": {
+            "constant_value": "00000000-0000-0000-0000-000000000000"
+          },
+          "tenant_id": {
+            "constant_value": "00000000-0000-0000-0000-000000000000"
+          },
+          "use_cli": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "azurerm_kubernetes_cluster.azure",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "azure",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "default_node_pool": [
+              {
+                "name": {
+                  "constant_value": "default"
+                },
+                "node_count": {
+                  "constant_value": 1
+                },
+                "vm_size": {
+                  "constant_value": "Standard_D2_v2"
+                }
+              }
+            ],
+            "dns_prefix": {
+              "constant_value": "aksazure"
+            },
+            "identity": [
+              {
+                "type": {
+                  "constant_value": "SystemAssigned"
+                }
+              }
+            ],
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "aks-azure"
+            },
+            "network_profile": [
+              {
+                "network_data_plane": {
+                  "constant_value": "azure"
+                },
+                "network_plugin": {
+                  "constant_value": "azure"
+                }
+              }
+            ],
+            "resource_group_name": {
+              "constant_value": "rg"
+            }
+          },
+          "schema_version": 2
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.cilium",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "cilium",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "default_node_pool": [
+              {
+                "name": {
+                  "constant_value": "default"
+                },
+                "node_count": {
+                  "constant_value": 1
+                },
+                "vm_size": {
+                  "constant_value": "Standard_D2_v2"
+                }
+              }
+            ],
+            "dns_prefix": {
+              "constant_value": "akscilium"
+            },
+            "identity": [
+              {
+                "type": {
+                  "constant_value": "SystemAssigned"
+                }
+              }
+            ],
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "aks-cilium"
+            },
+            "network_profile": [
+              {
+                "network_data_plane": {
+                  "constant_value": "cilium"
+                },
+                "network_plugin": {
+                  "constant_value": "azure"
+                },
+                "network_plugin_mode": {
+                  "constant_value": "overlay"
+                }
+              }
+            ],
+            "resource_group_name": {
+              "constant_value": "rg"
+            }
+          },
+          "schema_version": 2
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.cilium_written",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "cilium_written",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "default_node_pool": [
+              {
+                "name": {
+                  "constant_value": "default"
+                },
+                "node_count": {
+                  "constant_value": 1
+                },
+                "vm_size": {
+                  "constant_value": "Standard_D2_v2"
+                }
+              }
+            ],
+            "dns_prefix": {
+              "constant_value": "aksciliumwritten"
+            },
+            "identity": [
+              {
+                "type": {
+                  "constant_value": "SystemAssigned"
+                }
+              }
+            ],
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "aks-cilium-written"
+            },
+            "network_profile": [
+              {
+                "network_data_plane": {
+                  "constant_value": "cilium"
+                },
+                "network_plugin": {
+                  "constant_value": "azure"
+                },
+                "network_plugin_mode": {
+                  "constant_value": "overlay"
+                },
+                "network_policy": {
+                  "constant_value": "cilium"
+                }
+              }
+            ],
+            "resource_group_name": {
+              "constant_value": "rg"
+            }
+          },
+          "schema_version": 2
+        },
+        {
+          "address": "azurerm_kubernetes_cluster.plane_omitted",
+          "mode": "managed",
+          "type": "azurerm_kubernetes_cluster",
+          "name": "plane_omitted",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "default_node_pool": [
+              {
+                "name": {
+                  "constant_value": "default"
+                },
+                "node_count": {
+                  "constant_value": 1
+                },
+                "vm_size": {
+                  "constant_value": "Standard_D2_v2"
+                }
+              }
+            ],
+            "dns_prefix": {
+              "constant_value": "aksplaneomitted"
+            },
+            "identity": [
+              {
+                "type": {
+                  "constant_value": "SystemAssigned"
+                }
+              }
+            ],
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "aks-plane-omitted"
+            },
+            "network_profile": [
+              {
+                "network_plugin": {
+                  "constant_value": "azure"
+                }
+              }
+            ],
+            "resource_group_name": {
+              "constant_value": "rg"
+            }
+          },
+          "schema_version": 2
+        }
+      ]
+    }
+  },
+  "timestamp": "2026-12-10T15:24:38Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

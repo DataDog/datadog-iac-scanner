@@ -6,12 +6,13 @@
 package registry
 
 import (
+	"context"
 	"slices"
 	"sort"
 	"sync"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
-	"github.com/rs/zerolog/log"
 )
 
 type Location struct {
@@ -41,7 +42,7 @@ func New() *AddressRegistry {
 }
 
 // Register adds an address->location mapping to the registry
-func (r *AddressRegistry) Register(address string, location Location) {
+func (r *AddressRegistry) Register(ctx context.Context, address string, location Location) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
@@ -62,7 +63,8 @@ func (r *AddressRegistry) Register(address string, location Location) {
 	r.version++
 
 	if len(r.mappings[normalizedAddr]) > 1 {
-		log.Debug().
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().
 			Str("address", normalizedAddr).
 			Int("locationCount", len(r.mappings[normalizedAddr])).
 			Str("newFile", location.FilePath).

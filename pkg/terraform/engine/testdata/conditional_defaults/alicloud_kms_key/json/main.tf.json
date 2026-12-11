@@ -1,0 +1,30 @@
+{
+  "resource": {
+    "alicloud_kms_key": {
+      "omitted": {
+        "description": "omitted"
+      },
+      "enabled": {
+        "description": "enabled",
+        "status": "Enabled"
+      },
+      "disabled": {
+        "description": "disabled",
+        "status": "Disabled"
+      },
+      "pending_deletion": {
+        "description": "pending deletion",
+        "status": "PendingDeletion"
+      },
+      "key_state": {
+        "description": "key state",
+        "key_state": "Disabled"
+      },
+      "written": {
+        "description": "written",
+        "status": "Disabled",
+        "is_enabled": true
+      }
+    }
+  }
+}

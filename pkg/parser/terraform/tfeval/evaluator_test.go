@@ -16,6 +16,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -182,6 +183,431 @@ func TestEvaluateModule_JSONConfigInputPropagated(t *testing.T) {
 	requireString(t, r.Attributes, "bucket", "my-bucket-json")
 	requireString(t, r.Attributes, "selected", "selected")
 	require.Equal(t, cty.TupleVal([]cty.Value{cty.StringVal("my-bucket"), cty.StringVal("second")}), r.Attributes["items"])
+}
+
+// A dynamic block in .tf.json expands like one in HCL: a known for_each generates
+// its blocks, and an unknown one is one block of its content whose attributes
+// reading the iterator are unknown.
+// References in the content of a dynamic block with unknown for_each trace like
+// references in any block: a certain target gives a confirmed edge under the
+// generated block's path, and a known for_each keeps its content open.
+func TestScopedRefs_UnknownDynamicContentIsTraced(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
+variable "rules" {}
+
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+
+resource "aws_security_group" "sg" {
+  dynamic "ingress" {
+    for_each = var.rules
+    content {
+      from_port = 22
+      security_group_id = aws_vpc.main.id
+    }
+  }
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	graph := ResolveScopedRefs(t.Context(), res)
+	for i := range res {
+		if res[i].Type == "aws_security_group" {
+			require.Equal(t, []string{"aws_vpc.main"}, graph.RefsByIndex[i]["aws_vpc"]["ingress.security_group_id"],
+				"the reference in dynamic content must trace to the generated block's attribute")
+		}
+	}
+}
+
+// A literal name links to the resource it names with certainty only when the
+// argument names that resource's type and, for AWS, both effective regions are
+// known and equal. Otherwise the link is possible.
+func TestScopedRefs_LiteralLinkCertainty(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
+variable "region" {}
+
+provider "aws" {
+  region = "us-east-1"
+}
+
+resource "aws_cloudwatch_log_group" "same" {
+  name = "app-logs"
+}
+
+resource "aws_cloudwatch_log_group" "elsewhere" {
+  name   = "far-logs"
+  region = "eu-west-1"
+}
+
+resource "aws_cloudwatch_log_group" "unknown_region" {
+  name   = "unk-logs"
+  region = var.region
+}
+
+resource "aws_cloudwatch_log_metric_filter" "certain" {
+  name           = "f1"
+  pattern        = "x"
+  log_group_name = "app-logs"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "other_region" {
+  name           = "f2"
+  pattern        = "x"
+  log_group_name = "far-logs"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "unknown_target_region" {
+  name           = "f3"
+  pattern        = "x"
+  log_group_name = "unk-logs"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "not_named" {
+  name           = "f4"
+  pattern        = "x"
+  log_group_name = "app-logs"
+  namespace      = "app-logs"
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	graph := ResolveScopedRefs(t.Context(), res)
+	edges := func(name string) (confirmed, inferred []string) {
+		for i := range res {
+			if res[i].Type == "aws_cloudwatch_log_metric_filter" && res[i].Name == name {
+				return graph.RefsByIndex[i]["aws_cloudwatch_log_group"]["log_group_name"],
+					graph.InferredRefsByIndex[i]["aws_cloudwatch_log_group"]["log_group_name"]
+			}
+		}
+		t.Fatalf("no filter %s", name)
+		return nil, nil
+	}
+	c, i := edges("certain")
+	require.Equal(t, []string{"aws_cloudwatch_log_group.same"}, c)
+	require.Empty(t, i)
+
+	c, i = edges("other_region")
+	require.Empty(t, c, "a same-named group in another region is not a certain link")
+	require.Equal(t, []string{"aws_cloudwatch_log_group.elsewhere"}, i)
+
+	c, i = edges("unknown_target_region")
+	require.Empty(t, c)
+	require.Equal(t, []string{"aws_cloudwatch_log_group.unknown_region"}, i)
+
+	for i := range res {
+		if res[i].Name == "not_named" {
+			require.Equal(t, []string{"aws_cloudwatch_log_group.same"}, graph.InferredRefsByIndex[i]["aws_cloudwatch_log_group"]["namespace"],
+				"an argument that does not name the group's type makes the link possible only")
+		}
+	}
+}
+
+// The legacy document of a .tf.json resource with dynamic blocks is what it was
+// before the scoped contract lifted them: the as-written dynamic key, unexpanded
+// and unchanged by the scoped view.
+func TestAttributesToDocument_JSONDynamicLegacyUnchanged(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf.json": `{
+  "variable": {"rules": {}, "cidrs": {"default": ["10.0.0.0/8"]}},
+  "resource": {
+    "aws_security_group": {
+      "known": {"name": "k", "dynamic": {"ingress": {"for_each": "${var.cidrs}", "iterator": "c",
+        "content": {"from_port": 443, "cidr_blocks": ["${c.value}"]}}}},
+      "unknown": {"name": "u", "dynamic": {"ingress": {"for_each": "${var.rules}",
+        "content": {"from_port": "${ingress.value.port}", "to_port": 443}}}},
+      "nested": {"dynamic": {"ingress": [{"for_each": "${var.rules}",
+        "content": {"from_port": 22, "dynamic": {"egress": {"for_each": "${var.rules}", "content": {"to_port": 1}}}}}]}},
+      "static": {"ingress": {"from_port": 80}}
+    }
+  }
+}`})
+	resources, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	got := make([]string, 0, len(resources))
+	for i := range resources {
+		doc, err := json.Marshal(AttributesToDocument(&resources[i]))
+		require.NoError(t, err)
+		got = append(got, resources[i].Name+" "+string(doc))
+	}
+	slices.Sort(got)
+	require.Equal(t, []string{
+		`known {"dynamic":{"ingress":{"content":{"cidr_blocks":["${c.value}"],"from_port":443},"for_each":["10.0.0.0/8"],"iterator":"c"}},"name":"k"}`,
+		`nested {"dynamic":{"ingress":[{"content":{"dynamic":{"egress":{"content":{"to_port":1},"for_each":"${var.rules}"}},"from_port":22},"for_each":"${var.rules}"}]}}`,
+		`static {"ingress":{"from_port":80}}`,
+		`unknown {"dynamic":{"ingress":{"content":{"from_port":"${ingress.value.port}","to_port":443},"for_each":"${var.rules}"}},"name":"u"}`,
+	}, got)
+}
+
+// An identity argument names a resource only with its type: a policy's name is
+// not the role's name, but a bucket policy's bucket is the bucket.
+func TestScopedRefs_IdentityArgumentNeedsItsType(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
+resource "aws_iam_role" "r" {
+  name = "shared"
+}
+resource "aws_iam_policy" "p" {
+  name   = "shared"
+  policy = "{}"
+}
+resource "aws_s3_bucket" "b" {
+  bucket = "data-bucket"
+}
+resource "aws_s3_bucket_policy" "bp" {
+  bucket = "data-bucket"
+  policy = "{}"
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	graph := ResolveScopedRefs(t.Context(), res)
+	for i := range res {
+		switch res[i].Name {
+		case "p":
+			require.Empty(t, graph.RefsByIndex[i]["aws_iam_role"]["name"], "a policy name is not a role's name")
+			require.Equal(t, []string{"aws_iam_role.r"}, graph.InferredRefsByIndex[i]["aws_iam_role"]["name"])
+		case "bp":
+			require.Equal(t, []string{"aws_s3_bucket.b"}, graph.RefsByIndex[i]["aws_s3_bucket"]["bucket"])
+		}
+	}
+}
+
+// A labelled dynamic block with unknown for_each cannot be lifted (its labels
+// are unknown), but its existence is unknown: the block is unknown, not absent.
+// A raw dynamic key never reaches the scoped attributes, even with no schema.
+func TestScopedAttributes_UnknownDynamicShapes(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
+variable "u" {}
+variable "l" {}
+
+resource "zz_unknown_type" "labelled" {
+  dynamic "setting" {
+    for_each = var.u
+    labels   = [var.l]
+    content {
+      a = 1
+    }
+  }
+}
+
+resource "zz_unknown_type" "unlabelled" {
+  dynamic "setting" {
+    for_each = var.u
+    content {
+      a = 1
+    }
+  }
+  nest {
+    dynamic "inner" {
+      for_each = var.u
+      content {
+        b = 2
+      }
+    }
+  }
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+
+	labelled := findResource(t, res, "zz_unknown_type", "labelled")
+	lab := ScopedAttributes(t.Context(), &labelled)
+	require.NotContains(t, lab.Attrs, "setting", "no known block: its key is unknown")
+	require.Equal(t, true, lab.Unknowns["setting"], "the block may exist, so it is unknown rather than absent")
+	require.NotContains(t, lab.Attrs, "dynamic")
+
+	unlabelled := findResource(t, res, "zz_unknown_type", "unlabelled")
+	unl := ScopedAttributes(t.Context(), &unlabelled)
+	require.Equal(t, []any{map[string]any{"a": int64(1)}}, unl.Attrs["setting"])
+	require.Equal(t, []any{map[string]any{"inner": []any{map[string]any{"b": int64(2)}}}}, unl.Attrs["nest"],
+		"a nested unknown dynamic block is lifted, not leaked as a dynamic key")
+	require.NotContains(t, unl.Attrs, "dynamic")
+}
+
+// A dynamic block the evaluation did not count (untracked: whether it exists is
+// unknown) makes its references possible links, not certain ones. A block it
+// counted with unknown for_each keeps them certain (see the test above).
+func TestScopedRefs_UntrackedDynamicContentIsPossible(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "", map[string]string{"main.tf": `
+variable "rules" {}
+
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+
+resource "aws_security_group" "sg" {
+  dynamic "ingress" {
+    for_each = var.rules
+    content {
+      from_port = 22
+      security_group_id = aws_vpc.main.id
+    }
+  }
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	for i := range res {
+		if res[i].Type == "aws_security_group" {
+			res[i].DynamicCounts = nil
+		}
+	}
+	graph := ResolveScopedRefs(t.Context(), res)
+	for i := range res {
+		if res[i].Type == "aws_security_group" {
+			require.Empty(t, graph.RefsByIndex[i]["aws_vpc"]["ingress.security_group_id"], "an untracked block's reference is not certain")
+			require.Equal(t, []string{"aws_vpc.main"}, graph.InferredRefsByIndex[i]["aws_vpc"]["ingress.security_group_id"])
+		}
+	}
+}
+
+// A resource whose count or for_each is known to be empty produces no instance,
+// so it links to nothing, and a module call with count 0 produces no instance
+// either: the VPC is referenced by none of them.
+func TestScopedRefs_KnownEmptyInstancesHaveNoEdges(t *testing.T) {
+	root := t.TempDir()
+	writeModule(t, root, "fl", map[string]string{"main.tf": `
+variable "vpc_id" {}
+resource "aws_flow_log" "inner" {
+  vpc_id = var.vpc_id
+}
+`})
+	dir := writeModule(t, root, "root", map[string]string{"main.tf": `
+variable "enable" {
+  default = false
+}
+locals {
+  enable_flow_log = var.enable
+}
+resource "aws_vpc" "v" {
+  cidr_block = "10.0.0.0/16"
+}
+resource "aws_flow_log" "by_count" {
+  count  = local.enable_flow_log ? 1 : 0
+  vpc_id = aws_vpc.v.id
+}
+resource "aws_flow_log" "by_for_each" {
+  for_each = {}
+  vpc_id   = aws_vpc.v.id
+}
+module "fl" {
+  source = "../fl"
+  count  = 0
+  vpc_id = aws_vpc.v.id
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	for i := range res {
+		require.NotEqual(t, "aws_flow_log", res[i].Type, "no flow log instance is produced: %s %s", res[i].Type, res[i].Name)
+	}
+	graph := ResolveScopedRefs(t.Context(), res)
+	for i := range res {
+		require.Empty(t, graph.ReferencedByIndex[i], "the VPC is referenced by no instance")
+		require.Empty(t, graph.InferredReferencedByIndex[i], "nor possibly")
+	}
+}
+
+// An optional attribute of an object variable that the caller omits is null (or
+// its declared default), not unknown, so merge with it is known: a spoke whose
+// labels are omitted gets the module's spoke_labels.
+func TestEvaluateModule_OptionalObjectAttributesAreNull(t *testing.T) {
+	root := t.TempDir()
+	writeModule(t, root, "net", map[string]string{"main.tf": `
+variable "spoke_labels" {
+  type    = map(string)
+  default = {}
+}
+variable "spokes" {
+  type = map(object({
+    instances = set(object({
+      virtual_machine = string
+      ip_address      = string
+    }))
+    location                   = string
+    site_to_site_data_transfer = optional(bool, false)
+    labels                     = optional(map(string))
+    group                      = optional(string, "default")
+  }))
+  default = {}
+}
+resource "aws_vpc" "x" {
+  for_each   = var.spokes
+  cidr_block = "10.0.0.0/16"
+  tags       = merge(var.spoke_labels, each.value.labels)
+  name       = each.value.group
+}
+`})
+	dir := writeModule(t, root, "root", map[string]string{"main.tf": `
+variable "region" {}
+resource "aws_instance" "vm" {
+  ami           = "ami-1"
+  instance_type = "t3"
+}
+module "net" {
+  source       = "../net"
+  spoke_labels = { created = "x" }
+  spokes = {
+    "appliance-1" = {
+      instances = [{ virtual_machine = aws_instance.vm.id, ip_address = aws_instance.vm.private_ip }]
+      location  = var.region
+    }
+  }
+}
+`})
+	res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+	vpc := findResource(t, res, "aws_vpc", `x["appliance-1"]`)
+	require.True(t, vpc.Attributes["tags"].IsWhollyKnown(), "merge with an omitted optional map is known")
+	require.Equal(t, cty.MapVal(map[string]cty.Value{"created": cty.StringVal("x")}), vpc.Attributes["tags"])
+	require.Equal(t, cty.StringVal("default"), vpc.Attributes["name"], "an omitted optional with a default takes it")
+}
+
+func TestEvaluateModule_JSONDynamicBlocks(t *testing.T) {
+	root := t.TempDir()
+	dir := writeModule(t, root, "mod", map[string]string{
+		"main.tf.json": `{
+  "variable": {
+    "rules": {},
+    "cidrs": { "default": ["10.0.0.0/8"] }
+  },
+  "resource": {
+    "aws_security_group": {
+      "known": {
+        "dynamic": {
+          "ingress": {
+            "for_each": "${var.cidrs}",
+            "iterator": "c",
+            "content": { "from_port": 443, "cidr_blocks": ["${c.value}"] }
+          }
+        }
+      },
+      "unknown": {
+        "dynamic": {
+          "ingress": {
+            "for_each": "${var.rules}",
+            "content": { "from_port": "${ingress.value.port}", "to_port": 443 }
+          }
+        }
+      }
+    }
+  }
+}`,
+	})
+	resources, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+	require.NoError(t, err)
+
+	known := findResource(t, resources, "aws_security_group", "known")
+	knownScoped := ScopedAttributes(t.Context(), &known)
+	require.Equal(t, []any{map[string]any{"from_port": int64(443), "cidr_blocks": []any{"10.0.0.0/8"}}},
+		knownScoped.Attrs["ingress"])
+	require.Nil(t, knownScoped.Unknowns["ingress"])
+
+	unknown := findResource(t, resources, "aws_security_group", "unknown")
+	unknownScoped := ScopedAttributes(t.Context(), &unknown)
+	require.Equal(t, []any{map[string]any{"to_port": int64(443)}}, unknownScoped.Attrs["ingress"])
+	require.Equal(t, []any{map[string]any{"from_port": true}}, unknownScoped.Unknowns["ingress"],
+		"the attribute reading the iterator is unknown at [block, index, attr]")
+	require.NotContains(t, unknownScoped.Attrs, "dynamic")
 }
 
 func TestEvaluateModule_JSONNullDefault(t *testing.T) {
@@ -3746,5 +4172,1240 @@ resource "aws_s3_bucket" "missing" {
 	missing := findResource(t, resources, "aws_s3_bucket", "missing")
 	if v := missing.Attributes["acl"]; !v.RawEquals(cty.StringVal("public-read")) {
 		t.Fatalf("acl = %#v, want the fallback", v)
+	}
+}
+
+func TestEvaluator_ScopeComplete(t *testing.T) {
+	t.Run("complete root and resolved local child", func(t *testing.T) {
+		root := t.TempDir()
+		writeModule(t, root, "mod", map[string]string{
+			"main.tf": `resource "aws_s3_bucket" "child" { bucket = "ok" }`,
+		})
+		stack := writeModule(t, root, "stack", map[string]string{
+			"main.tf": `module "m" { source = "../mod" }`,
+		})
+		e := New()
+		_, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+		require.NoError(t, err)
+		require.True(t, e.ScopeComplete())
+		require.True(t, e.ParseComplete())
+	})
+
+	t.Run("incomplete when a sibling file has a syntax error", func(t *testing.T) {
+		stack := writeModule(t, t.TempDir(), "stack", map[string]string{
+			"main.tf":   `resource "aws_s3_bucket" "ok" { bucket = "ok" }`,
+			"broken.tf": `resource "aws_s3_bucket" "bad" { bucket = `,
+		})
+		e := New()
+		resources, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+		require.NoError(t, err)
+		require.Len(t, resources, 1)
+		require.False(t, e.ScopeComplete())
+		require.False(t, e.ParseComplete())
+	})
+
+	// An unresolved module leaves the scope incomplete only when the call can
+	// have instances: one that provably expands to none contributes nothing.
+	for _, tc := range []struct {
+		name, expansion string
+		wantComplete    bool
+	}{
+		{name: "single instance"},
+		{name: "known count", expansion: "count = 2"},
+		{name: "unknown count", expansion: "count = var.n"},
+		{name: "unknown for_each", expansion: "for_each = var.names"},
+		{name: "zero count", expansion: "count = 0", wantComplete: true},
+		{name: "empty for_each", expansion: "for_each = toset([])", wantComplete: true},
+		{name: "conditional count resolving to zero", expansion: "count = false ? 1 : 0", wantComplete: true},
+	} {
+		t.Run("unresolved remote module with "+tc.name, func(t *testing.T) {
+			stack := writeModule(t, t.TempDir(), "stack", map[string]string{
+				"main.tf": `variable "n" {}
+variable "names" {}
+module "remote" {
+  source = "terraform-aws-modules/s3-bucket/aws"
+  ` + tc.expansion + `
+}`,
+			})
+			e := New()
+			_, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantComplete, e.ScopeComplete())
+			require.True(t, e.ParseComplete(), "a module the scan does not have is no parse failure")
+		})
+	}
+
+	t.Run("a child module's parse failure propagates through the cache", func(t *testing.T) {
+		root := t.TempDir()
+		writeModule(t, root, "child", map[string]string{
+			"main.tf":   `resource "aws_s3_bucket" "ok" { bucket = "ok" }`,
+			"broken.tf": `resource "aws_s3_bucket" "bad" { bucket = `,
+		})
+		stackA := writeModule(t, root, "stack-a", map[string]string{
+			"main.tf": `module "c" { source = "../child" }`,
+		})
+		stackB := writeModule(t, root, "stack-b", map[string]string{
+			"main.tf": `module "c" { source = "../child" }`,
+		})
+		e := New()
+		for _, stack := range []string{stackA, stackB} {
+			_, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+			require.NoError(t, err)
+			require.False(t, e.ParseComplete(), stack)
+		}
+	})
+
+	t.Run("incomplete propagates through cached child module", func(t *testing.T) {
+		root := t.TempDir()
+		writeModule(t, root, "child", map[string]string{
+			"main.tf": `module "remote" { source = "terraform-aws-modules/vpc/aws" }`,
+		})
+		stackA := writeModule(t, root, "stack-a", map[string]string{
+			"main.tf": `module "c" { source = "../child" }`,
+		})
+		stackB := writeModule(t, root, "stack-b", map[string]string{
+			"main.tf": `module "c" { source = "../child" }`,
+		})
+		e := New()
+		_, _, _, err := e.EvaluateModule(t.Context(), stackA, nil)
+		require.NoError(t, err)
+		require.False(t, e.ScopeComplete())
+		_, _, _, err = e.EvaluateModule(t.Context(), stackB, nil)
+		require.NoError(t, err)
+		require.False(t, e.ScopeComplete(), "second caller hitting cache must still observe incomplete child scope")
+	})
+
+	t.Run("incomplete when skip-root-resources encounters malformed sibling file", func(t *testing.T) {
+		root := t.TempDir()
+		writeModule(t, root, "mod", map[string]string{
+			"main.tf": `resource "aws_s3_bucket" "child" { bucket = "ok" }`,
+		})
+		stack := writeModule(t, root, "stack", map[string]string{
+			"main.tf":   `module "m" { source = "../mod" }`,
+			"broken.tf": `resource "aws_s3_bucket" "bad" { bucket = `,
+		})
+		e := New()
+		e.SetSkipRootResources(true)
+		_, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+		require.NoError(t, err)
+		require.False(t, e.ScopeComplete())
+	})
+}
+
+func TestEvaluator_ProviderResolution(t *testing.T) {
+	root := t.TempDir()
+	writeModule(t, root, "child", map[string]string{
+		"main.tf": `
+resource "aws_s3_bucket" "in_child" {
+  bucket = "child-bucket"
+}
+`,
+	})
+	stack := writeModule(t, root, "stack", map[string]string{
+		"variables.tf": `
+variable "team" { default = "platform" }
+variable "west_team" { default = "west-sec" }
+`,
+		"providers.tf": `
+provider "aws" {
+  region = "us-east-1"
+  default_tags {
+    tags = { Team = var.team }
+  }
+}
+provider "aws" {
+  alias  = "west"
+  region = "us-west-2"
+  default_tags {
+    tags = { Team = var.west_team }
+  }
+}
+`,
+		"main.tf": `
+resource "aws_s3_bucket" "default_region" {
+  bucket = "east"
+}
+resource "aws_s3_bucket" "west_region" {
+  provider = aws.west
+  bucket   = "west"
+}
+module "sub" {
+  source    = "../child"
+  providers = { aws = aws.west }
+}
+`,
+	})
+
+	e := New()
+	resources, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+	require.NoError(t, err)
+	require.Len(t, e.RootProviders(), 2)
+
+	east := findResource(t, resources, "aws_s3_bucket", "default_region")
+	require.NotNil(t, east.Provider)
+	require.Equal(t, "aws", east.Provider.Key())
+	require.Equal(t, cty.StringVal("us-east-1"), east.Provider.Attributes["region"])
+
+	west := findResource(t, resources, "aws_s3_bucket", "west_region")
+	require.NotNil(t, west.Provider)
+	require.Equal(t, "aws.west", west.Provider.Key())
+	require.Equal(t, cty.StringVal("us-west-2"), west.Provider.Attributes["region"])
+
+	child := findResource(t, resources, "aws_s3_bucket", "in_child")
+	require.NotNil(t, child.Provider)
+	require.Equal(t, "aws.west", child.Provider.Key())
+
+	// Repeated evaluation hitting the cache must preserve RootProviders and Provider bindings.
+	cachedResources, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+	require.NoError(t, err)
+	require.Len(t, e.RootProviders(), 2)
+	cachedChild := findResource(t, cachedResources, "aws_s3_bucket", "in_child")
+	require.NotNil(t, cachedChild.Provider)
+	require.Equal(t, "aws.west", cachedChild.Provider.Key())
+
+	t.Run("dynamic blocks, file-selected vars, and filtered data dependencies in providers", func(t *testing.T) {
+		dir := writeModule(t, t.TempDir(), "stack", map[string]string{
+			"selected.tfvars": `region = "eu-central-1"`,
+			"variables.tf": `
+variable "region" { default = "us-east-1" }
+variable "add_tags" { default = true }
+`,
+			"providers.tf": `// kics_terraform_vars: selected.tfvars
+provider "aws" {
+  region = var.region
+  dynamic "default_tags" {
+    for_each = var.add_tags ? [1] : []
+    content {
+      tags = { Team = "sec" }
+    }
+  }
+  assume_role {
+    policy = data.aws_iam_policy_document.session.json
+  }
+}
+`,
+			"main.tf": `
+data "aws_iam_policy_document" "session" {
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["*"]
+  }
+}
+resource "aws_s3_bucket" "this" {
+  bucket = "app"
+}
+`,
+		})
+		ev := New()
+		ev.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+		_, _, _, evalErr := ev.EvaluateModule(t.Context(), dir, nil)
+		require.NoError(t, evalErr)
+		require.Len(t, ev.RootProviders(), 1)
+		doc := ProviderToDocument(t.Context(), ev.RootProviders()[0])
+		require.Equal(t, "eu-central-1", doc["region"])
+		dt, ok := doc["default_tags"].(map[string]interface{})
+		require.True(t, ok, "dynamic default_tags must expand into provider document, got %#v", doc["default_tags"])
+		require.Equal(t, map[string]interface{}{"Team": "sec"}, dt["tags"])
+		ar, ok := doc["assume_role"].(map[string]interface{})
+		require.True(t, ok)
+		require.Contains(t, ar["policy"], `"Action":"s3:GetObject"`)
+	})
+
+	t.Run("child module provider overrides inherited root provider across cache reuse", func(t *testing.T) {
+		dir := t.TempDir()
+		writeModule(t, dir, "eu-mod", map[string]string{
+			"main.tf": `
+provider "aws" {
+  region = "eu-west-1"
+}
+resource "aws_s3_bucket" "local_prov" {
+  bucket = "eu-bucket"
+}
+`,
+		})
+		stack := writeModule(t, dir, "stack", map[string]string{
+			"main.tf": `
+provider "aws" {
+  region = "us-east-1"
+}
+module "first" {
+  source = "../eu-mod"
+}
+module "second" {
+  source = "../eu-mod"
+}
+`,
+		})
+		ev := New()
+		res, _, _, evalErr := ev.EvaluateModule(t.Context(), stack, nil)
+		require.NoError(t, evalErr)
+		seen := 0
+		for _, r := range res {
+			if r.Name == "local_prov" {
+				require.NotNil(t, r.Provider)
+				require.Equal(t, cty.StringVal("eu-west-1"), r.Provider.Attributes["region"], "child module provider must win at %s", r.ModuleAddress)
+				seen++
+			}
+		}
+		require.Equal(t, 2, seen, "both first and cached second module calls must bind child provider")
+	})
+
+	t.Run("nested module with dotted for_each key inherits parent provider", func(t *testing.T) {
+		dir := t.TempDir()
+		writeModule(t, dir, "leaf", map[string]string{
+			"main.tf": `resource "aws_s3_bucket" "leaf_bucket" { bucket = "leaf" }`,
+		})
+		writeModule(t, dir, "parent", map[string]string{
+			"main.tf": `
+provider "aws" { region = "eu-west-1" }
+module "child" {
+  for_each = toset(["a.module.b"])
+  source   = "../leaf"
+}
+`,
+		})
+		stack := writeModule(t, dir, "stack", map[string]string{
+			"main.tf": `
+provider "aws" { region = "us-east-1" }
+module "outer" { source = "../parent" }
+`,
+		})
+		ev := New()
+		res, _, _, evalErr := ev.EvaluateModule(t.Context(), stack, nil)
+		require.NoError(t, evalErr)
+		leaf := findResource(t, res, "aws_s3_bucket", "leaf_bucket")
+		require.NotNil(t, leaf.Provider)
+		require.Equal(t, cty.StringVal("eu-west-1"), leaf.Provider.Attributes["region"])
+	})
+}
+
+func TestEvaluator_RootResourceFilterSkipsUntargetedLeavesKeepsDeps(t *testing.T) {
+	stack := writeModule(t, t.TempDir(), "stack", map[string]string{
+		"main.tf": `
+resource "random_id" "unused_leaf" {
+  byte_length = 8
+}
+resource "random_id" "bucket_suffix" {
+  byte_length = 4
+  keepers     = { env = "prod" }
+}
+resource "aws_s3_bucket" "this" {
+  bucket = "app-${random_id.bucket_suffix.keepers.env}"
+}
+`,
+	})
+	e := New()
+	e.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+	resources, _, _, err := e.EvaluateModule(t.Context(), stack, nil)
+	require.NoError(t, err)
+
+	bucket := findResource(t, resources, "aws_s3_bucket", "this")
+	require.Equal(t, cty.StringVal("app-prod"), bucket.Attributes["bucket"])
+
+	for _, r := range resources {
+		require.NotEqual(t, "unused_leaf", r.Name, "untargeted leaf resource must be skipped")
+	}
+
+	t.Run("root filter preserves root outputs and invalidates cache on change", func(t *testing.T) {
+		stack2 := writeModule(t, t.TempDir(), "stack", map[string]string{
+			"main.tf": `
+resource "aws_s3_bucket" "b" { bucket = "app" }
+resource "random_id" "r" { byte_length = 4 }
+output "bucket_name" { value = aws_s3_bucket.b.bucket }
+`,
+		})
+		ev := New()
+		ev.SetRootResourceFilter(func(typ string) bool { return typ == "aws_s3_bucket" })
+		res1, outs1, _, err1 := ev.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err1)
+		require.Equal(t, cty.StringVal("app"), outs1["bucket_name"], "root filter must preserve root outputs")
+		require.Len(t, res1, 1)
+		require.Equal(t, "aws_s3_bucket", res1[0].Type)
+
+		ev.SetRootResourceFilter(func(typ string) bool { return typ == "random_id" })
+		res2, _, _, err2 := ev.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err2)
+		types := make([]string, 0, len(res2))
+		for _, r := range res2 {
+			types = append(types, r.Type)
+		}
+		require.Contains(t, types, "random_id", "changing root filter must invalidate stale cached root results")
+	})
+
+	t.Run("provider override merges attributes and retains base default_tags", func(t *testing.T) {
+		stack2 := writeModule(t, t.TempDir(), "stack", map[string]string{
+			"main.tf": `
+provider "aws" {
+  alias  = "west"
+  region = "us-west-1"
+  default_tags {
+    tags = { Env = "prod" }
+  }
+}
+resource "aws_s3_bucket" "b" {
+  provider = aws.west
+  bucket   = "app"
+}
+`,
+			"override.tf": `
+provider "aws" {
+  alias  = "west"
+  region = "us-west-2"
+}
+`,
+		})
+		ev := New()
+		res, _, _, err := ev.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err)
+		b := findResource(t, res, "aws_s3_bucket", "b")
+		require.NotNil(t, b.Provider)
+		require.Equal(t, cty.StringVal("us-west-2"), b.Provider.Attributes["region"])
+		doc := ProviderToDocument(t.Context(), b.Provider)
+		dt, ok := doc["default_tags"].(map[string]interface{})
+		require.True(t, ok, "provider override must retain base default_tags, got %#v", doc["default_tags"])
+		require.Equal(t, map[string]interface{}{"Env": "prod"}, dt["tags"])
+	})
+
+	t.Run("dangling symlink config marks ScopeComplete false", func(t *testing.T) {
+		stack2 := writeModule(t, t.TempDir(), "stack", map[string]string{
+			"main.tf": `resource "aws_s3_bucket" "b" { bucket = "ok" }`,
+		})
+		require.NoError(t, os.Symlink(filepath.Join(stack2, "does-not-exist.tf"), filepath.Join(stack2, "other.tf")))
+		ev := New()
+		_, _, _, err := ev.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err)
+		require.False(t, ev.ScopeComplete(), "dangling symlink config file must mark scope incomplete")
+	})
+}
+
+func TestScopedAttributesAndRefs(t *testing.T) {
+	dir := t.TempDir()
+	writeModule(t, dir, "bucket_mod", map[string]string{
+		"main.tf": `
+resource "aws_s3_bucket" "mod_bucket" {
+  bucket = "shared-mod-bucket"
+}
+output "bucket_id" {
+  value = aws_s3_bucket.mod_bucket.id
+}
+`,
+	})
+	stack := writeModule(t, dir, "stack", map[string]string{
+		"main.tf": `
+variable "unknown_arn" {}
+variable "unknown_rules" {}
+variable "unknown_bucket" {}
+
+provider "aws" {
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      Owner = "platform"
+    }
+  }
+}
+
+module "storage" {
+  source = "../bucket_mod"
+}
+
+locals {
+  target_bucket = module.storage.bucket_id
+}
+
+resource "aws_s3_bucket_versioning" "mod_ver" {
+  bucket = local.target_bucket
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_versioning" "open_ver" {
+  bucket = var.unknown_bucket
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_iam_role" "partial_policy" {
+  name = "app"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { AWS = var.unknown_arn }
+    }]
+  })
+  dynamic "inline_policy" {
+    for_each = var.unknown_rules
+    content {
+      name = "dyn"
+    }
+  }
+}
+`,
+	})
+
+	ev := New()
+	resources, _, _, err := ev.EvaluateModule(t.Context(), stack, nil)
+	require.NoError(t, err)
+
+	graph := ResolveScopedRefs(t.Context(), resources)
+	require.True(t, graph.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "unknown variable ref must record incomplete.refs")
+	refsByAddr := make(map[string]TypedEdgeMap, len(resources))
+	revByAddr := make(map[string]TypedEdgeMap, len(resources))
+	for i := range resources {
+		addr := CanonicalAddress(&resources[i])
+		if len(graph.RefsByIndex[i]) > 0 {
+			refsByAddr[addr] = graph.RefsByIndex[i]
+		}
+		if len(graph.ReferencedByIndex[i]) > 0 {
+			revByAddr[addr] = graph.ReferencedByIndex[i]
+		}
+	}
+	require.Equal(
+		t,
+		[]string{"module.storage.aws_s3_bucket.mod_bucket"},
+		refsByAddr["aws_s3_bucket_versioning.mod_ver"]["aws_s3_bucket"]["bucket"],
+		"local -> module output -> child resource ref must resolve with canonical address and target type",
+	)
+	require.Equal(
+		t,
+		[]string{"aws_s3_bucket_versioning.mod_ver"},
+		revByAddr["module.storage.aws_s3_bucket.mod_bucket"]["aws_s3_bucket_versioning"]["bucket"],
+		"reverse adjacency must invert confirmed edges cleanly",
+	)
+
+	role := findResource(t, resources, "aws_iam_role", "partial_policy")
+	scoped := ScopedAttributes(t.Context(), &role)
+	require.Equal(t, "app", scoped.Attrs["name"])
+	require.Equal(t, map[string]any{"Owner": "platform"}, scoped.Computed["effective_tags"])
+	require.True(t, scoped.OpenBlocks["inline_policy"], "unknown-count dynamic block must set open_blocks")
+
+	policyDoc, ok := scoped.Computed["assume_role_policy_doc"].(map[string]any)
+	require.True(t, ok, "partial jsonencode must still decode known fields into computed")
+	stmts, ok := policyDoc["Statement"].([]any)
+	require.True(t, ok && len(stmts) == 1)
+	stmt := stmts[0].(map[string]any)
+	require.Equal(t, []any{"sts:AssumeRole"}, stmt["Action"], "normalized IAM Action must be a list")
+	require.Equal(t, "Allow", stmt["Effect"], "normalized IAM Effect must preserve exact AWS casing")
+	require.NotNil(t, scoped.ComputedUnknowns["assume_role_policy_doc"], "policy unknowns must live in ComputedUnknowns, not Unknowns")
+	require.Nil(t, scoped.Unknowns["assume_role_policy_doc"], "computed unknowns must not pollute attr Unknowns")
+
+	ver := findResource(t, resources, "aws_s3_bucket_versioning", "mod_ver")
+	verScoped := ScopedAttributes(t.Context(), &ver)
+	vc, ok := verScoped.Attrs["versioning_configuration"].([]any)
+	require.True(t, ok && len(vc) == 1, "nested HCL blocks must emit uniformly as arrays")
+	require.Equal(t, "Enabled", vc[0].(map[string]any)["status"])
+
+	t.Run("conditional branches, indexed modules, and resource-free wrappers", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "bucket_mod", map[string]string{
+			"main.tf": `
+resource "aws_s3_bucket" "b" { bucket = "b" }
+output "id" { value = aws_s3_bucket.b.id }
+`,
+		})
+		writeModule(t, subDir, "ver_mod", map[string]string{
+			"main.tf": `
+variable "bucket_id" {}
+resource "aws_s3_bucket_versioning" "v" {
+  bucket = var.bucket_id
+  versioning_configuration { status = "Enabled" }
+}
+`,
+		})
+		wrapperRoot := writeModule(t, subDir, "root", map[string]string{
+			"main.tf": `
+variable "use_a" { default = true }
+module "storage" {
+  for_each = toset(["a", "b"])
+  source   = "../bucket_mod"
+}
+module "controls" {
+  source    = "../ver_mod"
+  bucket_id = var.use_a ? module.storage["a"].id : module.storage["b"].id
+}
+`,
+		})
+		ev2 := New()
+		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), wrapperRoot, nil)
+		require.NoError(t, err2)
+
+		graph2 := ResolveScopedRefs(t.Context(), res2)
+		refs2 := make(map[string]TypedEdgeMap, len(res2))
+		for i := range res2 {
+			if len(graph2.RefsByIndex[i]) > 0 {
+				refs2[CanonicalAddress(&res2[i])] = graph2.RefsByIndex[i]
+			}
+		}
+		require.Equal(
+			t,
+			[]string{`module.storage["a"].aws_s3_bucket.b`},
+			refs2["module.controls.aws_s3_bucket_versioning.v"]["aws_s3_bucket"]["bucket"],
+			"must follow selected conditional branch through resource-free wrapper and indexed module",
+		)
+	})
+
+	t.Run("local object field selectors, each.* open refs, and positional list unknowns", func(t *testing.T) {
+		subDir := t.TempDir()
+		stack2 := writeModule(t, subDir, "stack", map[string]string{
+			"main.tf": `
+variable "unknown_cidr" {}
+
+resource "aws_s3_bucket" "a" { bucket = "a" }
+resource "aws_s3_bucket" "b" { bucket = "b" }
+
+locals {
+  ids = {
+    a = aws_s3_bucket.a.id
+    b = aws_s3_bucket.b.id
+  }
+}
+
+resource "aws_s3_bucket_versioning" "only_a" {
+  bucket = local.ids.a
+  versioning_configuration { status = "Enabled" }
+}
+
+resource "aws_s3_bucket_versioning" "via_each" {
+  for_each = toset(["x"])
+  bucket   = each.value
+  versioning_configuration { status = "Enabled" }
+}
+
+resource "aws_security_group" "pos" {
+  name = "pos"
+  ingress {
+    cidr_blocks = [var.unknown_cidr, "0.0.0.0/0"]
+  }
+}
+`,
+		})
+		ev2 := New()
+		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err2)
+
+		graph2 := ResolveScopedRefs(t.Context(), res2)
+		refs2 := make(map[string]TypedEdgeMap, len(res2))
+		for i := range res2 {
+			if len(graph2.RefsByIndex[i]) > 0 {
+				refs2[CanonicalAddress(&res2[i])] = graph2.RefsByIndex[i]
+			}
+		}
+		require.Equal(t, []string{"aws_s3_bucket.a"}, refs2["aws_s3_bucket_versioning.only_a"]["aws_s3_bucket"]["bucket"])
+		require.True(t, graph2.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "each.* ref must conservatively mark incomplete.refs")
+
+		sg := findResource(t, res2, "aws_security_group", "pos")
+		sgScoped := ScopedAttributes(t.Context(), &sg)
+		ing := sgScoped.Attrs["ingress"].([]any)[0].(map[string]any)
+		cidrs := ing["cidr_blocks"].([]any)
+		require.Len(t, cidrs, 2, "unknown list element must stay as nil placeholder to preserve indices")
+		require.Nil(t, cidrs[0])
+		require.Equal(t, "0.0.0.0/0", cidrs[1])
+		unkIng := sgScoped.Unknowns["ingress"].([]any)[0].(map[string]any)
+		unkCidrs := unkIng["cidr_blocks"].([]any)
+		require.Equal(t, true, unkCidrs[0])
+		require.Nil(t, unkCidrs[1])
+	})
+
+	t.Run("selectors across vars/outputs/chained locals, opaque merge open, indexed module args, and literal dynamic tag", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "ver_mod", map[string]string{
+			"main.tf": `
+variable "ids" {}
+variable "bucket_id" { default = "" }
+variable "enable_direct" { default = false }
+resource "aws_s3_bucket_versioning" "sel" {
+  bucket = var.ids.a
+  versioning_configuration { status = "Enabled" }
+}
+resource "aws_s3_bucket_versioning" "direct" {
+  count  = var.enable_direct ? 1 : 0
+  bucket = var.bucket_id
+  versioning_configuration { status = "Enabled" }
+}
+`,
+		})
+		stack2 := writeModule(t, subDir, "stack", map[string]string{
+			"main.tf": `
+resource "aws_s3_bucket" "a" {
+  bucket = "a"
+  tags   = { dynamic = "keep" }
+}
+resource "aws_s3_bucket" "b" { bucket = "b" }
+resource "aws_s3_bucket" "logs" {
+  count  = 2
+  bucket = "log-${count.index}"
+}
+locals {
+  ids   = { a = aws_s3_bucket.a.id, b = aws_s3_bucket.b.id }
+  alias = local.ids
+}
+module "child" {
+  source = "../ver_mod"
+  ids    = local.alias
+}
+module "indexed" {
+  count         = 2
+  source        = "../ver_mod"
+  ids           = local.alias
+  enable_direct = true
+  bucket_id     = aws_s3_bucket.logs[count.index].id
+}
+resource "aws_s3_bucket_versioning" "opaque" {
+  bucket = merge({ chosen = aws_s3_bucket.a.id }, { chosen = aws_s3_bucket.b.id }).chosen
+  versioning_configuration { status = "Enabled" }
+}
+`,
+		})
+		ev2 := New()
+		res2, _, _, err2 := ev2.EvaluateModule(t.Context(), stack2, nil)
+		require.NoError(t, err2)
+
+		graphIdx := ResolveScopedRefs(t.Context(), res2)
+		refsByAddr := make(map[string]TypedEdgeMap, len(res2))
+		for i := range res2 {
+			if len(graphIdx.RefsByIndex[i]) > 0 {
+				refsByAddr[CanonicalAddress(&res2[i])] = graphIdx.RefsByIndex[i]
+			}
+		}
+		require.Equal(t, []string{"aws_s3_bucket.a"}, refsByAddr["module.child.aws_s3_bucket_versioning.sel"]["aws_s3_bucket"]["bucket"], "var.ids.a through chained local alias must resolve only to bucket a")
+		require.Equal(t, []string{"aws_s3_bucket.logs[0]"}, refsByAddr["module.indexed[0].aws_s3_bucket_versioning.direct[0]"]["aws_s3_bucket"]["bucket"])
+		require.Equal(t, []string{"aws_s3_bucket.logs[1]"}, refsByAddr["module.indexed[1].aws_s3_bucket_versioning.direct[0]"]["aws_s3_bucket"]["bucket"])
+		require.False(t, HasTypedEdgeForAttr(refsByAddr["aws_s3_bucket_versioning.opaque"], "bucket"), "opaque merge().chosen must not emit definite targets")
+		require.True(t, graphIdx.Incomplete.Refs["aws_s3_bucket_versioning.bucket"], "opaque merge().chosen must mark incomplete.refs")
+
+		bucketA := findResource(t, res2, "aws_s3_bucket", "a")
+		aScoped := ScopedAttributes(t.Context(), &bucketA)
+		require.Equal(t, "keep", aScoped.Attrs["tags"].(map[string]any)["dynamic"], "literal map key named dynamic must be preserved")
+	})
+
+	t.Run("foreign-key attribute tracing, output-only modules, and truncated literal caps", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "pass", map[string]string{
+			"main.tf": `
+variable "bucket_id" {}
+output "bucket_id" { value = var.bucket_id }
+`,
+		})
+		root := writeModule(t, subDir, "root", map[string]string{
+			"main.tf": `
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+}
+resource "aws_subnet" "private" {
+  vpc_id     = aws_vpc.main.id
+  cidr_block = "10.0.1.0/24"
+}
+resource "aws_flow_log" "net" {
+  vpc_id = aws_subnet.private.vpc_id
+}
+
+resource "aws_s3_bucket" "b" {}
+resource "aws_s3_bucket_public_access_block" "p" {
+  bucket = aws_s3_bucket.b.id
+}
+resource "aws_s3_bucket_versioning" "via_pab" {
+  bucket = aws_s3_bucket_public_access_block.p.bucket
+}
+
+module "pass" {
+  source    = "../pass"
+  bucket_id = aws_s3_bucket.b.id
+}
+resource "aws_s3_bucket_logging" "via_pass" {
+  bucket = module.pass.bucket_id
+}
+
+resource "aws_s3_bucket" "dup" { bucket = "shared-name" }
+resource "aws_s3_bucket_versioning" "v1" { bucket = "shared-name" }
+resource "aws_s3_bucket_versioning" "v2" { bucket = "shared-name" }
+resource "aws_s3_bucket_versioning" "v3" { bucket = "shared-name" }
+resource "aws_s3_bucket_versioning" "v4" { bucket = "shared-name" }
+resource "aws_s3_bucket_versioning" "v5" { bucket = "shared-name" }
+`,
+		})
+		ev := New()
+		res, _, _, err := ev.EvaluateModule(t.Context(), root, nil)
+		require.NoError(t, err)
+		graph := ResolveScopedRefs(t.Context(), res)
+		refsByAddr := make(map[string]TypedEdgeMap, len(res))
+		for i := range res {
+			if len(graph.RefsByIndex[i]) > 0 {
+				refsByAddr[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
+			}
+		}
+		require.Equal(t, []string{"aws_vpc.main"}, refsByAddr["aws_flow_log.net"]["aws_vpc"]["vpc_id"],
+			"foreign-key attribute aws_subnet.private.vpc_id must trace to aws_vpc.main, not aws_subnet.private")
+		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_versioning.via_pab"]["aws_s3_bucket"]["bucket"],
+			"foreign-key attribute aws_s3_bucket_public_access_block.p.bucket must trace to aws_s3_bucket.b")
+		require.Equal(t, []string{"aws_s3_bucket.b"}, refsByAddr["aws_s3_bucket_logging.via_pass"]["aws_s3_bucket"]["bucket"],
+			"output-only child module must preserve reference forwarding")
+		require.True(t, graph.Incomplete.Refs["aws_s3_bucket_versioning.bucket"],
+			"truncated literal-name candidate list must mark incomplete.refs instead of silently dropping")
+	})
+
+	t.Run("nested-block refs, argument-only null stripping, effective_tags masking, provider alias isolation, and policy normalization", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "child", map[string]string{
+			"main.tf": `
+resource "aws_s3_bucket" "aliased" {
+  provider = aws.west
+}
+`,
+		})
+		root := writeModule(t, subDir, "root", map[string]string{
+			"main.tf": `
+variable "unk_team" {}
+variable "unk_count" {}
+
+provider "aws" {
+  region = "us-east-1"
+  default_tags {
+    tags = {
+      Team = "default-team"
+      Env  = "prod"
+    }
+  }
+}
+
+provider "aws" {
+  alias  = "west"
+  region = "us-west-2"
+  default_tags {
+    tags = {
+      Region = "west"
+    }
+  }
+}
+
+module "child" {
+  source = "../child"
+}
+
+resource "aws_s3_bucket" "logs" {
+  bucket = "logs-bucket"
+}
+
+resource "aws_s3_bucket" "app" {
+  acl = null
+  logging {
+    target_bucket = aws_s3_bucket.logs.id
+    target_prefix = null
+  }
+  tags = {
+    Team   = var.unk_team
+    Keep   = null
+  }
+}
+
+resource "aws_s3_bucket" "conditional" {
+  count = var.unk_count
+}
+`,
+		})
+		ev := New()
+		res, _, _, err := ev.EvaluateModule(t.Context(), root, nil)
+		require.NoError(t, err)
+
+		graph := ResolveScopedRefs(t.Context(), res)
+		refsByAddr := make(map[string]TypedEdgeMap, len(res))
+		for i := range res {
+			if len(graph.RefsByIndex[i]) > 0 {
+				refsByAddr[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
+			}
+		}
+		require.Equal(t, []string{"aws_s3_bucket.logs"}, refsByAddr["aws_s3_bucket.app"]["aws_s3_bucket"]["logging.target_bucket"],
+			"nested HCL block attribute reference must resolve under dotted path")
+		require.True(t, graph.Incomplete.Types["aws_s3_bucket"], "unknown cardinality must set incomplete.types[type]")
+
+		app := findResource(t, res, "aws_s3_bucket", "app")
+		appScoped := ScopedAttributes(t.Context(), &app)
+		_, hasACL := appScoped.Attrs["acl"]
+		require.False(t, hasACL, "explicit null on top-level resource argument must be stripped")
+		require.Nil(t, appScoped.Unknowns["acl"], "stripped explicit null must not be marked unknown")
+		logBlock := appScoped.Attrs["logging"].([]any)[0].(map[string]any)
+		_, hasPrefix := logBlock["target_prefix"]
+		require.False(t, hasPrefix, "explicit null on HCL block field must be stripped")
+		rawTags := appScoped.Attrs["tags"].(map[string]any)
+		valKeep, hasKeep := rawTags["Keep"]
+		require.True(t, hasKeep && valKeep == nil, "explicit null inside map attribute must be preserved")
+
+		effTags := appScoped.Computed["effective_tags"].(map[string]any)
+		require.Equal(t, "prod", effTags["Env"], "known provider default tag must survive")
+		_, hasTeam := effTags["Team"]
+		require.False(t, hasTeam, "unknown resource tag key must mask known provider default")
+		effUnk := appScoped.ComputedUnknowns["effective_tags"].(map[string]any)
+		require.Equal(t, true, effUnk["Team"], "masked unknown tag key must appear in computed_unknowns.effective_tags")
+
+		cond := findResource(t, res, "aws_s3_bucket", "conditional")
+		condScoped := ScopedAttributes(t.Context(), &cond)
+		require.True(t, condScoped.Conditional, "unknown cardinality must set top-level Conditional")
+		require.Nil(t, condScoped.Unknowns["_instance"], "_instance must never leak into attr Unknowns")
+
+		aliased := findResource(t, res, "aws_s3_bucket", "aliased")
+		require.Nil(t, aliased.Provider, "unmapped child alias aws.west must not implicitly inherit root aws.west")
+
+		norm, ok := DecodePolicyJSONString(`{"Statement":{"Effect":"Allow","Action":"s3:*","Principal":"*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}}`)
+		require.True(t, ok)
+		stmts := norm["Statement"].([]any)
+		require.Len(t, stmts, 1)
+		st := stmts[0].(map[string]any)
+		require.Equal(t, "Allow", st["Effect"])
+		require.Equal(t, []any{"s3:*"}, st["Action"])
+		require.Equal(t, "*", st["Principal"], "bare wildcard Principal must stay distinct from {\"AWS\": [\"*\"]}")
+		require.Equal(t, []any{"false"}, st["Condition"].(map[string]any)["Bool"].(map[string]any)["aws:SecureTransport"])
+	})
+
+	t.Run("partial-template policy normalization, CloudWatch computed.filter_expr, and route53 zone_id identity", func(t *testing.T) {
+		subDir := t.TempDir()
+		writeModule(t, subDir, "", map[string]string{
+			"main.tf": `
+variable "pat" { type = string }
+
+resource "aws_api_gateway_rest_api" "api" { name = "demo" }
+
+resource "aws_api_gateway_rest_api_policy" "pol" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "execute-api:*",
+      "Resource": "${aws_api_gateway_rest_api.api.execution_arn}/*"
+    }
+  ]
+}
+EOF
+}
+
+resource "aws_cloudwatch_log_metric_filter" "known" {
+  name           = "cmk"
+  pattern        = "{ ($.eventSource = kms.amazonaws.com) && ($.eventName = DisableKey) }"
+  log_group_name = "lg"
+}
+
+resource "aws_cloudwatch_log_metric_filter" "unk" {
+  name           = "unk"
+  pattern        = var.pat
+  log_group_name = "lg"
+}
+
+resource "aws_route53_zone" "z" { name = "example.com" }
+resource "aws_route53_query_log" "q" {
+  zone_id                  = aws_route53_zone.z.zone_id
+  cloudwatch_log_group_arn = "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/q"
+}
+`,
+		})
+		res, _, _, err := New().EvaluateModule(t.Context(), subDir, nil)
+		require.NoError(t, err)
+
+		pol := findResource(t, res, "aws_api_gateway_rest_api_policy", "pol")
+		polScoped := ScopedAttributes(t.Context(), &pol)
+		polDoc := polScoped.Computed["policy_doc"].(map[string]any)
+		st := polDoc["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, "Allow", st["Effect"])
+		require.Equal(t, "*", st["Principal"])
+		require.Equal(t, []any{"execute-api:*"}, st["Action"])
+		require.Empty(t, st["Resource"], "interpolated Resource with unknown ref must be stripped from policy_doc")
+		polUnk := polScoped.ComputedUnknowns["policy_doc"].(map[string]any)
+		stUnk := polUnk["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, true, stUnk["Resource"], "interpolated Resource must be marked unknown in computed_unknowns")
+
+		knownMF := findResource(t, res, "aws_cloudwatch_log_metric_filter", "known")
+		knownScoped := ScopedAttributes(t.Context(), &knownMF)
+		filterAST := knownScoped.Computed["filter_expr"].(map[string]any)
+		require.Equal(t, "&&", filterAST["_op"])
+
+		unkMF := findResource(t, res, "aws_cloudwatch_log_metric_filter", "unk")
+		unkScoped := ScopedAttributes(t.Context(), &unkMF)
+		require.Nil(t, unkScoped.Computed["filter_expr"])
+		require.Equal(t, true, unkScoped.ComputedUnknowns["filter_expr"])
+
+		graph := ResolveScopedRefs(t.Context(), res)
+		require.False(t, graph.Incomplete.Refs["aws_route53_query_log.zone_id"], "aws_route53_zone.zone_id must resolve as a self-identity attribute")
+	})
+
+	// A principal with an unknown account keeps its known literal text, so a
+	// role ARN is still recognizable; the unknown leaf is marked unknown.
+	// Resource strings with unknown parts are still dropped.
+	t.Run("partially unknown principal keeps known text", func(t *testing.T) {
+		dir := t.TempDir()
+		writeModule(t, dir, "", map[string]string{"main.tf": `
+variable "account" { type = string }
+
+resource "aws_kms_key" "k" {
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "kms:*"
+      Principal = { AWS = ["arn:aws:iam::${var.account}:role/app", "arn:aws:iam::123456789012:root"] }
+      Resource  = "*"
+    }, {
+      Effect    = "Allow"
+      Action    = "kms:*"
+      Principal = { AWS = "arn:aws:iam::${var.account}:root" }
+      Resource  = "arn:aws:kms:::${var.account}"
+    }]
+  })
+}
+
+resource "aws_kms_key" "h" {
+  policy = <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "kms:*",
+    "Principal": {"AWS": "arn:aws:iam::${var.account}:role/app"},
+    "Resource": "${var.account}/*"
+  }]
+}
+POLICY
+}
+`})
+		res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+		require.NoError(t, err)
+
+		jkRes := findResource(t, res, "aws_kms_key", "k")
+		jk := ScopedAttributes(t.Context(), &jkRes)
+		stmts := jk.Computed["policy_doc"].(map[string]any)["Statement"].([]any)
+		first := stmts[0].(map[string]any)
+		require.Equal(t, []any{"arn:aws:iam:::role/app", "arn:aws:iam::123456789012:root"}, first["Principal"].(map[string]any)["AWS"],
+			"known text around an unknown account must survive for principals")
+		unkFirst := jk.ComputedUnknowns["policy_doc"].(map[string]any)["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, []any{true, nil}, unkFirst["Principal"].(map[string]any)["AWS"], "only the unknown principal element is marked")
+		second := stmts[1].(map[string]any)
+		require.Equal(t, []any{"arn:aws:iam:::root"}, second["Principal"].(map[string]any)["AWS"])
+		require.Nil(t, second["Resource"], "a non-principal template with an unknown part stays dropped")
+
+		hkRes := findResource(t, res, "aws_kms_key", "h")
+		hk := ScopedAttributes(t.Context(), &hkRes)
+		hst := hk.Computed["policy_doc"].(map[string]any)["Statement"].([]any)[0].(map[string]any)
+		require.Equal(t, []any{"arn:aws:iam:::role/app"}, hst["Principal"].(map[string]any)["AWS"],
+			"heredoc principals keep known text too")
+		require.Nil(t, hst["Resource"])
+	})
+
+	// A reference to the attribute naming a resource is an edge to it; one to
+	// another attribute of the resource is not.
+	t.Run("references to identity attributes are edges", func(t *testing.T) {
+		dir := t.TempDir()
+		writeModule(t, dir, "", map[string]string{"main.tf": `
+resource "azuread_invitation" "guest" {
+  user_email_address = "guest@example.com"
+  redirect_url       = "https://portal.azure.com"
+}
+resource "azuread_user" "member" {
+  user_principal_name = "member@example.com"
+  display_name        = "member"
+}
+resource "azurerm_role_assignment" "guest" {
+  scope        = "/subscriptions/x"
+  principal_id = azuread_invitation.guest.user_id
+}
+resource "azurerm_role_assignment" "member" {
+  scope        = "/subscriptions/x"
+  principal_id = azuread_user.member.object_id
+}
+resource "azurerm_role_assignment" "redirect" {
+  scope        = "/subscriptions/x"
+  principal_id = azuread_invitation.guest.redirect_url
+}
+`})
+		res, _, _, err := New().EvaluateModule(t.Context(), dir, nil)
+		require.NoError(t, err)
+		graph := ResolveScopedRefs(t.Context(), res)
+		edges := map[string]TypedEdgeMap{}
+		for i := range res {
+			edges[CanonicalAddress(&res[i])] = graph.RefsByIndex[i]
+		}
+		require.Equal(t, []string{"azuread_invitation.guest"}, edges["azurerm_role_assignment.guest"]["azuread_invitation"]["principal_id"])
+		require.Equal(t, []string{"azuread_user.member"}, edges["azurerm_role_assignment.member"]["azuread_user"]["principal_id"])
+		require.Empty(t, edges["azurerm_role_assignment.redirect"]["azuread_invitation"]["principal_id"])
+	})
+}
+
+// Attributes are typed by the provider schema as Terraform types them, and a
+// resource's meta-arguments are not attributes.
+func TestScopedAttributes_ProviderSchemaTypes(t *testing.T) {
+	stack := writeModule(t, t.TempDir(), "stack", map[string]string{
+		"main.tf": `
+variable "unknown" {}
+
+resource "aws_db_instance" "db" {
+  publicly_accessible = "0"
+  deletion_protection = "1"
+  multi_az            = "yes"
+  storage_encrypted   = var.unknown
+  allocated_storage   = "20"
+}
+
+resource "aws_instance" "vm" {
+  count                  = 1
+  depends_on             = [aws_db_instance.db]
+  vpc_security_group_ids = ["sg-b", "sg-a"]
+  security_groups        = [1]
+  root_block_device {
+    encrypted = "true"
+  }
+  lifecycle {
+    create_before_destroy = true
+  }
+  provisioner "local-exec" {
+    command = "echo"
+  }
+}
+
+resource "aws_security_group" "sg" {
+  ingress {
+    from_port = "22"
+    to_port   = 22
+    protocol  = "tcp"
+  }
+}
+
+resource "google_compute_instance" "gce" {
+  metadata = {
+    count = 1
+  }
+}
+
+resource "aws_ebs_volume" "omitted" {
+  availability_zone = "us-east-1a"
+}
+
+resource "aws_ebs_volume" "explicit" {
+  availability_zone = "us-east-1a"
+  encrypted         = false
+}
+
+resource "alicloud_instance" "untyped" {
+  internet_max_bandwidth_out = "1"
+}
+
+data "aws_ami" "ami" {
+  most_recent = "true"
+}
+
+resource "aws_dynamodb_table" "dyn" {
+  name     = "t"
+  hash_key = "id"
+  dynamic "server_side_encryption" {
+    for_each = var.unknown
+    content {
+      enabled = "false"
+    }
+  }
+}
+
+resource "aws_cloudfront_distribution" "cdn" {
+  default_cache_behavior {
+    lambda_function_association {
+      include_body = "false"
+    }
+    lambda_function_association {
+      include_body = "true"
+    }
+  }
+}
+`,
+		"filter.tf.json": `{"resource": {"aws_cloudwatch_log_metric_filter": {"f": {
+  "name": "f", "pattern": "", "log_group_name": "g",
+  "metric_transformation": {"name": "m", "namespace": "ns", "value": "1"}
+}}}}`,
+	})
+	resources, _, _, err := New().EvaluateModule(t.Context(), stack, nil)
+	require.NoError(t, err)
+	scoped := map[string]ScopedResourceData{}
+	for i := range resources {
+		scoped[CanonicalAddress(&resources[i])] = ScopedAttributes(t.Context(), &resources[i])
+	}
+	for _, tc := range []struct {
+		name, addr string
+		path       []any
+		want       any
+	}{
+		{"string 0 is false", "aws_db_instance.db", []any{"publicly_accessible"}, false},
+		{"string 1 is true", "aws_db_instance.db", []any{"deletion_protection"}, true},
+		{"a string Terraform cannot convert stays", "aws_db_instance.db", []any{"multi_az"}, "yes"},
+		{"string number", "aws_db_instance.db", []any{"allocated_storage"}, int64(20)},
+		{"set elements keep their written order", "aws_instance.vm[0]", []any{"vpc_security_group_ids"}, []any{"sg-b", "sg-a"}},
+		{"number in a list of strings", "aws_instance.vm[0]", []any{"security_groups", 0}, "1"},
+		{"bool in a nested block", "aws_instance.vm[0]", []any{"root_block_device", 0, "encrypted"}, true},
+		{"number in a block-style object attribute", "aws_security_group.sg", []any{"ingress", 0, "from_port"}, int64(22)},
+		{"number in a map of strings", "google_compute_instance.gce", []any{"metadata", "count"}, "1"},
+		{"explicit encryption", "aws_ebs_volume.explicit", []any{"encrypted"}, false},
+		{"type outside the embedded providers", "alicloud_instance.untyped", []any{"internet_max_bandwidth_out"}, "1"},
+		{"data source", "data.aws_ami.ami", []any{"most_recent"}, true},
+		{"blocks repeated in a block of a list", "aws_cloudfront_distribution.cdn",
+			[]any{"default_cache_behavior", 0, "lambda_function_association", 1, "include_body"}, true},
+		{"a single block Terraform JSON writes as an object is a list of one", "aws_cloudwatch_log_metric_filter.f",
+			[]any{"metric_transformation", 0, "namespace"}, "ns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, ok := scoped[tc.addr]
+			require.True(t, ok, "resource %s", tc.addr)
+			var got any = data.Attrs
+			for _, seg := range tc.path {
+				switch s := seg.(type) {
+				case string:
+					got = got.(map[string]any)[s]
+				case int:
+					got = got.([]any)[s]
+				}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("unknown values stay unknown", func(t *testing.T) {
+		require.Equal(t, true, scoped["aws_db_instance.db"].Unknowns["storage_encrypted"])
+	})
+	t.Run("omitted EBS encryption is unknown, as in a plan", func(t *testing.T) {
+		data := scoped["aws_ebs_volume.omitted"]
+		require.NotContains(t, data.Attrs, "encrypted")
+		require.Equal(t, true, data.Unknowns["encrypted"])
+	})
+	t.Run("dynamic block content is typed like attributes", func(t *testing.T) {
+		block := scoped["aws_dynamodb_table.dyn"].Attrs["server_side_encryption"].([]any)[0].(map[string]any)
+		require.Equal(t, false, block["enabled"])
+	})
+	t.Run("meta-arguments are not attributes", func(t *testing.T) {
+		attrs := scoped["aws_instance.vm[0]"].Attrs
+		for _, meta := range []string{"count", "depends_on", "lifecycle", "provisioner"} {
+			require.NotContains(t, attrs, meta)
+		}
+	})
+}
+
+// literalArgNamesType: an argument names a resource type by its short name,
+// singular or plural, with or without an identifier, name or ARN suffix, and by
+// the identity arguments; an argument naming something else does not.
+func TestLiteralArgNamesType(t *testing.T) {
+	for _, tc := range []struct {
+		attr, resType string
+		want          bool
+	}{
+		{"subnet_id", "azurerm_subnet", true},
+		{"virtual_network_subnet_ids", "azurerm_subnet", true},
+		{"log_group_name", "aws_cloudwatch_log_group", true},
+		{"role", "aws_iam_role", true},
+		{"role_arns", "aws_iam_role", true},
+		{"bucket", "aws_s3_bucket", true},
+		{"namespace", "aws_cloudwatch_log_group", false},
+		{"destination", "aws_iam_role", false},
+		{"name", "aws_iam_role", false},
+		{"id", "aws_s3_bucket", false},
+		{"role_definition_resource_id", "azurerm_role_definition", true},
+	} {
+		require.Equal(t, tc.want, literalArgNamesType(tc.attr, tc.resType), "%s for %s", tc.attr, tc.resType)
 	}
 }

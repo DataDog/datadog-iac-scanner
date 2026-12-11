@@ -860,3 +860,165 @@ func TestValidate_ConcurrentUseIsSafe(t *testing.T) {
 		assert.Equal(t, results[i%len(inputs)], results[i], "result %d diverged for the same input", i)
 	}
 }
+
+func TestValidate_ScopedResultsRuleWithDDOutput(t *testing.T) {
+	scopedRego := `package datadog
+
+import data.datadog.output as dd_output
+
+results contains result if {
+	some bucket in input.resources.aws_s3_bucket
+	bucket.attrs.acl == "public-read"
+	result := dd_output.format(bucket, ["acl"], null)
+}
+`
+	errs, err := ValidateCustomRegoQuery(context.Background(), "terraform", scopedRego, testLibSource())
+	require.NoError(t, err)
+	assert.Empty(t, errs)
+}
+
+func TestValidate_LegacyHelperNamesDoNotCollideWithScopedLibraries(t *testing.T) {
+	legacyRego := `package datadog
+
+policy(doc) := doc.resource.aws_s3_bucket
+output(x) := x
+scoped(x) := x
+
+DatadogPolicy contains result if {
+	some i, name
+	bucket := scoped(output(policy(input.document[i])))[name]
+	bucket.acl == "public-read"
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "aws_s3_bucket",
+		"resourceName": name,
+		"searchKey": sprintf("aws_s3_bucket[%s].acl", [name]),
+	}
+}
+`
+	errs, err := ValidateCustomRegoQuery(context.Background(), "terraform", legacyRego, testLibSource())
+	require.NoError(t, err)
+	assert.Empty(t, errs, "legacy rules defining policy/output/scoped helpers must not collide with scoped libraries")
+}
+
+// Each Regal rule of the scoped contract flags the pattern it names in a results
+// rule, under its own code.
+func TestValidate_ScopedRegalRulesFlagTheirPattern(t *testing.T) {
+	cases := map[string]struct {
+		code string
+		rego string
+	}{
+		"raw read of unknowns": {"datadog/results-raw-read", `package datadog
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	count(r.unknowns) == 0
+	result := {"id": r.id}
+}
+`},
+		"negated raw read of attrs": {"datadog/results-not-attrs", `package datadog
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	not r.attrs.acl == "private"
+	result := {"id": r.id}
+}
+`},
+		"object.get with a default": {"datadog/results-object-get-default", `package datadog
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	object.get(r.attrs, "acl", "private") == "public-read"
+	result := {"id": r.id}
+}
+`},
+		"input.document": {"datadog/results-input-document", `package datadog
+
+results contains result if {
+	some i
+	input.document[i].id
+	result := {"id": "x"}
+}
+`},
+		"DatadogPolicy and results": {"datadog/results-and-policy", `package datadog
+
+DatadogPolicy contains result if {
+	result := {"documentId": "x"}
+}
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	result := {"id": r.id}
+}
+`},
+		"split of the id": {"datadog/results-parse-id", `package datadog
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	split(r.id, ".")[0] == "aws_s3_bucket"
+	result := {"id": r.id}
+}
+`},
+	}
+	for name, tc := range cases {
+		assert.Contains(t, allCodes(ValidateRegoStructure(tc.rego)), tc.code, name)
+	}
+}
+
+// The helpers of data.datadog.scoped, and the patterns the Regal rules accept, are
+// not flagged: a results rule that reads through the helpers stays clean.
+func TestValidate_ScopedRegalRulesAcceptHelpers(t *testing.T) {
+	scopedRego := `package datadog
+
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	dd.is_absent(r, ["acl"])
+	object.get(r.attrs, "acl", null) == null
+	attr := dd.attr_or_default(r, ["acl"], "private")
+	dd.linking_state(r, "aws_s3_bucket_policy", ["bucket"]) == "absent"
+	result := dd_output.format(r, ["acl"], null)
+}
+`
+	for _, code := range allCodes(ValidateRegoStructure(scopedRego)) {
+		assert.NotContains(t, code, "results-", "helpers must not trip the scoped Regal rules")
+	}
+}
+
+// Helpers removed from data.datadog.scoped no longer resolve, so a rule that still
+// calls one fails validation with the compile error a scan would give.
+func TestValidate_RemovedScopedHelperIsReported(t *testing.T) {
+	scopedRego := `package datadog
+
+import data.datadog.scoped as dd
+
+results contains result if {
+	some r in input.resources.aws_s3_bucket
+	dd.has_open_block(r, ["acl"])
+	result := {"id": r.id}
+}
+`
+	errs, err := ValidateCustomRegoQuery(context.Background(), "terraform", scopedRego, testLibSource())
+	require.NoError(t, err)
+	assert.NotEmpty(t, errs, "a call to a removed helper must not validate")
+}
+
+// RegalRuleSources exposes the scoped contract's Regal rules, so a rules repository
+// lints its results rules with the rules the validator runs.
+func TestRegalRuleSources_ExposesTheContractRules(t *testing.T) {
+	sources, err := RegalRuleSources()
+	require.NoError(t, err)
+	for _, name := range []string{
+		"datadog/package_name.rego",
+		"datadog/results_raw_read.rego",
+		"datadog/results_not_attrs.rego",
+		"datadog/results_object_get_default.rego",
+		"datadog/results_input_document.rego",
+		"datadog/results_and_policy.rego",
+		"datadog/results_parse_id.rego",
+	} {
+		assert.Contains(t, sources, name)
+	}
+}

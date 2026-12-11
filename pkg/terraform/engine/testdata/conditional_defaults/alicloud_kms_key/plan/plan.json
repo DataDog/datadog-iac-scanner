@@ -1,0 +1,535 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "alicloud_kms_key.disabled",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "disabled",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "disabled",
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "status": "Disabled",
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "alicloud_kms_key.enabled",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "enabled",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "enabled",
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "status": "Enabled",
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "alicloud_kms_key.key_state",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "key_state",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "key state",
+            "key_state": "Disabled",
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "alicloud_kms_key.omitted",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "omitted",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "omitted",
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "alicloud_kms_key.pending_deletion",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "pending_deletion",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "pending deletion",
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "status": "PendingDeletion",
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        },
+        {
+          "address": "alicloud_kms_key.written",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "written",
+          "provider_name": "registry.terraform.io/aliyun/alicloud",
+          "schema_version": 0,
+          "values": {
+            "deletion_protection_description": null,
+            "deletion_window_in_days": null,
+            "description": "written",
+            "is_enabled": true,
+            "pending_window_in_days": null,
+            "protection_level": "SOFTWARE",
+            "rotation_interval": null,
+            "status": "Disabled",
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {}
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "alicloud_kms_key.disabled",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "disabled",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "disabled",
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "status": "Disabled",
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "is_enabled": true,
+          "key_spec": true,
+          "key_state": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "alicloud_kms_key.enabled",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "enabled",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "enabled",
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "status": "Enabled",
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "is_enabled": true,
+          "key_spec": true,
+          "key_state": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "alicloud_kms_key.key_state",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "key_state",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "key state",
+          "key_state": "Disabled",
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "is_enabled": true,
+          "key_spec": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true,
+          "status": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "alicloud_kms_key.omitted",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "omitted",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "omitted",
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "is_enabled": true,
+          "key_spec": true,
+          "key_state": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true,
+          "status": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "alicloud_kms_key.pending_deletion",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "pending_deletion",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "pending deletion",
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "status": "PendingDeletion",
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "is_enabled": true,
+          "key_spec": true,
+          "key_state": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "alicloud_kms_key.written",
+      "mode": "managed",
+      "type": "alicloud_kms_key",
+      "name": "written",
+      "provider_name": "registry.terraform.io/aliyun/alicloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "deletion_protection_description": null,
+          "deletion_window_in_days": null,
+          "description": "written",
+          "is_enabled": true,
+          "pending_window_in_days": null,
+          "protection_level": "SOFTWARE",
+          "rotation_interval": null,
+          "status": "Disabled",
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "arn": true,
+          "automatic_rotation": true,
+          "creation_date": true,
+          "creator": true,
+          "delete_date": true,
+          "deletion_protection": true,
+          "dkms_instance_id": true,
+          "id": true,
+          "key_spec": true,
+          "key_state": true,
+          "key_usage": true,
+          "last_rotation_date": true,
+          "material_expire_time": true,
+          "next_rotation_date": true,
+          "origin": true,
+          "policy": true,
+          "primary_key_version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "alicloud": {
+        "name": "alicloud",
+        "full_name": "registry.terraform.io/aliyun/alicloud",
+        "version_constraint": "2.5.0",
+        "expressions": {
+          "access_key": {
+            "constant_value": "mock_access_key"
+          },
+          "region": {
+            "constant_value": "cn-hangzhou"
+          },
+          "secret_key": {
+            "constant_value": "mock_secret_key"
+          },
+          "skip_region_validation": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "alicloud_kms_key.disabled",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "disabled",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "disabled"
+            },
+            "status": {
+              "constant_value": "Disabled"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "alicloud_kms_key.enabled",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "enabled",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "enabled"
+            },
+            "status": {
+              "constant_value": "Enabled"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "alicloud_kms_key.key_state",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "key_state",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "key state"
+            },
+            "key_state": {
+              "constant_value": "Disabled"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "alicloud_kms_key.omitted",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "omitted",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "omitted"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "alicloud_kms_key.pending_deletion",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "pending_deletion",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "pending deletion"
+            },
+            "status": {
+              "constant_value": "PendingDeletion"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "alicloud_kms_key.written",
+          "mode": "managed",
+          "type": "alicloud_kms_key",
+          "name": "written",
+          "provider_config_key": "alicloud",
+          "expressions": {
+            "description": {
+              "constant_value": "written"
+            },
+            "is_enabled": {
+              "constant_value": true
+            },
+            "status": {
+              "constant_value": "Disabled"
+            }
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "timestamp": "2026-12-10T15:42:20Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

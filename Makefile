@@ -63,6 +63,15 @@ generate: mod-tidy ## go generate
 	@go generate ./...
 
 .PHONY: generate-antlr
+SCHEMA_DIR := $(shell mktemp -d -t provider-schemas.XXXXXX)
+provider-schemas: ## regenerate the provider schemas the scanner types attributes by, needs terraform
+	cp pkg/parser/terraform/tfeval/schemagen/versions.tf $(SCHEMA_DIR)/
+	terraform -chdir=$(SCHEMA_DIR) init -input=false -backend=false $(TF_INIT_FLAGS) >/dev/null
+	terraform -chdir=$(SCHEMA_DIR) providers schema -json > $(SCHEMA_DIR)/schemas.json
+	go run ./pkg/parser/terraform/tfeval/gen_provider_facts.go -schema $(SCHEMA_DIR)/schemas.json -out pkg/parser/terraform/tfeval/provider_schemas.json.gz
+	rm -rf $(SCHEMA_DIR)
+.PHONY: provider-schemas
+
 generate-antlr: ## generate parser with ANTLRv4, needs JRE (Java Runtime Environment) on the system
 	@cd pkg/parser/jsonfilter/ && java -jar $(LIB)/antlr-4.13.1-complete.jar -Dlanguage=Go -visitor -no-listener -o parser JSONFilter.g4
 

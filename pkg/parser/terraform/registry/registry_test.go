@@ -6,6 +6,7 @@
 package registry
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -17,8 +18,8 @@ import (
 // address with its instance keys stripped.
 func TestRegisterKeepsOneLocationPerBlock(t *testing.T) {
 	reg := New()
-	reg.Register("aws_instance.web", Location{FilePath: "main.tf", Line: 10, Column: 1})
-	reg.Register("aws_instance.web[0]", Location{FilePath: "main.tf", Line: 10, Column: 1})
+	reg.Register(context.Background(), "aws_instance.web", Location{FilePath: "main.tf", Line: 10, Column: 1})
+	reg.Register(context.Background(), "aws_instance.web[0]", Location{FilePath: "main.tf", Line: 10, Column: 1})
 	require.Equal(t, []Location{{FilePath: "main.tf", Line: 10, Column: 1}}, reg.Locations("aws_instance.web"))
 }
 
@@ -33,7 +34,7 @@ func TestConcurrentRegistration(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			reg.Register("aws_instance.web", Location{FilePath: mainTF(i), Line: 1})
+			reg.Register(context.Background(), "aws_instance.web", Location{FilePath: mainTF(i), Line: 1})
 			_ = reg.Version()
 		}()
 	}

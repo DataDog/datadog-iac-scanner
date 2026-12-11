@@ -93,12 +93,37 @@ func (o *Orchestrator) instantiateLocalModules(
 	extras map[string][]extraCallerInfo,
 	moduleFiles map[string]*moduleFileCalls,
 ) {
+	docs, syntheticFiles, extras, moduleFiles, _ = o.instantiateLocalModulesWithOccurrences(
+		ctx, files, repoPath, fsys, sink, targets, occurrences, false,
+	)
+	return docs, syntheticFiles, extras, moduleFiles
+}
+
+func (o *Orchestrator) instantiateLocalModulesWithOccurrences(
+	ctx context.Context,
+	files model.FileMetadatas,
+	repoPath string,
+	fsys vfs.FS,
+	sink engine.InventorySink,
+	targets *engine.RuleTargets,
+	occurrences engine.DocumentOccurrenceIndex,
+	trackScoped bool,
+) (
+	docs []model.Document,
+	syntheticFiles []*model.FileMetadata,
+	extras map[string][]extraCallerInfo,
+	moduleFiles map[string]*moduleFileCalls,
+	scopedOccurrences map[string]map[string]*model.ResourceOccurrence,
+) {
 	resolver := o.buildRemoteResolver(repoPath)
-	res := o.resolveModulesSafely(ctx, files, repoPath, fsys, sink, resolver, targets, occurrences)
+	res, inv := o.resolveModulesSafely(ctx, files, repoPath, fsys, sink, resolver, targets, occurrences, trackScoped)
 	contextLogger := logger.FromContext(ctx)
 	logModuleInstantiationSummary(&contextLogger, &res)
+	if inv != nil {
+		scopedOccurrences = inv.scopedByRootAddr
+	}
 	if !res.ok {
-		return nil, nil, nil, nil
+		return nil, nil, nil, nil, scopedOccurrences
 	}
 	rootDirs := newRootIndex(res.rootDirs)
 	for _, f := range files {
@@ -127,7 +152,7 @@ func (o *Orchestrator) instantiateLocalModules(
 		stripModuleCalls(ctx, f.Document, f.FilePath, res.evaluationBase, res.calledDirs, res.successfulRoots, rootDirs, resolver, fsys)
 	}
 	res.overrides.apply(files, res.docs, res.syntheticFiles)
-	return res.docs, res.syntheticFiles, res.extras, res.moduleFiles
+	return res.docs, res.syntheticFiles, res.extras, res.moduleFiles, scopedOccurrences
 }
 
 // logModuleInstantiationSummary emits the per-scan record of module
@@ -576,8 +601,8 @@ func (o *Orchestrator) resolveModulesSafely(
 	resolver tfeval.RemoteResolver,
 	targets *engine.RuleTargets,
 	occurrences engine.DocumentOccurrenceIndex,
-) (res moduleResolutionResult) {
-	var inv *terraformInventory
+	trackScoped bool,
+) (res moduleResolutionResult, inv *terraformInventory) {
 	defer func() {
 		if r := recover(); r != nil {
 			contextLogger := logger.FromContext(ctx)
@@ -592,10 +617,13 @@ func (o *Orchestrator) resolveModulesSafely(
 	externalModuleFile := o.IsExternalPath
 	lookup := o.buildModuleProvenanceLookup()
 	inv = o.newTerraformInventory(sink, repoPath, lookup, externalModuleFile, occurrences)
+	if inv != nil && trackScoped {
+		inv.trackScoped = true
+	}
 	return resolveModuleDocuments(
 		ctx, files, repoPath, resolver, targets, lookup, o.mergeAllow, fsys,
 		externalModuleFile, inv, o.rootVars,
-	)
+	), inv
 }
 
 // evaluateRootModules evaluates roots with bounded concurrency and projects

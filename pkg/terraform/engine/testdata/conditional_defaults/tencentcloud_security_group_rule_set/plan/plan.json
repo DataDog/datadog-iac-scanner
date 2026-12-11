@@ -1,0 +1,309 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "tencentcloud_security_group_rule_set.rules",
+          "mode": "managed",
+          "type": "tencentcloud_security_group_rule_set",
+          "name": "rules",
+          "provider_name": "registry.terraform.io/tencentcloudstack/tencentcloud",
+          "schema_version": 0,
+          "values": {
+            "egress": [],
+            "ingress": [
+              {
+                "action": "ACCEPT",
+                "address_template_group": null,
+                "address_template_id": null,
+                "cidr_block": "0.0.0.0/0",
+                "description": null,
+                "ipv6_cidr_block": null,
+                "service_template_group": null,
+                "service_template_id": null,
+                "source_security_id": null
+              },
+              {
+                "action": "ACCEPT",
+                "address_template_group": null,
+                "address_template_id": null,
+                "cidr_block": "10.0.0.0/16",
+                "description": null,
+                "ipv6_cidr_block": null,
+                "protocol": "TCP",
+                "service_template_group": null,
+                "service_template_id": null,
+                "source_security_id": null
+              },
+              {
+                "action": "ACCEPT",
+                "address_template_group": null,
+                "address_template_id": null,
+                "cidr_block": "10.0.0.0/16",
+                "description": null,
+                "ipv6_cidr_block": null,
+                "service_template_group": null,
+                "service_template_id": "ppm-12345678",
+                "source_security_id": null
+              },
+              {
+                "action": "ACCEPT",
+                "address_template_group": null,
+                "address_template_id": null,
+                "cidr_block": "10.0.0.0/16",
+                "description": null,
+                "ipv6_cidr_block": null,
+                "service_template_group": "ppmg-12345678",
+                "service_template_id": null,
+                "source_security_id": null
+              },
+              {
+                "action": "DROP",
+                "address_template_group": null,
+                "address_template_id": null,
+                "cidr_block": "10.1.0.0/16",
+                "description": null,
+                "ipv6_cidr_block": null,
+                "port": "53",
+                "protocol": "UDP",
+                "service_template_group": null,
+                "service_template_id": null,
+                "source_security_id": null
+              }
+            ],
+            "security_group_id": "sg-12345678"
+          },
+          "sensitive_values": {
+            "egress": [],
+            "ingress": [
+              {},
+              {},
+              {},
+              {},
+              {}
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "tencentcloud_security_group_rule_set.rules",
+      "mode": "managed",
+      "type": "tencentcloud_security_group_rule_set",
+      "name": "rules",
+      "provider_name": "registry.terraform.io/tencentcloudstack/tencentcloud",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "egress": [],
+          "ingress": [
+            {
+              "action": "ACCEPT",
+              "address_template_group": null,
+              "address_template_id": null,
+              "cidr_block": "0.0.0.0/0",
+              "description": null,
+              "ipv6_cidr_block": null,
+              "service_template_group": null,
+              "service_template_id": null,
+              "source_security_id": null
+            },
+            {
+              "action": "ACCEPT",
+              "address_template_group": null,
+              "address_template_id": null,
+              "cidr_block": "10.0.0.0/16",
+              "description": null,
+              "ipv6_cidr_block": null,
+              "protocol": "TCP",
+              "service_template_group": null,
+              "service_template_id": null,
+              "source_security_id": null
+            },
+            {
+              "action": "ACCEPT",
+              "address_template_group": null,
+              "address_template_id": null,
+              "cidr_block": "10.0.0.0/16",
+              "description": null,
+              "ipv6_cidr_block": null,
+              "service_template_group": null,
+              "service_template_id": "ppm-12345678",
+              "source_security_id": null
+            },
+            {
+              "action": "ACCEPT",
+              "address_template_group": null,
+              "address_template_id": null,
+              "cidr_block": "10.0.0.0/16",
+              "description": null,
+              "ipv6_cidr_block": null,
+              "service_template_group": "ppmg-12345678",
+              "service_template_id": null,
+              "source_security_id": null
+            },
+            {
+              "action": "DROP",
+              "address_template_group": null,
+              "address_template_id": null,
+              "cidr_block": "10.1.0.0/16",
+              "description": null,
+              "ipv6_cidr_block": null,
+              "port": "53",
+              "protocol": "UDP",
+              "service_template_group": null,
+              "service_template_id": null,
+              "source_security_id": null
+            }
+          ],
+          "security_group_id": "sg-12345678"
+        },
+        "after_unknown": {
+          "egress": [],
+          "id": true,
+          "ingress": [
+            {
+              "policy_index": true,
+              "port": true,
+              "protocol": true
+            },
+            {
+              "policy_index": true,
+              "port": true
+            },
+            {
+              "policy_index": true,
+              "port": true,
+              "protocol": true
+            },
+            {
+              "policy_index": true,
+              "port": true,
+              "protocol": true
+            },
+            {
+              "policy_index": true
+            }
+          ],
+          "version": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "egress": [],
+          "ingress": [
+            {},
+            {},
+            {},
+            {},
+            {}
+          ]
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "tencentcloud": {
+        "name": "tencentcloud",
+        "full_name": "registry.terraform.io/tencentcloudstack/tencentcloud",
+        "version_constraint": "1.83.48",
+        "expressions": {
+          "region": {
+            "constant_value": "ap-guangzhou"
+          },
+          "secret_id": {
+            "constant_value": "mock_secret_id"
+          },
+          "secret_key": {
+            "constant_value": "mock_secret_key"
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "tencentcloud_security_group_rule_set.rules",
+          "mode": "managed",
+          "type": "tencentcloud_security_group_rule_set",
+          "name": "rules",
+          "provider_config_key": "tencentcloud",
+          "expressions": {
+            "ingress": [
+              {
+                "action": {
+                  "constant_value": "ACCEPT"
+                },
+                "cidr_block": {
+                  "constant_value": "0.0.0.0/0"
+                }
+              },
+              {
+                "action": {
+                  "constant_value": "ACCEPT"
+                },
+                "cidr_block": {
+                  "constant_value": "10.0.0.0/16"
+                },
+                "protocol": {
+                  "constant_value": "TCP"
+                }
+              },
+              {
+                "action": {
+                  "constant_value": "ACCEPT"
+                },
+                "cidr_block": {
+                  "constant_value": "10.0.0.0/16"
+                },
+                "service_template_id": {
+                  "constant_value": "ppm-12345678"
+                }
+              },
+              {
+                "action": {
+                  "constant_value": "ACCEPT"
+                },
+                "cidr_block": {
+                  "constant_value": "10.0.0.0/16"
+                },
+                "service_template_group": {
+                  "constant_value": "ppmg-12345678"
+                }
+              },
+              {
+                "action": {
+                  "constant_value": "DROP"
+                },
+                "cidr_block": {
+                  "constant_value": "10.1.0.0/16"
+                },
+                "port": {
+                  "constant_value": "53"
+                },
+                "protocol": {
+                  "constant_value": "UDP"
+                }
+              }
+            ],
+            "security_group_id": {
+              "constant_value": "sg-12345678"
+            }
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "timestamp": "2026-12-10T16:13:42Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

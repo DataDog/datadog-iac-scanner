@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,11 +19,15 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/open-policy-agent/opa/v1/ast"
 	cli "github.com/urfave/cli/v3"
 )
 
@@ -196,22 +201,12 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	}
 	defer os.RemoveAll(tmpDir) // nolint:errcheck
 
-	var positiveFiles, negativeFiles []string
-	for _, tf := range rule.Tests.Files {
-		dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
-		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
-			return nil, err
-		}
-		if err := os.WriteFile(dest, tf.Content, fixtureFilePerm); err != nil {
-			return nil, err
-		}
-		base := filepath.Base(tf.FileName)
-		switch {
-		case strings.HasPrefix(base, "positive"):
-			positiveFiles = append(positiveFiles, dest)
-		case strings.HasPrefix(base, "negative"):
-			negativeFiles = append(negativeFiles, dest)
-		}
+	query := source.ConvertRule(rule)
+	includeSupportTF := isScopedTerraformRule(&query)
+
+	posDir, negDir, positiveFiles, negativeFiles, err := stageRuleFixtures(tmpDir, rule.Tests.Files, includeSupportTF)
+	if err != nil {
+		return nil, err
 	}
 
 	if len(positiveFiles) == 0 && len(negativeFiles) == 0 {
@@ -228,15 +223,13 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		}
 	}
 
-	query := source.ConvertRule(rule)
-
 	var mismatches []string
 
-	positiveGot, positiveShape, err := runFiles(ctx, tmpDir, rule.ID, &query, positiveFiles, libSource)
+	positiveGot, positiveShape, err := runFiles(ctx, posDir, rule.ID, &query, positiveFiles, libSource)
 	if err != nil {
 		return nil, err
 	}
-	negativeGot, negativeShape, err := runFiles(ctx, tmpDir, rule.ID, &query, negativeFiles, libSource)
+	negativeGot, negativeShape, err := runFiles(ctx, negDir, rule.ID, &query, negativeFiles, libSource)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +240,305 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
 	return mismatches, nil
+}
+
+func isScopedTerraformRule(q *model.QueryMetadata) bool {
+	if q == nil || !strings.EqualFold(q.Platform, platforms.Terraform) {
+		return false
+	}
+	mod, err := ast.ParseModuleWithOpts(q.Query, q.Content, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err != nil {
+		return false
+	}
+	return engine.RuleInputFormat(mod) == engine.InputFormatResources
+}
+
+// stageRuleFixtures writes positive and negative fixtures into isolated temp
+// directories so directory-scoped evaluators never read opposite-polarity
+// sibling files from disk, copying shared support files into both directories.
+// For scoped Terraform rules (isolateScopedRoots == true), each top-level
+// positive*/negative* fixture is placed in its own root subdirectory so
+// independent fixtures never collide on duplicate addresses or cross-satisfy
+// reference checks.
+func stageRuleFixtures(
+	tmpDir string,
+	files []datadog.TestFile,
+	isolateScopedRoots bool,
+) (posDir, negDir string, positiveFiles, negativeFiles []string, err error) {
+	posDir = filepath.Join(tmpDir, "positive")
+	negDir = filepath.Join(tmpDir, "negative")
+	if mkErr := os.MkdirAll(posDir, fixtureDirPerm); mkErr != nil {
+		return "", "", nil, nil, mkErr
+	}
+	if mkErr := os.MkdirAll(negDir, fixtureDirPerm); mkErr != nil {
+		return "", "", nil, nil, mkErr
+	}
+	if isolateScopedRoots {
+		positiveFiles, err = stageScopedFixturePolarity(posDir, files, "positive")
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+		negativeFiles, err = stageScopedFixturePolarity(negDir, files, "negative")
+		if err != nil {
+			return "", "", nil, nil, err
+		}
+		return posDir, negDir, positiveFiles, negativeFiles, nil
+	}
+	for _, tf := range files {
+		base := filepath.Base(tf.FileName)
+		switch {
+		case strings.HasPrefix(base, "positive"):
+			dest, wErr := writeFixtureFile(posDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			positiveFiles = append(positiveFiles, dest)
+		case strings.HasPrefix(base, "negative"):
+			dest, wErr := writeFixtureFile(negDir, tf.FileName, tf.Content)
+			if wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			negativeFiles = append(negativeFiles, dest)
+		default:
+			if _, wErr := writeFixtureFile(posDir, tf.FileName, tf.Content); wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+			if _, wErr := writeFixtureFile(negDir, tf.FileName, tf.Content); wErr != nil {
+				return "", "", nil, nil, wErr
+			}
+		}
+	}
+	return posDir, negDir, positiveFiles, negativeFiles, nil
+}
+
+func stageScopedFixturePolarity(polarityDir string, files []datadog.TestFile, prefix string) ([]string, error) {
+	var support []datadog.TestFile
+	groups := make(map[string][]datadog.TestFile)
+	var groupOrder []string
+
+	for _, tf := range files {
+		rel := filepath.ToSlash(tf.FileName)
+		base := filepath.Base(rel)
+		if strings.HasPrefix(base, "positive") || strings.HasPrefix(base, "negative") {
+			if !strings.HasPrefix(base, prefix) || base == "positive_expected_result.json" {
+				continue
+			}
+			gkey := scopedFixtureGroupKey(rel, base)
+			if _, seen := groups[gkey]; !seen {
+				groupOrder = append(groupOrder, gkey)
+			}
+			groups[gkey] = append(groups[gkey], tf)
+			continue
+		}
+		support = append(support, tf)
+	}
+
+	var staged []string
+	for _, gkey := range groupOrder {
+		subDir := filepath.Join(polarityDir, gkey)
+		groupFiles, err := writeScopedFixtureGroup(subDir, groups[gkey], support)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, groupFiles...)
+	}
+	return staged, nil
+}
+
+func scopedFixtureGroupKey(rel, base string) string {
+	if strings.Contains(rel, "/") {
+		return "sub_" + strings.SplitN(rel, "/", 2)[0]
+	}
+	suffix := fixtureFormatSuffix(base)
+	stem := strings.TrimSuffix(base, suffix)
+	if strings.Contains(stem, "_providers") || strings.Contains(stem, "_resources") {
+		return "companions_" + strings.SplitN(stem, "_", 2)[0] + suffix
+	}
+	return base
+}
+
+func fixtureFormatSuffix(base string) string {
+	lower := strings.ToLower(base)
+	for _, s := range []string{".tf.json", ".tofu.json", ".tf", ".tofu"} {
+		if strings.HasSuffix(lower, s) {
+			return base[len(base)-len(s):]
+		}
+	}
+	return filepath.Ext(base)
+}
+
+func writeScopedFixtureGroup(subDir string, group, support []datadog.TestFile) ([]string, error) {
+	var staged []string
+	var seeds []datadog.TestFile
+	for _, tf := range group {
+		dest, err := writeFixtureFile(subDir, tf.FileName, tf.Content)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, dest)
+		seeds = append(seeds, tf)
+	}
+	for _, sup := range support {
+		if !strings.Contains(filepath.ToSlash(sup.FileName), "/") {
+			seeds = append(seeds, sup)
+		}
+	}
+	// A nested fixture's directory is a directory of the configuration Terraform reads together:
+	// its sibling files are part of the fixture, not uncalled support modules.
+	groupDirs := make(map[string]bool)
+	for _, tf := range group {
+		if rel := filepath.ToSlash(tf.FileName); strings.Contains(rel, "/") {
+			groupDirs[filepath.ToSlash(filepath.Dir(rel))] = true
+		}
+	}
+	for _, sup := range support {
+		if supDir := filepath.ToSlash(filepath.Dir(filepath.ToSlash(sup.FileName))); groupDirs[supDir] {
+			seeds = append(seeds, sup)
+		}
+	}
+	calledModuleDirs := resolveCalledModuleDirs(seeds, support)
+	for _, sup := range support {
+		supRel := filepath.ToSlash(sup.FileName)
+		dest, err := writeFixtureFile(subDir, sup.FileName, sup.Content)
+		if err != nil {
+			return nil, err
+		}
+		if !isTerraformSupportConfig(sup.FileName) {
+			continue
+		}
+		supDir := filepath.ToSlash(filepath.Dir(supRel))
+		if !strings.Contains(supRel, "/") || calledModuleDirs[supDir] || groupDirs[supDir] {
+			staged = append(staged, dest)
+		}
+	}
+	return staged, nil
+}
+
+// resolveCalledModuleDirs parses static local module `source` paths starting
+// from root seeds (group fixtures + top-level support files) and walks
+// transitive local module calls (`./child -> ../shared`). All support files are
+// written to disk so `file()`/`templatefile()` calls always resolve, while only
+// genuinely called module directories are added to parsed file metadata so
+// uncalled support modules are never evaluated as stray roots.
+func resolveCalledModuleDirs(seeds, support []datadog.TestFile) map[string]bool {
+	filesByDir := make(map[string][]datadog.TestFile)
+	for _, sup := range support {
+		supRel := filepath.ToSlash(sup.FileName)
+		if !strings.Contains(supRel, "/") || !isTerraformSupportConfig(sup.FileName) {
+			continue
+		}
+		dir := filepath.ToSlash(filepath.Dir(supRel))
+		filesByDir[dir] = append(filesByDir[dir], sup)
+	}
+	called := make(map[string]bool)
+	queue := make([]datadog.TestFile, 0, len(seeds))
+	queue = append(queue, seeds...)
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		curDir := filepath.ToSlash(filepath.Dir(filepath.ToSlash(cur.FileName)))
+		for _, src := range extractStaticLocalModuleSources(cur.FileName, cur.Content) {
+			targetDir := filepath.ToSlash(filepath.Clean(filepath.Join(curDir, src)))
+			if targetDir == "." || strings.HasPrefix(targetDir, "..") || called[targetDir] {
+				continue
+			}
+			called[targetDir] = true
+			queue = append(queue, filesByDir[targetDir]...)
+		}
+	}
+	return called
+}
+
+func extractStaticLocalModuleSources(name string, content []byte) []string {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json") {
+		return extractJSONLocalModuleSources(content)
+	}
+	if !strings.HasSuffix(lower, ".tf") && !strings.HasSuffix(lower, ".tofu") {
+		return nil
+	}
+	file, diags := hclsyntax.ParseConfig(content, name, hcl.InitialPos)
+	if diags.HasErrors() || file == nil {
+		return nil
+	}
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, blk := range body.Blocks {
+		if src, ok := staticHCLModuleSource(blk); ok {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
+func staticHCLModuleSource(blk *hclsyntax.Block) (string, bool) {
+	if blk.Type != "module" || blk.Body == nil {
+		return "", false
+	}
+	srcAttr := blk.Body.Attributes["source"]
+	if srcAttr == nil {
+		return "", false
+	}
+	val, vDiags := srcAttr.Expr.Value(nil)
+	if vDiags.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type().FriendlyName() != "string" {
+		return "", false
+	}
+	s := val.AsString()
+	return s, isLocalModuleSource(s)
+}
+
+func extractJSONLocalModuleSources(content []byte) []string {
+	var raw map[string]any
+	if err := json.Unmarshal(content, &raw); err != nil {
+		return nil
+	}
+	modObj, ok := raw["module"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, entry := range modObj {
+		out = appendJSONModuleEntrySources(out, entry)
+	}
+	return out
+}
+
+func appendJSONModuleEntrySources(out []string, entry any) []string {
+	switch m := entry.(type) {
+	case map[string]any:
+		if s, ok := m["source"].(string); ok && isLocalModuleSource(s) {
+			return append(out, s)
+		}
+	case []any:
+		for _, elem := range m {
+			out = appendJSONModuleEntrySources(out, elem)
+		}
+	}
+	return out
+}
+
+func isLocalModuleSource(src string) bool {
+	return strings.HasPrefix(src, "./") || strings.HasPrefix(src, "../")
+}
+
+func isTerraformSupportConfig(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".tf") || strings.HasSuffix(lower, ".tofu") ||
+		strings.HasSuffix(lower, ".tf.json") || strings.HasSuffix(lower, ".tofu.json")
+}
+
+func writeFixtureFile(root, rel string, content []byte) (string, error) {
+	dest := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dest, content, fixtureFilePerm); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 // runFiles evaluates the rule against the given files and returns findings
@@ -292,6 +584,19 @@ func runFiles(
 	}
 
 	inspector.SetPlatformHook(tfengine.NewOrchestrator())
+	// A scoped rule's malformed result is dropped by the engine: the fixture fails on it instead.
+	var scopedMu sync.Mutex
+	inspector.SetScopedResultValidator(func(unit *engine.ScopedUnit, item any) {
+		msgs := validateScopedResultShape(unit, item)
+		if len(msgs) == 0 {
+			return
+		}
+		scopedMu.Lock()
+		defer scopedMu.Unlock()
+		for _, msg := range msgs {
+			shapeErrs = append(shapeErrs, fmt.Sprintf("%s (rule %s)", msg, ruleID))
+		}
+	})
 
 	allFiles.SortByDocumentKey()
 	vulns, err := inspector.Inspect(ctx, "test", allFiles, []string{platformStr})
@@ -329,6 +634,30 @@ func wrapShapeValidator(
 		}
 		return engine.DefaultVulnerabilityBuilder(ctx, qCtx, tracker, v, dl, queryDuration)
 	}
+}
+
+// validateScopedResultShape returns the shape errors of an item a scoped rule returned for unit:
+// an item that is not an object, has no resource_id or one the unit lacks, or a path that is not
+// an array. Each is a result the engine would drop.
+func validateScopedResultShape(unit *engine.ScopedUnit, item any) []string {
+	m, ok := item.(map[string]any)
+	if !ok {
+		return []string{fmt.Sprintf("Scoped result is %T, not an object", item)}
+	}
+	id, _ := m["resource_id"].(string)
+	var errs []string
+	switch {
+	case id == "":
+		errs = append(errs, "Scoped result has no resource_id")
+	case unit != nil && unit.ByID[id] == nil:
+		errs = append(errs, fmt.Sprintf("Scoped result resource_id %q is not a resource of the unit", id))
+	}
+	if raw, present := m["path"]; present {
+		if _, isArray := raw.([]any); !isArray {
+			errs = append(errs, fmt.Sprintf("Scoped result path is %T, not an array", raw))
+		}
+	}
+	return errs
 }
 
 func validateResultShape(m map[string]interface{}, platform, ruleID string) []string {

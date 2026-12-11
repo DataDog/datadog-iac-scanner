@@ -69,7 +69,6 @@
         },
         "after_unknown": {
           "acceleration_status": true,
-          "acl": true,
           "arn": true,
           "bucket_domain_name": true,
           "bucket_namespace": true,

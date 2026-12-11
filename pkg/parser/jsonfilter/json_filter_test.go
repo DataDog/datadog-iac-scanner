@@ -719,9 +719,9 @@ func TestJSONFilterExpressions(t *testing.T) {
 				visitor := parser.NewJSONFilterPrinterVisitor()
 				got := visitor.VisitAll(tree)
 
-			if !reflect.DeepEqual(tc.expected.FilterExpression, got.FilterExpression) {
-				t.Errorf("test[%s]:\ninput    %v\nexpected %v\ngot      %v", tc.name, tc.input, tc.expected.FilterExpression, got.FilterExpression)
-			}
+				if !reflect.DeepEqual(tc.expected.FilterExpression, got.FilterExpression) {
+					t.Errorf("test[%s]:\ninput    %v\nexpected %v\ngot      %v", tc.name, tc.input, tc.expected.FilterExpression, got.FilterExpression)
+				}
 			} else {
 				require.True(t, errorListener.HasErrors(), "test[%s] Expected error but got none", tc.name)
 			}
@@ -794,4 +794,22 @@ func TestMarshallJSONFilterExpressions(t *testing.T) {
 		got := buf.String()
 		require.Equal(t, tc.want, got, "test[%s] JSON encoded expression tree is not as expected", tc.name)
 	}
+}
+
+func TestParseExpr(t *testing.T) {
+	expr, ok := ParseExpr(`{ ($.eventName = "ConsoleLogin") && ($.errorMessage = "Failed authentication") }`)
+	require.True(t, ok)
+	require.NotNil(t, expr)
+
+	_, ok = ParseExpr("")
+	require.False(t, ok)
+
+	_, ok = ParseExpr("   ")
+	require.False(t, ok)
+
+	_, ok = ParseExpr("not a json filter")
+	require.False(t, ok)
+
+	_, ok = ParseExpr("{ ($.a = }")
+	require.False(t, ok)
 }

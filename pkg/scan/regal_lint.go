@@ -9,6 +9,9 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"io/fs"
+	"path"
+	"strings"
 	"sync"
 
 	"github.com/open-policy-agent/regal/pkg/linter"
@@ -21,6 +24,32 @@ import (
 //
 //go:embed regalrules
 var regalRulesFS embed.FS
+
+// RegalRuleSources returns the Regal rules of the Datadog contract, keyed by path
+// relative to the rules directory (such as "datadog/results-raw-read.rego"), so a
+// rules repository can lint its scoped results rules with the same rules the
+// validator runs, in its own Regal job.
+func RegalRuleSources() (map[string]string, error) {
+	sources := map[string]string{}
+	err := fs.WalkDir(regalRulesFS, "regalrules", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || path.Ext(p) != ".rego" {
+			return nil
+		}
+		raw, err := regalRulesFS.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sources[strings.TrimPrefix(p, "regalrules/")] = string(raw)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading Regal rules: %w", err)
+	}
+	return sources, nil
+}
 
 // enabledRegalCategories is limited to the embedded Datadog contract. The Regal "bugs"
 // category mixes definite failures with advisory checks (constant-condition,

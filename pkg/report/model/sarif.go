@@ -481,7 +481,20 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 			remediationAllowed := moduleAttribution == nil ||
 				(moduleAttribution.ModuleCodeOwned &&
 					moduleAttribution.ArgumentControl == model.ArgumentControlModule)
-			if vulnerability.Remediation != "" && vulnerability.RemediationType != "" && remediationAllowed &&
+			// Pre-validated declarative AST fixes take precedence over legacy
+			// text-replacement remediation and never mutate finding locations.
+			if vulnerability.SarifFix != nil && remediationAllowed {
+				fixCopy := *vulnerability.SarifFix
+				changes := make([]model.ArtifactChange, len(fixCopy.ArtifactChanges))
+				for idx, ch := range fixCopy.ArtifactChanges {
+					if ch.ArtifactLocation.URI == "" {
+						ch.ArtifactLocation.URI = primaryURI
+					}
+					changes[idx] = ch
+				}
+				fixCopy.ArtifactChanges = changes
+				result.ResultFixes = append(result.ResultFixes, fixCopy)
+			} else if vulnerability.Remediation != "" && vulnerability.RemediationType != "" && remediationAllowed &&
 				remediationStartLocation.Line >= 1 {
 				sarifFix, err := remediationsHelper.TransformToSarifFix(
 					ctx,

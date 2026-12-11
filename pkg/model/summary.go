@@ -39,6 +39,7 @@ type VulnerableFile struct {
 	Remediation           string           `json:"remediation,omitempty"`
 	RemediationType       string           `json:"remediation_type,omitempty"`
 	RemediationLocation   ResourceLocation `json:"remediation_location,omitempty"`
+	SarifFix              *SarifFix        `json:"sarif_fix,omitempty"`
 	LineWithVulnerability string           `json:"line_content,omitempty"`
 	ResourceSource        string           `json:"resource_source,omitempty"`
 	FileSource            []string         `json:"file_source,omitempty"`
@@ -407,6 +408,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			Value:                    item.Value,
 			Remediation:              item.Remediation,
 			RemediationType:          item.RemediationType,
+			SarifFix:                 item.SarifFix,
 			ResourceLocation:         item.VulnerabilityLocation,
 			LineWithVulnerability:    item.LineWithVulnerability,
 			RemediationLocation:      item.RemediationLocation,

@@ -27,6 +27,8 @@ const (
 	planResourcesSection = "resource"
 	// planChangesSection is the plan's change list.
 	planChangesSection = "resource_changes"
+	// planDataSection is the plan's data source section.
+	planDataSection = "data"
 )
 
 type defaultDetectLine struct {
@@ -223,7 +225,7 @@ func LineInfoSections(kind model.FileKind, searchKey string) []string {
 	segments, extracted := splitSearchKeySegments(searchKey)
 	if _, rest, anchored := parseAnchoredPrefix(segments, extracted); anchored {
 		if hasNumericIndex(expandKeyPath(rest, extracted)) {
-			return []string{"data", planChangesSection}
+			return []string{planDataSection, planChangesSection}
 		}
 		return nil
 	}
@@ -231,8 +233,8 @@ func LineInfoSections(kind model.FileKind, searchKey string) []string {
 	if _, ok := changeListPath(comps); ok {
 		return []string{planChangesSection}
 	}
-	if len(comps) > 0 && comps[0] == "data" {
-		return []string{"data"}
+	if len(comps) > 0 && comps[0] == planDataSection {
+		return []string{planDataSection}
 	}
 	return nil
 }
@@ -299,11 +301,15 @@ func encodedAttributePath(path []string, doc map[string]interface{}) ([]string, 
 // terraformPlanPath turns a plan searchKey into structural path components for
 // GetLineBySearchLine, rooted at the plan's top-level "resource" key; see
 // expandSearchKeyPath for the expansion rules. A key rooted at the change list
-// (see changeListPath) is a path from the plan's root instead.
+// (see changeListPath), or at the plan's "data" section, is a path from the
+// plan's root instead.
 func terraformPlanPath(searchKey string) ([]string, bool) {
 	comps := expandSearchKeyPath(searchKey)
 	if path, ok := changeListPath(comps); ok {
 		return path, true
+	}
+	if len(comps) > 0 && comps[0] == planDataSection {
+		return comps, true
 	}
 	explicitResourcePath := len(comps) > 0 && comps[0] == planResourcesSection
 	if explicitResourcePath {

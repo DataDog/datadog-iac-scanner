@@ -251,10 +251,7 @@ func TestLoadSharedQueries_ExcludesCustomInput(t *testing.T) {
 }
 
 func clearSharedPreparedQueryCache() {
-	sharedPreparedQueryCache.Lock()
-	sharedPreparedQueryCache.key = 0
-	sharedPreparedQueryCache.queries = nil
-	sharedPreparedQueryCache.Unlock()
+	ResetCompiledQueryCachesForTest()
 }
 
 type observedDoneContext struct {
@@ -697,4 +694,21 @@ DatadogPolicy contains result if {
 	require.Len(t, optimizedIDs, 6)
 	require.Contains(t, baselineFailed, "malformed_decode_rule")
 	require.Contains(t, optimizedFailed, "malformed_decode_rule")
+}
+
+// A test can replace a built-in scoped library and restore it; a source that
+// does not parse is rejected and changes nothing.
+func TestSetScopedLibrarySourcesForTest(t *testing.T) {
+	original := BuiltinScopedModules()["DatadogScoped"].String()
+	sources := BuiltinScopedLibrarySources()
+	sources["DatadogScoped"] = "package datadog.scoped\n\nmutated := true\n"
+	restore, err := SetScopedLibrarySourcesForTest(sources)
+	require.NoError(t, err)
+	require.Contains(t, BuiltinScopedModules()["DatadogScoped"].String(), "mutated")
+	restore()
+	require.Equal(t, original, BuiltinScopedModules()["DatadogScoped"].String())
+
+	_, err = SetScopedLibrarySourcesForTest(map[string]string{"DatadogScoped": "package"})
+	require.Error(t, err)
+	require.Equal(t, original, BuiltinScopedModules()["DatadogScoped"].String())
 }

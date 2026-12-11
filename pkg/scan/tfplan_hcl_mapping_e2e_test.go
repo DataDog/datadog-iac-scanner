@@ -34,7 +34,14 @@ const tfplanMappingFixtures = "../../test/fixtures/tfplan_hcl_mapping_e2e"
 // loadTFPlanMappingRules reads the rules of the plan mapping fixtures.
 func loadTFPlanMappingRules(t *testing.T) []model.QueryMetadata {
 	t.Helper()
-	dirs, err := filepath.Glob(filepath.Join(tfplanMappingFixtures, "rules", "terraform", "*"))
+	return loadTFPlanMappingRuleSet(t, "rules")
+}
+
+// loadTFPlanMappingRuleSet reads the rules of the plan mapping fixtures in
+// set, the directory holding them: "rules" or "scoped_rules".
+func loadTFPlanMappingRuleSet(t *testing.T, set string) []model.QueryMetadata {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(tfplanMappingFixtures, set, "terraform", "*"))
 	require.NoError(t, err)
 	queries := make([]model.QueryMetadata, 0, len(dirs))
 	for _, dir := range dirs {
@@ -70,8 +77,13 @@ func scanTFPlanMappingCaseWithConfig(t *testing.T, name string, cfg *config.IacC
 // describeTFPlanMappingScan scans root as scanTFPlanMappingCase does and describes its findings.
 func describeTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig) []string {
 	t.Helper()
-	results := runTFPlanMappingScan(t, root, cfg, true)
+	return describeTFPlanMappingResults(t, root, runTFPlanMappingScan(t, root, cfg, true))
+}
 
+// describeTFPlanMappingResults describes the findings of a scan of root as
+// scanTFPlanMappingCase does.
+func describeTFPlanMappingResults(t *testing.T, root string, results *Results) []string {
+	t.Helper()
 	out := make([]string, 0, len(results.Results))
 	for i := range results.Results {
 		v := &results.Results[i]
@@ -108,6 +120,14 @@ func describeTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig)
 // plans included when plans is set.
 func runTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig, plans bool) *Results {
 	t.Helper()
+	return runTFPlanMappingScanWithRules(t, root, cfg, plans, loadTFPlanMappingRules(t))
+}
+
+// runTFPlanMappingScanWithRules is runTFPlanMappingScan with the rules queries.
+func runTFPlanMappingScanWithRules(
+	t *testing.T, root string, cfg *config.IacConfig, plans bool, queries []model.QueryMetadata,
+) *Results {
+	t.Helper()
 	scanParams := Parameters{
 		Path:              []string{root},
 		RepoPath:          root,
@@ -124,7 +144,6 @@ func runTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig, plan
 	ctx := context.Background()
 	c, err := NewClient(ctx, &scanParams, &consolePrinter.Printer{})
 	require.NoError(t, err)
-	queries := loadTFPlanMappingRules(t)
 	c.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
 		return &stubQuerySource{queries: queries}, nil
 	}
@@ -800,4 +819,92 @@ func withPriorState(t *testing.T, plan []byte) []byte {
 	out, err := json.Marshal(doc)
 	require.NoError(t, err)
 	return out
+}
+
+// scopedMappingDivergences are the cases where a scoped rule reads the
+// configuration as Terraform evaluates it and so reports what its legacy rule
+// does not, with the findings it reports, without and with plans.
+var scopedMappingDivergences = map[string]struct{ hcl, plans []string }{
+	// prod's network module keeps the 0.0.0.0/0 default of allowed_cidr: its
+	// security group is open, and the plan findings merge with the HCL ones.
+	"aws_shared_plans": {
+		hcl: []string{
+			"Review instance_monitoring env/prod/main.tf:6 HCL - [hcl] -",
+			"Review s3_public_acl env/prod/main.tf:3 HCL - [hcl] -",
+			"Review s3_public_acl env/staging/main.tf:3 HCL - [hcl] -",
+			"Security group ingress open to the internet modules/network/main.tf:18 HCL module.network [hcl] -",
+			"Security group ingress port open to the internet modules/network/main.tf:19 HCL module.network [hcl] -",
+		},
+		plans: []string{
+			"Review instance_monitoring env/prod/main.tf:6 TFPLAN_HCL - [hcl plan] create",
+			"Review s3_public_acl env/prod/main.tf:3 TFPLAN_HCL - [hcl plan] update",
+			"Review s3_public_acl env/staging/main.tf:3 TFPLAN_HCL - [hcl plan] no_op",
+			"Security group ingress open to the internet modules/network/main.tf:18 TFPLAN_HCL module.network [hcl plan] replace",
+			"Security group ingress port open to the internet modules/network/main.tf:19 TFPLAN_HCL module.network [hcl plan] replace",
+		},
+	},
+	// override.tf sets monitoring from a variable given no value: unknown
+	// without a plan, so a scoped rule does not report it.
+	"module_call_override": {
+		plans: []string{
+			"Review instance_monitoring modules/web/main.tf:3 TFPLAN module.web [plan] create",
+			"Review instance_monitoring_disabled override.tf:2 TFPLAN module.web [plan] create",
+		},
+	},
+	// A single block reads as the plan has it, so the HCL finding is there to
+	// merge with the plan one.
+	"repeated_blocks_under_single_block": {
+		hcl:   []string{"CloudFront Lambda association reads the body main.tf:11 HCL - [hcl] -"},
+		plans: []string{"CloudFront Lambda association reads the body main.tf:11 TFPLAN_HCL - [hcl plan] create"},
+	},
+	// main.tofu shadows main.tf, which the evaluation does not read.
+	"tofu_locals_only": {
+		plans: []string{
+			"Review instance_monitoring plan.tfplan.json:14 TFPLAN - [plan] create",
+			"Review instance_monitoring_disabled plan.tfplan.json:16 TFPLAN - [plan] create",
+		},
+	},
+}
+
+// A scoped rule reports its findings as the legacy rule it is written after
+// does: on the same lines, from the same Terraform source and module
+// instance, with plan findings mapped to HCL and suppressed alike, except
+// where reading the configuration as Terraform evaluates it differs (see
+// scopedMappingDivergences). Each scoped fixture rule shares the metadata of
+// the legacy rule of its name.
+func TestTFPlanHCLMapping_ScopedRulesMatchLegacy(t *testing.T) {
+	scoped := loadTFPlanMappingRuleSet(t, "scoped_rules")
+	ported := make(map[string]bool, len(scoped))
+	for _, q := range scoped {
+		ported[q.Query] = true
+	}
+	var legacy []model.QueryMetadata
+	for _, q := range loadTFPlanMappingRules(t) {
+		if ported[q.Query] {
+			legacy = append(legacy, q)
+		}
+	}
+	require.Len(t, legacy, len(scoped))
+
+	cases, err := os.ReadDir(filepath.Join(tfplanMappingFixtures, "cases"))
+	require.NoError(t, err)
+	for _, c := range cases {
+		for _, plans := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/plans=%t", c.Name(), plans), func(t *testing.T) {
+				root := tfplanMappingCaseRoot(t, c.Name())
+				cfg := &config.IacConfig{}
+				got := describeTFPlanMappingResults(t, root, runTFPlanMappingScanWithRules(t, root, cfg, plans, scoped))
+				if d, ok := scopedMappingDivergences[c.Name()]; ok {
+					want := d.hcl
+					if plans {
+						want = d.plans
+					}
+					require.ElementsMatch(t, want, got)
+					return
+				}
+				want := describeTFPlanMappingResults(t, root, runTFPlanMappingScanWithRules(t, root, cfg, plans, legacy))
+				require.Equal(t, want, got)
+			})
+		}
+	}
 }

@@ -1,0 +1,6 @@
+alicloud_kms_key.disabled is_enabled = false
+alicloud_kms_key.enabled is_enabled = true
+alicloud_kms_key.key_state is_enabled = false
+alicloud_kms_key.omitted is_enabled = true
+alicloud_kms_key.pending_deletion is_enabled = false
+alicloud_kms_key.written is_enabled = true

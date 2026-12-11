@@ -6,18 +6,23 @@
 package tfengine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	reportModel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
+	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -467,4 +472,279 @@ DatadogPolicy contains result if {
 	raw, err := json.Marshal(report)
 	require.NoError(t, err)
 	require.Equal(t, 4, strings.Count(string(raw), `"partialFingerprints"`))
+}
+
+// Migrating a rule from the document contract to the scoped contract must not
+// change what a finding is identified by: each SARIF result keeps its
+// location and partial fingerprint, so a muted finding stays muted. Every case
+// pairs a legacy rule with its scoped equivalent and runs both over the same
+// tree: declarations of a local module called more than once, declarations
+// reached only through a remote package, data sources, and Plan declarations
+// that share a name across modules.
+func TestInspect_ScopedRulesKeepLegacyFindingIdentity(t *testing.T) {
+	const legacyVariableRule = `package datadog
+DatadogPolicy contains result if {
+	some name, i
+	v := input.document[i].variable[name]
+	not v.type
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "variable",
+		"resourceName": name,
+		"searchKey": sprintf("variable[%s]", [name]),
+	}
+}
+`
+	const scopedVariableRule = `package datadog
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+results contains result if {
+	some v in input.resources["terraform.variable"]
+	dd.is_absent(v, ["type"])
+	result := dd_output.format(v, [], null)
+}
+`
+	const legacyOutputRule = `package datadog
+DatadogPolicy contains result if {
+	some name, i
+	o := input.document[i].output[name]
+	not o.description
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "output",
+		"resourceName": name,
+		"searchKey": sprintf("output[%s]", [name]),
+	}
+}
+`
+	const legacyPlanOutputRule = `package datadog
+DatadogPolicy contains result if {
+	some i, name
+	o := input.document[i].configuration.root_module.outputs[name]
+	not o.description
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "output",
+		"resourceName": name,
+		"searchKey": sprintf("output[%s]", [name]),
+	}
+}
+DatadogPolicy contains result if {
+	some i
+	[path, call] := walk(input.document[i].configuration.root_module)
+	count(path) > 1
+	path[count(path) - 2] == "module_calls"
+	callPath := concat(".", [path[j + 1] | some j, elem in path; elem == "module_calls"])
+	some name
+	o := call.module.outputs[name]
+	not o.description
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "output",
+		"resourceName": sprintf("%s.%s", [callPath, name]),
+		"searchKey": sprintf("output[%s]", [name]),
+	}
+}
+`
+	const scopedOutputRule = `package datadog
+import data.datadog.output as dd_output
+import data.datadog.scoped as dd
+results contains result if {
+	some o in input.resources["terraform.output"]
+	dd.is_absent(o, ["description"])
+	result := dd_output.format(o, [], null)
+}
+`
+	const legacyDataRule = `package datadog
+DatadogPolicy contains result if {
+	some name, i
+	ami := input.document[i].data.aws_ami[name]
+	ami.most_recent == true
+	result := {
+		"documentId": input.document[i].id,
+		"resourceType": "data.aws_ami",
+		"resourceName": name,
+		"searchKey": sprintf("data.aws_ami[%s].most_recent", [name]),
+	}
+}
+`
+	const scopedDataRule = `package datadog
+import data.datadog.output as dd_output
+results contains result if {
+	some ami in input.resources["data.aws_ami"]
+	ami.attrs.most_recent == true
+	result := dd_output.format(ami, ["most_recent"], null)
+}
+`
+	const remoteSource = "git::https://example.com/modules.git//shared?ref=v1"
+
+	// One tree serves every rule: the fingerprint of a finding in the remote
+	// package depends on where that package was fetched to.
+	repo, pkg := t.TempDir(), t.TempDir()
+	hclPaths := []string{
+		writeCallerFixture(t, repo, "stack/main.tf", `
+variable "region" {}
+module "a" { source = "../modules/local" }
+module "b" { source = "../modules/local" }
+module "remote" { source = "`+remoteSource+`" }
+`),
+		writeCallerFixture(t, repo, "modules/local/variables.tf", `variable "name" {}
+variable "typed" { type = string }
+`),
+		writeCallerFixture(t, repo, "modules/local/outputs.tf", `output "id" { value = "x" }
+`),
+		writeCallerFixture(t, repo, "modules/local/main.tf", `data "aws_ami" "latest" {
+  most_recent = true
+}
+`),
+		writeCallerFixture(t, pkg, "shared/main.tf", `variable "remote_name" {}
+`),
+	}
+	// Each scan gets freshly parsed files: an inspection consumes the file
+	// metadata it is given.
+	hclFiles := func() model.FileMetadatas {
+		var files model.FileMetadatas
+		for _, path := range hclPaths {
+			files = append(files, parseTerraform(t, path)...)
+		}
+		return files
+	}
+	planPath := writeCallerFixture(t, repo, "plan/tfplan.json", `{
+  "format_version": "1.2",
+  "terraform_version": "1.9.0",
+  "planned_values": {"root_module": {"resources": [
+    {"address": "terraform_data.x", "mode": "managed", "type": "terraform_data", "name": "x", "values": {}}
+  ]}},
+  "configuration": {"root_module": {
+    "outputs": {"out": {"expression": {"constant_value": "root"}}},
+    "module_calls": {"wrapper": {"source": "./wrapper", "module": {
+      "outputs": {"out": {"expression": {"constant_value": "wrapper"}}},
+      "module_calls": {"child": {"source": "./child", "module": {
+        "outputs": {"out": {"expression": {"constant_value": "child"}}}
+      }}}
+    }}}
+  }}
+}
+`)
+	planFiles := func() model.FileMetadatas {
+		content, err := os.ReadFile(planPath)
+		require.NoError(t, err)
+		parser := &jsonParser.Parser{}
+		docs, ok := parser.ParseUnannotated(content, planPath)
+		require.True(t, ok)
+		lineDocs, ok := parser.ParseLineInfo(content, planPath)
+		require.True(t, ok)
+		return model.FileMetadatas{{
+			ID: uuid.NewString(), ScanID: "test", Document: docs[0], LineInfoDocument: lineDocs[0],
+			OriginalData: string(content), Kind: model.KindTerraformPlan, FilePath: planPath,
+			LinesOriginalData: scanUtils.SplitLines(string(content)),
+		}}
+	}
+
+	type sarifIdentity struct {
+		URI, Fingerprint string
+		Line             int
+	}
+	scan := func(t *testing.T, rule string, files model.FileMetadatas, withLines bool) []sarifIdentity {
+		t.Helper()
+		ins, hook := newTestInspectorWithHook(t, inspectorOpts{
+			queries: []model.QueryMetadata{{Query: "rule", Content: rule, InputData: "{}", Platform: "terraform",
+				Metadata: map[string]interface{}{"id": "identity-rule", "platform": "Terraform"}, Aggregation: 1}},
+			repoPath: repo, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
+		})
+		hook.SetRemoteModules(map[string]RemoteModuleProvenance{
+			RemoteModuleKey(filepath.Join(repo, "stack"), remoteSource, ""): {
+				Source: remoteSource, SourceType: moduleSourceTypeGit,
+				ModuleRoot: filepath.Join(pkg, "shared"), PackageRoot: pkg,
+			},
+		})
+		hook.SetExternalModulePaths([]string{pkg})
+		ctx := context.Background()
+		findings, err := ins.Inspect(ctx, "test", files, []string{"terraform"})
+		require.NoError(t, err)
+		require.Empty(t, ins.GetFailedQueries())
+		// A scan keeps one finding per identity, as the scan pipeline does.
+		findings = model.FirstFindingPerIdentity(findings)
+		summary := model.CreateSummary(ctx, model.Counters{}, findings, "test", nil, repo, model.SCIInfo{})
+		report := reportModel.NewSarifReport()
+		for i := range summary.Queries {
+			require.NoError(t, report.BuildSarifIssue(ctx, &summary.Queries[i], model.SCIInfo{}))
+		}
+		raw, err := json.Marshal(report)
+		require.NoError(t, err)
+		var doc struct {
+			Runs []struct {
+				Results []struct {
+					Locations []struct {
+						PhysicalLocation struct {
+							ArtifactLocation struct{ URI string } `json:"artifactLocation"`
+							Region           struct {
+								StartLine int `json:"startLine"`
+							} `json:"region"`
+						} `json:"physicalLocation"`
+					} `json:"locations"`
+					PartialFingerprints map[string]string `json:"partialFingerprints"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		var ids []sarifIdentity
+		for _, r := range doc.Runs[0].Results {
+			loc := r.Locations[0].PhysicalLocation
+			id := sarifIdentity{URI: loc.ArtifactLocation.URI, Fingerprint: r.PartialFingerprints["DATADOG_FINGERPRINT"]}
+			if withLines {
+				id.Line = loc.Region.StartLine
+			}
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b sarifIdentity) int {
+			return cmp.Or(cmp.Compare(a.URI, b.URI), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Fingerprint, b.Fingerprint))
+		})
+		return ids
+	}
+
+	for _, tc := range []struct {
+		name           string
+		legacy, scoped string
+		plan           bool
+		wantURIs       []string
+	}{
+		{
+			name:   "variables of the root, a local module called twice, and a remote package",
+			legacy: legacyVariableRule, scoped: scopedVariableRule,
+			wantURIs: []string{"modules/local/variables.tf", "stack/main.tf", "stack/main.tf"},
+		},
+		{
+			name:   "outputs of a local module called twice",
+			legacy: legacyOutputRule, scoped: scopedOutputRule,
+			wantURIs: []string{"modules/local/outputs.tf"},
+		},
+		{
+			name:   "data source in a local module called twice",
+			legacy: legacyDataRule, scoped: scopedDataRule,
+			wantURIs: []string{"stack/main.tf", "stack/main.tf"},
+		},
+		{
+			// Plan line resolution differs between the two contracts; the
+			// lines of Plan findings are locked by the Plan locator tests.
+			name:   "Plan outputs sharing a name across nested modules",
+			legacy: legacyPlanOutputRule, scoped: scopedOutputRule, plan: true,
+			wantURIs: []string{"plan/tfplan.json", "plan/tfplan.json", "plan/tfplan.json"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := hclFiles
+			if tc.plan {
+				files = planFiles
+			}
+			legacy := scan(t, tc.legacy, files(), !tc.plan)
+			var uris []string
+			for _, id := range legacy {
+				uris = append(uris, id.URI)
+			}
+			require.Equal(t, tc.wantURIs, uris, "the legacy rule's report is the reference")
+			require.Equal(t, legacy, scan(t, tc.scoped, files(), !tc.plan),
+				"the scoped rule must report the same locations and fingerprints")
+		})
+	}
 }

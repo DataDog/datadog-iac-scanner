@@ -118,6 +118,18 @@ func TestBuildSarifIssue_ModuleAttribution(t *testing.T) {
 	}`, string(payload))
 }
 
+// prevalidatedACLFix is a fix rendered ahead of the report, which a module
+// finding must omit like a text remediation.
+func prevalidatedACLFix() *model.SarifFix {
+	return &model.SarifFix{
+		Description: model.FixMessage{Text: "remove insecure ACL"},
+		ArtifactChanges: []model.ArtifactChange{{
+			ArtifactLocation: model.ArtifactLocation{URI: "main.tf"},
+			Replacements:     []model.FixReplacement{{DeletedRegion: model.SarifRegion{StartLine: 3, EndLine: 3}}},
+		}},
+	}
+}
+
 func TestBuildSarifIssue_RemoteModuleOmitsFix(t *testing.T) {
 	issue := model.QueryResult{
 		QueryName: "acl_rule",
@@ -133,6 +145,7 @@ func TestBuildSarifIssue_RemoteModuleOmitsFix(t *testing.T) {
 			ResourceName:    "this",
 			Remediation:     "remove insecure ACL",
 			RemediationType: "removal",
+			SarifFix:        prevalidatedACLFix(),
 			ResourceLocation: model.ResourceLocation{
 				Start: model.ResourceLine{Line: 2, Col: 1},
 				End:   model.ResourceLine{Line: 4, Col: 1},
@@ -175,6 +188,7 @@ func TestBuildSarifIssue_ValueNotSetByModuleOmitsFix(t *testing.T) {
 					ResourceName:    "this",
 					Remediation:     "remove insecure ACL",
 					RemediationType: "removal",
+					SarifFix:        prevalidatedACLFix(),
 					ResourceLocation: model.ResourceLocation{
 						Start: model.ResourceLine{Line: 2, Col: 1},
 						End:   model.ResourceLine{Line: 4, Col: 1},

@@ -7,6 +7,7 @@ package tfengine
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/planmap"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/zclconf/go-cty/cty"
 )
 
@@ -37,6 +39,8 @@ type Orchestrator struct {
 	addressRegistry *registry.AddressRegistry
 	mapperOnce      sync.Once
 	mapper          *planmap.Mapper
+	// hclRoots holds the edges of the HCL roots the scan's plans build on.
+	hclRoots planHCLRoots
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -135,21 +139,49 @@ func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolve
 	}
 }
 
+const platformTerraform = "terraform"
+
+func filterTerraformQueries(queries []model.QueryMetadata) []model.QueryMetadata {
+	var out []model.QueryMetadata
+	for i := range queries {
+		plat := strings.ToLower(strings.TrimSpace(queries[i].Platform))
+		if plat != "" && plat != platformTerraform && plat != "common" {
+			continue
+		}
+		out = append(out, queries[i])
+	}
+	return out
+}
+
 // PrepareEval implements engine.PlatformHook.
 func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEvalRequest) (*engine.PlatformEvalPlan, error) {
 	var moduleDocs []model.Document
 	var moduleExtras map[string][]extraCallerInfo
 	var moduleFiles map[string]*moduleFileCalls
 	var syntheticFiles []*model.FileMetadata
-	if shouldInstantiateLocalModules(req.Platforms, req.Files) {
-		var libs []string
-		if req.RuleLibraries != nil {
-			libs = req.RuleLibraries("terraform")
+
+	var libs []string
+	if req.RuleLibraries != nil {
+		libs = req.RuleLibraries(platformTerraform)
+	}
+	legacyQueries := req.LegacyQueries
+	if legacyQueries == nil && req.NeedsLegacy && !req.NeedsScoped {
+		legacyQueries = req.Queries
+	}
+	legacyTargets := engine.RuleTargetedResourceTypes(filterTerraformQueries(legacyQueries), libs...)
+
+	hasHCL := shouldInstantiateLocalModules(req.Platforms, req.Files)
+	var scopedOccurrences map[string]map[string]*model.ResourceOccurrence
+	if hasHCL && (req.NeedsLegacy || (!req.NeedsScoped && req.Inventory != nil)) {
+		if req.NeedsLegacy && req.NeedsScoped && req.Inventory != nil {
+			moduleDocs, syntheticFiles, moduleExtras, moduleFiles, scopedOccurrences = o.instantiateLocalModulesWithOccurrences(
+				ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences, true,
+			)
+		} else {
+			moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
+				ctx, req.Files, req.RepoPath, req.FS, req.Inventory, legacyTargets, req.Occurrences,
+			)
 		}
-		targets := engine.RuleTargetedResourceTypes(req.Queries, libs...)
-		moduleDocs, syntheticFiles, moduleExtras, moduleFiles = o.instantiateLocalModules(
-			ctx, req.Files, req.RepoPath, req.FS, req.Inventory, targets, req.Occurrences,
-		)
 		// A canceled scan must not scan the modules that were evaluated only in
 		// part; instantiateLocalModules mutates nothing in that case.
 		if err := ctx.Err(); err != nil {
@@ -158,13 +190,19 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 		memwatch.Sample(ctx, memwatch.PhaseModuleEval)
 	}
 
+	var produceScoped engine.ScopedUnitProducer
+	if req.NeedsScoped {
+		produceScoped = o.newScopedUnitProducer(req, hasHCL, scopedOccurrences)
+	}
+
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
 
 	plan := &engine.PlatformEvalPlan{
-		ExtraDocs:      moduleDocs,
-		SyntheticFiles: syntheticFiles,
-		Router:         routing,
+		ExtraDocs:          moduleDocs,
+		SyntheticFiles:     syntheticFiles,
+		ProduceScopedUnits: produceScoped,
+		Router:             routing,
 	}
 	if mapper := o.planMapper(req.FS); mapper != nil {
 		// Assigned only when set: a nil *Mapper would make a non-nil Locator.
@@ -173,11 +211,35 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	return plan, nil
 }
 
+func (o *Orchestrator) newScopedUnitProducer(
+	req *engine.PlatformEvalRequest,
+	hasHCL bool,
+	existingOccurrences map[string]map[string]*model.ResourceOccurrence,
+) engine.ScopedUnitProducer {
+	return func(ctx context.Context, emitUnit func(*engine.ScopedUnit) error) error {
+		emit := func(u *engine.ScopedUnit) error {
+			attachUnitFacts(u)
+			return emitUnit(u)
+		}
+		if hasHCL {
+			if err := o.streamHCLScopedUnits(ctx, req, existingOccurrences, o.registersPlanRoots(req.Files), emit); err != nil {
+				return err
+			}
+		}
+		hclEdges := func(
+			ctx context.Context, f *model.FileMetadata, rootModule json.RawMessage, vars map[string]*tfjson.PlanVariable,
+		) *hclRootEdges {
+			return o.planHCLRootEdges(ctx, req, f, rootModule, vars)
+		}
+		return streamPlanScopedUnits(ctx, req.Files, req.RepoPath, hclEdges, emit)
+	}
+}
+
 func shouldInstantiateLocalModules(platforms []string, files model.FileMetadatas) bool {
 	for _, platform := range platforms {
 		if strings.EqualFold(platform, "Terraform") {
 			for _, file := range files {
-				if file != nil && tfpath.IsConfig(file.FilePath) {
+				if file != nil && (tfpath.IsConfig(file.FilePath) || isStandaloneTerraformJSON(file)) {
 					return true
 				}
 			}
@@ -194,23 +256,29 @@ func (o *Orchestrator) planMapper(fsys vfs.FS) *planmap.Mapper {
 		return nil
 	}
 	o.mapperOnce.Do(func() {
-		// Locating an argument an override file sets reads the directory as the evaluation merges it.
-		evaluator := tfeval.NewWithFS(fsys)
-		evaluator.SetMergeAllow(o.mergeAllow)
-		opts := planmap.Options{
-			FS:          fsys,
-			IsExternal:  o.IsExternalPath,
-			ConfigFiles: func(dir string) ([]string, bool) { return o.selectedConfigFiles(fsys, filepath.FromSlash(dir)) },
-			Overrides:   evaluator.Overrides,
-		}
-		if len(o.remoteModules) > 0 {
-			modules := o.remoteModules
-			opts.RemoteModule = func(callerDir, source, version, name string) (string, bool) {
-				module, ok := lookupRemoteModule(modules, callerDir, source, version, name)
-				return module.ModuleRoot, ok
-			}
-		}
-		o.mapper = planmap.New(o.addressRegistry, opts)
+		o.mapper = planmap.New(o.addressRegistry, o.planmapOptions(fsys))
 	})
 	return o.mapper
+}
+
+// planmapOptions are the options of a plan mapper reading the HCL files through fsys as the
+// evaluation reads them.
+func (o *Orchestrator) planmapOptions(fsys vfs.FS) planmap.Options {
+	// Locating an argument an override file sets reads the directory as the evaluation merges it.
+	evaluator := tfeval.NewWithFS(fsys)
+	evaluator.SetMergeAllow(o.mergeAllow)
+	opts := planmap.Options{
+		FS:          fsys,
+		IsExternal:  o.IsExternalPath,
+		ConfigFiles: func(dir string) ([]string, bool) { return o.selectedConfigFiles(fsys, filepath.FromSlash(dir)) },
+		Overrides:   evaluator.Overrides,
+	}
+	if len(o.remoteModules) > 0 {
+		modules := o.remoteModules
+		opts.RemoteModule = func(callerDir, source, version, name string) (string, bool) {
+			module, ok := lookupRemoteModule(modules, callerDir, source, version, name)
+			return module.ModuleRoot, ok
+		}
+	}
+	return opts
 }

@@ -787,7 +787,7 @@ func TestMapper_UnmappedIndexOnlyWhenNeeded(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, address, lines.TFPlanResource.Address)
 			require.Equal(t, action, lines.TFPlanResource.PlanAction)
-			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
+			_, indexed := mapper.scopeFor(context.Background(), file).memo.Load(planResourceIndexMemo)
 			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
 
 			want, held := NewPlanResourceIndex(file.Lines()).attributeLineOf(
@@ -845,7 +845,9 @@ const valuesNamedPlan = `{"format_version": "1.2",
 // A resource-level finding not mapped to HCL is reported where the raw plan index reports it,
 // columns included: the plan is indexed only when the line is not detected on the header line of
 // the current object, which the plan document gives, as for a key naming several instances, a
-// data source (the text matcher lands in another of its objects), a deposed object, or a change.
+// data source named without its data section (the text matcher lands in another of its objects),
+// a deposed object, or a change. A key with the data section is detected in the data source's own
+// object.
 func TestMapper_UnmappedResourceLevelIndexOnlyWhenNeeded(t *testing.T) {
 	tests := map[string]struct {
 		plan, key, typ, name, address string
@@ -856,8 +858,8 @@ func TestMapper_UnmappedResourceLevelIndexOnlyWhenNeeded(t *testing.T) {
 		"for_each instance":      {"", `aws_s3_bucket[e["x"]]`, "aws_s3_bucket", `e["x"]`, `aws_s3_bucket.e["x"]`, false},
 		"module instance":        {"", `aws_s3_bucket[module.m["k"].l[0]]`, "aws_s3_bucket", `module.m["k"].l[0]`, `module.m["k"].aws_s3_bucket.l[0]`, false},
 		"name of an instance":    {"", "aws_s3_bucket[c]", "aws_s3_bucket", "c", "aws_s3_bucket.c[0]", true},
-		"data read at apply":     {"", "data.aws_s3_bucket[apply]", "aws_s3_bucket", "apply", "data.aws_s3_bucket.apply", true},
-		"data read in plan":      {"", "data.aws_s3_bucket[plan]", "aws_s3_bucket", "plan", "data.aws_s3_bucket.plan", true},
+		"data read at apply":     {"", "data.aws_s3_bucket[apply]", "aws_s3_bucket", "apply", "data.aws_s3_bucket.apply", false},
+		"data read in plan":      {"", "data.aws_s3_bucket[plan]", "aws_s3_bucket", "plan", "data.aws_s3_bucket.plan", false},
 		"data without section":   {"", "aws_s3_bucket[apply]", "data.aws_s3_bucket", "apply", "data.aws_s3_bucket.apply", true},
 		"deposed object":         {"", "resource_changes[1]", "aws_s3_bucket", "a", "aws_s3_bucket.a", true},
 		"change":                 {"", "resource_changes[0]", "aws_s3_bucket", "a", "aws_s3_bucket.a", true},
@@ -891,7 +893,7 @@ func TestMapper_UnmappedResourceLevelIndexOnlyWhenNeeded(t *testing.T) {
 			}))
 			require.True(t, ok)
 			require.Equal(t, tc.address, lines.TFPlanResource.Address)
-			_, indexed := mapper.scopeFor(file).memo.Load(planResourceIndexMemo)
+			_, indexed := mapper.scopeFor(context.Background(), file).memo.Load(planResourceIndexMemo)
 			require.Equal(t, tc.indexed, indexed, "the raw plan is indexed")
 			require.Equal(t, want.Line, lines.Line)
 			require.Equal(t, want.VulnerablilityLocation, lines.VulnerablilityLocation)

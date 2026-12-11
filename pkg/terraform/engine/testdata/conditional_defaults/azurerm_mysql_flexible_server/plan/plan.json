@@ -1,0 +1,742 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.15.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "azurerm_mysql_flexible_server.public",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "public",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 0,
+          "values": {
+            "administrator_login": "mysqladminun",
+            "administrator_password": "H@Sh1CoR3!",
+            "administrator_password_wo": null,
+            "administrator_password_wo_version": null,
+            "backup_retention_days": 7,
+            "create_mode": null,
+            "customer_managed_key": [],
+            "delegated_subnet_id": null,
+            "geo_redundant_backup_enabled": false,
+            "high_availability": [],
+            "identity": [],
+            "location": "westeurope",
+            "maintenance_window": [],
+            "name": "mysql-public",
+            "point_in_time_restore_time_in_utc": null,
+            "private_dns_zone_id": null,
+            "resource_group_name": "rg",
+            "sku_name": "B_Standard_B1s",
+            "source_server_id": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "administrator_password": true,
+            "customer_managed_key": [],
+            "high_availability": [],
+            "identity": [],
+            "maintenance_window": [],
+            "storage": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "name": null,
+            "resource_group_name": null,
+            "subscription_id": null
+          }
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.vnet",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "vnet",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 0,
+          "values": {
+            "administrator_login": "mysqladminun",
+            "administrator_password": "H@Sh1CoR3!",
+            "administrator_password_wo": null,
+            "administrator_password_wo_version": null,
+            "backup_retention_days": 7,
+            "create_mode": null,
+            "customer_managed_key": [],
+            "delegated_subnet_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vn/subnets/sn",
+            "geo_redundant_backup_enabled": false,
+            "high_availability": [],
+            "identity": [],
+            "location": "westeurope",
+            "maintenance_window": [],
+            "name": "mysql-vnet",
+            "point_in_time_restore_time_in_utc": null,
+            "private_dns_zone_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com",
+            "resource_group_name": "rg",
+            "sku_name": "B_Standard_B1s",
+            "source_server_id": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "administrator_password": true,
+            "customer_managed_key": [],
+            "high_availability": [],
+            "identity": [],
+            "maintenance_window": [],
+            "storage": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "name": null,
+            "resource_group_name": null,
+            "subscription_id": null
+          }
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.vnet_reference",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "vnet_reference",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 0,
+          "values": {
+            "administrator_login": "mysqladminun",
+            "administrator_password": "H@Sh1CoR3!",
+            "administrator_password_wo": null,
+            "administrator_password_wo_version": null,
+            "backup_retention_days": 7,
+            "create_mode": null,
+            "customer_managed_key": [],
+            "geo_redundant_backup_enabled": false,
+            "high_availability": [],
+            "identity": [],
+            "location": "westeurope",
+            "maintenance_window": [],
+            "name": "mysql-vnet-reference",
+            "point_in_time_restore_time_in_utc": null,
+            "private_dns_zone_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com",
+            "resource_group_name": "rg",
+            "sku_name": "B_Standard_B1s",
+            "source_server_id": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "administrator_password": true,
+            "customer_managed_key": [],
+            "high_availability": [],
+            "identity": [],
+            "maintenance_window": [],
+            "storage": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "name": null,
+            "resource_group_name": null,
+            "subscription_id": null
+          }
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.written",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "written",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 0,
+          "values": {
+            "administrator_login": "mysqladminun",
+            "administrator_password": "H@Sh1CoR3!",
+            "administrator_password_wo": null,
+            "administrator_password_wo_version": null,
+            "backup_retention_days": 7,
+            "create_mode": null,
+            "customer_managed_key": [],
+            "delegated_subnet_id": null,
+            "geo_redundant_backup_enabled": false,
+            "high_availability": [],
+            "identity": [],
+            "location": "westeurope",
+            "maintenance_window": [],
+            "name": "mysql-written",
+            "point_in_time_restore_time_in_utc": null,
+            "private_dns_zone_id": null,
+            "public_network_access": "Disabled",
+            "resource_group_name": "rg",
+            "sku_name": "B_Standard_B1s",
+            "source_server_id": null,
+            "tags": null,
+            "timeouts": null
+          },
+          "sensitive_values": {
+            "administrator_password": true,
+            "customer_managed_key": [],
+            "high_availability": [],
+            "identity": [],
+            "maintenance_window": [],
+            "storage": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "name": null,
+            "resource_group_name": null,
+            "subscription_id": null
+          }
+        },
+        {
+          "address": "azurerm_subnet.sn",
+          "mode": "managed",
+          "type": "azurerm_subnet",
+          "name": "sn",
+          "provider_name": "registry.terraform.io/hashicorp/azurerm",
+          "schema_version": 0,
+          "values": {
+            "address_prefixes": [
+              "10.0.1.0/24"
+            ],
+            "default_outbound_access_enabled": true,
+            "delegation": [],
+            "ip_address_pool": [],
+            "name": "sn",
+            "private_endpoint_network_policies": "Disabled",
+            "private_link_service_network_policies_enabled": true,
+            "resource_group_name": "rg",
+            "service_endpoint_policy_ids": null,
+            "service_endpoints": null,
+            "sharing_scope": null,
+            "timeouts": null,
+            "virtual_network_name": "vn"
+          },
+          "sensitive_values": {
+            "address_prefixes": [
+              false
+            ],
+            "delegation": [],
+            "ip_address_pool": []
+          },
+          "identity_schema_version": 0,
+          "identity": {
+            "name": null,
+            "resource_group_name": null,
+            "subscription_id": null,
+            "virtual_network_name": null
+          }
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "azurerm_mysql_flexible_server.public",
+      "mode": "managed",
+      "type": "azurerm_mysql_flexible_server",
+      "name": "public",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "administrator_login": "mysqladminun",
+          "administrator_password": "H@Sh1CoR3!",
+          "administrator_password_wo": null,
+          "administrator_password_wo_version": null,
+          "backup_retention_days": 7,
+          "create_mode": null,
+          "customer_managed_key": [],
+          "delegated_subnet_id": null,
+          "geo_redundant_backup_enabled": false,
+          "high_availability": [],
+          "identity": [],
+          "location": "westeurope",
+          "maintenance_window": [],
+          "name": "mysql-public",
+          "point_in_time_restore_time_in_utc": null,
+          "private_dns_zone_id": null,
+          "resource_group_name": "rg",
+          "sku_name": "B_Standard_B1s",
+          "source_server_id": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "customer_managed_key": [],
+          "fqdn": true,
+          "high_availability": [],
+          "id": true,
+          "identity": [],
+          "maintenance_window": [],
+          "public_network_access": true,
+          "public_network_access_enabled": true,
+          "replica_capacity": true,
+          "replication_role": true,
+          "storage": true,
+          "version": true,
+          "zone": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "administrator_password": true,
+          "customer_managed_key": [],
+          "high_availability": [],
+          "identity": [],
+          "maintenance_window": [],
+          "storage": []
+        },
+        "after_identity": {
+          "name": null,
+          "resource_group_name": null,
+          "subscription_id": null
+        }
+      }
+    },
+    {
+      "address": "azurerm_mysql_flexible_server.vnet",
+      "mode": "managed",
+      "type": "azurerm_mysql_flexible_server",
+      "name": "vnet",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "administrator_login": "mysqladminun",
+          "administrator_password": "H@Sh1CoR3!",
+          "administrator_password_wo": null,
+          "administrator_password_wo_version": null,
+          "backup_retention_days": 7,
+          "create_mode": null,
+          "customer_managed_key": [],
+          "delegated_subnet_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vn/subnets/sn",
+          "geo_redundant_backup_enabled": false,
+          "high_availability": [],
+          "identity": [],
+          "location": "westeurope",
+          "maintenance_window": [],
+          "name": "mysql-vnet",
+          "point_in_time_restore_time_in_utc": null,
+          "private_dns_zone_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com",
+          "resource_group_name": "rg",
+          "sku_name": "B_Standard_B1s",
+          "source_server_id": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "customer_managed_key": [],
+          "fqdn": true,
+          "high_availability": [],
+          "id": true,
+          "identity": [],
+          "maintenance_window": [],
+          "public_network_access": true,
+          "public_network_access_enabled": true,
+          "replica_capacity": true,
+          "replication_role": true,
+          "storage": true,
+          "version": true,
+          "zone": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "administrator_password": true,
+          "customer_managed_key": [],
+          "high_availability": [],
+          "identity": [],
+          "maintenance_window": [],
+          "storage": []
+        },
+        "after_identity": {
+          "name": null,
+          "resource_group_name": null,
+          "subscription_id": null
+        }
+      }
+    },
+    {
+      "address": "azurerm_mysql_flexible_server.vnet_reference",
+      "mode": "managed",
+      "type": "azurerm_mysql_flexible_server",
+      "name": "vnet_reference",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "administrator_login": "mysqladminun",
+          "administrator_password": "H@Sh1CoR3!",
+          "administrator_password_wo": null,
+          "administrator_password_wo_version": null,
+          "backup_retention_days": 7,
+          "create_mode": null,
+          "customer_managed_key": [],
+          "geo_redundant_backup_enabled": false,
+          "high_availability": [],
+          "identity": [],
+          "location": "westeurope",
+          "maintenance_window": [],
+          "name": "mysql-vnet-reference",
+          "point_in_time_restore_time_in_utc": null,
+          "private_dns_zone_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com",
+          "resource_group_name": "rg",
+          "sku_name": "B_Standard_B1s",
+          "source_server_id": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "customer_managed_key": [],
+          "delegated_subnet_id": true,
+          "fqdn": true,
+          "high_availability": [],
+          "id": true,
+          "identity": [],
+          "maintenance_window": [],
+          "public_network_access": true,
+          "public_network_access_enabled": true,
+          "replica_capacity": true,
+          "replication_role": true,
+          "storage": true,
+          "version": true,
+          "zone": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "administrator_password": true,
+          "customer_managed_key": [],
+          "high_availability": [],
+          "identity": [],
+          "maintenance_window": [],
+          "storage": []
+        },
+        "after_identity": {
+          "name": null,
+          "resource_group_name": null,
+          "subscription_id": null
+        }
+      }
+    },
+    {
+      "address": "azurerm_mysql_flexible_server.written",
+      "mode": "managed",
+      "type": "azurerm_mysql_flexible_server",
+      "name": "written",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "administrator_login": "mysqladminun",
+          "administrator_password": "H@Sh1CoR3!",
+          "administrator_password_wo": null,
+          "administrator_password_wo_version": null,
+          "backup_retention_days": 7,
+          "create_mode": null,
+          "customer_managed_key": [],
+          "delegated_subnet_id": null,
+          "geo_redundant_backup_enabled": false,
+          "high_availability": [],
+          "identity": [],
+          "location": "westeurope",
+          "maintenance_window": [],
+          "name": "mysql-written",
+          "point_in_time_restore_time_in_utc": null,
+          "private_dns_zone_id": null,
+          "public_network_access": "Disabled",
+          "resource_group_name": "rg",
+          "sku_name": "B_Standard_B1s",
+          "source_server_id": null,
+          "tags": null,
+          "timeouts": null
+        },
+        "after_unknown": {
+          "customer_managed_key": [],
+          "fqdn": true,
+          "high_availability": [],
+          "id": true,
+          "identity": [],
+          "maintenance_window": [],
+          "public_network_access_enabled": true,
+          "replica_capacity": true,
+          "replication_role": true,
+          "storage": true,
+          "version": true,
+          "zone": true
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "administrator_password": true,
+          "customer_managed_key": [],
+          "high_availability": [],
+          "identity": [],
+          "maintenance_window": [],
+          "storage": []
+        },
+        "after_identity": {
+          "name": null,
+          "resource_group_name": null,
+          "subscription_id": null
+        }
+      }
+    },
+    {
+      "address": "azurerm_subnet.sn",
+      "mode": "managed",
+      "type": "azurerm_subnet",
+      "name": "sn",
+      "provider_name": "registry.terraform.io/hashicorp/azurerm",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "before": null,
+        "after": {
+          "address_prefixes": [
+            "10.0.1.0/24"
+          ],
+          "default_outbound_access_enabled": true,
+          "delegation": [],
+          "ip_address_pool": [],
+          "name": "sn",
+          "private_endpoint_network_policies": "Disabled",
+          "private_link_service_network_policies_enabled": true,
+          "resource_group_name": "rg",
+          "service_endpoint_policy_ids": null,
+          "service_endpoints": null,
+          "sharing_scope": null,
+          "timeouts": null,
+          "virtual_network_name": "vn"
+        },
+        "after_unknown": {
+          "address_prefixes": [
+            false
+          ],
+          "delegation": [],
+          "id": true,
+          "ip_address_pool": []
+        },
+        "before_sensitive": false,
+        "after_sensitive": {
+          "address_prefixes": [
+            false
+          ],
+          "delegation": [],
+          "ip_address_pool": []
+        },
+        "after_identity": {
+          "name": null,
+          "resource_group_name": null,
+          "subscription_id": null,
+          "virtual_network_name": null
+        }
+      }
+    }
+  ],
+  "configuration": {
+    "provider_config": {
+      "azurerm": {
+        "name": "azurerm",
+        "full_name": "registry.terraform.io/hashicorp/azurerm",
+        "version_constraint": "4.81.0",
+        "expressions": {
+          "features": [
+            {}
+          ],
+          "metadata_host": {
+            "constant_value": "localhost:8443"
+          },
+          "resource_provider_registrations": {
+            "constant_value": "none"
+          },
+          "subscription_id": {
+            "constant_value": "00000000-0000-0000-0000-000000000000"
+          },
+          "tenant_id": {
+            "constant_value": "00000000-0000-0000-0000-000000000000"
+          },
+          "use_cli": {
+            "constant_value": true
+          }
+        }
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "azurerm_mysql_flexible_server.public",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "public",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "administrator_login": {
+              "constant_value": "mysqladminun"
+            },
+            "administrator_password": {
+              "constant_value": "H@Sh1CoR3!"
+            },
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "mysql-public"
+            },
+            "resource_group_name": {
+              "constant_value": "rg"
+            },
+            "sku_name": {
+              "constant_value": "B_Standard_B1s"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.vnet",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "vnet",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "administrator_login": {
+              "constant_value": "mysqladminun"
+            },
+            "administrator_password": {
+              "constant_value": "H@Sh1CoR3!"
+            },
+            "delegated_subnet_id": {
+              "constant_value": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vn/subnets/sn"
+            },
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "mysql-vnet"
+            },
+            "private_dns_zone_id": {
+              "constant_value": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com"
+            },
+            "resource_group_name": {
+              "constant_value": "rg"
+            },
+            "sku_name": {
+              "constant_value": "B_Standard_B1s"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.vnet_reference",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "vnet_reference",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "administrator_login": {
+              "constant_value": "mysqladminun"
+            },
+            "administrator_password": {
+              "constant_value": "H@Sh1CoR3!"
+            },
+            "delegated_subnet_id": {
+              "references": [
+                "azurerm_subnet.sn.id",
+                "azurerm_subnet.sn"
+              ]
+            },
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "mysql-vnet-reference"
+            },
+            "private_dns_zone_id": {
+              "constant_value": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg/providers/Microsoft.Network/privateDnsZones/example.mysql.database.azure.com"
+            },
+            "resource_group_name": {
+              "constant_value": "rg"
+            },
+            "sku_name": {
+              "constant_value": "B_Standard_B1s"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "azurerm_mysql_flexible_server.written",
+          "mode": "managed",
+          "type": "azurerm_mysql_flexible_server",
+          "name": "written",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "administrator_login": {
+              "constant_value": "mysqladminun"
+            },
+            "administrator_password": {
+              "constant_value": "H@Sh1CoR3!"
+            },
+            "location": {
+              "constant_value": "westeurope"
+            },
+            "name": {
+              "constant_value": "mysql-written"
+            },
+            "public_network_access": {
+              "constant_value": "Disabled"
+            },
+            "resource_group_name": {
+              "constant_value": "rg"
+            },
+            "sku_name": {
+              "constant_value": "B_Standard_B1s"
+            }
+          },
+          "schema_version": 0
+        },
+        {
+          "address": "azurerm_subnet.sn",
+          "mode": "managed",
+          "type": "azurerm_subnet",
+          "name": "sn",
+          "provider_config_key": "azurerm",
+          "expressions": {
+            "address_prefixes": {
+              "constant_value": [
+                "10.0.1.0/24"
+              ]
+            },
+            "name": {
+              "constant_value": "sn"
+            },
+            "resource_group_name": {
+              "constant_value": "rg"
+            },
+            "virtual_network_name": {
+              "constant_value": "vn"
+            }
+          },
+          "schema_version": 0
+        }
+      ]
+    }
+  },
+  "relevant_attributes": [
+    {
+      "resource": "azurerm_subnet.sn",
+      "attribute": [
+        "id"
+      ]
+    }
+  ],
+  "timestamp": "2026-12-10T15:31:57Z",
+  "applyable": true,
+  "complete": true,
+  "errored": false
+}

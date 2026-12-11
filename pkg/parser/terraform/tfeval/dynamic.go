@@ -8,6 +8,7 @@ package tfeval
 
 import (
 	"context"
+	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/dynamicblock"
 	"github.com/hashicorp/hcl/v2"
@@ -116,4 +117,148 @@ type documentScope struct {
 	file      *fileInputView
 	generated map[*hclsyntax.Block][]*hclsyntax.Block
 	children  map[*hclsyntax.Block]*documentScope
+}
+
+// liftFields lifts the fields of one block or of the resource: each field's own
+// dynamic blocks, and the blocks the dynamic field generates. A dynamic block
+// of unknown for_each is the one block it stands for, built from its content and
+// placed after the static blocks of its type. The evaluator keeps such a block
+// under the as-written dynamic key, which the documents read, so the fields it
+// is given are not changed.
+func liftFields(fields map[string]cty.Value) map[string]cty.Value {
+	out := make(map[string]cty.Value, len(fields))
+	for k, field := range fields {
+		out[k] = liftUnknownDynamicValue(field)
+	}
+	if dyn, ok := fields[blockTypeDynamic]; ok {
+		for gen, generated := range unknownDynamicBlocks(dyn) {
+			out[gen] = appendBlockValue(out[gen], generated)
+		}
+		// A labelled dynamic block cannot be lifted: its labels are unknown, so
+		// its blocks have no known key. Their existence is unknown, though, so
+		// the block is marked unknown unless written blocks of its type exist.
+		for _, gen := range labelledUnknownDynamicTypes(dyn) {
+			if _, written := out[gen]; !written {
+				out[gen] = cty.DynamicVal
+			}
+		}
+	}
+	return out
+}
+
+// labelledUnknownDynamicTypes lists the generated types of the labelled dynamic
+// blocks in the as-written dynamic value dyn.
+func labelledUnknownDynamicTypes(dyn cty.Value) []string {
+	var out []string
+	if dyn.IsNull() || !dyn.Type().IsObjectType() {
+		return nil
+	}
+	for gen, decl := range dyn.AsValueMap() {
+		for _, d := range sequenceOrSelf(decl) {
+			if d.Type().IsObjectType() && d.Type().HasAttribute("labels") {
+				out = append(out, gen)
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// liftUnknownDynamicValue lifts the dynamic blocks of v, the value of a block
+// or of an object within one. Maps and sequences of values are walked through
+// their elements, and anything else is returned as it is.
+func liftUnknownDynamicValue(v cty.Value) cty.Value {
+	if v == cty.NilVal {
+		return v
+	}
+	v, _ = v.UnmarkDeep()
+	if !v.IsKnown() || v.IsNull() {
+		return v
+	}
+	switch ty := v.Type(); {
+	case ty.IsTupleType():
+		elems := v.AsValueSlice()
+		lifted := make([]cty.Value, len(elems))
+		for i, elem := range elems {
+			lifted[i] = liftUnknownDynamicValue(elem)
+		}
+		return cty.TupleVal(lifted)
+	case ty.IsObjectType():
+		return cty.ObjectVal(liftFields(v.AsValueMap()))
+	}
+	return v
+}
+
+// unknownDynamicBlocks returns, per generated type, the content of each dynamic
+// block of the as-written dynamic value dyn that has no labels.
+func unknownDynamicBlocks(dyn cty.Value) map[string]cty.Value {
+	out := make(map[string]cty.Value)
+	if dyn.IsNull() || !dyn.Type().IsObjectType() {
+		return out
+	}
+	for gen, decl := range dyn.AsValueMap() {
+		for _, d := range sequenceOrSelf(decl) {
+			if !d.Type().IsObjectType() || d.Type().HasAttribute("labels") || !d.Type().HasAttribute(scopedBlockContent) {
+				continue
+			}
+			content := liftUnknownDynamicValue(d.GetAttr(scopedBlockContent))
+			if content.Type().IsObjectType() {
+				out[gen] = appendBlockValue(out[gen], content)
+			}
+		}
+	}
+	return out
+}
+
+// sequenceOrSelf returns the elements of a tuple, or v itself.
+func sequenceOrSelf(v cty.Value) []cty.Value {
+	if v.Type().IsTupleType() {
+		return v.AsValueSlice()
+	}
+	return []cty.Value{v}
+}
+
+// appendBlockValue adds block to the blocks of its type already in current, as
+// the evaluator does for a repeated block; a nil current has none.
+func appendBlockValue(current, block cty.Value) cty.Value {
+	if current == cty.NilVal {
+		return block
+	}
+	if current.Type().IsTupleType() {
+		return cty.TupleVal(append(current.AsValueSlice(), block))
+	}
+	return cty.TupleVal([]cty.Value{current, block})
+}
+
+// scopedView is the body, dynamic counts and attributes of a resource evaluated
+// with its JSON dynamic blocks lifted (see ResolvedResource.scoped).
+type scopedView struct {
+	body   *hclsyntax.Body
+	counts DynamicCounts
+	attrs  map[string]cty.Value
+}
+
+// scopeBody is the body the scoped contract reads for r.
+func (r *ResolvedResource) scopeBody() *hclsyntax.Body {
+	if r.scoped != nil {
+		return r.scoped.body
+	}
+	return r.Body
+}
+
+// scopeCounts is the dynamic counts of scopeBody.
+func (r *ResolvedResource) scopeCounts() DynamicCounts {
+	if r.scoped != nil {
+		return r.scoped.counts
+	}
+	return r.DynamicCounts
+}
+
+// scopeAttributes is the attributes the scoped contract reads for r.
+func (r *ResolvedResource) scopeAttributes() map[string]cty.Value {
+	if r.scoped != nil {
+		return r.scoped.attrs
+	}
+	return r.Attributes
 }

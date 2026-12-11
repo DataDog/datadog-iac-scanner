@@ -107,7 +107,12 @@ func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
 			}
 			p.Add(v)
 		}
+		// Duplicates that would fix the finding differently keep no fix.
+		fixConflict := !sarifFixesEqual(s.out[i].SarifFix, v.SarifFix)
 		s.out[i] = model.MergeDuplicates(&s.out[i], v)
+		if fixConflict {
+			s.out[i].SarifFix = nil
+		}
 		return
 	}
 	s.kept[key] = len(s.out)
@@ -119,6 +124,30 @@ func (s *findingSet) keep(digest [sha256.Size]byte, v *model.Vulnerability) {
 type keptKey struct {
 	identity        [sha256.Size]byte
 	terraformSource string
+}
+
+func sarifFixesEqual(a, b *model.SarifFix) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Description != b.Description || len(a.ArtifactChanges) != len(b.ArtifactChanges) {
+		return false
+	}
+	for i := range a.ArtifactChanges {
+		ca, cb := a.ArtifactChanges[i], b.ArtifactChanges[i]
+		if ca.ArtifactLocation != cb.ArtifactLocation || len(ca.Replacements) != len(cb.Replacements) {
+			return false
+		}
+		for j := range ca.Replacements {
+			if ca.Replacements[j] != cb.Replacements[j] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // findings returns what the set kept and empties the set.
