@@ -390,6 +390,22 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 	}
 }
 
+// TestSearchKeySteps: a search key reads as the path patches are matched
+// against, its wrapped keys restored and a last selector naming its field.
+func TestSearchKeySteps(t *testing.T) {
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	for searchKey, want := range map[string][]model.KustomizePatchStep{
+		"metadata.name={{web}}.data.{{app.conf}}":   {key("data"), key("app.conf")},
+		"metadata.name={{web}}.spec.replicas={{3}}": {key("spec"), key("replicas")},
+		"metadata.name={{web}}.spec.containers.name={{web}}.image": {key("spec"), key("containers"),
+			{Kind: model.PatchName, Key: "web"}, key("image")},
+		"metadata.name={{web}}.spec.ports.port={{80}}.protocol": {key("spec"), key("ports"), {Kind: model.PatchAnyElement}, key("protocol")},
+		"metadata.name={{web}}.spec.containers[1].image":        {key("spec"), key("containers"), {Kind: model.PatchIndex, Index: 1}, key("image")},
+	} {
+		require.Equal(t, want, searchKeySteps(searchKey), searchKey)
+	}
+}
+
 // TestKustomizePatchedLocation: a field one patch sets is detected on the
 // patch's line, in its file, under its comments; one a patch merges into is
 // the source's when the source holds it, else the patch's; a field no patch

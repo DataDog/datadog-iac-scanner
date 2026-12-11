@@ -4277,6 +4277,52 @@ func TestRenderPatchWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=c].volumeMounts.[0=other] opaque o/fix.yaml:0 root",
 			},
 		},
+		"a label selector on labels its own patch changes": {
+			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /metadata/labels/app\n      value: new\n"+
+				"    - op: replace\n      path: /spec/replicas\n      value: 2\n", map[string]string{"base/deploy.yaml": labeled}),
+		},
+		"a JSON patch writing the apiVersion": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /apiVersion\n      value: apps/v1beta2\n", nil),
+		},
+		"a base's inline patch after a blank line": {
+			files: tree("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\npatches:\n- patch: |\n\n    apiVersion: apps/v1\n" +
+				"    kind: Deployment\n    metadata:\n      name: web\n    spec:\n      replicas: 2\n"}),
+			want: []string{"metadata merge base/kustomization.yaml:7", "spec merge base/kustomization.yaml:9", "spec.replicas set base/kustomization.yaml:10"},
+		},
+		"merge keys another patch changes": {
+			files: tree("patches:\n- path: fix.yaml\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /spec/template/spec/containers/0/volumeMounts/1/mountPath\n      value: /b\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "        volumeMounts:\n        - {name: a, mountPath: /b}\n        - {name: b, mountPath: /a}\n",
+				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        volumeMounts:\n" +
+					"        - mountPath: /a\n          readOnly: true\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b] merge o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].mountPath set o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].readOnly set o/fix.yaml:12 root",
+				"spec.template.spec.containers.#0.volumeMounts.#1.mountPath set o/kustomization.yaml:8 root",
+				"spec.template.spec.containers.[0=c].volumeMounts opaque o/fix.yaml:0 root",
+			},
+		},
+		"a merge key of another list": {
+			files: tree("patches:\n- path: fix.yaml\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /spec/template/spec/volumes/0/name\n      value: w\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "      volumes:\n      - {name: v, emptyDir: {}}\n",
+				"o/fix.yaml":       smp("  template:\n    spec:\n      containers:\n      - name: c\n        image: x\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].image set o/fix.yaml:10 root",
+				"spec.template.spec.volumes.[0=w] opaque o/kustomization.yaml:0 root",
+				"spec.template.spec.volumes.[0=w].name set o/kustomization.yaml:8 root",
+			},
+		},
 		"a renaming kustomization": {
 			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
 		},

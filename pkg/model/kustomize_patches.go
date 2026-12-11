@@ -1,7 +1,5 @@
 package model
 
-import "strconv"
-
 // KustomizePatchStepKind is what a step of a patched path picks.
 type KustomizePatchStepKind int
 
@@ -76,8 +74,19 @@ type KustomizePatchSource struct {
 	// to be in the scan's scope; "" until then, and the file's nodes give no
 	// location.
 	Path string
-	// Comments are the file's dd-iac-scan comments.
+	// Comments are the file's dd-iac-scan comments, those of the patches it
+	// embeds included.
 	Comments *FileComments
+	// Embedded are the patches the file holds as text, as a kustomization
+	// holds an inline patch in a literal block scalar.
+	Embedded []KustomizePatchText
+}
+
+// KustomizePatchText is a patch embedded in a file as text: line n of Text is
+// line Offset+n of the file.
+type KustomizePatchText struct {
+	Offset int
+	Text   string
 }
 
 // KustomizePatches are the nodes the patches applied to an object write. A
@@ -227,6 +236,12 @@ func (p *KustomizePatches) movesPosition(q []KustomizePatchStep) bool {
 	return false
 }
 
+// Overlaps reports whether paths a and b may pick the same node, or one a
+// node above the other.
+func Overlaps(a, b []KustomizePatchStep) bool {
+	return relate(a, b) != relDisjoint
+}
+
 // Reorders reports whether a patch may have moved the elements of the list at
 // path.
 func (p *KustomizePatches) Reorders(path []KustomizePatchStep) bool {
@@ -298,7 +313,8 @@ func relateNumber(a, b KustomizePatchStep) pathRelation {
 	case PatchNumber, PatchKey:
 		return equalOr(a.Key == b.Key)
 	case PatchIndex, PatchElement:
-		return equalOr(strconv.Itoa(a.Index) == b.Key)
+		// The JSON patch library reads a position as a number: 01 is 1.
+		return equalOr(a.Index == b.Index)
 	}
 	return relUnknown
 }

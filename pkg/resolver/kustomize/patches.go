@@ -202,10 +202,11 @@ func steersIdentity(annotation string) bool {
 
 // identityPointers are the JSON pointer paths, as token lists, whose writing
 // can change an object's kind, name, namespace or origin annotation: those
-// fields and every object holding one. Writing an annotation that
+// fields and every object holding one, and its apiVersion, by which later
+// patches select it. Writing an annotation that
 // steersIdentity can too.
 var identityPointers = [][]string{
-	{}, {"kind"}, {"metadata"}, {"metadata", "name"}, {"metadata", "namespace"}, annotationsPointer,
+	{}, {"apiVersion"}, {kindField}, {metadataField}, {metadataField, "name"}, {metadataField, "namespace"}, annotationsPointer,
 }
 
 // annotationsPointer is the JSON pointer path, as a token list, of an

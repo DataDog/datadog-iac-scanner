@@ -199,6 +199,11 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			if err != nil {
 				continue
 			}
+			embedded, err := s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)
+			if err != nil {
+				continue
+			}
+			ignore = append(ignore, embedded...)
 			src.Path = name
 			src.Comments = &model.FileComments{
 				Commands:    s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
@@ -206,6 +211,26 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			}
 		}
 	}
+}
+
+// embeddedIgnoreLines returns the ignore lines of the patches a file holds as
+// text, which are not the holder's own comments: each is read from its patch,
+// put under a key so that a list of JSON patch operations is a document too,
+// one line down.
+func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded []model.KustomizePatchText,
+	maxResolverDepth int) ([]int, error) {
+	var ignore []int
+	for _, patch := range embedded {
+		wrapped := "patch:\n  " + strings.ReplaceAll(patch.Text, "\n", "\n  ")
+		lines, err := s.getOriginalIgnoreLines(ctx, name, []byte(wrapped), model.KindKUSTOMIZE, false, maxResolverDepth)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range lines {
+			ignore = append(ignore, patch.Offset+line-1)
+		}
+	}
+	return ignore, nil
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope

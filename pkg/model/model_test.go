@@ -297,6 +297,10 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: []KustomizePatchNode{set(sc, 1, 5)}, q: privileged, verdict: PatchUnknown,
 		},
 		"a JSON patch token for a position": {nodes: []KustomizePatchNode{set(under(number(0), key("image")), 1, 2)}, q: under(index(0), key("image")), verdict: PatchWritten, line: 2},
+		"a JSON patch position written with a leading zero": {
+			nodes: []KustomizePatchNode{set(under(KustomizePatchStep{Kind: PatchNumber, Key: "01", Index: 1}, key("image")), 1, 2)},
+			q:     under(index(1), key("image")), verdict: PatchWritten, line: 2,
+		},
 		"a JSON patch token for a key":      {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
 		"an element a patch cannot tell":    {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
 		"a key against an element":          {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},

@@ -40,6 +40,24 @@ type patchWriter struct {
 	// nil for a kind Kustomize has none of.
 	rendered map[string]any
 	schema   *openapi.ResourceSchema
+	// metadataWritten is set once a patch, applied to the object or not, may
+	// write labels or annotations: one that applies may change what the
+	// object answers a selector, one that does not may have, while
+	// Kustomize applied it, matched labels the object no longer has.
+	metadataWritten bool
+	// keyed are the lists whose elements strategic merge patches were matched
+	// to by merge-key values in the rendered object.
+	keyed []keyedList
+}
+
+// keyedList is a list of path a strategic merge patch of group merged
+// elements into by keys.
+type keyedList struct {
+	path  []model.KustomizePatchStep
+	keys  []string
+	group int
+	file  string
+	root  bool
 }
 
 // patchWrites returns the nodes the patches of chain write in rs, which
@@ -75,14 +93,42 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 			return nil, false
 		}
 	}
-	if w.selectsByMetadata && (metadata || w.writesMetadata()) {
+	if w.selectsByMetadata && (metadata || w.metadataWritten) {
 		return nil, false
 	}
+	w.rekeyed()
 	if len(w.out.Nodes) > maxPatchNodes {
 		return nil, false
 	}
 	w.pinElements(obj)
 	return w.out, true
+}
+
+// rekeyed makes unknown the lists strategic merge patches merged elements
+// into by keys whose values another patch may have changed since: its matches
+// in the rendered object may name other elements than it merged into.
+func (w *patchWriter) rekeyed() {
+	for i := range w.keyed {
+		list := &w.keyed[i]
+		for _, n := range w.out.Nodes {
+			if n.Group != list.group && changesKey(n.Path, list) {
+				w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+					Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
+				})
+				break
+			}
+		}
+	}
+}
+
+// changesKey reports whether a node at path may write a merge key of an
+// element of list: the key itself, or the whole element.
+func changesKey(path []model.KustomizePatchStep, list *keyedList) bool {
+	at := len(list.path)
+	if len(path) <= at || !model.Overlaps(path[:at], list.path) {
+		return false
+	}
+	return len(path) == at+1 || path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, path[at+1].Key)
 }
 
 // pinElements tells, from the rendered object obj, the name of the list
@@ -247,7 +293,8 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 		}
 		holder = w.r.canonical(filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)))
 		src := w.source(holder, body)
-		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, body) }, true
+		count := len(*utils.SplitLines(body))
+		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, count) }, true
 	}
 	content, served := w.r.Source(kust)
 	if text == "" || !served {
@@ -255,18 +302,30 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 	}
 	src := w.source(kust, string(content))
 	// A literal block scalar holds the patch verbatim from the line after its
-	// indicator; any other style folds or escapes it. Kustomize refuses a
-	// patch that trimming would shift.
+	// indicator, text from where trimming left it; any other style folds or
+	// escapes it.
 	start := -1
 	if at != nil && at.Kind == yaml.ScalarNode && at.Style == yaml.LiteralStyle {
-		start = at.Line
+		if i := strings.Index(at.Value, text); i >= 0 {
+			start = at.Line + strings.Count(at.Value[:i], "\n")
+			src.Embedded = appendEmbedded(src.Embedded, model.KustomizePatchText{Offset: start, Text: text})
+		}
 	}
+	count := len(*utils.SplitLines(text))
 	return text, kust, func(n int) int {
 		if start < 0 {
 			return 0
 		}
-		return fileLine(src.Lines, start+n, n, text)
+		return fileLine(src.Lines, start+n, n, count)
 	}, true
+}
+
+// appendEmbedded adds text to the patches embedded in a file, once.
+func appendEmbedded(embedded []model.KustomizePatchText, text model.KustomizePatchText) []model.KustomizePatchText {
+	if slices.Contains(embedded, text) {
+		return embedded
+	}
+	return append(embedded, text)
 }
 
 // source returns the shared source of file.
@@ -279,10 +338,10 @@ func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
 	return src
 }
 
-// fileLine returns line at of file lines, which holds line n of text: 0 when
-// either has no such line.
-func fileLine(lines []string, at, n int, text string) int {
-	if n < 1 || n > len(*utils.SplitLines(text)) || at < 1 || at > len(lines) {
+// fileLine returns line at of file lines, which holds line n of a text of
+// count lines: 0 when either has no such line.
+func fileLine(lines []string, at, n, count int) int {
+	if n < 1 || n > count || at < 1 || at > len(lines) {
 		return 0
 	}
 	return at
@@ -306,17 +365,41 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		switch {
 		case !known:
 			return false
-		case !applies:
-			continue
-		case target != nil && !sameAPIVersion(patch, w.target):
+		case applies && target != nil && !sameAPIVersion(patch, w.target):
 			// A targeted patch writes the apiVersion it holds.
 			return false
 		}
-		w.group++
-		n := nodeWriter{w: w, file: holder, line: line, root: root}
+		n := w.nodeWriter(holder, line, root, applies)
 		n.strategicDocument(docs[i])
+		w.recorded(n, applies)
 	}
 	return true
+}
+
+// nodeWriter returns the writer of a new patch's nodes: into the object's
+// when the patch applies to it, else apart.
+func (w *patchWriter) nodeWriter(file string, line func(int) int, root, applies bool) *nodeWriter {
+	w.group++
+	out := w.out
+	if !applies {
+		out = &model.KustomizePatches{}
+	}
+	return &nodeWriter{w: w, out: out, first: len(out.Nodes), file: file, line: line, root: root}
+}
+
+// recorded notes whether the patch n wrote may write labels or annotations.
+func (w *patchWriter) recorded(n *nodeWriter, applies bool) {
+	probe := &model.KustomizePatches{Nodes: n.out.Nodes}
+	if applies {
+		probe.Nodes = n.out.Nodes[n.first:]
+	}
+	for _, q := range [][]model.KustomizePatchStep{
+		{{Key: metadataField}, {Key: "labels"}}, {{Key: metadataField}, {Key: "annotations"}},
+	} {
+		if v, _ := probe.Locate(q); v != model.PatchUntouched {
+			w.metadataWritten = true
+		}
+	}
 }
 
 // applies reports whether a strategic merge patch applies to the object: as
@@ -355,9 +438,6 @@ func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *ty
 	if !known {
 		return false
 	}
-	if !applies {
-		return true
-	}
 	ops, err := jsonPatchFromBytes(body)
 	if err != nil {
 		return false
@@ -367,26 +447,13 @@ func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *ty
 		return false
 	}
 	for i, op := range ops {
-		w.group++
-		n := nodeWriter{w: w, file: holder, line: line, root: root}
+		n := w.nodeWriter(holder, line, root, applies)
 		if !n.operation(op, docs[0].Content[i]) {
 			return false
 		}
+		w.recorded(n, applies)
 	}
 	return true
-}
-
-// writesMetadata reports whether a patch may write labels or annotations.
-func (w *patchWriter) writesMetadata() bool {
-	labels := []model.KustomizePatchStep{{Key: metadataField}, {Key: "labels"}}
-	annotations := []model.KustomizePatchStep{{Key: metadataField}, {Key: "annotations"}}
-	probe := &model.KustomizePatches{Nodes: w.out.Nodes}
-	for _, q := range [][]model.KustomizePatchStep{labels, annotations} {
-		if v, _ := probe.Locate(q); v != model.PatchUntouched {
-			return true
-		}
-	}
-	return false
 }
 
 // patchDocuments decodes the documents of a patch Kustomize keeps: not empty
@@ -412,10 +479,13 @@ func patchDocuments(body string) ([]*yaml.Node, bool) {
 
 // nodeWriter records the nodes of one patch.
 type nodeWriter struct {
-	w    *patchWriter
-	file string
-	line func(int) int
-	root bool
+	w   *patchWriter
+	out *model.KustomizePatches
+	// first is the index in out of the patch's first node.
+	first int
+	file  string
+	line  func(int) int
+	root  bool
 }
 
 func (n *nodeWriter) add(path []model.KustomizePatchStep, kind model.KustomizePatchNodeKind, at int) {
@@ -423,13 +493,13 @@ func (n *nodeWriter) add(path []model.KustomizePatchStep, kind model.KustomizePa
 	if kind != model.PatchOpaque && at > 0 {
 		line = n.line(at)
 	}
-	n.w.out.Nodes = append(n.w.out.Nodes, model.KustomizePatchNode{
+	n.out.Nodes = append(n.out.Nodes, model.KustomizePatchNode{
 		Path: path, Kind: kind, Group: n.w.group, File: n.file, Line: line, Root: n.root,
 	})
 }
 
 func (n *nodeWriter) reorders(path []model.KustomizePatchStep) {
-	n.w.out.Reordered = append(n.w.out.Reordered, model.KustomizePatchList{Path: path, Group: n.w.group})
+	n.out.Reordered = append(n.out.Reordered, model.KustomizePatchList{Path: path, Group: n.w.group})
 }
 
 // strategicDocument records a strategic merge patch document. Its kind,
@@ -503,6 +573,7 @@ func (n *nodeWriter) strategicList(key, value *yaml.Node, path []model.Kustomize
 	case len(value.Content) > 0 && allMappings(value) && len(keys) > 0:
 		n.add(path, model.PatchMerge, key.Line)
 		list, _ := renderedAt(n.w.rendered, path).([]any)
+		n.w.keyed = append(n.w.keyed, keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
 		for _, item := range value.Content {
 			element := appendStep(path, mergedElement(list, item, keys))
 			if !slices.Contains(keys, "name") && mappingValue(item, "name") != nil {

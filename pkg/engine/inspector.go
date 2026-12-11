@@ -1857,7 +1857,9 @@ func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
 		return []string{v.FileName}
 	}
 	paths := file.KnownPaths()
-	if file.TerragruntTranslation != nil && v.FileName != "" && !slices.Contains(paths, v.FileName) {
+	// A Terragrunt unit's finding on a file it reads, and a Kustomize finding
+	// in a patch, answer to the file they are reported in too.
+	if (file.TerragruntTranslation != nil || file.Kustomize != nil) && v.FileName != "" && !slices.Contains(paths, v.FileName) {
 		paths = append(paths, v.FileName)
 	}
 	return paths

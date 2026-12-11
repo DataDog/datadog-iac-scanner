@@ -143,10 +143,15 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 				break
 			}
 			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchName, Key: name})
-		case selector:
+		case selector && i < len(segments)-1:
 			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
 		default:
-			steps = append(steps, keyStep(key))
+			// A last selector names the field it holds a value of.
+			if literal := resolvePlaceholders(key, values); literal != key {
+				steps = append(steps, model.KustomizePatchStep{Key: literal})
+			} else {
+				steps = append(steps, keyStep(key))
+			}
 		}
 		for _, n := range indexes {
 			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchIndex, Index: n})

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
@@ -1096,6 +1097,47 @@ func Test_E2EKustomize(t *testing.T) {
 		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
 		require.Equal(t, []kustomizeFinding{{"app/fix.yaml", "app", 12}}, got)
 		require.Equal(t, map[string]bool{"app/fix.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an ignore comment in an inline patch suppresses the finding it writes", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"app/kustomization.yaml": "resources:\n  - ../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n" +
+				"        # dd-iac-scan ignore-line\n        value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 9}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("a rule's path filters see the patch a finding is reported in", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		files := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"app/kustomization.yaml":  "resources:\n  - ../base\npatches:\n  - path: fix.yaml\n",
+			"app/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            privileged: true\n",
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}
+		reported := []kustomizeFinding{{"app/fix.yaml", "app", 11}}
+		for name, tc := range map[string]struct {
+			rule func(patch string) config.IacRuleConfig
+			want []kustomizeFinding
+		}{
+			"unfiltered":  {func(string) config.IacRuleConfig { return config.IacRuleConfig{} }, reported},
+			"ignored":     {func(patch string) config.IacRuleConfig { return config.IacRuleConfig{IgnorePaths: []string{patch}} }, nil},
+			"only listed": {func(patch string) config.IacRuleConfig { return config.IacRuleConfig{OnlyPaths: []string{patch}} }, reported},
+		} {
+			got, _, _ := scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+				p.Config.RuleConfigs = map[string]config.IacRuleConfig{
+					"kubernetes-container-is-privileged": tc.rule(filepath.Join(p.RepoPath, "app", "fix.yaml")),
+				}
+			})
+			require.Equal(t, tc.want, got, name)
+		}
 	})
 
 	t.Run("a source's directive still suppresses the finding a patch writes", func(t *testing.T) {
