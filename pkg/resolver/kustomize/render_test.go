@@ -4478,22 +4478,8 @@ func TestFragmentsReadWithinTheRendersBudget(t *testing.T) {
 	require.Equal(t, served, r.cache.served)
 	require.Equal(t, files, r.cache.files)
 
-	// What a file the renders read grew by since is charged.
-	f, err := os.OpenFile(filepath.Join(dir, "app", "kustomization.yaml"), os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = f.WriteString("# grown\n")
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
-	require.Nil(t, r.Fragments(context.Background(), dirs), "the other kustomization no longer fits")
-
-	// A file that shrank refunds nothing.
-	kust := filepath.Join(dir, "app", "kustomization.yaml")
-	require.NoError(t, os.WriteFile(kust, []byte("resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n# padding\n"), 0o600))
-	r = NewRenderer(nil, dir, 5<<20)
-	_, err = r.Plan(context.Background(), dirs, nil)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(kust, []byte("resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n"), 0o600))
-	r.cache.served = maxServedBytes - int64(len(other)) + 1
+	// One byte less and the other kustomization does not fit.
+	r.cache.served++
 	require.Nil(t, r.Fragments(context.Background(), dirs), "the other kustomization does not fit")
 
 	r = NewRenderer(nil, dir, 5<<20)
@@ -4647,4 +4633,180 @@ func (s *stallOn) ReadFile(name string) ([]byte, error) {
 		s.mu.Unlock()
 	}
 	return b, err
+}
+
+func TestFragmentsNeedWhatThePlanSaw(t *testing.T) {
+	const kustomization = "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n"
+	for name, edit := range map[string]string{
+		// Same size: only the bytes tell.
+		"the roles swapped":       "resources:\n  - replicas.yaml\npatches:\n  - path: deploy.yaml\n",
+		"a resource made a patch": "patches:\n  - path: deploy.yaml\n  - path: replicas.yaml\n",
+		"the kustomization gone":  "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"app/kustomization.yaml": kustomization,
+				"app/deploy.yaml":        deployment,
+				"app/replicas.yaml":      deployment,
+			})
+			dirs := []string{filepath.Join(dir, "app")}
+			kust := filepath.Join(dir, "app", "kustomization.yaml")
+			r := NewRenderer(nil, dir, 5<<20)
+			_, err := r.Plan(context.Background(), dirs, nil)
+			require.NoError(t, err)
+			if edit == "" {
+				require.NoError(t, os.Remove(kust))
+			} else {
+				require.NoError(t, os.WriteFile(kust, []byte(edit), 0o600))
+			}
+			// The plan scans as written whatever it saw a root list as a
+			// resource: a role read after the plan cannot drop it.
+			require.Nil(t, r.Fragments(context.Background(), dirs))
+		})
+	}
+
+	// A file grown past what the plan read is not read again: the budget
+	// charged it once, as it was.
+	dir := writeTree(t, map[string]string{"app/kustomization.yaml": kustomization, "app/replicas.yaml": deployment})
+	reads := &countReads{FS: vfs.Default()}
+	r := NewRenderer(reads, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "app")}
+	_, err := r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app", "kustomization.yaml"), []byte(kustomization+"# grown\n"), 0o600))
+	reads.n.Store(0)
+	require.Nil(t, r.Fragments(context.Background(), dirs))
+	require.Zero(t, reads.n.Load())
+
+	// A kustomization the plan never read is read as it is.
+	dir = writeTree(t, map[string]string{"app/kustomization.yaml": kustomization, "app/replicas.yaml": deployment})
+	r = NewRenderer(nil, dir, 5<<20)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "app", "kustomization.yaml"),
+		[]byte("patches:\n  - path: replicas.yaml\n"), 0o600))
+	require.Equal(t, map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}},
+		r.Fragments(context.Background(), []string{filepath.Join(dir, "app")}))
+}
+
+func TestReadsThroughARelinkedSpelling(t *testing.T) {
+	for name, target := range map[string]string{"outside the repository": "outside", "elsewhere inside it": "repo/decoy"} {
+		t.Run(name, func(t *testing.T) {
+			base := writeTree(t, map[string]string{
+				"repo/real/kustomization.yaml":  "resources:\n  - deploy.yaml\n",
+				"outside/kustomization.yaml":    "patches:\n  - path: deploy.yaml\n",
+				"repo/decoy/kustomization.yaml": "patches:\n  - path: deploy.yaml\n",
+			})
+			base, err := filepath.EvalSymlinks(base)
+			require.NoError(t, err)
+			repo := filepath.Join(base, "repo")
+			link := filepath.Join(repo, "link")
+			if err := os.Symlink(filepath.Join(repo, "real"), link); err != nil {
+				t.Skipf("symlink: %v", err)
+			}
+			a := &adapter{fsys: vfs.Default(), root: repo, reads: map[string]struct{}{}, cache: &sourceCache{
+				files: map[string][]byte{}, maxFile: 5 << 20, resolved: map[string]string{},
+			}}
+			// Met through the link: the cache keeps that spelling.
+			_, err = a.planRead(filepath.Join(link, "kustomization.yaml"))
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(link))
+			require.NoError(t, os.Symlink(filepath.Join(base, target), link))
+
+			// The spelling asked, its resolution cached before the relink.
+			_, err = a.planRead(filepath.Join(link, "kustomization.yaml"))
+			require.ErrorIs(t, err, errChanged, "a cached resolution is checked again")
+
+			for _, fresh := range []bool{false, true} {
+				if fresh {
+					// A cache that met the spelling before, as the pass's does.
+					a.cache = &sourceCache{files: map[string][]byte{}, maxFile: 5 << 20,
+						resolved: map[string]string{}, spelled: a.cache.spelled}
+				}
+				p := filepath.Join(repo, "real", "kustomization.yaml")
+				_, ok := a.resolve(p)
+				require.False(t, ok, "confinement holds for the path read, not the one asked")
+				_, err := a.planRead(p)
+				var changed *planReadError
+				require.ErrorAs(t, err, &changed, "a file that may exist elsewhere is not absent")
+				require.ErrorIs(t, err, errChanged)
+			}
+		})
+	}
+}
+
+func TestFragmentsReadNoRelinkedSpelling(t *testing.T) {
+	repo := writeTree(t, map[string]string{
+		"app/kustomization.yaml":       "resources:\n  - ../link\n",
+		"real/kustomization.yaml":      "resources:\n  - cm.yaml\n",
+		"real/cm.yaml":                 "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n",
+		"real/sub/kustomization.yaml":  "resources:\n  - deploy.yaml\n",
+		"real/sub/deploy.yaml":         deployment,
+		"decoy/kustomization.yaml":     "resources:\n  - cm.yaml\n",
+		"decoy/sub/kustomization.yaml": "patches:\n  - path: deploy.yaml\n",
+	})
+	repo, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	link := filepath.Join(repo, "link")
+	if err := os.Symlink(filepath.Join(repo, "real"), link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	r := NewRenderer(nil, repo, 5<<20)
+	dirs := []string{filepath.Join(repo, "app")}
+	_, err = r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	// The link now leads to a kustomization with the bytes the plan read,
+	// beside one that would make real/sub/deploy.yaml a patch.
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(filepath.Join(repo, "decoy"), link))
+	require.Nil(t, r.Fragments(context.Background(), dirs), "real is no longer where its spelling leads")
+}
+
+// countReads counts the files read through it.
+type countReads struct {
+	vfs.FS
+	n atomic.Int64
+}
+
+func (c *countReads) ReadFile(name string) ([]byte, error) {
+	c.n.Add(1)
+	return c.FS.ReadFile(name)
+}
+
+func TestFragmentPassReadsNoRelinkedDirectory(t *testing.T) {
+	for name, target := range map[string]string{"outside the repository": "outside", "elsewhere inside it": "repo/decoy"} {
+		t.Run(name, func(t *testing.T) {
+			base := writeTree(t, map[string]string{
+				"repo/a/kustomization.yaml":     "resources:\n  - deploy.yaml\n",
+				"repo/a/deploy.yaml":            deployment,
+				"outside/kustomization.yaml":    "patches:\n  - path: deploy.yaml\n",
+				"outside/deploy.yaml":           deployment,
+				"repo/decoy/kustomization.yaml": "patches:\n  - path: deploy.yaml\n",
+				"repo/decoy/deploy.yaml":        deployment,
+			})
+			base, err := filepath.EvalSymlinks(base)
+			require.NoError(t, err)
+			repo := filepath.Join(base, "repo")
+			dir := filepath.Join(repo, "a")
+			r := NewRenderer(nil, repo, 5<<20)
+			_, err = r.Plan(context.Background(), []string{dir}, nil)
+			require.NoError(t, err)
+			// The renderer resolved a/ while it was a directory, and so did a
+			// pass already running.
+			deploy := filepath.Join(dir, "deploy.yaml")
+			_, ok := r.Canonical(deploy)
+			require.True(t, ok)
+			a := (&fragmentPass{fsys: vfs.Default(), root: repo, cache: r.cache}).adapter()
+			_, ok = a.resolve(deploy)
+			require.True(t, ok)
+			require.NoError(t, os.RemoveAll(dir))
+			if err := os.Symlink(filepath.Join(base, target), dir); err != nil {
+				t.Skipf("symlink: %v", err)
+			}
+			require.Nil(t, r.Fragments(context.Background(), []string{dir}),
+				"what the plan saw a/ list is no longer where the pass reads")
+			// The pass resolves every path as it uses it.
+			got, ok := a.resolve(deploy)
+			require.Equal(t, target != "outside", ok, got)
+			require.NotEqual(t, deploy, got)
+		})
+	}
 }

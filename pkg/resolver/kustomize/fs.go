@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"os"
@@ -54,12 +55,29 @@ type sourceCache struct {
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
-	// transient makes loadForPlan count the bytes it serves without keeping
-	// them in files. counted holds the sizes another cache already charged,
-	// so serving such a file again charges only what it grew by.
+	// transient makes resolveBoth resolve every path afresh, and loadForPlan
+	// count the bytes it serves without keeping them in files. seen holds
+	// the files another cache already served, as it served them: serving one
+	// again charges nothing, and fails unless the file is still what that
+	// cache served.
 	transient bool
-	counted   map[string]int64
+	seen      map[string]servedFile
+	// read holds the files planRead served: the kustomizations the planner
+	// read, which the renders read in turn. A transient cache records in it
+	// those it reads, and in want those another cache read: the pass must
+	// read each again, unchanged, since what they listed decided what the
+	// renders did not replace.
+	read, want map[string]struct{}
 }
+
+// servedFile identifies the bytes a cache served for a file.
+type servedFile struct {
+	size int64
+	sum  [sha256.Size]byte
+}
+
+// errChanged is a file that is no longer what another cache served.
+var errChanged = errors.New("file changed during the scan")
 
 // adapter exposes a vfs.FS to Kustomize as a read-only filesystem confined to
 // root. One adapter serves one render; reads are recorded in its read set.
@@ -102,22 +120,44 @@ func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 	a.cache.mu.Lock()
 	resolved, cached := a.cache.resolved[orig]
 	a.cache.mu.Unlock()
+	// The fragment pass resolves few paths, after the renders: each is
+	// resolved as it is used, not as it was first.
+	cached = cached && !a.cache.transient
 	if !cached {
-		if resolved, err := vfs.RealPath(a.fsys, orig); err == nil {
-			abs = resolved
-		} else if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(orig)); err == nil {
-			abs = filepath.Join(resolved, filepath.Base(orig))
-		}
+		abs = a.realPath(orig)
 		a.cache.mu.Lock()
 		a.cache.resolved[orig] = abs
 		a.cache.mu.Unlock()
 	} else {
 		abs = resolved
 	}
-	if abs != a.root && !strings.HasPrefix(abs, a.root+string(filepath.Separator)) {
+	if !a.inside(abs) {
 		return "", abs, false
 	}
-	return a.spell(orig, abs), abs, true
+	lookup = a.spell(orig, abs)
+	// A spelling saved or cached earlier may have been relinked since:
+	// confinement holds for the path read, so it must still lead to abs.
+	if lookup != abs && (cached || lookup != orig) && a.realPath(lookup) != abs {
+		return "", abs, false
+	}
+	return lookup, abs, true
+}
+
+// realPath returns the symlink-free form of p, or of its directory joined to
+// its name when p names no file.
+func (a *adapter) realPath(p string) string {
+	if resolved, err := vfs.RealPath(a.fsys, p); err == nil {
+		return resolved
+	}
+	if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(p)); err == nil {
+		return filepath.Join(resolved, filepath.Base(p))
+	}
+	return p
+}
+
+// inside reports whether the canonical path abs lies inside the confinement root.
+func (a *adapter) inside(abs string) bool {
+	return abs == a.root || strings.HasPrefix(abs, a.root+string(filepath.Separator))
 }
 
 // spell returns the spelling to read orig through, given its canonical form.
@@ -258,10 +298,23 @@ func (a *adapter) load(abs, lookup string, kustomization bool) ([]byte, error) {
 // planRead reads p for the planner: see Renderer.BoundedRead.
 func (a *adapter) planRead(p string) ([]byte, error) {
 	lookup, abs, ok := a.resolveBoth(p)
-	if !ok {
-		return nil, fs.ErrNotExist
+	switch {
+	case ok:
+		content, err := a.loadForPlan(abs, lookup)
+		if err == nil {
+			a.cache.mu.Lock()
+			if a.cache.read == nil {
+				a.cache.read = map[string]struct{}{}
+			}
+			a.cache.read[abs] = struct{}{}
+			a.cache.mu.Unlock()
+		}
+		return content, err
+	case a.inside(abs):
+		// Its spelling was relinked: the file may exist, elsewhere.
+		return nil, &planReadError{err: errChanged}
 	}
-	return a.loadForPlan(abs, lookup)
+	return nil, fs.ErrNotExist
 }
 
 // loadForPlan serves bounded raw bytes so planning can inspect local children
@@ -273,30 +326,44 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 	if content, ok := c.files[abs]; ok {
 		return content, nil
 	}
+	if want, seen := c.seen[abs]; seen {
+		return a.reread(lookup, want)
+	}
 	info, err := a.fsys.Stat(lookup)
-	if err != nil {
-		if isAbsent(err) {
-			return nil, fs.ErrNotExist
-		}
+	switch {
+	case err != nil && isAbsent(err):
+		return nil, fs.ErrNotExist
+	case err != nil:
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
+	case !info.Mode().IsRegular(), info.Size() > c.maxFile:
 		return nil, errRefused
-	}
-	if info.Size() > c.maxFile {
-		return nil, errRefused
-	}
-	charged := c.counted[abs]
-	if c.served+info.Size()-charged > maxServedBytes {
+	case c.served+info.Size() > maxServedBytes:
 		return nil, errRefused
 	}
 	content, err := a.fsys.ReadFile(lookup)
 	if err != nil {
 		return nil, &planReadError{err: err}
 	}
-	c.served += max(int64(len(content))-charged, 0)
+	c.served += int64(len(content))
 	if !c.transient {
 		c.files[abs] = content
+	}
+	return content, nil
+}
+
+// reread serves again a file another cache served, charging nothing, and
+// fails unless it is still the file that cache served. a.cache.mu is held.
+func (a *adapter) reread(lookup string, want servedFile) ([]byte, error) {
+	info, err := a.fsys.Stat(lookup)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != want.size {
+		return nil, &planReadError{err: errChanged}
+	}
+	content, err := a.fsys.ReadFile(lookup)
+	if err != nil {
+		return nil, &planReadError{err: err}
+	}
+	if sha256.Sum256(content) != want.sum {
+		return nil, &planReadError{err: errChanged}
 	}
 	return content, nil
 }

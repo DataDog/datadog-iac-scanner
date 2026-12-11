@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io/fs"
 	"maps"
@@ -65,28 +66,46 @@ func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
 		// A path skipped after the end could have kept a file.
 		return nil
 	}
+	a.cache.mu.Lock()
+	defer a.cache.mu.Unlock()
+	for f := range a.cache.want {
+		if _, ok := a.cache.read[f]; !ok {
+			// Moved or relinked since: what it listed is unread.
+			return nil
+		}
+	}
 	return fragments
 }
 
 // adapter returns the pass's adapter and lets go of the renderer's cache. The
-// adapter keeps no bytes, so a kustomization the renders read is read again,
-// though charged once against the budget they left, and through the symlinked
-// spellings they met: a view may serve it only there. Its lock is its own,
-// held while it reads, so a read of the pass that never returns leaves
+// adapter keeps no bytes, so a kustomization the planner or the renders read
+// is read again, though charged once against the budget they left, and
+// through the symlinked spellings they met: a view may serve it only there.
+// It keeps their digests instead: a file they read that changed since, or is
+// gone, is unreadable to the pass, and a kustomization the planner read that
+// the pass does not read again, as a relink leaves, makes it drop nothing:
+// what such a file listed decided what stays in the raw scan. Its lock is its
+// own, held while it reads, so a read of the pass that never returns leaves
 // Source and Release free; a render's own stalled read does not.
 func (p *fragmentPass) adapter() *adapter {
 	c := p.cache
 	p.cache = nil
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	counted := make(map[string]int64, len(c.files))
+	seen := make(map[string]servedFile, len(c.files))
 	for f, content := range c.files {
-		counted[f] = int64(len(content))
+		seen[f] = servedFile{size: int64(len(content)), sum: sha256.Sum256(content)}
+	}
+	want := map[string]struct{}{}
+	for f := range c.read {
+		if _, ok := seen[f]; ok {
+			want[f] = struct{}{}
+		}
 	}
 	return &adapter{fsys: p.fsys, root: p.root, reads: map[string]struct{}{}, cache: &sourceCache{
 		files: map[string][]byte{}, kusts: map[string]*types.Kustomization{}, served: c.served,
 		maxFile: c.maxFile, resolved: map[string]string{}, spelled: maps.Clone(c.spelled),
-		transient: true, counted: counted,
+		transient: true, seen: seen, want: want,
 	}}
 }
 
