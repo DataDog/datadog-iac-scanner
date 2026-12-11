@@ -146,10 +146,25 @@ func ChartRoots(paths []string) []string {
 // ExcludesAny reports whether ignore-paths or only-paths leave out a file known
 // by paths, as PathFilter.ExcludesAny does for the disk provider.
 func (m *MemorySourceProvider) ExcludesAny(paths ...string) bool {
+	return NewPatternFilter(m.ignorePaths, m.onlyPaths).ExcludesAny(paths...)
+}
+
+// PatternFilter applies ignore-paths and only-paths patterns as text, without reading the disk.
+type PatternFilter struct {
+	ignorePaths, onlyPaths []string
+}
+
+// NewPatternFilter returns the filter of the given ignore-paths and only-paths patterns.
+func NewPatternFilter(ignorePaths, onlyPaths []string) *PatternFilter {
+	return &PatternFilter{ignorePaths: ignorePaths, onlyPaths: onlyPaths}
+}
+
+// ExcludesAny reports whether the patterns leave out a file known by paths.
+func (f *PatternFilter) ExcludesAny(paths ...string) bool {
 	return pathutil.ExcludedAny(paths,
-		func(p string) bool { return pathutil.Excluded(p, m.ignorePaths, nil) },
-		func(p string) bool { return !pathutil.Excluded(p, nil, m.onlyPaths) },
-		len(m.onlyPaths) > 0)
+		func(p string) bool { return pathutil.Excluded(p, f.ignorePaths, nil) },
+		func(p string) bool { return !pathutil.Excluded(p, nil, f.onlyPaths) },
+		len(f.onlyPaths) > 0)
 }
 
 // ReadFile reads a pushed file through the provider's FS.

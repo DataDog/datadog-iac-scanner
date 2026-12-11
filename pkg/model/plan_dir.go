@@ -7,9 +7,7 @@ package model
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -108,34 +106,27 @@ func (d *PlanDir) MaxFileSize(path string, maxFileSize int) int {
 	return maxFileSize
 }
 
-// Scope adds the plan directory, and the target it is walked at, to non-empty global
-// only-paths given as absolute paths. Ignore-paths still apply to it.
-func (d *PlanDir) Scope(onlyPaths []string) []string {
-	if d == nil || len(onlyPaths) == 0 {
-		return onlyPaths
+// Contains reports whether the absolute path lies in the plan directory, or in the target
+// it is walked at. It reads nothing from disk.
+func (d *PlanDir) Contains(path string) bool {
+	if d == nil {
+		return false
 	}
-	out := slices.Clip(onlyPaths)
-	for _, p := range []string{d.abs, d.walked} {
-		if p != "" && !slices.Contains(out, p) {
-			out = append(out, p)
+	for _, dir := range []string{d.abs, d.walked} {
+		if dir == "" {
+			continue
+		}
+		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
-// CheckScope reports a plan directory that Scope could not keep in scope: path filters
-// expand glob characters, so its paths below the repository must hold none.
-func (d *PlanDir) CheckScope(onlyPaths []string) error {
-	if d == nil || len(onlyPaths) == 0 {
-		return nil
-	}
-	for _, rel := range []string{d.rel, d.walkedRel} {
-		if strings.ContainsAny(rel, "*?[") {
-			return fmt.Errorf("plan directory %q contains a glob character (*, ? or [), "+
-				"which only-paths cannot keep in scope", rel)
-		}
-	}
-	return nil
+// HoldsPlan reports whether the absolute path lies in the plan directory with the
+// extension of a Terraform plan: .json, not .tf.json.
+func (d *PlanDir) HoldsPlan(path string) bool {
+	return d.Contains(path) && strings.HasSuffix(path, ".json") && !strings.HasSuffix(path, ".tf.json")
 }
 
 // ReportedPath strips the plan directory, or the target it is walked at, from a

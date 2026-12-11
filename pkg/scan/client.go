@@ -144,15 +144,15 @@ type Client struct {
 	kustomizeRoots []string
 	// kustomizeFileTargets is whether the scan was pointed at files.
 	kustomizeFileTargets bool
-	// walkScopeExcludes are the scan scope's own exclusions (gitignore,
-	// exclude, only), without parser-ineligible content.
+	// walkScopeExcludes are the scan scope's own exclusions (gitignore), without
+	// parser-ineligible content.
 	walkScopeExcludes []string
-	// chartFilter holds the user's own path filters. The analyzer's exclusions
-	// also list raw templates it does not classify and gitignored files, whose
-	// rendered documents are still scanned.
-	chartFilter *provider.PathFilter
-	// reportFilter is chartFilter plus the files discovery skipped by .gitignore;
-	// it drops findings reported on such files.
+	// pathFilter holds the configuration's path filters.
+	pathFilter provider.FileFilter
+	// outOfScope reports the files pathFilter excludes; nil when unset.
+	outOfScope func(path string) bool
+	// reportFilter holds the configuration's path filters plus the files discovery
+	// skipped by .gitignore; it drops findings reported on such files.
 	reportFilter *provider.PathFilter
 	contentCache map[string][]byte
 	// inventory is set while a scan that asked for an inventory runs.
