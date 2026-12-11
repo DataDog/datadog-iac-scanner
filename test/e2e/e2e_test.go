@@ -1216,6 +1216,19 @@ func Test_E2EKustomize(t *testing.T) {
 		})
 	}
 
+	t.Run("a patch in a directory only an unrendered root reaches through an undecodable kustomization is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../child/privileged.yaml\n",
+			"overlays/edge/kustomization.yaml":  "resources:\n  - ../../child\n  - https://example.invalid/extra.yaml\n",
+			// Kustomize refuses it, so no render builds this directory.
+			"child/kustomization.yaml": "resorces:\n  - x.yaml\n",
+			"child/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"child/privileged.yaml", "", 11})
+	})
+
 	t.Run("a patch of a kustomization linked to an ordinary file name is not scanned as a manifest", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",

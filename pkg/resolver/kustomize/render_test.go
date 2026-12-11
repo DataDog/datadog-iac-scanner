@@ -2012,6 +2012,18 @@ func TestPlanFragmentsOfUnrenderedRoots(t *testing.T) {
 	}, got)
 }
 
+func TestPlanRecordsUndecodableDirectoriesOfAnUnrenderedRoot(t *testing.T) {
+	dir, roots := planTree(t, map[string]string{
+		"head/kustomization.yaml":  "resources: [../child, https://example.invalid/x.yaml]\n",
+		"child/kustomization.yaml": "resorces: [x.yaml]\n",
+	})
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	// Closure has no node for a kustomization Kustomize cannot decode.
+	require.NotContains(t, roots[0].Closure, filepath.Join(dir, "child"))
+	require.Contains(t, roots[0].Undecoded, filepath.Join(dir, "child"))
+}
+
 func TestPlanChainOnlyAChartEntersIsPlannedOnce(t *testing.T) {
 	// The names sort leaf first, so planning in name order would plan every
 	// node of the chain and keep the nodes below each once more.

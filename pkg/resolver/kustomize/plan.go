@@ -116,6 +116,9 @@ type PlannedRoot struct {
 	// cannot be rendered leaves them to the raw scan too, even when another
 	// root's render read them: no render reports what they set for this root.
 	Fragments map[string]struct{}
+	// Undecoded holds the directories of the kustomizations the render cannot
+	// build, which Closure leaves out: no render covers what they list.
+	Undecoded map[string]struct{}
 	// steps counts the nodes visited and the edges examined while planning
 	// the root's closure.
 	steps int
@@ -321,7 +324,7 @@ func isComponent(k *types.Kustomization) bool {
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool), visited map[string]bool) PlannedRoot {
 	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
-		Fragments: map[string]struct{}{}}
+		Fragments: map[string]struct{}{}, Undecoded: map[string]struct{}{}}
 	if !planClosure(dir, kusts, canonical, &root, visited) {
 		root.Skip = ReasonPlanSkip
 	}
@@ -461,7 +464,7 @@ func localFiles(dir string, entries []string, canonical func(string) (string, bo
 		path := filepath.FromSlash(entry)
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
-		} else if filepath.VolumeName(path) != filepath.VolumeName(dir) {
+		} else if !strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(dir)) {
 			// Resolving a path on another volume, a network share on Windows,
 			// would reach out of the checkout before confinement is checked.
 			continue
@@ -484,7 +487,7 @@ func planClosure(dir string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
-		closure: root.Closure, files: root.Files, fragments: root.Fragments, steps: &root.steps,
+		closure: root.Closure, files: root.Files, fragments: root.Fragments, undecoded: root.Undecoded, steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
 	valid := planner.walk(dir, Affixes{})
@@ -504,6 +507,7 @@ type closurePlanner struct {
 	closure   map[string]Affixes
 	files     map[string]struct{}
 	fragments map[string]struct{}
+	undecoded map[string]struct{}
 	steps     *int
 	state     map[string]uint8 // 1 visiting, 2 done
 	postorder []string
@@ -519,6 +523,9 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	}
 	*p.steps++
 	node := p.kusts[dir]
+	if node.k == nil {
+		p.undecoded[dir] = struct{}{}
+	}
 	p.state[dir] = 1
 	affixes := outer
 	if node.k != nil {

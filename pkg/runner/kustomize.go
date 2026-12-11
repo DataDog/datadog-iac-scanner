@@ -275,6 +275,9 @@ func (c *consumption) unrendered(root kustomize.PlannedRoot) {
 	for dir := range root.Closure {
 		c.shared[absPath(dir)] = struct{}{}
 	}
+	for dir := range root.Undecoded {
+		c.shared[absPath(dir)] = struct{}{}
+	}
 	for file := range root.Files {
 		c.sharedFiles[absPath(file)] = struct{}{}
 	}

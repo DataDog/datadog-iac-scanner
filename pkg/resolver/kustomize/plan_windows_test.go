@@ -17,7 +17,8 @@ func TestLocalFilesSkipsEntriesOnAnotherVolume(t *testing.T) {
 		resolved = append(resolved, p)
 		return p, true
 	}
-	got := localFiles(`C:\repo\overlay`, []string{"//host/share/p.yaml", `\\host\share\q.yaml`, `D:\other\r.yaml`, `C:\repo\abs.yaml`}, canonical)
-	require.Equal(t, []string{`C:\repo\abs.yaml`}, got)
-	require.Equal(t, []string{`C:\repo\abs.yaml`}, resolved)
+	got := localFiles(`C:\repo\overlay`, []string{"//host/share/p.yaml", `\\host\share\q.yaml`, `D:\other\r.yaml`, `C:\repo\abs.yaml`, `c:\repo\lower.yaml`}, canonical)
+	// Drive letters compare regardless of case.
+	require.Equal(t, []string{`C:\repo\abs.yaml`, `c:\repo\lower.yaml`}, got)
+	require.Equal(t, got, resolved)
 }
