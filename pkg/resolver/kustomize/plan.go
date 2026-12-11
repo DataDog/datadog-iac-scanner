@@ -239,6 +239,28 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 		}
 		out = append(out, planRoot(node, display[node], kusts, canonical, visited))
 	}
+	unreached, err := planUnreached(ctx, known, display, charts, kusts, canonical, referenced, visited)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, unreached...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
+	if err := ctx.Err(); err != nil {
+		// The context ended while the last root was planned: its closure may be
+		// cut short, and a skipped root is never rendered to report a timeout.
+		return nil, err
+	}
+	return out, nil
+}
+
+// planUnreached plans the referenced directories no root reaches as skipped
+// roots. The tops of the chains, those no other unreached directory
+// references, come first, so each chain is planned once from its top whatever
+// the names of its directories; what remains, the members of cycles, follows in
+// name order.
+func planUnreached(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool),
+	referenced, visited map[string]bool) ([]PlannedRoot, error) {
 	var unreached []string
 	for node := range known {
 		if referenced[node] && !visited[node] && !charts[node] && !isComponent(kusts[node].k) {
@@ -246,7 +268,24 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 		}
 	}
 	sort.Strings(unreached)
+	inner := map[string]bool{}
 	for _, node := range unreached {
+		for _, child := range canonicalChildren(node, kusts[node].refs.dependencies, canonical) {
+			if child != node {
+				inner[child] = true
+			}
+		}
+	}
+	order := make([]string, 0, len(unreached))
+	for _, wantInner := range [...]bool{false, true} {
+		for _, node := range unreached {
+			if inner[node] == wantInner {
+				order = append(order, node)
+			}
+		}
+	}
+	var out []PlannedRoot
+	for _, node := range order {
 		if visited[node] {
 			continue
 		}
@@ -256,12 +295,6 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 		root := planRoot(node, display[node], kusts, canonical, visited)
 		root.Skip = ReasonPlanSkip
 		out = append(out, root)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
-	if err := ctx.Err(); err != nil {
-		// The context ended while the last root was planned: its closure may be
-		// cut short, and a skipped root is never rendered to report a timeout.
-		return nil, err
 	}
 	return out, nil
 }
@@ -428,6 +461,10 @@ func localFiles(dir string, entries []string, canonical func(string) (string, bo
 		path := filepath.FromSlash(entry)
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(dir, path)
+		} else if filepath.VolumeName(path) != filepath.VolumeName(dir) {
+			// Resolving a path on another volume, a network share on Windows,
+			// would reach out of the checkout before confinement is checked.
+			continue
 		}
 		if file, ok := canonical(path); ok {
 			out = append(out, file)

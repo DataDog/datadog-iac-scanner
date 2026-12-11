@@ -2012,6 +2012,22 @@ func TestPlanFragmentsOfUnrenderedRoots(t *testing.T) {
 	}, got)
 }
 
+func TestPlanChainOnlyAChartEntersIsPlannedOnce(t *testing.T) {
+	// The names sort leaf first, so planning in name order would plan every
+	// node of the chain and keep the nodes below each once more.
+	_, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../c-top]\n",
+		"c-top/kustomization.yaml":  "resources: [../b-mid]\n",
+		"b-mid/kustomization.yaml":  "resources: [../a-leaf]\n",
+		"a-leaf/kustomization.yaml": "resources: [deployment.yaml]\n",
+		"a-leaf/deployment.yaml":    "kind: Deployment\n",
+	}, "chart")
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	require.True(t, strings.HasSuffix(roots[0].Dir, "c-top"), roots[0].Dir)
+	require.Len(t, roots[0].Closure, 3)
+}
+
 func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
 	tests := []struct {
 		name     string
