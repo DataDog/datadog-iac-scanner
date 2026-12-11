@@ -54,7 +54,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		contextLogger.Debug().Msgf("Kustomize planning stopped, scanning as written: %v", planErr)
 	}
 
-	consumed := newConsumption(services)
+	consumed := newConsumption()
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
@@ -104,7 +104,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	logKustomizeSummary(ctx, stats.rendered, stats.docs, stats.mappingFailures,
 		reasons, safetyNetTripped, time.Since(start), stats.runNs, stats.mapNs, stats.storeNs, planDone.Sub(start))
 
-	kept, fragmentFiles := consumed.without(files)
+	kept, fragmentFiles := consumed.without(files, services)
 	if fragmentsErr != nil {
 		contextLogger.Info().Msgf("Kustomize patch files stay in the raw scan: %v", fragmentsErr)
 	} else {
@@ -261,7 +261,6 @@ func droppedSources(produced, stored []model.ResolvedHelm) map[string]struct{} {
 // raw scan depends on that entry's own platform, so a link classified as
 // another platform keeps its own scan.
 type consumption struct {
-	services []*Service
 	// read holds the files a successful render read and that stand for
 	// themselves in it; delivered those of them a stored document came from.
 	read, delivered map[string]struct{}
@@ -276,9 +275,8 @@ type consumption struct {
 	covered   map[string]struct{}
 }
 
-func newConsumption(services []*Service) *consumption {
+func newConsumption() *consumption {
 	return &consumption{
-		services:    services,
 		read:        map[string]struct{}{},
 		delivered:   map[string]struct{}{},
 		shared:      map[string]struct{}{},
@@ -329,51 +327,73 @@ func (c *consumption) rendered(generated map[string]struct{}, reads []string, pr
 // kustomization file a successful render read, and no unrendered root reaches it.
 func (c *consumption) allCovered(dirs []string) bool {
 	for _, d := range dirs {
-		if _, ok := c.covered[d]; !ok {
-			return false
-		}
-		if _, ok := c.shared[d]; ok {
+		if !has(c.covered, d) || has(c.shared, d) {
 			return false
 		}
 	}
 	return true
 }
 
-// without drops the entries the renders replace and the fragments: an entry
-// named as a kustomization whose file a render read, or an entry classified
-// Kubernetes whose file a render read or is a fragment. A fragment leaves the
-// raw scan only when every kustomization that names it is covered (see
-// allCovered); otherwise it is judged as any other file, as on main. Each entry is judged
-// by its own name and platform, not by those of the file it links to. The raw scan reads such an entry as a
-// manifest, which a fragment is not. A file in a directory an unrendered root
-// reaches is dropped only when a document of a render stands for it: otherwise
-// that root has no render to fall back on, and a render that removed its
-// objects or fields would hide what the scan without rendering reports.
-func (c *consumption) without(files []provider.InventoryFile) (kept []provider.InventoryFile, fragmentFiles int) {
+// fragmentDrops reports whether p is a fragment that every kustomization naming
+// it covers. A kustomization file is never a fragment, so the caller need not
+// check for one.
+func (c *consumption) fragmentDrops(p string) bool {
+	owners, ok := c.fragments[p]
+	return ok && c.allCovered(owners)
+}
+
+// reachedUnrendered reports whether an unrendered root reaches the directory of
+// p or lists p itself.
+func (c *consumption) reachedUnrendered(p string) bool {
+	return has(c.shared, filepath.Dir(p)) || has(c.sharedFiles, p)
+}
+
+// drops reports whether the raw scan leaves f, which is a Kubernetes file when
+// kubernetes is set. A kustomization is dropped once a render read it. Another
+// file is a manifest, so the raw scan reads it only when no render stands for
+// it: a file a render read is dropped when a document of the render came from
+// it, or when no unrendered root reaches it, since that root has no render to
+// fall back on and a render that removed its objects or fields would hide what
+// the scan without rendering reports.
+func (c *consumption) drops(f provider.InventoryFile, kubernetes bool) bool {
+	p := absPath(f.Path)
+	if kustomize.IsKustomizationFile(filepath.Base(f.Path)) {
+		return has(c.read, p)
+	}
+	if !kubernetes {
+		return false
+	}
+	return has(c.read, p) && (has(c.delivered, p) || !c.reachedUnrendered(p))
+}
+
+// without drops the entries the renders replace and the fragments, and returns
+// the number of fragments it drops. Each entry is judged by its own name and
+// platform, given services, not by those of the file it links to: a fragment
+// leaves the raw scan only when every kustomization that names it is covered
+// (see allCovered); otherwise it is judged as any other file, as on main.
+func (c *consumption) without(files []provider.InventoryFile, services []*Service) (kept []provider.InventoryFile, fragments int) {
 	if len(c.read) == 0 && len(c.fragments) == 0 {
 		return files, 0
 	}
 	kept = files[:0]
 	for _, f := range files {
-		p := absPath(f.Path)
-		kubernetes := isKubernetesPlatform(sharedFilePlatform(c.services, f.Path))
-		kustomization := kustomize.IsKustomizationFile(filepath.Base(f.Path))
-		if owners, fragment := c.fragments[p]; fragment && kubernetes && c.allCovered(owners) {
-			fragmentFiles++
+		kubernetes := isKubernetesPlatform(sharedFilePlatform(services, f.Path))
+		if kubernetes && c.fragmentDrops(absPath(f.Path)) {
+			fragments++
 			continue
 		}
-		_, read := c.read[p]
-		read = read && (kubernetes || kustomization)
-		_, delivered := c.delivered[p]
-		_, shared := c.shared[filepath.Dir(p)]
-		if _, listed := c.sharedFiles[p]; listed {
-			shared = true
+		if c.drops(f, kubernetes) {
+			continue
 		}
-		if !read || shared && !delivered && !kustomization {
-			kept = append(kept, f)
-		}
+		kept = append(kept, f)
 	}
-	return kept, fragmentFiles
+	return kept, fragments
+}
+
+// has reports whether p is in set.
+func has(set map[string]struct{}, p string) bool {
+	_, ok := set[p]
+	return ok
 }
 
 // sourceFiles returns the canonical source files of the rendered documents.
