@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"sigs.k8s.io/kustomize/api/types"
 )
 
@@ -28,26 +29,38 @@ import (
 func (r *Renderer) Fragments(ctx context.Context, dirs []string) map[string]struct{} {
 	ctx, cancel := context.WithTimeout(ctx, fragmentsTimeout)
 	defer cancel()
+	p := &fragmentPass{fsys: r.fsys, root: r.confine, cache: r.cache, dirs: dirs}
 	done := make(chan map[string]struct{}, 1)
-	go func() { done <- r.fragments(ctx, dirs) }()
+	go func() { done <- p.run(ctx) }()
 	select {
 	case fragments := <-done:
 		return fragments
 	case <-ctx.Done():
-		// A stalled call holds the pass, not the scan: the pass reads through
-		// its own cache, and does nothing more once that call returns.
+		// A stalled call holds the pass, not the scan: see fragmentPass.
 		return nil
 	}
 }
 
-func (r *Renderer) fragments(ctx context.Context, dirs []string) map[string]struct{} {
-	a := r.detached()
-	others, err := r.kustomizationDirs(ctx)
+// fragmentPass is the work of Fragments, which a filesystem call that never
+// returns can hold forever. So it holds nothing of the renderer once it has
+// started: it reads through its own adapter, which keeps none of the bytes it
+// reads, and holds only the paths it found and the entries of the
+// kustomizations it read, not their decoding.
+type fragmentPass struct {
+	fsys  vfs.FS
+	root  string
+	cache *sourceCache // the renderer's, until the pass has started
+	dirs  []string
+}
+
+func (p *fragmentPass) run(ctx context.Context) map[string]struct{} {
+	a := p.adapter()
+	others, err := kustomizationDirs(ctx, p.fsys, p.root)
 	if err != nil {
 		return nil
 	}
 	read, canonical := stoppable(ctx, a.planRead, a.resolve)
-	fragments := findFragments(ctx, append(append([]string(nil), dirs...), others...), read, canonical, r.fsys.Stat)
+	fragments := findFragments(ctx, append(append([]string(nil), p.dirs...), others...), read, canonical, p.fsys.Stat)
 	if ctx.Err() != nil {
 		// A path skipped after the end could have kept a file.
 		return nil
@@ -55,36 +68,44 @@ func (r *Renderer) fragments(ctx context.Context, dirs []string) map[string]stru
 	return fragments
 }
 
-// detached returns an adapter over a copy of the renderer's cache, as the
-// renders left it. What the pass reads stays in the copy, within the read
-// budget the renders left: the adapter holds the copy's lock while it reads,
-// so a read of the pass that never returns leaves Source and Release free.
-func (r *Renderer) detached() *adapter {
-	c := r.cache
+// adapter returns the pass's adapter and lets go of the renderer's cache. The
+// adapter keeps no bytes, so a kustomization the renders read is read again,
+// though charged once against the budget they left, and through the symlinked
+// spellings they met: a view may serve it only there. Its lock is its own,
+// held while it reads, so a read of the pass that never returns leaves
+// Source and Release free; a render's own stalled read does not.
+func (p *fragmentPass) adapter() *adapter {
+	c := p.cache
+	p.cache = nil
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return &adapter{fsys: r.fsys, root: r.confine, reads: map[string]struct{}{}, cache: &sourceCache{
-		files: maps.Clone(c.files), kusts: map[string]*types.Kustomization{}, served: c.served,
-		maxFile: c.maxFile, resolved: maps.Clone(c.resolved), spelled: maps.Clone(c.spelled),
+	counted := make(map[string]int64, len(c.files))
+	for f, content := range c.files {
+		counted[f] = int64(len(content))
+	}
+	return &adapter{fsys: p.fsys, root: p.root, reads: map[string]struct{}{}, cache: &sourceCache{
+		files: map[string][]byte{}, kusts: map[string]*types.Kustomization{}, served: c.served,
+		maxFile: c.maxFile, resolved: map[string]string{}, spelled: maps.Clone(c.spelled),
+		transient: true, counted: counted,
 	}}
 }
 
-// kustomizationDirs lists every directory of the repository holding a file
-// named like a kustomization, without regard to case: a case-insensitive
+// kustomizationDirs lists every directory under root holding a file named
+// like a kustomization, without regard to case: a case-insensitive
 // filesystem loads any spelling, and elsewhere a directory listed for nothing
 // only costs a probe. It skips .git and follows no symlinked directory: the
 // kustomizations under one are found by their real path, or lie outside the
 // repository. It fails when ctx ends or a directory cannot be listed.
-func (r *Renderer) kustomizationDirs(ctx context.Context) ([]string, error) {
+func kustomizationDirs(ctx context.Context, fsys vfs.FS, root string) ([]string, error) {
 	var out []string
-	stack := []string{r.confine}
+	stack := []string{root}
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		dir := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		entries, err := r.fsys.ReadDir(dir)
+		entries, err := fsys.ReadDir(dir)
 		if err != nil {
 			return nil, err
 		}
@@ -115,8 +136,9 @@ func isKustomizationName(name string) bool {
 	return false
 }
 
-// findFragments resolves, for every kustomization reachable from dirs, what Kustomize can load from each of its entries, and returns the
-// patch, replacement and configuration files that none of them keeps.
+// findFragments resolves, for every kustomization reachable from dirs, what
+// Kustomize can load from each of its entries, and returns the patch,
+// replacement and configuration files that none of them keeps.
 //
 // Kustomize v0.21.1 tries a resources or bases entry as a file first
 // (FileLoader.Load: an HTTP(S) URL is fetched, an absolute path read as is,
@@ -184,6 +206,7 @@ func (f *fragmentFinder) probe(dir string) bool {
 		}
 	}
 	node := loadKustomization(dir, f.read)
+	node.k = nil // only its entries count here
 	f.nodes[dir] = node
 	if node.found {
 		f.queue = append(f.queue, dir)

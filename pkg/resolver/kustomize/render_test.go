@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -4453,29 +4454,51 @@ func TestFragmentsReturnWhileTheFilesystemStalls(t *testing.T) {
 }
 
 func TestFragmentsReadWithinTheRendersBudget(t *testing.T) {
+	other := "resources:\n  - deploy.yaml\n"
 	dir := writeTree(t, map[string]string{
-		"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
-		"app/deploy.yaml":        deployment,
-		"app/replicas.yaml":      deployment,
+		"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		"app/deploy.yaml":          deployment,
+		"app/replicas.yaml":        deployment,
+		"other/kustomization.yaml": other,
+		"other/deploy.yaml":        deployment,
 	})
 	dirs := []string{filepath.Join(dir, "app")}
 	want := map[string]struct{}{filepath.Join(dir, "app", "replicas.yaml"): {}}
 
-	// What the renders read is not read again, and the pass leaves the
-	// renderer's cache as the renders left it.
-	refuse := &refuseReads{FS: vfs.Default()}
-	r := NewRenderer(refuse, dir, 5<<20)
+	// The pass leaves the renderer's cache as the renders left it, and a file
+	// the renders read is charged once, though read again: what they left
+	// of the budget is just enough for the kustomization they never read.
+	r := NewRenderer(nil, dir, 5<<20)
 	_, err := r.Plan(context.Background(), dirs, nil)
 	require.NoError(t, err)
-	refuse.on.Store(true)
+	require.Len(t, r.cache.files, 1)
+	r.cache.served = maxServedBytes - int64(len(other))
 	served, files := r.cache.served, maps.Clone(r.cache.files)
 	require.Equal(t, want, r.Fragments(context.Background(), dirs))
 	require.Equal(t, served, r.cache.served)
 	require.Equal(t, files, r.cache.files)
 
+	// What a file the renders read grew by since is charged.
+	f, err := os.OpenFile(filepath.Join(dir, "app", "kustomization.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("# grown\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.Nil(t, r.Fragments(context.Background(), dirs), "the other kustomization no longer fits")
+
+	// A file that shrank refunds nothing.
+	kust := filepath.Join(dir, "app", "kustomization.yaml")
+	require.NoError(t, os.WriteFile(kust, []byte("resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n# padding\n"), 0o600))
+	r = NewRenderer(nil, dir, 5<<20)
+	_, err = r.Plan(context.Background(), dirs, nil)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(kust, []byte("resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n"), 0o600))
+	r.cache.served = maxServedBytes - int64(len(other)) + 1
+	require.Nil(t, r.Fragments(context.Background(), dirs), "the other kustomization does not fit")
+
 	r = NewRenderer(nil, dir, 5<<20)
 	require.Equal(t, want, r.Fragments(context.Background(), dirs))
-	require.Zero(t, r.cache.served, "what the pass reads stays in its copy")
+	require.Zero(t, r.cache.served, "what the pass reads is its own")
 	require.Empty(t, r.cache.files)
 
 	// What the renders left of the budget bounds the pass.
@@ -4518,15 +4541,87 @@ func TestFragmentsReadWhatTheRendersRead(t *testing.T) {
 	}, r.Fragments(context.Background(), dirs))
 }
 
+func TestFragmentsStalledPinNothing(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"app/kustomization.yaml":   "resources:\n  - deploy.yaml\npatches:\n  - path: replicas.yaml\n",
+		"app/deploy.yaml":          deployment,
+		"app/replicas.yaml":        deployment,
+		"other/kustomization.yaml": "resources:\n  - deploy.yaml\n",
+		"other/deploy.yaml":        deployment,
+	})
+	dirs := []string{filepath.Join(dir, "app")}
+	other := filepath.Join(dir, "other")
+	for name, s := range map[string]*stallOn{
+		// While the pass lists the repository, before it reads anything.
+		"listing a directory": {FS: vfs.Default(), dir: other, readDir: true},
+		// Once it has read the scanned kustomization.
+		"reading a kustomization": {FS: vfs.Default(), dir: other, readFile: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.entered, s.release = make(chan struct{}), make(chan struct{})
+			t.Cleanup(func() { close(s.release) })
+			r := NewRenderer(s, dir, 5<<20)
+			_, err := r.Plan(context.Background(), dirs, nil)
+			require.NoError(t, err)
+			cached := make([]byte, 8<<20)
+			r.cache.files[filepath.Join(dir, "cached.yaml")] = cached
+			renders, renderer := weak.Make(&cached[0]), weak.Make(r)
+			s.mu.Lock()
+			s.reads = nil
+			s.mu.Unlock()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			got := make(chan map[string]struct{}, 1)
+			go func(r *Renderer) { got <- r.Fragments(ctx, dirs) }(r)
+			cached, r = nil, nil
+			select {
+			case <-s.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("nothing stalled")
+			}
+			cancel()
+			select {
+			case fragments := <-got:
+				require.Nil(t, fragments)
+			case <-time.After(10 * time.Second):
+				t.Fatal("Fragments waits for a stalled filesystem call")
+			}
+
+			// The pass is still stalled.
+			runtime.GC()
+			runtime.GC()
+			require.Nil(t, renderer.Value(), "the stalled pass holds the renderer")
+			require.Nil(t, renders.Value(), "the stalled pass holds what the renders read")
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			require.Equal(t, s.readFile, len(s.reads) > 0, "the pass reads the scanned kustomization after listing")
+			for _, read := range s.reads {
+				require.Nil(t, read.Value(), "the stalled pass holds what it read")
+			}
+		})
+	}
+
+	// Nor the decoding of what it read: only the entries count.
+	r := NewRenderer(nil, dir, 5<<20)
+	f := &fragmentFinder{read: r.BoundedRead(), canonical: r.Canonical, nodes: map[string]plannedKustomization{}}
+	require.True(t, f.probe(dirs[0]))
+	require.True(t, f.nodes[dirs[0]].found)
+	require.NotEmpty(t, f.nodes[dirs[0]].dependencies)
+	require.Nil(t, f.nodes[dirs[0]].k)
+}
+
 // stallOn blocks the listing (readDir) or the reads (readFile) of dir until
 // release is closed, as a filesystem that stopped answering does, and closes
-// entered on the first.
+// entered on the first. It records the reads it serves.
 type stallOn struct {
 	vfs.FS
 	dir               string
 	readDir, readFile bool
 	entered, release  chan struct{}
 	once              sync.Once
+	mu                sync.Mutex
+	reads             []weak.Pointer[byte]
 }
 
 func (s *stallOn) stall() {
@@ -4545,18 +4640,11 @@ func (s *stallOn) ReadFile(name string) ([]byte, error) {
 	if s.readFile && filepath.Dir(name) == s.dir {
 		s.stall()
 	}
-	return s.FS.ReadFile(name)
-}
-
-// refuseReads fails every read once on is set.
-type refuseReads struct {
-	vfs.FS
-	on atomic.Bool
-}
-
-func (r *refuseReads) ReadFile(name string) ([]byte, error) {
-	if r.on.Load() {
-		return nil, errors.New("refused")
+	b, err := s.FS.ReadFile(name)
+	if len(b) > 0 {
+		s.mu.Lock()
+		s.reads = append(s.reads, weak.Make(&b[0]))
+		s.mu.Unlock()
 	}
-	return r.FS.ReadFile(name)
+	return b, err
 }

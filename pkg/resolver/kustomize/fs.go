@@ -54,6 +54,11 @@ type sourceCache struct {
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
+	// transient makes loadForPlan count the bytes it serves without keeping
+	// them in files. counted holds the sizes another cache already charged,
+	// so serving such a file again charges only what it grew by.
+	transient bool
+	counted   map[string]int64
 }
 
 // adapter exposes a vfs.FS to Kustomize as a read-only filesystem confined to
@@ -281,15 +286,18 @@ func (a *adapter) loadForPlan(abs, lookup string) ([]byte, error) {
 	if info.Size() > c.maxFile {
 		return nil, errRefused
 	}
-	if c.served+info.Size() > maxServedBytes {
+	charged := c.counted[abs]
+	if c.served+info.Size()-charged > maxServedBytes {
 		return nil, errRefused
 	}
 	content, err := a.fsys.ReadFile(lookup)
 	if err != nil {
 		return nil, &planReadError{err: err}
 	}
-	c.served += int64(len(content))
-	c.files[abs] = content
+	c.served += max(int64(len(content))-charged, 0)
+	if !c.transient {
+		c.files[abs] = content
+	}
 	return content, nil
 }
 
