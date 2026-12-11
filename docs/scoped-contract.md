@@ -63,7 +63,9 @@ Resource = {
   JSON lists an expression's references, not its shape, so
   `"${aws_s3_bucket.b.id}-x"` reads like `aws_s3_bucket.b.id`. A plan scanned
   with its HCL root takes, for each resource, the certain links the HCL
-  evaluation gives it. `referenced_by` and
+  evaluation gives it, and can be more certain than the HCL alone: a reference
+  to `aws_s3_bucket.b[0]` of a block whose `count` the HCL cannot evaluate is
+  certain once the plan shows that instance exists. `referenced_by` and
   `inferred_referenced_by` are the same edges read from the other side:
   `referenced_by[<from type>][<dotted path>]` lists the resources that reference
   this one.
