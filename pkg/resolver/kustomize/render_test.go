@@ -1521,7 +1521,7 @@ func TestRenderAffixCollisionOtherNamespaceDisambiguates(t *testing.T) {
 
 // TestRenderAffixCollisionDeletedFails rejects a match whose counterpart a
 // patch deleted from the render: dev-app may be app under the prefix.
-func TestRenderAffixCollisionDeletedFails(t *testing.T) {
+func TestRenderAffixCollisionDeletedByPatch(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"o/kustomization.yaml": "namePrefix: dev-\nresources:\n  - svc.yaml\npatches:\n" +
 			"  - patch: |-\n      apiVersion: v1\n      kind: Service\n      metadata:\n        name: dev-app\n      $patch: delete\n",
@@ -1532,8 +1532,10 @@ func TestRenderAffixCollisionDeletedFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Documents) != 1 || res.Documents[0].SourceDocumentIndex >= 0 || res.MappingFailures != 1 {
-		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
+	// The patch runs before the prefix of its own kustomization: it deletes
+	// the source dev-app, and the rendered dev-app is the prefixed app.
+	if len(res.Documents) != 1 || res.Documents[0].SourceDocumentIndex != 0 || res.MappingFailures != 0 {
+		t.Fatalf("got %+v, %d failures", res.Documents, res.MappingFailures)
 	}
 }
 
@@ -1608,7 +1610,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if res.MappingFailures != 2 {
 		t.Fatalf("configurations: %d failures, want 2", res.MappingFailures)
 	}
-	if !renames(&types.Kustomization{Labels: []types.Label{{Pairs: map[string]string{"a": "b"}, FieldSpecs: []types.FieldSpec{{Path: "metadata/name"}}}}}, nil) {
+	if !(&Renderer{}).renames([]string{"o"}, &types.Kustomization{Labels: []types.Label{{Pairs: map[string]string{"a": "b"}, FieldSpecs: []types.FieldSpec{{Path: "metadata/name"}}}}}, nil) {
 		t.Fatal("labels with their own field specs proved no renaming")
 	}
 	gen := func(name, behavior string, off bool) types.ConfigMapArgs {
@@ -1646,8 +1648,11 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r0.renameMode(res.Reads) == renameNone {
+	if r0.renameMode(res.Reads, res.LoadedDirs) == renameNone {
 		t.Fatal("a merging generator proved no renaming")
+	}
+	renames := func(k *types.Kustomization, also map[string]bool) bool {
+		return (&Renderer{}).renames([]string{"o"}, k, also)
 	}
 	if !renames(&types.Kustomization{OpenAPI: map[string]string{"path": "s.json"}}, nil) ||
 		!renames(&types.Kustomization{Namespace: "n", Resources: []string{"a"}}, nil) || renames(&types.Kustomization{Resources: []string{"a"}}, nil) {
@@ -1665,7 +1670,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}) == renameNone {
+	if r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil) == renameNone {
 		t.Fatal("a symlinked kustomization with an affix proved no renaming")
 	}
 }
@@ -2818,7 +2823,7 @@ func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
 		overlay string
 		want    map[string]int // by kind
 	}{
-		"a patch":                        {patch, map[string]int{"ConfigMap": -1, "Deployment": -1}},
+		"a patch that keeps names":       {patch, map[string]int{"ConfigMap": 0, "Deployment": 1}},
 		"a patch that renames":           {rename, map[string]int{"ConfigMap": -1, "Deployment": -1}},
 		"a replacement":                  {replacement, map[string]int{"ConfigMap": -1, "Deployment": -1}},
 		"a name prefix, nothing to read": {"namePrefix: dev-\n", map[string]int{"ConfigMap": 0, "Deployment": 1}},
@@ -3844,4 +3849,177 @@ func TestEntryPosition(t *testing.T) {
 			require.Equal(t, tc.want, entryPositions([]byte(tc.src))["../base"].location)
 		})
 	}
+}
+
+// TestRenderPatchesThatKeepIdentity: a patch or replacement that cannot change
+// an object's kind, name, namespace or origin annotation, by Kustomize's own
+// rules, leaves document attribution on; any other leaves it off.
+func TestRenderPatchesThatKeepIdentity(t *testing.T) {
+	deployment := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  annotations: {a: b}\nspec:\n  replicas: 1\n" +
+			"  template:\n    spec:\n      containers:\n      - name: c\n        image: i\n"
+	}
+	all := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + deployment("web") + "---\n" + deployment("worker")
+	smp := func(body string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n" + body
+	}
+	inline := func(patch string) string {
+		return "patches:\n  - patch: |-\n" + indent(patch, "      ")
+	}
+	json := func(op string) string {
+		return "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n" + indent(op, "      ")
+	}
+	replace := func(target string) string {
+		return "replacements:\n  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
+			"      - select: {kind: Deployment, name: web}\n" + target
+	}
+	kept := map[string]int{"settings": 0, "web": 1, "worker": 2}
+	for name, tc := range map[string]struct {
+		overlay string
+		files   map[string]string
+		kept    bool
+	}{
+		"strategic merge, inline":        {overlay: inline(smp("spec:\n  replicas: 3\n")), kept: true},
+		"strategic merge, file":          {overlay: "patches:\n  - path: p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
+		"strategic merge, two documents": {overlay: "patches:\n  - path: p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n") + "---\n" + strings.Replace(smp("spec:\n  replicas: 2\n"), "web", "worker", 1)}, kept: true},
+		"strategic merge, namespace":     {overlay: "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n" + indent("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: other\n", "      "), kept: true},
+		"strategic merge, deleting":      {overlay: inline(smp("$patch: delete\n")), kept: true},
+		"legacy strategic merge":         {overlay: "patchesStrategicMerge:\n  - p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
+		"name change allowed":            {overlay: "patches:\n  - options: {allowNameChange: true}\n    patch: |-\n" + indent(smp("spec:\n  replicas: 3\n"), "      ")},
+		"kind change allowed":            {overlay: "patches:\n  - options: {allowKindChange: true}\n    patch: |-\n" + indent(smp("spec:\n  replicas: 3\n"), "      ")},
+		"the origin annotation":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    config.kubernetes.io/origin: \"path: x.yaml\"\n")},
+		"replacing metadata":             {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  $patch: replace\n")},
+		"nulling the annotations":        {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations: null\n")},
+		"nulling the origin":             {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    config.kubernetes.io/origin: null\n")},
+		"replacing annotations":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    $patch: replace\n    x: y\n")},
+		"replacing the whole object":     {overlay: inline(smp("$patch: replace\nspec:\n  replicas: 3\n"))},
+		"retaining keys":                 {overlay: inline(smp("$retainKeys: [spec]\nspec:\n  replicas: 3\n"))},
+		"json, replicas":                 {overlay: json("- op: replace\n  path: /spec/replicas\n  value: 3\n"), kept: true},
+		"json, an escaped annotation":    {overlay: json("- op: add\n  path: /metadata/annotations/a~1b\n  value: c\n"), kept: true},
+		"json, an annotation":            {overlay: json("- op: add\n  path: /metadata/annotations/c\n  value: d\n"), kept: true},
+		"json, the name":                 {overlay: json("- op: replace\n  path: /metadata/name\n  value: api\n")},
+		"json, the kind":                 {overlay: json("- op: replace\n  path: /kind\n  value: StatefulSet\n")},
+		"json, the namespace":            {overlay: json("- op: add\n  path: /metadata/namespace\n  value: other\n")},
+		"json, metadata":                 {overlay: json("- op: replace\n  path: /metadata\n  value: {name: api}\n")},
+		"json, the annotations":          {overlay: json("- op: remove\n  path: /metadata/annotations\n")},
+		"json, the origin":               {overlay: json("- op: add\n  path: /metadata/annotations/config.kubernetes.io~1origin\n  value: \"path: x.yaml\"\n")},
+		"json, no leading slash":         {overlay: json("- op: replace\n  path: ignored/metadata/name\n  value: api\n")},
+		"json, a build annotation":       {overlay: json("- op: add\n  path: /metadata/annotations/internal.config.kubernetes.io~1allowNameChange\n  value: enabled\n")},
+		"json, the hash suffix":          {overlay: json("- op: add\n  path: /metadata/annotations/internal.config.kubernetes.io~1needsHashSuffix\n  value: enabled\n")},
+		"name change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowNameChange: enabled\n")},
+		"kind change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowKindChange: enabled\n")},
+		"hash suffix annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/needsHashSuffix: enabled\n")},
+		"json, moving the annotations":   {overlay: json("- op: move\n  from: /metadata/annotations\n  path: /spec/template/metadata\n")},
+		"json array form":                {overlay: json("[{\"op\": \"replace\", \"path\": \"/spec/replicas\", \"value\": 3}]\n"), kept: true},
+		"legacy json 6902":               {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /metadata/name\n  value: api\n"}},
+		"legacy json 6902, replicas":     {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /spec/replicas\n  value: 3\n"}, kept: true},
+		"replacement, a field":           {overlay: replace("        fieldPaths: [spec.template.metadata.labels.settings]\n        options: {create: true}\n"), kept: true},
+		"replacement, the name":          {overlay: replace("        fieldPaths: [metadata.name]\n")},
+		"replacement, no field paths":    {overlay: replace("")},
+		"replacement, an annotation":     {overlay: replace("        fieldPaths: [metadata.annotations.x]\n        options: {create: true}\n")},
+		"replacement, the kind":          {overlay: replace("        fieldPaths: [kind]\n")},
+		"replacement file":               {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\ntargets:\n- select: {kind: Deployment, name: web}\n  fieldPaths: [spec.template.metadata.labels.settings]\n  options: {create: true}\n"}, kept: true},
+		"replacement file, the name":     {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "- source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n"}},
+		"a component's patch":            {overlay: "components: [c]\n", files: map[string]string{"o/c/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: p.yaml\n", "o/c/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
+		"with a name prefix":             {overlay: "namePrefix: dev-\n" + inline(smp("spec:\n  replicas: 3\n")), kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{
+				"base/kustomization.yaml": "resources: [all.yaml]\n",
+				"base/all.yaml":           all,
+				"o/kustomization.yaml":    "resources: [../base]\n" + tc.overlay,
+			}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err)
+			for _, d := range res.Documents {
+				if tc.kept {
+					want, known := kept[d.Kustomize.SourceName]
+					require.True(t, known, "%s/%s mapped to no source document", d.Kustomize.Kind, d.Kustomize.RenderedName)
+					require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+				} else {
+					require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+				}
+			}
+		})
+	}
+}
+
+// TestRenderPatchFromALinkedKustomization reads the patches of a component
+// whose kustomization file is linked from another directory as Kustomize does:
+// from the directory it was loaded from, not from the one it really is in.
+// There, the patches rename api, then web to api. Next to the real file,
+// decoys that a generator also reads do not; trusting them would report web
+// in api's document.
+func TestRenderPatchFromALinkedKustomization(t *testing.T) {
+	data := "- op: replace\n  path: /data\n  value: {a: b}\n"
+	rename := func(to string) string {
+		return "- op: replace\n  path: /metadata/name\n  value: " + to + "\n"
+	}
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources: [all.yaml]\ncomponents: [c]\n" +
+			"configMapGenerator:\n  - name: decoys\n    files: [shared/web.yaml, shared/api.yaml]\n",
+		"o/all.yaml":   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: api\n",
+		"o/c/web.yaml": rename("api"),
+		"o/c/api.yaml": rename("old"),
+		"o/shared/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n" +
+			"  - target: {kind: ConfigMap, name: api}\n    path: api.yaml\n  - target: {kind: ConfigMap, name: web}\n    path: web.yaml\n",
+		"o/shared/web.yaml": data,
+		"o/shared/api.yaml": data,
+	})
+	if err := os.Symlink(filepath.Join("..", "shared", "kustomization.yaml"), filepath.Join(dir, "o", "c", "kustomization.yaml")); err != nil {
+		t.Skip(err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	patched := 0
+	for _, d := range res.Documents {
+		if d.Kustomize.Generator == nil {
+			patched++
+			require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+		}
+	}
+	require.Equal(t, 2, patched)
+}
+
+// TestRenderPatchFromAKustomizationLinkedTwice checks the patches of a
+// component file linked from two directories from each of them: Kustomize
+// reads them from both. From the first, they keep names; from the second, they
+// rename api, then web to api.
+func TestRenderPatchFromAKustomizationLinkedTwice(t *testing.T) {
+	data := "- op: replace\n  path: /data\n  value: {a: b}\n"
+	rename := func(to string) string {
+		return "- op: replace\n  path: /metadata/name\n  value: " + to + "\n"
+	}
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources: [all.yaml]\ncomponents: [a, b]\n",
+		"o/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: api\n",
+		"o/a/web.yaml":         data,
+		"o/a/api.yaml":         data,
+		"o/b/web.yaml":         rename("api"),
+		"o/b/api.yaml":         rename("old"),
+		"o/shared/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n" +
+			"  - target: {kind: ConfigMap, name: api}\n    path: api.yaml\n  - target: {kind: ConfigMap, name: web}\n    path: web.yaml\n",
+	})
+	for _, link := range []string{"a", "b"} {
+		if err := os.Symlink(filepath.Join("..", "shared", "kustomization.yaml"), filepath.Join(dir, "o", link, "kustomization.yaml")); err != nil {
+			t.Skip(err)
+		}
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 2)
+	for _, d := range res.Documents {
+		require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+	}
+}
+
+func indent(text, prefix string) string {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	for i := range lines {
+		lines[i] = prefix + lines[i]
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
