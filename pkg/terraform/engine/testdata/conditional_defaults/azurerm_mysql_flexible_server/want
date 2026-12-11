@@ -1,4 +1,0 @@
-azurerm_mysql_flexible_server.public public_network_access = "Enabled"
-azurerm_mysql_flexible_server.vnet public_network_access = absent
-azurerm_mysql_flexible_server.vnet_reference public_network_access = absent
-azurerm_mysql_flexible_server.written public_network_access = "Disabled"

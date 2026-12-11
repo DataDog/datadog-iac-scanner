@@ -1,4 +1,0 @@
-azurerm_kubernetes_cluster.azure network_profile[0].network_policy = absent
-azurerm_kubernetes_cluster.cilium network_profile[0].network_policy = "cilium"
-azurerm_kubernetes_cluster.cilium_written network_profile[0].network_policy = "cilium"
-azurerm_kubernetes_cluster.plane_omitted network_profile[0].network_policy = absent

@@ -27,6 +27,9 @@ test_is_absent_respects_unknowns if {
 # it is present, and no block may be absent while it may exist.
 test_is_block_absent_respects_unknown_ancestors if {
 	dd.is_block_absent({"attrs": {}}, ["settings", 0, "backup_configuration"])
+
+	# An empty block is present.
+	not dd.is_block_absent({"attrs": {"metadata_options": [{}]}}, ["metadata_options"])
 	not dd.is_block_absent({"attrs": {}, "unknowns": {"settings": true}}, ["settings", 0, "backup_configuration"])
 	not dd.is_block_absent({"attrs": {"settings": [{}]}, "unknowns": {"settings": [{"backup_configuration": true}]}}, ["settings", 0, "backup_configuration"])
 	count(dd.blocks({"attrs": {"rule": [{"port": 22}]}}, ["rule"])) == 1
@@ -59,6 +62,10 @@ test_has_unknown_flavours if {
 test_attr_or_default_respects_unknowns if {
 	dd.attr_or_default({"attrs": {"ssl_mode": "require"}}, ["ssl_mode"], "none") == "require"
 	dd.attr_or_default({"attrs": {}}, ["ssl_mode"], "none") == "none"
+
+	# A null is an omitted argument in Terraform.
+	dd.is_absent({"attrs": {"ebs_optimized": null}}, ["ebs_optimized"])
+	dd.attr_or_default({"attrs": {"ebs_optimized": null}}, ["ebs_optimized"], "none") == "none"
 	not dd.attr_or_default({"attrs": {}, "unknowns": {"ssl_mode": true}}, ["ssl_mode"], "none")
 	not dd.attr_or_default({"attrs": {}, "unknowns": {"_block": true}}, ["ssl_mode"], "none")
 	not dd.attr_or_default({"attrs": {"cidrs": [null, "0.0.0.0/0"]}, "unknowns": {"cidrs": [true, null]}}, ["cidrs", 0], "fallback")
