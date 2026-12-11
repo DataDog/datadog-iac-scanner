@@ -242,24 +242,25 @@ func (f *fragmentFinder) visit(dir string) bool {
 	for _, n := range KustomizationFileNames {
 		f.keep(filepath.Join(dir, n))
 	}
-	for _, entry := range node.dependencies {
+	for _, entry := range node.refs.dependencies {
 		if !f.resource(dir, entry) {
 			return false
 		}
 	}
-	for _, input := range node.inputs {
-		switch {
-		case input.generated && isAbsoluteEntry(input.entry):
+	for _, entry := range node.refs.generated {
+		if isAbsoluteEntry(entry) {
 			return false
-		case input.generated:
-			f.keep(filepath.Join(dir, filepath.FromSlash(input.entry)))
-		case isRemoteFile(input.entry) || isAbsoluteEntry(input.entry):
+		}
+		f.keep(filepath.Join(dir, filepath.FromSlash(entry)))
+	}
+	for _, entry := range node.refs.fragments {
+		if isRemoteFile(entry) || isAbsoluteEntry(entry) {
 			// Never probed: a fragment is only ever a file below the tree.
-		default:
-			// A kustomization file is kept by the visit of its directory.
-			if p, ok := f.canonical(filepath.Join(dir, filepath.FromSlash(input.entry))); ok {
-				f.candidates[p] = struct{}{}
-			}
+			continue
+		}
+		// A kustomization file is kept by the visit of its directory.
+		if p, ok := f.canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok {
+			f.candidates[p] = struct{}{}
 		}
 	}
 	return true

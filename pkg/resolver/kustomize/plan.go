@@ -17,14 +17,12 @@ import (
 type plannedKustomization struct {
 	k       *types.Kustomization
 	refused bool
-	// dependencies are the local graph edges when k could not be decoded for
-	// rendering.
-	dependencies []string
-	// inputs are the entries k loads as files outside its graph edges, as
-	// written. inputsKnown is false when they do not tell every file k can make
-	// an object of: its generator inputs could not be read, or it runs
-	// generators, transformers, validators or Helm.
-	inputs      []fileInput
+	// refs are the entries k loads as files, as written. Its dependencies are
+	// the local graph edges, which for a k that could not be decoded for
+	// rendering come from decodePlanDependencies. inputsKnown is false when
+	// refs do not tell every file k can make an object of: its generator inputs
+	// could not be read, or it runs generators, transformers, validators or Helm.
+	refs        kustomizationRefs
 	inputsKnown bool
 	// edgesKnown is false when the edges could not be read at all; every root
 	// whose closure includes the node is then skipped.
@@ -32,23 +30,64 @@ type plannedKustomization struct {
 	found      bool
 }
 
-// fileInput is an entry a kustomization loads as a file: into a
-// configMapGenerator or secretGenerator when generated is set, otherwise only
-// as a patch, replacement or transformer configuration.
-type fileInput struct {
-	entry     string
-	generated bool
+// kustomizationRefs partitions the entries a kustomization loads as files, as
+// written, by what Kustomize does with them.
+type kustomizationRefs struct {
+	// dependencies are the resources, bases and components: entries the render
+	// follows, and so the graph edges.
+	dependencies []string
+	// fragments are the entries loaded only into transformers: patches,
+	// replacements, configurations, and patchesStrategicMerge entries that are
+	// not patch content.
+	fragments []string
+	// generated are the files handed to a configMapGenerator or secretGenerator,
+	// and the env files of one: their contents become data of a generated object.
+	generated []string
 }
 
-func fileInputs(fragments, generated []string) []fileInput {
-	inputs := make([]fileInput, 0, len(fragments)+len(generated))
-	for _, entry := range fragments {
-		inputs = append(inputs, fileInput{entry: entry})
+// refsOf returns the entries of k that load files. A patchesStrategicMerge
+// entry is an inline patch, not a file, when Kustomize decodes it as a resource.
+func refsOf(k *types.Kustomization) kustomizationRefs {
+	var refs kustomizationRefs
+	refs.dependencies = append(refs.dependencies, k.Resources...)
+	refs.dependencies = append(refs.dependencies, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
+	refs.dependencies = append(refs.dependencies, k.Components...)
+	refs.fragments = append(refs.fragments, k.Configurations...)
+	for _, p := range k.Patches {
+		refs.fragments = append(refs.fragments, p.Path)
 	}
-	for _, entry := range generated {
-		inputs = append(inputs, fileInput{entry: entry, generated: true})
+	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
+		refs.fragments = append(refs.fragments, p.Path)
 	}
-	return inputs
+	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
+		if !IsInlinePatch(string(p)) {
+			refs.fragments = append(refs.fragments, string(p))
+		}
+	}
+	for _, r := range k.Replacements {
+		refs.fragments = append(refs.fragments, r.Path)
+	}
+	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
+		for _, g := range generatorArgs(k, kind) {
+			for _, source := range g.FileSources {
+				refs.generated = append(refs.generated, fileSourcePath(source))
+			}
+			refs.generated = append(refs.generated, g.EnvSources...)
+			if g.EnvSource != "" {
+				refs.generated = append(refs.generated, g.EnvSource)
+			}
+		}
+	}
+	return refs
+}
+
+// fileSourcePath returns the file of a generator's file source, an entry being
+// "path" or "key=path" as in Kustomize's ParseFileSource.
+func fileSourcePath(source string) string {
+	if _, file, found := strings.Cut(source, "="); found {
+		return file
+	}
+	return source
 }
 
 // Affixes are the name prefix and suffix the kustomizations from a render
@@ -244,8 +283,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		k, refused := decodeKustomizationForPlan(content)
 		if k != nil {
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, dependencies: kustomizationDependencies(k),
-				inputs: fileInputs(kustomizationFragments(k), kustomizationGeneratorInputs(k)), inputsKnown: !runsPlugins(k),
+				k: k, refused: refused, refs: refsOf(k), inputsKnown: !runsPlugins(k),
 				edgesKnown: true, found: true,
 			})
 			continue
@@ -254,10 +292,17 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if !ok {
 			return unknown
 		}
-		generated, inputsKnown := decodePlanGeneratorInputs(content)
+		// The inputs come from a lenient decoding of the whole file. When that
+		// fails they are unknown, and the file drops nothing.
+		refs := kustomizationRefs{dependencies: dependencies}
+		inputsKnown := false
+		if lenient, ok := decodePlanLenient(content); ok {
+			inputs := refsOf(lenient)
+			refs.fragments, refs.generated = inputs.fragments, inputs.generated
+			inputsKnown = !runsPlugins(lenient)
+		}
 		files = append(files, plannedKustomization{
-			refused: true, dependencies: dependencies, inputs: fileInputs(decodePlanFragments(content), generated),
-			inputsKnown: inputsKnown, edgesKnown: true, found: true,
+			refused: true, refs: refs, inputsKnown: inputsKnown, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -268,61 +313,29 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	}
 	combined := plannedKustomization{refused: true, inputsKnown: true, edgesKnown: true, found: true}
 	for _, file := range files {
-		combined.dependencies = append(combined.dependencies, file.dependencies...)
-		combined.inputs = append(combined.inputs, file.inputs...)
+		combined.refs.dependencies = append(combined.refs.dependencies, file.refs.dependencies...)
+		combined.refs.fragments = append(combined.refs.fragments, file.refs.fragments...)
+		combined.refs.generated = append(combined.refs.generated, file.refs.generated...)
 		combined.inputsKnown = combined.inputsKnown && file.inputsKnown
 	}
 	return combined
 }
 
-func kustomizationDependencies(k *types.Kustomization) []string {
-	paths := append([]string(nil), k.Resources...)
-	paths = append(paths, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
-	paths = append(paths, k.Components...)
-	return paths
-}
-
-// kustomizationFragments lists the files k loads only into transformers: the
-// paths of patches, patchesJson6902 and replacements, the patchesStrategicMerge
-// entries that are not patch content, and configurations.
-func kustomizationFragments(k *types.Kustomization) []string {
-	paths := append([]string(nil), k.Configurations...)
-	for _, p := range k.Patches {
-		paths = append(paths, p.Path)
+// decodePlanLenient decodes a kustomization Kustomize refuses, as Kustomize
+// reads keys (YAML to JSON, then encoding/json), ignoring unknown fields and
+// normalizing as FixKustomization does. It reports false when the file does not
+// decode that way.
+func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
+	raw, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, false
 	}
-	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
-		paths = append(paths, p.Path)
+	var k types.Kustomization
+	if err := json.Unmarshal(raw, &k); err != nil {
+		return nil, false
 	}
-	for _, r := range k.Replacements {
-		paths = append(paths, r.Path)
-	}
-	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
-		if !IsInlinePatch(string(p)) {
-			paths = append(paths, string(p))
-		}
-	}
-	return paths
-}
-
-// kustomizationGeneratorInputs lists the files k hands to a configMapGenerator
-// or secretGenerator: its files, an entry being "path" or "key=path" as in
-// Kustomize's ParseFileSource, and its env files, env folded into envs as
-// FixKustomization leaves it.
-func kustomizationGeneratorInputs(k *types.Kustomization) []string {
-	var paths []string
-	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
-		args := generatorArgs(k, kind)
-		for i := range args {
-			for _, source := range args[i].FileSources {
-				if _, file, found := strings.Cut(source, "="); found {
-					source = file
-				}
-				paths = append(paths, source)
-			}
-			paths = append(paths, args[i].EnvSources...)
-		}
-	}
-	return paths
+	k.FixKustomization()
+	return &k, true
 }
 
 // runsPlugins reports whether k, as FixKustomization leaves it (with
@@ -331,93 +344,6 @@ func kustomizationGeneratorInputs(k *types.Kustomization) []string {
 // and make objects of it.
 func runsPlugins(k *types.Kustomization) bool {
 	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 || len(k.HelmCharts) > 0
-}
-
-// decodePlanGeneratorInputs reads the generator inputs of a kustomization
-// Kustomize refuses to decode, keys matched as decodePlanDependencies matches
-// them. It reports false when they cannot be read, or when the kustomization
-// runs plugins (see runsPlugins): such a kustomization might embed any file.
-func decodePlanGeneratorInputs(content []byte) ([]string, bool) {
-	raw, err := yaml.YAMLToJSON(content)
-	if err != nil {
-		return nil, false
-	}
-	type generator struct {
-		Files []string `json:"files"`
-		Envs  []string `json:"envs"`
-		Env   string   `json:"env"`
-	}
-	var g struct {
-		ConfigMapGenerator          []generator       `json:"configMapGenerator"`
-		SecretGenerator             []generator       `json:"secretGenerator"`
-		Generators                  []json.RawMessage `json:"generators"`
-		Transformers                []json.RawMessage `json:"transformers"`
-		Validators                  []json.RawMessage `json:"validators"`
-		HelmCharts                  []json.RawMessage `json:"helmCharts"`
-		HelmChartInflationGenerator []json.RawMessage `json:"helmChartInflationGenerator"`
-	}
-	if err := json.Unmarshal(raw, &g); err != nil {
-		return nil, false
-	}
-	if len(g.Generators) > 0 || len(g.Transformers) > 0 || len(g.Validators) > 0 ||
-		len(g.HelmCharts) > 0 || len(g.HelmChartInflationGenerator) > 0 {
-		return nil, false
-	}
-	var k types.Kustomization
-	sources := func(g generator) types.KvPairSources {
-		envs := g.Envs
-		if g.Env != "" {
-			envs = append(envs, g.Env)
-		}
-		return types.KvPairSources{FileSources: g.Files, EnvSources: envs}
-	}
-	for _, c := range g.ConfigMapGenerator {
-		k.ConfigMapGenerator = append(k.ConfigMapGenerator, types.ConfigMapArgs{
-			GeneratorArgs: types.GeneratorArgs{KvPairSources: sources(c)}})
-	}
-	for _, s := range g.SecretGenerator {
-		k.SecretGenerator = append(k.SecretGenerator, types.SecretArgs{
-			GeneratorArgs: types.GeneratorArgs{KvPairSources: sources(s)}})
-	}
-	return kustomizationGeneratorInputs(&k), true
-}
-
-// decodePlanFragments reads the fragment entries of a kustomization Kustomize
-// refuses to decode, keys matched as decodePlanDependencies matches them. It
-// decodes on its own so a malformed patch list never hides the graph edges;
-// such a list yields no fragment and its files stay in the raw scan.
-func decodePlanFragments(content []byte) []string {
-	raw, err := yaml.YAMLToJSON(content)
-	if err != nil {
-		return nil
-	}
-	type pathEntry struct {
-		Path string `json:"path"`
-	}
-	var f struct {
-		Patches               []pathEntry `json:"patches"`
-		PatchesJSON6902       []pathEntry `json:"patchesJson6902"`
-		Replacements          []pathEntry `json:"replacements"`
-		PatchesStrategicMerge []string    `json:"patchesStrategicMerge"`
-		Configurations        []string    `json:"configurations"`
-	}
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil
-	}
-	k := types.Kustomization{Configurations: f.Configurations}
-	for _, p := range f.Patches {
-		k.Patches = append(k.Patches, types.Patch{Path: p.Path})
-	}
-	for _, p := range f.PatchesJSON6902 {
-		k.PatchesJson6902 = append(k.PatchesJson6902, types.Patch{Path: p.Path}) //nolint:staticcheck // legacy field
-	}
-	for _, r := range f.Replacements {
-		k.Replacements = append(k.Replacements, types.ReplacementField{Path: r.Path})
-	}
-	for _, p := range f.PatchesStrategicMerge {
-		k.PatchesStrategicMerge = append(k.PatchesStrategicMerge, types.PatchStrategicMerge(p)) //nolint:staticcheck // legacy field
-	}
-	return kustomizationFragments(&k)
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that
@@ -448,7 +374,7 @@ func decodePlanDependencies(content []byte) ([]string, bool) {
 // canonicalChildren lists the entries a kustomization references, as paths
 // canonicalized inside the repository: entries that escape it are dropped.
 func canonicalChildren(dir string, node plannedKustomization, canonical func(string) (string, bool)) []string {
-	entries := node.dependencies
+	entries := node.refs.dependencies
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !isPlainLocalPath(entry) {

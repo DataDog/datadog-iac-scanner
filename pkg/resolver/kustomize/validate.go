@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/kustomize/api/provider"
@@ -46,8 +47,7 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, bool) {
 }
 
 func validateKustomization(k *types.Kustomization) error {
-	if len(k.OpenAPI) > 0 || len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 ||
-		len(k.HelmCharts) > 0 || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
+	if len(k.OpenAPI) > 0 || runsPlugins(k) || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
 		return errRefused
 	}
 	return validatePaths(k)
@@ -68,33 +68,8 @@ func validatePaths(k *types.Kustomization) error {
 // written: resources, bases, components, CRDs, configurations, patch,
 // replacement and generator files.
 func kustomizationPaths(k *types.Kustomization) []string {
-	paths := make([]string, 0, len(k.Resources)+len(k.Components))
-	paths = append(paths, k.Resources...)
-	paths = append(paths, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
-	paths = append(paths, k.Components...)
-	paths = append(paths, k.Crds...)
-	paths = append(paths, k.Configurations...)
-	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
-		if !IsInlinePatch(string(p)) {
-			paths = append(paths, string(p))
-		}
-	}
-	for _, p := range k.Patches {
-		paths = append(paths, p.Path)
-	}
-	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
-		paths = append(paths, p.Path)
-	}
-	for _, r := range k.Replacements {
-		paths = append(paths, r.Path)
-	}
-	for i := range k.ConfigMapGenerator {
-		paths = appendGeneratorPaths(paths, &k.ConfigMapGenerator[i].GeneratorArgs)
-	}
-	for i := range k.SecretGenerator {
-		paths = appendGeneratorPaths(paths, &k.SecretGenerator[i].GeneratorArgs)
-	}
-	return paths
+	refs := refsOf(k)
+	return slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated)
 }
 
 var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()
@@ -105,20 +80,6 @@ var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()
 func IsInlinePatch(entry string) bool {
 	_, err := resourceFactory.SliceFromBytes([]byte(entry))
 	return err == nil
-}
-
-func appendGeneratorPaths(paths []string, g *types.GeneratorArgs) []string {
-	for _, f := range g.FileSources {
-		if i := strings.Index(f, "="); i >= 0 {
-			f = f[i+1:]
-		}
-		paths = append(paths, f)
-	}
-	paths = append(paths, g.EnvSources...)
-	if g.EnvSource != "" {
-		paths = append(paths, g.EnvSource)
-	}
-	return paths
 }
 
 // isPlainLocalPath accepts only relative paths that neither the HTTP loader nor

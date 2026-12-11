@@ -4593,7 +4593,7 @@ func TestFragmentsStalledPinNothing(t *testing.T) {
 	f := &fragmentFinder{read: r.BoundedRead(), canonical: r.Canonical, nodes: map[string]plannedKustomization{}}
 	require.True(t, f.probe(dirs[0]))
 	require.True(t, f.nodes[dirs[0]].found)
-	require.NotEmpty(t, f.nodes[dirs[0]].dependencies)
+	require.NotEmpty(t, f.nodes[dirs[0]].refs.dependencies)
 	require.Nil(t, f.nodes[dirs[0]].k)
 }
 
