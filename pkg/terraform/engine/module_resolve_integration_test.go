@@ -1943,19 +1943,7 @@ DatadogPolicy contains result if {
 	files = append(files, parseTerraform(t, providersPath)...)
 	files = append(files, parseTerraform(t, mainPath)...)
 
-	ins := newTestInspector(t, inspectorOpts{
-		queries: []model.QueryMetadata{{
-			Query:       "provider_tag_rule",
-			Content:     rule,
-			InputData:   "{}",
-			Platform:    "terraform",
-			Metadata:    map[string]interface{}{"id": "provider-tag-rule"},
-			Aggregation: 1,
-		}},
-		repoPath:      root,
-		vb:            DefaultVulnerabilityBuilder,
-		flagEvaluator: featureflags.NewLocalEvaluator(),
-	})
+	ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("provider_tag_rule", rule, "provider-tag-rule")})
 
 	vulns := inspectTerraform(t, ins, files)
 	require.Len(t, vulns, 1, "provider default_tags referencing var.team_name must resolve through tfeval")
@@ -2068,15 +2056,10 @@ resource "aws_s3_bucket" "dev_bucket" {
 		files = append(files, parseTerraform(t, prodPath)...)
 		files = append(files, parseTerraform(t, devPath)...)
 
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{
-				terraformQuery("scoped_s3_versioning", versioningScopedRule, "scoped-s3-versioning"),
-				terraformQuery("scoped_partial_policy", partialPolicyScopedRule, "scoped-partial-policy"),
-				terraformQuery("legacy_acl_rule", aclRule, "legacy-acl"),
-			},
-			repoPath:      root,
-			vb:            DefaultVulnerabilityBuilder,
-			flagEvaluator: featureflags.NewLocalEvaluator(),
+		ins := newScopedInspector(t, root, []model.QueryMetadata{
+			terraformQuery("scoped_s3_versioning", versioningScopedRule, "scoped-s3-versioning"),
+			terraformQuery("scoped_partial_policy", partialPolicyScopedRule, "scoped-partial-policy"),
+			terraformQuery("legacy_acl_rule", aclRule, "legacy-acl"),
 		})
 
 		vulns := inspectTerraform(t, ins, files)
@@ -2116,7 +2099,6 @@ resource "aws_s3_bucket" "dev_bucket" {
 
 	t.Run("identical scoped rule evaluates Terraform Plan JSON", func(t *testing.T) {
 		root := t.TempDir()
-		planPath := filepath.Join(root, "plan.json")
 		planJSON := `{
   "format_version": "1.2",
   "planned_values": {
@@ -2181,37 +2163,11 @@ resource "aws_s3_bucket" "dev_bucket" {
     }
   }
 }`
-		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
-		planFile := &model.FileMetadata{
-			ID:           uuid.NewString(),
-			ScanID:       "test",
-			Document:     model.Document{},
-			OriginalData: planJSON,
-			Kind:         model.KindTerraformPlan,
-			FilePath:     planPath,
-			LinesOriginalData: func() *[]string {
-				lines := strings.Split(planJSON, "\n")
-				return &lines
-			}(),
-		}
+		planFile := writePlanFile(t, root, planJSON)
 
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{{
-				Query:       "scoped_s3_versioning",
-				Content:     versioningScopedRule,
-				InputData:   "{}",
-				Platform:    "terraform",
-				Metadata:    map[string]interface{}{"id": "scoped-s3-versioning"},
-				Aggregation: 1,
-			}},
-			repoPath:      root,
-			vb:            DefaultVulnerabilityBuilder,
-			flagEvaluator: featureflags.NewLocalEvaluator(),
-		})
+		ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("scoped_s3_versioning", versioningScopedRule, "scoped-s3-versioning")})
 
-		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 		require.Len(t, vulns, 1, "only unversioned active bucket 'bad' must fire (good is versioned, deleted is skipped)")
 		require.Equal(t, "aws_s3_bucket", vulns[0].ResourceType)
 		require.Equal(t, "bad", vulns[0].ResourceName)
@@ -2239,7 +2195,6 @@ results contains result if {
 }
 `
 		root := t.TempDir()
-		planPath := filepath.Join(root, "plan.json")
 		planJSON := `{
   "format_version": "1.2",
   "complete": true,
@@ -2312,40 +2267,21 @@ results contains result if {
     }
   ]
 }`
-		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
-		planFile := &model.FileMetadata{
-			ID:           uuid.NewString(),
-			ScanID:       "test",
-			Document:     model.Document{},
-			OriginalData: planJSON,
-			Kind:         model.KindTerraformPlan,
-			FilePath:     planPath,
-			LinesOriginalData: func() *[]string {
-				lines := strings.Split(planJSON, "\n")
-				return &lines
-			}(),
-		}
+		planFile := writePlanFile(t, root, planJSON)
 
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{
-				terraformQuery("data_import_rule", dataImportRule, "data-import-rule"),
-				{
-					Query:       "sg_rule",
-					Content:     sgRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "sg-rule", "defaultRuleId": "default-sg-rule"},
-					Aggregation: 1,
-				},
+		ins := newScopedInspector(t, root, []model.QueryMetadata{
+			terraformQuery("data_import_rule", dataImportRule, "data-import-rule"),
+			{
+				Query:       "sg_rule",
+				Content:     sgRule,
+				InputData:   "{}",
+				Platform:    "terraform",
+				Metadata:    map[string]interface{}{"id": "sg-rule", "defaultRuleId": "default-sg-rule"},
+				Aggregation: 1,
 			},
-			repoPath:      root,
-			vb:            DefaultVulnerabilityBuilder,
-			flagEvaluator: featureflags.NewLocalEvaluator(),
 		})
 
-		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 
 		var dataFindings, sgFindings []model.Vulnerability
 		for _, v := range vulns {
@@ -2405,14 +2341,8 @@ results contains result if {
 					ID: uuid.NewString(), ScanID: "test", OriginalData: planJSON, Kind: model.KindTerraformPlan,
 					FilePath: planPath, LinesOriginalData: scanUtils.SplitLines(planJSON),
 				}
-				ins := newTestInspector(t, inspectorOpts{
-					queries: []model.QueryMetadata{{Query: "any", Content: anyResourceRule, InputData: "{}",
-						Platform: "terraform", Metadata: map[string]interface{}{"id": "any-resource"}, Aggregation: 1}},
-					repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-				})
-				vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-				require.NoError(t, err)
-				require.Empty(t, ins.GetFailedQueries())
+				ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("any", anyResourceRule, "any-resource")})
+				vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 				require.Empty(t, vulns, "a disabled resource does not exist")
 			})
 		}
@@ -2485,14 +2415,8 @@ results contains result if {
 			OriginalData: planJSON, Kind: model.KindTerraformPlan, FilePath: planPath,
 			LinesOriginalData: scanUtils.SplitLines(planJSON),
 		}
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{{Query: "rule", Content: rule, InputData: "{}",
-				Platform: "terraform", Metadata: map[string]interface{}{"id": "unknown-arn"}, Aggregation: 1}},
-			repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-		})
-		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("rule", rule, "unknown-arn")})
+		vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 		require.Len(t, vulns, 4)
 		linesByQueue := map[string]map[int]bool{}
 		for _, v := range vulns {
@@ -2523,7 +2447,6 @@ results contains result if {
 	// resource of the type.
 	t.Run("plan references through a module without planned resources", func(t *testing.T) {
 		root := t.TempDir()
-		planPath := filepath.Join(root, "plan.json")
 		planJSON := `{
   "format_version": "1.2",
   "planned_values": {"root_module": {"resources": [
@@ -2551,19 +2474,9 @@ results contains result if {
     }}
   }}
 }`
-		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
-		planFile := &model.FileMetadata{
-			ID: uuid.NewString(), ScanID: "test", OriginalData: planJSON, Kind: model.KindTerraformPlan, FilePath: planPath,
-			LinesOriginalData: scanUtils.SplitLines(planJSON),
-		}
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{{Query: "versioning", Content: versioningScopedRule, InputData: "{}",
-				Platform: "terraform", Metadata: map[string]interface{}{"id": "scoped-s3-versioning"}, Aggregation: 1}},
-			repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-		})
-		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		planFile := writePlanFile(t, root, planJSON)
+		ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("versioning", versioningScopedRule, "scoped-s3-versioning")})
+		vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 		var names []string
 		for _, v := range vulns {
 			names = append(names, v.ResourceName)
@@ -2583,7 +2496,6 @@ results contains result if {
 }
 `
 		root := t.TempDir()
-		planPath := filepath.Join(root, "plan.json")
 		planJSON := `{
   "format_version": "1.2",
   "complete": true,
@@ -2685,47 +2597,28 @@ results contains result if {
     }
   }
 }`
-		require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
-		planFile := &model.FileMetadata{
-			ID:           uuid.NewString(),
-			ScanID:       "test",
-			Document:     model.Document{},
-			OriginalData: planJSON,
-			Kind:         model.KindTerraformPlan,
-			FilePath:     planPath,
-			LinesOriginalData: func() *[]string {
-				lines := strings.Split(planJSON, "\n")
-				return &lines
-			}(),
-		}
+		planFile := writePlanFile(t, root, planJSON)
 
-		ins := newTestInspector(t, inspectorOpts{
-			queries: []model.QueryMetadata{
-				{
-					Query:       "scoped_s3_versioning",
-					Content:     versioningScopedRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "scoped-s3-versioning", "platform": "terraform"},
-					Aggregation: 1,
-				},
-				{
-					Query:       "deferred_data_rule",
-					Content:     deferredDataRule,
-					InputData:   "{}",
-					Platform:    "terraform",
-					Metadata:    map[string]interface{}{"id": "deferred-data-rule", "platform": "terraform"},
-					Aggregation: 1,
-				},
+		ins := newScopedInspector(t, root, []model.QueryMetadata{
+			{
+				Query:       "scoped_s3_versioning",
+				Content:     versioningScopedRule,
+				InputData:   "{}",
+				Platform:    "terraform",
+				Metadata:    map[string]interface{}{"id": "scoped-s3-versioning", "platform": "terraform"},
+				Aggregation: 1,
 			},
-			repoPath:      root,
-			vb:            DefaultVulnerabilityBuilder,
-			flagEvaluator: featureflags.NewLocalEvaluator(),
+			{
+				Query:       "deferred_data_rule",
+				Content:     deferredDataRule,
+				InputData:   "{}",
+				Platform:    "terraform",
+				Metadata:    map[string]interface{}{"id": "deferred-data-rule", "platform": "terraform"},
+				Aggregation: 1,
+			},
 		})
 
-		vulns, err := ins.Inspect(context.Background(), "test", model.FileMetadatas{planFile}, []string{"terraform"})
-		require.NoError(t, err)
-		require.Empty(t, ins.GetFailedQueries())
+		vulns := inspectTerraform(t, ins, model.FileMetadatas{planFile})
 
 		var verFindings, dataFindings []model.Vulnerability
 		for _, v := range vulns {
@@ -2759,13 +2652,7 @@ results contains result if {
 }
 `
 		findings := func(t *testing.T, root string) []string {
-			ins := newTestInspector(t, inspectorOpts{
-				queries: []model.QueryMetadata{{
-					Query: "public_acls_allowed", Content: rule, InputData: "{}", Platform: "terraform",
-					Metadata: map[string]interface{}{"id": "public-acls-allowed"}, Aggregation: 1,
-				}},
-				repoPath: root, vb: DefaultVulnerabilityBuilder, flagEvaluator: featureflags.NewLocalEvaluator(),
-			})
+			ins := newScopedInspector(t, root, []model.QueryMetadata{terraformQuery("public_acls_allowed", rule, "public-acls-allowed")})
 			vulns, err := ins.Inspect(context.Background(), "test", planOnHCLFiles(t, root, planOnHCLPlan), []string{"terraform"})
 			require.NoError(t, err)
 			require.Empty(t, ins.GetFailedQueries())
@@ -6024,4 +5911,32 @@ func inspectTerraform(t *testing.T, ins *engine.Inspector, files model.FileMetad
 	require.NoError(t, err)
 	require.Empty(t, ins.GetFailedQueries())
 	return vulns
+}
+
+// writePlanFile writes planJSON to root/plan.json and returns it as a Terraform
+// plan file. The inspector parses the plan itself, so no documents are set.
+func writePlanFile(t *testing.T, root, planJSON string) *model.FileMetadata {
+	t.Helper()
+	planPath := filepath.Join(root, "plan.json")
+	require.NoError(t, os.WriteFile(planPath, []byte(planJSON), 0o600))
+	return &model.FileMetadata{
+		ID:                uuid.NewString(),
+		ScanID:            "test",
+		OriginalData:      planJSON,
+		Kind:              model.KindTerraformPlan,
+		FilePath:          planPath,
+		LinesOriginalData: scanUtils.SplitLines(planJSON),
+	}
+}
+
+// newScopedInspector builds an inspector over root with the default builder and
+// the local feature-flag evaluator that the scoped tests share.
+func newScopedInspector(t *testing.T, root string, queries []model.QueryMetadata) *engine.Inspector {
+	t.Helper()
+	return newTestInspector(t, inspectorOpts{
+		queries:       queries,
+		repoPath:      root,
+		vb:            DefaultVulnerabilityBuilder,
+		flagEvaluator: featureflags.NewLocalEvaluator(),
+	})
 }
