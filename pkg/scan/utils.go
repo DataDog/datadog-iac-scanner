@@ -129,10 +129,14 @@ func (c *Client) analyzePlanDir(
 	isPlan := func(path, platform string) bool {
 		return platform == platforms.Terraform && utils.ExtensionFromPath(path) == planExtension
 	}
+	rootSet := make(map[string]struct{}, len(roots))
+	for _, r := range roots {
+		rootSet[r] = struct{}{}
+	}
 	known := make(map[string]struct{}, len(mainPaths.Inventory))
 	for _, p := range mainPaths.Inventory {
 		known[p] = struct{}{}
-		if isPlan(p, mainPaths.FilePlatform[p]) && withinAny(roots, p) && !outputs(p) {
+		if isPlan(p, mainPaths.FilePlatform[p]) && withinAny(rootSet, p) && !outputs(p) {
 			exempt = append(exempt, p)
 		}
 	}
@@ -171,12 +175,18 @@ func (c *Client) analyzePlanDir(
 	return plans, append(exempt, plans.Inventory...), nil
 }
 
-// withinAny reports whether the slash path p lies within one of roots.
-func withinAny(roots []string, p string) bool {
-	return slices.ContainsFunc(roots, func(root string) bool {
-		rel, err := filepath.Rel(root, filepath.FromSlash(p))
-		return err == nil && filepath.IsLocal(rel)
-	})
+// withinAny reports whether the slash path p is one of roots or lies below one.
+func withinAny(roots map[string]struct{}, p string) bool {
+	for dir := filepath.FromSlash(p); ; {
+		if _, ok := roots[dir]; ok {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // sameFileSet reports whether a path names the same file as one of paths, by any spelling.

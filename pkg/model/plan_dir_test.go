@@ -8,6 +8,7 @@ package model
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -186,4 +187,19 @@ func TestPlanDirContext(t *testing.T) {
 	d := NewPlanDir("/repo", "/repo/plans")
 	require.Same(t, d, PlanDirFromContext(WithPlanDir(t.Context(), d)))
 	require.Nil(t, PlanDirFromContext(t.Context()))
+}
+
+func BenchmarkPlanDirWalkRootsFiles(b *testing.B) {
+	repo := b.TempDir()
+	plans := filepath.Join(repo, "plans")
+	paths := make([]string, 5000)
+	for i := range paths {
+		dir := filepath.Join(plans, strconv.Itoa(i%50))
+		require.NoError(b, os.MkdirAll(dir, 0o755))
+		paths[i] = filepath.Join(dir, strconv.Itoa(i)+".json")
+	}
+	d := NewPlanDir(repo, plans)
+	for b.Loop() {
+		require.Len(b, d.WalkRoots(paths), len(paths))
+	}
 }

@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -118,6 +117,7 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 	}
 	base := cmp.Or(d.walked, d.abs)
 	var roots []string
+	seen := make(map[string]struct{})
 	for _, p := range scanPaths {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -133,12 +133,11 @@ func (d *PlanDir) WalkRoots(scanPaths []string) []string {
 		case pathWithin(abs, d.abs) && d.reachedFrom(abs):
 			root = d.abs
 		}
-		if root == "" {
+		if _, ok := seen[root]; root == "" || ok {
 			continue
 		}
-		if !slices.Contains(roots, root) {
-			roots = append(roots, root)
-		}
+		seen[root] = struct{}{}
+		roots = append(roots, root)
 	}
 	return dropCoveredRoots(roots)
 }
@@ -156,28 +155,46 @@ func (d *PlanDir) reachedFrom(scanPath string) bool {
 // dropCoveredRoots drops the roots whose real location lies within another root's.
 // A root that is a link stays where it is: the walk does not follow it, as for the scanned paths.
 func dropCoveredRoots(roots []string) []string {
+	realDirs := make(map[string]string)
 	reals := make([]string, len(roots))
+	first := make(map[string]int, len(roots))
 	for i, r := range roots {
-		reals[i] = r
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(r)); err == nil {
-			reals[i] = filepath.Join(dir, filepath.Base(r))
+		dir := filepath.Dir(r)
+		realDir, ok := realDirs[dir]
+		if !ok {
+			realDir = dir
+			if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+				realDir = resolved
+			}
+			realDirs[dir] = realDir
+		}
+		reals[i] = filepath.Join(realDir, filepath.Base(r))
+		if _, ok := first[reals[i]]; !ok {
+			first[reals[i]] = i
 		}
 	}
 	var out []string
 	for i, r := range roots {
-		covered := false
-		for j := range roots {
-			// Of two roots at the same real location, the first is kept.
-			if j != i && pathWithin(reals[j], reals[i]) && (reals[j] != reals[i] || j < i) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
+		// Of two roots at the same real location, the first is kept.
+		if first[reals[i]] == i && !ancestorIn(first, reals[i]) {
 			out = append(out, r)
 		}
 	}
 	return out
+}
+
+// ancestorIn reports whether a directory above path is a key of set.
+func ancestorIn[V any](set map[string]V, path string) bool {
+	for dir := path; ; {
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		if _, ok := set[parent]; ok {
+			return true
+		}
+		dir = parent
+	}
 }
 
 // pathWithin reports whether path is base or lies below it.
