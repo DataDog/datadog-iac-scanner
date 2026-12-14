@@ -400,15 +400,18 @@ func countChartsNamed(k *types.Kustomization, name string) int {
 // would not.
 func (a *adapter) mergesIntoCharts(k *types.Kustomization, charts []inflatedChart) bool {
 	changes := func(behavior string) bool { return behavior == valuesMergeMerge || behavior == valuesMergeReplace }
+	key := func(kind, namespace, name string) string {
+		return kind + "/" + cmp.Or(namespace, "default") + "/" + name
+	}
 	var wanted []string
 	for i := range k.ConfigMapGenerator {
-		if changes(k.ConfigMapGenerator[i].Behavior) {
-			wanted = append(wanted, "ConfigMap/"+k.ConfigMapGenerator[i].Name)
+		if g := &k.ConfigMapGenerator[i]; changes(g.Behavior) {
+			wanted = append(wanted, key("ConfigMap", g.Namespace, g.Name))
 		}
 	}
 	for i := range k.SecretGenerator {
-		if changes(k.SecretGenerator[i].Behavior) {
-			wanted = append(wanted, "Secret/"+k.SecretGenerator[i].Name)
+		if g := &k.SecretGenerator[i]; changes(g.Behavior) {
+			wanted = append(wanted, key("Secret", g.Namespace, g.Name))
 		}
 	}
 	if len(wanted) == 0 {
@@ -420,7 +423,7 @@ func (a *adapter) mergesIntoCharts(k *types.Kustomization, charts []inflatedChar
 			return true
 		}
 		for _, r := range resources {
-			if slices.Contains(wanted, r.GetKind()+"/"+r.GetName()) {
+			if slices.Contains(wanted, key(r.GetKind(), r.GetNamespace(), r.GetName())) {
 				return true
 			}
 		}

@@ -5274,6 +5274,12 @@ func TestRenderHelmChartsAsKustomizeBuilds(t *testing.T) {
 		require.ErrorAs(t, err, &re)
 		require.Equal(t, ReasonRenderError, re.Reason)
 	})
+	t.Run("a generator merging into the same name in another namespace renders", func(t *testing.T) {
+		files := helmTree("resources:\n  - base.yaml\nhelmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: made\n    namespace: blue\n    behavior: merge\n    literals:\n      - A=b\n", cm)
+		files["o/base.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: made\n  namespace: blue\n"
+		_, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+	})
 	t.Run("a generator merging into another object renders", func(t *testing.T) {
 		files := helmTree("resources:\n  - base.yaml\nhelmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: base\n    behavior: merge\n    literals:\n      - A=b\n", cm)
 		files["o/base.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n"
