@@ -179,7 +179,7 @@ func (a *adapter) inflateChart(c *types.HelmChart, dir, chartHome, namespace str
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	manifest, err := helm.NewResolver(confinedFS{a: a}).Inflate(ctx, lookup, &helm.Inflation{
+	manifest, err := helm.NewResolver(confinedFS{a: a, root: lookup}).Inflate(ctx, lookup, &helm.Inflation{
 		ReleaseName: c.ReleaseName, Namespace: namespace, Values: values,
 		KubeVersion: c.KubeVersion, APIVersions: c.ApiVersions,
 		IncludeCRDs: c.IncludeCRDs, SkipHooks: c.SkipHooks,

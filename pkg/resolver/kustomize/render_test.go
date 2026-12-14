@@ -5326,6 +5326,10 @@ func TestRenderHelmChartsLinkLoop(t *testing.T) {
 			t.Skipf("symlinks unsupported: %v", err)
 		}
 	}
+	// A link above the chart is cut one level later, where it comes back to it.
+	if err := os.Symlink(filepath.Join("..", "..", ".."), filepath.Join(templates, "up")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	start := time.Now()
 	_, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
@@ -5334,6 +5338,18 @@ func TestRenderHelmChartsLinkLoop(t *testing.T) {
 	require.Equal(t, ReasonRenderError, re.Reason)
 	require.Less(t, time.Since(start), 10*time.Second)
 	res, err := r.Render(context.Background(), filepath.Join(dir, "q"), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+}
+
+// TestRenderHelmChartsIgnoredLink renders a chart that links to a directory
+// above it which its .helmignore leaves out, as Helm does.
+func TestRenderHelmChartsIgnoredLink(t *testing.T) {
+	dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", map[string]string{"o/charts/web/.helmignore": "overlay\n"}))
+	if err := os.Symlink(filepath.Join("..", ".."), filepath.Join(dir, "o", "charts", "web", "overlay")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 1)
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -13,7 +14,11 @@ import (
 // root once links are resolved, and only regular files within the size budgets.
 // A chart cannot read outside the repository, nor around the budgets, through
 // a link.
-type confinedFS struct{ a *adapter }
+type confinedFS struct {
+	a *adapter
+	// root is the chart's directory: the walk of a chart stays below it.
+	root string
+}
 
 // errLinkLoop is returned for a directory that is, through links, one of its own
 // ancestors: a walk of it would never end. Helm's own loader fails on it too.
@@ -50,7 +55,7 @@ func (c confinedFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if !ok || !info.IsDir() {
 		return nil, fs.ErrNotExist
 	}
-	if c.a.linksBack(name, abs) {
+	if c.a.linksBack(name, abs, c.root) {
 		return nil, errLinkLoop
 	}
 	entries, err := c.a.fsys.ReadDir(lookup)
@@ -92,9 +97,11 @@ type namedInfo struct {
 func (n namedInfo) Name() string { return n.name }
 
 // linksBack reports whether the directory requested as name, canonically abs, is
-// also a directory above it in the path it was requested through.
-func (a *adapter) linksBack(name, abs string) bool {
-	for parent := filepath.Dir(name); ; parent = filepath.Dir(parent) {
+// also a directory above it in the path it was requested through, at or below
+// root: the walk of a chart loops only within it.
+func (a *adapter) linksBack(name, abs, root string) bool {
+	within := func(p string) bool { return p == root || strings.HasPrefix(p, root+string(filepath.Separator)) }
+	for parent := filepath.Dir(name); within(parent); parent = filepath.Dir(parent) {
 		_, canonical, ok := a.resolveBoth(parent)
 		if !ok {
 			return false
@@ -102,8 +109,6 @@ func (a *adapter) linksBack(name, abs string) bool {
 		if canonical == abs {
 			return true
 		}
-		if filepath.Dir(parent) == parent {
-			return false
-		}
 	}
+	return false
 }
