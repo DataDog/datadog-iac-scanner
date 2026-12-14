@@ -80,48 +80,37 @@ func (w *patchWriter) transformers() chainFollowed {
 	return chainFollowed{replicas: w.replicas(), images: w.images(patched)}
 }
 
-// kustEntries are the entries of a kustomization as written, read once an
-// object needs them.
+// kustEntries are the entries of a kustomization as written.
 type kustEntries struct {
-	w      *patchWriter
-	path   string
-	read   bool
 	nodes  inlineNodes
-	lines  int
 	served bool
 }
 
-// entriesOf returns the entries of the kustomization at path.
+// entriesOf returns the entries of the kustomization at path, decoded once
+// for all the objects of the render.
 func (w *patchWriter) entriesOf(path string) *kustEntries {
 	if e, ok := w.entries[path]; ok {
 		return e
 	}
-	if w.entries == nil {
-		w.entries = map[string]*kustEntries{}
+	e := &kustEntries{}
+	if _, ok := w.r.Source(path); ok {
+		e.nodes, e.served = inlinePatchNodes(w.r, path), true
 	}
-	e := &kustEntries{w: w, path: path}
 	w.entries[path] = e
 	return e
 }
 
-func (e *kustEntries) load() bool {
-	if !e.read {
-		e.read = true
-		content, ok := e.w.r.Source(e.path)
-		if ok {
-			e.nodes, e.served = inlinePatchNodes(e.w.r, e.path), true
-			e.lines = len(e.w.source(e.path, string(content)).Lines)
-		}
+// entryNode returns the patch node an entry of the kustomization at at
+// writes at path, on n's line there, 0 when it has none. The kustomization
+// is a source of the object's nodes under the name it was declared by.
+func (w *patchWriter) entryNode(at chainLevel, path []model.KustomizePatchStep, group int, n *yaml.Node) model.KustomizePatchNode {
+	name := w.named(at.path)
+	content, _ := w.r.Source(at.path)
+	line := 0
+	if lines := len(w.source(name, string(content)).Lines); n != nil && n.Line >= 1 && n.Line <= lines {
+		line = n.Line
 	}
-	return e.served
-}
-
-// lineOf returns the line of n in the kustomization, 0 when it has none there.
-func (e *kustEntries) lineOf(n *yaml.Node) int {
-	if n == nil || n.Line < 1 || n.Line > e.lines {
-		return 0
-	}
-	return n.Line
+	return model.KustomizePatchNode{Path: path, Kind: model.PatchSet, Group: group, File: name, Line: line, Overlay: at.overlay}
 }
 
 // replicas records the entry that wrote spec.replicas: the last one naming the
@@ -133,7 +122,7 @@ func (w *patchWriter) replicas() bool {
 	}
 	at := w.levels[w.replica.level]
 	replicas, entries := at.k.Replicas, w.entriesOf(at.path)
-	if !entries.load() {
+	if !entries.served {
 		return false
 	}
 	item := entries.nodes.at("replicas", w.replica.index, "")
@@ -145,14 +134,8 @@ func (w *patchWriter) replicas() bool {
 		return false
 	}
 	w.group++
-	w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
-		Path:    []model.KustomizePatchStep{{Key: "spec"}, {Key: "replicas"}},
-		Kind:    model.PatchSet,
-		Group:   w.group,
-		File:    at.path,
-		Line:    entries.lineOf(foldedValue(item, "count")),
-		Overlay: at.overlay,
-	})
+	w.out.Nodes = append(w.out.Nodes,
+		w.entryNode(at, []model.KustomizePatchStep{{Key: "spec"}, {Key: "replicas"}}, w.group, foldedValue(item, "count")))
 	return true
 }
 
@@ -171,7 +154,7 @@ func (w *patchWriter) chainImages() (images []types.Image, from []imageEntry, ok
 		if len(at.k.Images) == 0 {
 			continue
 		}
-		if entries := w.entriesOf(at.path); !entries.load() || entries.nodes.length("images") != len(at.k.Images) {
+		if entries := w.entriesOf(at.path); !entries.served || entries.nodes.length("images") != len(at.k.Images) {
 			return nil, nil, false
 		}
 		for i := range at.k.Images {
@@ -230,15 +213,8 @@ func (w *patchWriter) images(patched *model.KustomizePatches) bool {
 			continue
 		}
 		at := w.levels[from[entry].level]
-		entries := w.entriesOf(at.path)
-		nodes = append(nodes, model.KustomizePatchNode{
-			Path:    steps,
-			Kind:    model.PatchSet,
-			Group:   w.group + 1 + len(nodes),
-			File:    at.path,
-			Line:    entries.lineOf(imageEntryLine(entries.nodes.at("images", from[entry].index, ""), &images[entry], before, got)),
-			Overlay: at.overlay,
-		})
+		item := w.entriesOf(at.path).nodes.at("images", from[entry].index, "")
+		nodes = append(nodes, w.entryNode(at, steps, w.group+1+len(nodes), imageEntryLine(item, &images[entry], before, got)))
 	}
 	// Past the bound on an object's nodes, the images are not followed; the
 	// patches keep theirs.

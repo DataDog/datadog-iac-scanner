@@ -27,13 +27,30 @@ import (
 // are not followed and may write anything.
 const maxPatchNodes = 10000
 
-// patchWriter collects what the patches of a chain write in one rendered object.
-type patchWriter struct {
-	r       *Renderer
+// renderPatches is what the objects of a render share while their patches are
+// recorded.
+type renderPatches struct {
 	sources map[string]*model.KustomizePatchSource
 	// lines are the lines of the files holding patches, by canonical file,
 	// shared by the declarations of a file.
 	lines map[string][]string
+	// entries are the kustomizations' entries as written, by path, decoded
+	// once for all the objects.
+	entries map[string]*kustEntries
+	// declared names a kustomization reached under another name than its
+	// own; see loadGraph.
+	declared map[string]string
+}
+
+func newRenderPatches() *renderPatches {
+	return &renderPatches{sources: map[string]*model.KustomizePatchSource{}, lines: map[string][]string{},
+		entries: map[string]*kustEntries{}}
+}
+
+// patchWriter collects what the patches of a chain write in one rendered object.
+type patchWriter struct {
+	r *Renderer
+	*renderPatches
 	// target is the object alone, under the identities it has where the
 	// patches being recorded apply (see sourceTarget).
 	target resmap.ResMap
@@ -63,9 +80,6 @@ type patchWriter struct {
 	// see level.
 	levels  []chainLevel
 	replica *replicaEntry
-	// entries are the kustomizations' entries as written, by path, read once
-	// an object needs them.
-	entries map[string]*kustEntries
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -91,8 +105,8 @@ type keyedList struct {
 // differ from the rendered ones when a patch applied, and object is the
 // object's source document, attr its attribution.
 func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
-	loadedDirs map[string][]string, sources map[string]*model.KustomizePatchSource, lines map[string][]string,
-	writers model.KustomizeWriters, object sourceRef) (*model.KustomizePatches, chainFollowed, bool) {
+	loadedDirs map[string][]string, shared *renderPatches, writers model.KustomizeWriters,
+	object sourceRef) (*model.KustomizePatches, chainFollowed, bool) {
 	target, renamed, ok := r.sourceTarget(rs, chain, attr, object)
 	if !ok {
 		return nil, chainFollowed{}, false
@@ -101,8 +115,8 @@ func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttri
 	if err != nil {
 		return nil, chainFollowed{}, false
 	}
-	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+	w := &patchWriter{r: r, renderPatches: shared, target: target, out: &model.KustomizePatches{Sources: shared.sources},
+		rendered: obj, object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i := len(chain) - 1; i >= 0; i-- {
 		k, ok := r.Kustomization(chain[i])
 		// The source's own kustomization is the last of the chain; every one
@@ -284,7 +298,7 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ov
 	if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 		return renameAs(obj, k, kind)
 	}
-	inline := inlinePatchNodes(w.r, path)
+	inline := w.entriesOf(path).nodes
 	for i := range k.Patches {
 		p := &k.Patches[i]
 		if !w.patch(dir, p.Path, p.Patch, inline.at("patches", i, "patch"), p.Target, path, overlay) {
@@ -345,6 +359,9 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 	if text == "" || !served {
 		return "", "", nil, false
 	}
+	// The kustomization is another declaration of its file when reached
+	// through a link, with its own scope.
+	kust = w.named(kust)
 	src := w.source(kust, string(content))
 	// A literal block scalar holds the patch verbatim from the line after its
 	// indicator, text from where trimming left it; any other style folds or
@@ -374,6 +391,14 @@ func appendEmbedded(embedded []model.KustomizePatchText, text model.KustomizePat
 }
 
 // source returns the shared source of file.
+// named returns the kustomization at path under the name it was declared by.
+func (w *patchWriter) named(path string) string {
+	if name, ok := w.declared[path]; ok {
+		return name
+	}
+	return path
+}
+
 func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
 	if src, ok := w.sources[file]; ok {
 		return src

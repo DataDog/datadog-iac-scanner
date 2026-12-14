@@ -4995,6 +4995,20 @@ func TestRenderTransformerWritesMatchReplicasPerLevel(t *testing.T) {
 	}, got)
 }
 
+func TestRenderPatchesDecodeEntriesOncePerRender(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	kust := filepath.Join(dir, "o", "kustomization.yaml")
+	r.cache.files[kust] = []byte("resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n")
+	shared := newRenderPatches()
+	first := (&patchWriter{r: r, renderPatches: shared}).entriesOf(kust)
+	require.True(t, first.served)
+	require.Equal(t, 1, first.nodes.length("images"))
+	// The next object of the render reads the same decoded entries.
+	require.Same(t, first, (&patchWriter{r: r, renderPatches: shared}).entriesOf(kust))
+	require.NotSame(t, first, (&patchWriter{r: r, renderPatches: newRenderPatches()}).entriesOf(kust), "a render decodes its own")
+}
+
 func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
@@ -5013,7 +5027,9 @@ func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
 				Path: []model.KustomizePatchStep{{Key: "metadata"}, {Key: "labels"}, {Key: fmt.Sprint(i)}}, Kind: model.PatchSet, Group: 1,
 			})
 		}
-		return &patchWriter{r: r, sources: out.Sources, lines: map[string][]string{}, out: out, rendered: rendered,
+		shared := newRenderPatches()
+		shared.sources = out.Sources
+		return &patchWriter{r: r, renderPatches: shared, out: out, rendered: rendered,
 			object: sourceRef{r: r, file: source, index: 0}, levels: []chainLevel{{path: kust, k: k, overlay: true}}}
 	}
 	w := writer(1)

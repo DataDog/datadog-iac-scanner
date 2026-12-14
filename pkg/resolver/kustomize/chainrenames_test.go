@@ -215,7 +215,7 @@ func TestPatchWritesEndOnTheRenderedIdentity(t *testing.T) {
 	chain := []string{filepath.Join(dir, "o", "kustomization.yaml")}
 	object := sourceRef{r: r, file: res.Documents[0].FileName, index: res.Documents[0].SourceDocumentIndex}
 	follow := func(a *model.KustomizeAttribution) bool {
-		_, _, ok := r.patchWrites(rs, a, chain, nil, map[string]*model.KustomizePatchSource{}, map[string][]string{}, model.KustomizeWriters{}, object)
+		_, _, ok := r.patchWrites(rs, a, chain, nil, newRenderPatches(), model.KustomizeWriters{}, object)
 		return ok
 	}
 

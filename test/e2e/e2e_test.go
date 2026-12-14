@@ -1354,6 +1354,23 @@ func Test_E2EKustomize(t *testing.T) {
 			"patches:\n  - path: ../overlays/common/fix.yaml\n"
 		got, _ = scanKustomize(t, unrendered, true, prod)
 		require.Equal(t, []kustomizeFinding{{"overlays/common/fix.yaml", "overlays/prod", 11}}, got)
+
+		// An overlay's kustomization linked to a file of its directory is
+		// reported in the file, and judged by the scope as the link it is
+		// declared by: excluded, its findings fall back to the root's entry.
+		linked := chain("", map[string]string{
+			"base/deployment.yaml":               noFlag,
+			"overlays/common/kustomization.yaml": "symlink:settings",
+			"overlays/common/settings": "resources:\n  - ../../base\nimages:\n  - name: nginx\n    newTag: latest\n" +
+				"patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/replicas\n        value: 9\n",
+		})
+		got, _ = scanKustomize(t, linked, true, prod, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"overlays/common/settings", "overlays/prod", 5}, {"overlays/common/settings", "overlays/prod", 11}}, got)
+		got, _, _ = scanKustomizeTweaked(t, linked, true, prod, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "common", "kustomization.yaml")}
+		}, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"overlays/prod/kustomization.yaml", "overlays/prod", 2}, {"overlays/prod/kustomization.yaml", "overlays/prod", 2}}, got)
 	})
 
 	t.Run("an ignore comment in a patch suppresses the finding it writes", func(t *testing.T) {

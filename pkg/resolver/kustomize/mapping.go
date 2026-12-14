@@ -386,11 +386,11 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 	if mode != renameAny {
 		w := r.fieldWriters(g, chain, proven, true, chainFollowed{})
 		if !w.Any {
-			if g.patchSources == nil {
-				g.patchSources = map[string]*model.KustomizePatchSource{}
-				g.patchLines = map[string][]string{}
+			if g.patches == nil {
+				g.patches = newRenderPatches()
+				g.patches.declared = g.declared
 			}
-			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patchSources, g.patchLines, w, object); ok {
+			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patches, w, object); ok {
 				attr.Writers, attr.Patches = r.fieldWriters(g, chain, proven, true, followed), patches
 				return
 			}
