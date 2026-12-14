@@ -9,6 +9,7 @@ import (
 )
 
 func TestDropShadowedRawFindings(t *testing.T) {
+	repoDir := t.TempDir()
 	finding := func(file string, line int, rule string, mutate ...func(*Vulnerability)) Vulnerability {
 		v := Vulnerability{FileName: file, Line: line, QueryID: rule, Platform: "Kubernetes"}
 		for _, m := range mutate {
@@ -123,9 +124,9 @@ func TestDropShadowedRawFindings(t *testing.T) {
 			name: "a path is the one the report names, whatever its form",
 			in: []Vulnerability{
 				finding("p.yaml", 11, "r", reportedAt("p.yaml", 11), rendered("a")),
-				finding(filepath.Join("/repo", "p.yaml"), 11, "r"),
+				finding(filepath.Join(repoDir, "p.yaml"), 11, "r"),
 			},
-			repo:  "/repo",
+			repo:  repoDir,
 			files: []string{"p.yaml:11:a"},
 		},
 		{
