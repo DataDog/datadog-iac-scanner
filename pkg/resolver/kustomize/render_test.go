@@ -4919,3 +4919,29 @@ func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
 	require.False(t, w.transformers(kust, k).images, "past the bound, the images are not followed")
 	require.Len(t, w.out.Nodes, maxPatchNodes, "and the patches keep theirs")
 }
+
+func TestSourceImageKeepsRenderedListsApart(t *testing.T) {
+	// The rendered element b is found by its name, the unnamed one after it
+	// by its position: both lead to the second source element, whose list is
+	// shorter than the second rendered one.
+	var rendered map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte("spec:\n  pods:\n  - name: b\n    containers:\n    - {name: c, image: nginx}\n"+
+		"  - containers:\n    - {name: c, image: nginx}\n    - {name: d, image: redis}\n"), &rendered))
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("spec:\n  pods:\n  - containers:\n    - {name: e, image: x}\n"+
+		"  - name: b\n    containers:\n    - {name: c, image: nginx}\n"), &doc))
+	w := &patchWriter{rendered: rendered}
+	lists := map[listKey]*listNames{}
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	index := func(i int) model.KustomizePatchStep {
+		return model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}
+	}
+	steps, value, ok := w.sourceImage(&doc, []model.KustomizePatchStep{key("spec"), key("pods"), index(0), key("containers"), index(0), key("image")},
+		&model.KustomizePatches{}, lists)
+	require.True(t, ok)
+	require.Equal(t, "nginx", value)
+	require.Equal(t, "spec.pods.[0=b].containers.[0=c].image", describeSteps(steps))
+	_, _, ok = w.sourceImage(&doc, []model.KustomizePatchStep{key("spec"), key("pods"), index(1), key("containers"), index(1), key("image")},
+		&model.KustomizePatches{}, lists)
+	require.False(t, ok, "the source holds no element d there")
+}

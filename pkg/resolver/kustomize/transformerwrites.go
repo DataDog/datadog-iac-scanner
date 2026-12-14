@@ -162,7 +162,7 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 		return false
 	}
 	var nodes []model.KustomizePatchNode
-	lists := map[*yaml.Node]*listNames{}
+	lists := map[listKey]*listNames{}
 	for _, leaf := range leaves {
 		steps, value, ok := w.sourceImage(doc, leaf, patched, lists)
 		if !ok {
@@ -203,7 +203,7 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 // patch moved it; one without is found by position, unless a patch may have
 // moved the elements of its list.
 func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchStep, patched *model.KustomizePatches,
-	lists map[*yaml.Node]*listNames) (steps []model.KustomizePatchStep, value string, ok bool) {
+	lists map[listKey]*listNames) (steps []model.KustomizePatchStep, value string, ok bool) {
 	at, node := any(w.rendered), doc
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
@@ -230,15 +230,18 @@ func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchSte
 // source list node: by the element's name when it has one of its own, else by
 // its position.
 func sourceElement(at any, node *yaml.Node, step model.KustomizePatchStep, steps []model.KustomizePatchStep,
-	patched *model.KustomizePatches, lists map[*yaml.Node]*listNames) (any, *yaml.Node, []model.KustomizePatchStep, bool) {
+	patched *model.KustomizePatches, lists map[listKey]*listNames) (any, *yaml.Node, []model.KustomizePatchStep, bool) {
 	list, _ := at.([]any)
 	if node == nil || node.Kind != yaml.SequenceNode || step.Index >= len(list) {
 		return nil, nil, nil, false
 	}
-	names := lists[node]
+	// Two rendered lists may come from one source list, one element found
+	// by its name and another by its position: each pair has its index.
+	key := listKey{source: node, rendered: &list[0]}
+	names := lists[key]
 	if names == nil {
 		names = &listNames{rendered: uniqueNames(list), source: itemsByName(node)}
-		lists[node] = names
+		lists[key] = names
 	}
 	index := step.Index
 	if name := names.rendered[step.Index]; name != "" {
@@ -257,6 +260,13 @@ func sourceElement(at any, node *yaml.Node, step model.KustomizePatchStep, steps
 		return nil, nil, nil, false
 	}
 	return list[step.Index], node.Content[index], steps, true
+}
+
+// listKey is a rendered list of the object, by its first element, and the
+// source list it is followed into.
+type listKey struct {
+	source   *yaml.Node
+	rendered *any
 }
 
 // listNames are the names of the elements of a list of the object, rendered
