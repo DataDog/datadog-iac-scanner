@@ -14,7 +14,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/types"
-	"sigs.k8s.io/kustomize/kyaml/kio"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 )
@@ -190,18 +189,22 @@ func (a *adapter) inflateChart(c *types.HelmChart, dir, chartHome, namespace str
 // Kustomize does, so that its namespace transformer leaves them to Helm: an
 // object keeps the namespace its template gave it.
 func markHelmGenerated(manifest []byte) ([]byte, error) {
-	nodes, err := (&kio.ByteReader{Reader: bytes.NewReader(manifest), OmitReaderAnnotations: true}).Read()
+	// Lists are expanded first, as Kustomize does: only their items survive it.
+	resources, err := resourceFactory.SliceFromBytes(manifest)
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range nodes {
-		if err := n.PipeE(kyaml.SetAnnotation(konfig.HelmGeneratedAnnotation, "true")); err != nil {
+	var out bytes.Buffer
+	for _, r := range resources {
+		if err := r.PipeE(kyaml.SetAnnotation(konfig.HelmGeneratedAnnotation, "true")); err != nil {
 			return nil, err
 		}
-	}
-	var out bytes.Buffer
-	if err := (&kio.ByteWriter{Writer: &out}).Write(nodes); err != nil {
-		return nil, err
+		content, err := r.AsYAML()
+		if err != nil {
+			return nil, err
+		}
+		out.WriteString("---\n")
+		out.Write(content)
 	}
 	return out.Bytes(), nil
 }
@@ -237,6 +240,7 @@ func (a *adapter) walkNamespaces() {
 	a.inherited, a.ambiguous = map[string]string{}, map[string]bool{}
 	type node struct{ dir, inherited string }
 	queue := []node{{dir: a.rootDir}}
+	visited := map[string]bool{}
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
@@ -244,11 +248,19 @@ func (a *adapter) walkNamespaces() {
 		if !ok {
 			continue
 		}
-		if prior, seen := a.inherited[abs]; seen {
-			a.ambiguous[abs] = a.ambiguous[abs] || prior != n.inherited
-			continue
+		// A kustomization reached under another namespace is walked again: what
+		// it loads inherits that one too, and each load path is its own build.
+		if prior, seen := a.inherited[abs]; seen && prior != n.inherited {
+			a.ambiguous[abs] = true
 		}
-		a.inherited[abs] = n.inherited
+		if key := abs + "\x00" + n.inherited; visited[key] {
+			continue
+		} else {
+			visited[key] = true
+		}
+		if _, seen := a.inherited[abs]; !seen {
+			a.inherited[abs] = n.inherited
+		}
 		for _, dep := range refsOf(k).dependencies {
 			if isPlainLocalPath(dep) {
 				queue = append(queue, node{dir: filepath.Join(n.dir, dep), inherited: cmp.Or(k.Namespace, n.inherited)})

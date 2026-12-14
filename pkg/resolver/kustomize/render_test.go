@@ -4783,6 +4783,26 @@ func TestRenderHelmChartsNamespace(t *testing.T) {
 		files["o/kustomization.yaml"] = "namespace: prod\nresources:\n  - ../base\n"
 		require.Equal(t, "prod", namespaces(t, files)["Deployment"])
 	})
+	t.Run("below a base two overlays share, under two namespaces, fails closed", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "resources:\n  - ../a\n  - ../b\n"
+		files["mid/kustomization.yaml"] = "resources:\n  - ../base\n"
+		files["a/kustomization.yaml"] = "namespace: one\nnameSuffix: -a\nresources:\n  - ../mid\n"
+		files["b/kustomization.yaml"] = "namespace: two\nnameSuffix: -b\nresources:\n  - ../mid\n"
+		_, err := render(t, writeTree(t, files), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonValidation, re.Reason)
+	})
+	t.Run("the items of a typed list keep their namespace", func(t *testing.T) {
+		list := map[string]string{"o/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
+			"  - apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: item\n      namespace: kept\n"}
+		require.Equal(t, map[string]string{"Deployment": "kept"},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n", list)))
+	})
 	t.Run("reached under two namespaces fails closed", func(t *testing.T) {
 		files := map[string]string{}
 		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
