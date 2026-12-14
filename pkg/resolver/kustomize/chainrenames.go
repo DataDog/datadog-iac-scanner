@@ -25,7 +25,7 @@ func (r *Renderer) sourceTarget(rs *resource.Resource, chain []string, attr *mod
 		}
 		renamed = renamed || k.Namespace != "" || k.NamePrefix != "" || k.NameSuffix != ""
 	}
-	if doc, ok := object.node(); ok && declaresIdentity(doc) {
+	if object.declaresIdentity() {
 		return nil, nil, false
 	}
 	// An unmatched source has no identity to replay from, which the final

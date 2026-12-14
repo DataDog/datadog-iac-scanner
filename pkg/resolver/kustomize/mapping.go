@@ -45,6 +45,9 @@ type sourceDoc struct {
 	// schema is set when a comment of the document may give a field its
 	// schema, as kyaml reads one: see hasSchemaComment.
 	schema bool
+	// identity is set when the document writes an annotation that steers
+	// Kustomize's identity of it: see declaresIdentity.
+	identity bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -644,7 +647,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(node, d.Kind), schema: schemaCommented(node)})
+			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node)})
 	}
 	if failed {
 		docs = append(docs, sourceDoc{schema: true})
@@ -665,6 +668,14 @@ type sourceRef struct {
 // a comment; an unknown document may.
 func (s sourceRef) schemaCommented() bool {
 	return s.r.sourceSchemaCommented(s.file, s.index)
+}
+
+// declaresIdentity reports whether the document writes an annotation that
+// steers Kustomize's identity of it; an unknown document is reported on its
+// file, whatever its patches write.
+func (s sourceRef) declaresIdentity() bool {
+	docs := s.r.sourceDocuments(s.file)
+	return s.index >= 0 && s.index < len(docs) && docs[s.index].identity
 }
 
 // node returns the document, decoded once for all the objects of its file in a
