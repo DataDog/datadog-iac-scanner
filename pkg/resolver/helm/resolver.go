@@ -230,7 +230,7 @@ func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, atta
 		marks := newInvocationMarks()
 		marks.unmarked, marks.cautious = unmarked, cautious
 		manifest, loadedChart, stamped, excluded, locator, err := runInstall(
-			ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, marks)
+			ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, marks, nil)
 		template, parseErr := yamlParseErrorTemplate(err)
 		if !parseErr || (marks.seen[template] && !marks.marked[template]) {
 			return manifest, loadedChart, stamped, excluded, locator, err
@@ -250,7 +250,7 @@ func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, atta
 		contextLogger.Debug().Msgf("Rendering chart '%s' again without invocation markers in template '%s'", path, template)
 	}
 	contextLogger.Debug().Msgf("Rendering chart '%s' again without any invocation marker", path)
-	return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, &invocationMarks{none: true})
+	return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, &invocationMarks{none: true}, nil)
 }
 
 // splitManifestYAML will split the rendered file and return its content by template as well as the template path.

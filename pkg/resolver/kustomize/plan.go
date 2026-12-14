@@ -400,12 +400,11 @@ func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
 	return &k, true
 }
 
-// runsPlugins reports whether k, as FixKustomization leaves it (with
-// helmChartInflationGenerator folded into helmCharts), runs generators,
-// transformers, validators or Helm: their configurations can load any file
-// and make objects of it.
+// runsPlugins reports whether k runs generators, transformers or validators:
+// their configurations can load any file and make objects of it. Helm charts
+// are not plugins here: the renderer inflates them itself (see inflate).
 func runsPlugins(k *types.Kustomization) bool {
-	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 || len(k.HelmCharts) > 0
+	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that
