@@ -5053,6 +5053,29 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 	}, "ClusterRole")
 	require.Equal(t, []string{"aggregationRule set o/kustomization.yaml:9 root"}, patchedNodes(role))
 
+	// An annotation naming a renamed object is rewritten once the patches
+	// selected by it: a selector on annotations is not followed when anything
+	// renames, whether it matched the annotation as written or as rendered.
+	for _, value := range []string{"s", "dev-s"} {
+		ingress := objectOf(t, map[string]string{
+			"base/kustomization.yaml": "resources: [ing.yaml]\n",
+			"base/ing.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n---\napiVersion: networking.k8s.io/v1\nkind: Ingress\n" +
+				"metadata:\n  name: i\n  annotations: {nginx.ingress.kubernetes.io/auth-secret: s}\nspec: {}\n",
+			"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\npatches:\n- target: {kind: Ingress, annotationSelector: nginx.ingress.kubernetes.io/auth-secret=" +
+				value + "}\n  patch: |-\n    - op: add\n      path: /spec/ingressClassName\n      value: x\n",
+		}, "Ingress")
+		require.Nil(t, ingress.Patches, value)
+		require.True(t, ingress.Writers.Any, value)
+	}
+	// So is a generator's hash, without any affix.
+	generated := objectOf(t, map[string]string{
+		"o/ing.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: i\n  annotations: {nginx.ingress.kubernetes.io/auth-secret: s}\nspec: {}\n",
+		"o/kustomization.yaml": "resources: [ing.yaml]\nsecretGenerator:\n- name: s\n  literals: [a=b]\npatches:\n" +
+			"- target: {kind: Ingress, annotationSelector: nginx.ingress.kubernetes.io/auth-secret=s}\n  patch: |-\n    - op: add\n      path: /spec/ingressClassName\n      value: x\n",
+	}, "Ingress")
+	require.Nil(t, generated.Patches)
+	require.True(t, generated.Writers.Any)
+
 	// The root's replicas name the object by any name it had.
 	for _, entry := range []string{"web", "dev-web"} {
 		a := deploymentOf(t, tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nreplicas:\n- name: " + entry + "\n  count: 7\n"}))
