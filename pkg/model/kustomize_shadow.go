@@ -1,6 +1,9 @@
 package model
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"regexp"
+)
 
 // DropShadowedRawFindings returns findings without the ones scanned as
 // written that a Kustomize render also reports, at the same place and for the
@@ -36,7 +39,7 @@ func DropShadowedRawFindings(findings []Vulnerability, pathExtractionMap map[str
 		} else {
 			file = resolvePath(v.FileName, pathExtractionMap, repoDir)
 		}
-		return place{file: filepath.ToSlash(file), line: line, rule: v.QueryID, platform: v.Platform, searchKey: v.SearchKey}
+		return place{file: filepath.ToSlash(file), line: line, rule: v.QueryID, platform: v.Platform, searchKey: fieldKey(v.SearchKey)}
 	}
 	// rendered holds, for each place a render reports, whether it reports it
 	// unsuppressed.
@@ -71,4 +74,16 @@ func DropShadowedRawFindings(findings []Vulnerability, pathExtractionMap map[str
 		return findings
 	}
 	return out
+}
+
+// objectSelector matches the leading steps of a search key that pick the
+// object: its name and namespace.
+var objectSelector = regexp.MustCompile(`^(metadata\.(name|namespace)=\{\{.*?\}\}\.?)+`)
+
+// fieldKey returns a search key without the steps that pick the object. A
+// patch may name a placeholder object and be applied to another by its target:
+// the raw scan and the render then name the object differently, and the field
+// and its containers are what tell two subjects of a line apart.
+func fieldKey(key string) string {
+	return objectSelector.ReplaceAllString(key, "")
 }

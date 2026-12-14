@@ -1556,6 +1556,24 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"app/settings", "app", 8}}, got)
 	})
 
+	t.Run("a patch declared by an excluded link to a file the scan does not list gives no location", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            plainDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix\n",
+			"overlays/dev/fix":                "symlink:../../shared/real",
+			"shared/real":                     privilegedPatch,
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+		got, _ := scanKustomize(t, files, true, identity)
+		require.Equal(t, []kustomizeFinding{{"shared/real", "overlays/dev", 11}}, got)
+		// The link is out of scope, whatever its target is.
+		got, _, _ = scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "dev", "fix")}
+		})
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
+	})
+
 	t.Run("an inline patch is reported when the scan path goes through a symlink", func(t *testing.T) {
 		// The scan is pointed at a link to the repository, as on a system whose
 		// temporary directory is one: every path the render reads is canonical,

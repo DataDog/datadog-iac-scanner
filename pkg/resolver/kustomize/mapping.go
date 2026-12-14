@@ -21,11 +21,8 @@ import (
 
 const (
 	originAnnotation = "config.kubernetes.io/origin"
-	// buildAnnotationDomain is in the name of every annotation Kustomize adds
-	// to an object while it builds, the origin and the internal ones.
-	buildAnnotationDomain = "config.kubernetes.io/"
-	namespaceKind         = "Namespace"
-	generatorCreate       = "create"
+	namespaceKind    = "Namespace"
+	generatorCreate  = "create"
 	// The fields of an object that pick it, and the YAML tags of a null, a
 	// string and a merge key.
 	kindField     = "kind"

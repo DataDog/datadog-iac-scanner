@@ -14,6 +14,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -314,6 +315,9 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 		}
 		holder = w.r.canonical(filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)))
 		src := w.source(holder, body)
+		if declared := filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)); !slices.Contains(src.Declared, declared) {
+			src.Declared = append(src.Declared, declared)
+		}
 		count := len(*utils.SplitLines(body))
 		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, count) }, true
 	}
@@ -449,18 +453,30 @@ func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bo
 	if target.LabelSelector == "" && target.AnnotationSelector == "" {
 		return selected, known, maybe
 	}
-	if strings.Contains(target.AnnotationSelector, buildAnnotationDomain) {
+	// Its labels and annotations aside, the target may have selected the
+	// object under the ones it had then. When it does not even so, the object's
+	// metadata does not matter to it.
+	stable := *target
+	stable.LabelSelector, stable.AnnotationSelector = "", ""
+	found, err = w.target.Select(stable)
+	if err != nil || len(found) == 0 {
+		return selected, known && err == nil, maybe
+	}
+	if selectsByBuildAnnotation(target.AnnotationSelector) {
 		// Kustomize matched the object with the annotations it adds while it
 		// builds, the origin among them, which the rendered object no longer has.
 		return false, false, false
 	}
 	w.selectsByMetadata = true
-	// Its labels and annotations aside, the target may have selected the
-	// object under the ones it had then.
-	stable := *target
-	stable.LabelSelector, stable.AnnotationSelector = "", ""
-	found, err = w.target.Select(stable)
-	return selected, known && err == nil, maybe || len(found) == 1
+	return selected, known, maybe || len(found) == 1
+}
+
+// selectsByBuildAnnotation reports whether an annotation selector names an
+// annotation Kustomize adds to an object while it builds: the origin, or one
+// of its internal domain. Others, such as a local-config annotation an author
+// wrote, are still on the rendered object.
+func selectsByBuildAnnotation(selector string) bool {
+	return strings.Contains(selector, originAnnotation) || strings.Contains(selector, konfig.ConfigAnnoDomain+"/")
 }
 
 func sameAPIVersion(patch *resource.Resource, m resmap.ResMap) bool {

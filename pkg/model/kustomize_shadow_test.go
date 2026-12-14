@@ -75,6 +75,16 @@ func TestDropShadowedRawFindings(t *testing.T) {
 			files: []string{"p.yaml:11:a", "p.yaml:11:"},
 		},
 		{
+			name: "the object a search key names does not tell two places apart, its fields do",
+			in: []Vulnerability{
+				finding("p.yaml", 11, "r", rendered("a"), searchKey("metadata.name={{web}}.spec.containers.name={{c}}.privileged")),
+				finding("p.yaml", 11, "r", searchKey("metadata.name={{placeholder}}.spec.containers.name={{c}}.privileged")),
+				finding("p.yaml", 11, "r", searchKey("metadata.name={{placeholder}}.metadata.namespace={{x}}.spec.containers.name={{d}}.privileged")),
+				finding("p.yaml", 11, "r", searchKey("metadata.name={{web}}.metadata.namespace={{x}}.spec.containers.name={{c}}.privileged")),
+			},
+			files: []string{"p.yaml:11:a", "p.yaml:11:"},
+		},
+		{
 			name: "a render finding of severity trace is not reported and stands for nothing",
 			in: []Vulnerability{
 				finding("p.yaml", 11, "r", rendered("a"), severity),

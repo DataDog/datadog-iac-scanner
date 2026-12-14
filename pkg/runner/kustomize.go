@@ -194,6 +194,14 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 				name, ok = scanName(file)
 			}
 			paths := []string{name, file}
+			for _, declared := range src.Declared {
+				// A patch declared by a link is judged by the link as well as
+				// by its target.
+				paths = append(paths, declared)
+				if linked, found := scanName(declared); found {
+					paths = append(paths, linked)
+				}
+			}
 			if !ok || scope != nil && scope.ExcludesAny(paths...) {
 				continue
 			}

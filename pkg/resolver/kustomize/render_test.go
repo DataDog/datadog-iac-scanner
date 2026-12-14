@@ -4468,6 +4468,15 @@ func TestRenderPatchWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=d].image set o/kustomization.yaml:10 root",
 			},
 		},
+		"an annotation selector on an annotation an author wrote": {
+			files: tree("patches:\n- target: {annotationSelector: 'config.kubernetes.io/local-config=false'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want:  []string{},
+		},
+		"an origin selector of a target of another kind": {
+			files: tree("patches:\n- target: {kind: Service, annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/x\n      value: 1\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want: []string{"spec.replicas set o/kustomization.yaml:12 root"},
+		},
 		"an annotation selector naming the origin annotation": {
 			files: tree("patches:\n- target: {annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
 		},

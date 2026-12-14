@@ -72,6 +72,9 @@ type KustomizePatchNode struct {
 // KustomizePatchSource is a file holding patches.
 type KustomizePatchSource struct {
 	Lines []string
+	// Declared are the paths the patches were declared by, below the directory
+	// of their kustomization: the file itself, or a link to it.
+	Declared []string
 	// Path is the name findings are reported under, set once the file is known
 	// to be in the scan's scope; "" until then, and the file's nodes give no
 	// location.
