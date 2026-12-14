@@ -5310,3 +5310,30 @@ func TestRenderHelmChartsAsKustomizeBuilds(t *testing.T) {
 		}
 	})
 }
+
+// TestRenderHelmChartsLinkLoop fails a chart whose directory links back to
+// itself at once, and leaves the renderer able to render the next root: the walk
+// of such a chart never ends, and an abandoned render keeps the render lock.
+func TestRenderHelmChartsLinkLoop(t *testing.T) {
+	files := helmTree("helmCharts:\n  - name: web\n", nil)
+	for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+		files[strings.Replace(p, "o/", "q/", 1)] = c
+	}
+	dir := writeTree(t, files)
+	templates := filepath.Join(dir, "o", "charts", "web", "templates")
+	for _, name := range []string{"l1", "l2"} {
+		if err := os.Symlink(".", filepath.Join(templates, name)); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+	}
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	start := time.Now()
+	_, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	var re *RenderError
+	require.ErrorAs(t, err, &re)
+	require.Equal(t, ReasonRenderError, re.Reason)
+	require.Less(t, time.Since(start), 10*time.Second)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "q"), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+}

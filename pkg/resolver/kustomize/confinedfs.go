@@ -1,6 +1,7 @@
 package kustomize
 
 import (
+	"errors"
 	"io/fs"
 	"path/filepath"
 
@@ -14,9 +15,16 @@ import (
 // a link.
 type confinedFS struct{ a *adapter }
 
+// errLinkLoop is returned for a directory that is, through links, one of its own
+// ancestors: a walk of it would never end. Helm's own loader fails on it too.
+var errLinkLoop = errors.New("link loop")
+
 var _ vfs.FS = confinedFS{}
 
 func (c confinedFS) ReadFile(name string) ([]byte, error) {
+	if c.a.ctx != nil && c.a.ctx.Err() != nil {
+		return nil, c.a.ctx.Err()
+	}
 	lookup, abs, ok := c.a.resolveBoth(name)
 	if !ok {
 		return nil, fs.ErrNotExist
@@ -35,9 +43,15 @@ func (c confinedFS) Stat(name string) (fs.FileInfo, error) {
 // ReadDir lists the entries of name that lie inside the root, each described
 // by what it resolves to.
 func (c confinedFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	lookup, _, info, ok := c.a.statAt(name)
+	if c.a.ctx != nil && c.a.ctx.Err() != nil {
+		return nil, c.a.ctx.Err()
+	}
+	lookup, abs, info, ok := c.a.statAt(name)
 	if !ok || !info.IsDir() {
 		return nil, fs.ErrNotExist
+	}
+	if c.a.linksBack(name, abs) {
+		return nil, errLinkLoop
 	}
 	entries, err := c.a.fsys.ReadDir(lookup)
 	if err != nil {
@@ -76,3 +90,20 @@ type namedInfo struct {
 }
 
 func (n namedInfo) Name() string { return n.name }
+
+// linksBack reports whether the directory requested as name, canonically abs, is
+// also a directory above it in the path it was requested through.
+func (a *adapter) linksBack(name, abs string) bool {
+	for parent := filepath.Dir(name); ; parent = filepath.Dir(parent) {
+		_, canonical, ok := a.resolveBoth(parent)
+		if !ok {
+			return false
+		}
+		if canonical == abs {
+			return true
+		}
+		if filepath.Dir(parent) == parent {
+			return false
+		}
+	}
+}
