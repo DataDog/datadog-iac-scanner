@@ -1,24 +1,19 @@
 package model
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
-// imageKey is the key of an image reference.
-const imageKey = "image"
-
-// specKey is the key of an object's spec.
-const specKey = "spec"
-
-// volumesKey is the key of a pod's volumes.
-const volumesKey = "volumes"
-
-// referenceKey is the key of an image volume's reference.
-const referenceKey = "reference"
-
-// metadataKey is the first step of a search key, which names the object.
-const metadataKey = "metadata"
+// KustomizeImageFieldSpecs are the paths of the image references Kustomize's
+// images transformer writes by default, in its field spec notation. It also
+// writes the image of every element of a containers or initContainers list,
+// wherever the list is.
+var KustomizeImageFieldSpecs = []string{
+	"spec/containers[]/image",
+	"spec/initContainers[]/image",
+	"spec/volumes[]/image/reference",
+	"spec/template/spec/containers[]/image",
+	"spec/template/spec/initContainers[]/image",
+	"spec/template/spec/volumes[]/image/reference",
+}
 
 // KustomizeWriters records which fields of a rendered document the transformers
 // above its source may have written, from the kustomizations between the render
@@ -46,7 +41,7 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	}
 	last, metadata, annotated := pathFlags(path)
 	switch {
-	case w.Images && (last == imageKey || isImageReference(path)):
+	case w.Images && (last == "image" || IsKustomizeImageField(path)):
 		return true
 	case w.Replicas && last == "replicas":
 		return true
@@ -60,33 +55,21 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	return w.Metadata && metadata
 }
 
-// The paths of the reference of an image volume the images transformer rewrites,
-// of a pod and of a pod template.
-var (
-	podImageReference      = []string{specKey, volumesKey, imageKey, referenceKey}
-	templateImageReference = []string{specKey, "template", specKey, volumesKey, imageKey, referenceKey}
-)
-
-// isImageReference reports whether path is the reference of an image volume of
-// a pod or of a pod template, the two paths of it the images transformer
-// rewrites as it does a container's image. A search key names the object in its
-// first step, which is not a field.
-func isImageReference(path SourcePath) bool {
-	var keys []string
+// IsKustomizeImageField reports whether path, in its document, is one of
+// KustomizeImageFieldSpecs. The positions in lists are not compared: a search
+// key picks an element by what it holds.
+func IsKustomizeImageField(path SourcePath) bool {
+	keys := make([]string, 0, len(path))
 	for _, segment := range path {
 		if !segment.IsIndex {
 			keys = append(keys, segment.Key)
 		}
 	}
-	// The name and the namespace of the object are two steps of a search key.
-	for len(keys) > 0 && keys[0] == metadataKey {
-		keys = keys[1:]
-	}
-	switch len(keys) {
-	case len(podImageReference):
-		return slices.Equal(keys, podImageReference)
-	case len(templateImageReference):
-		return slices.Equal(keys, templateImageReference)
+	joined := strings.Join(keys, "/")
+	for _, spec := range KustomizeImageFieldSpecs {
+		if strings.ReplaceAll(spec, "[]", "") == joined {
+			return true
+		}
 	}
 	return false
 }

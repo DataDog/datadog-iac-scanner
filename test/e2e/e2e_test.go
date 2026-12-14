@@ -1262,6 +1262,22 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
 	})
 
+	t.Run("an images entry that sets back what a patch changed is not reported on the patch", func(t *testing.T) {
+		deployment := strings.NewReplacer("          securityContext:\n            privileged: true\n", "",
+			"image: nginx", "image: nginx:latest").Replace(privilegedDeployment)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\nimages:\n  - name: nginx\n    newTag: latest\n" +
+				"patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/template/spec/containers/0/image\n        # dd-iac-scan ignore-line\n        value: nginx:1.2\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_transformed")
+		// The entry wrote the rendered tag, not the patch: neither the patch's
+		// line nor its comment stands for the finding.
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 2}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
+	})
+
 	t.Run("an ignore comment in an inline patch suppresses the finding it writes", func(t *testing.T) {
 		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
 		got, raw := scanKustomize(t, map[string]string{

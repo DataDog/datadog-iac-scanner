@@ -355,9 +355,7 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	for name, path := range map[string]SourcePath{
 		"a pod's image volume":           ref("spec", "volumes"),
 		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
-		"as a search key names it":       append(keys("metadata"), ref("spec", "volumes")...),
-		"as a search key names the object by name and namespace": append(keys("metadata", "metadata"), ref("spec", "volumes")...),
-		"as a search key names the template": append(keys("metadata"), ref("spec", "template", "spec", "volumes")...),
+		"as a search key picks the volume": append(keys("spec", "volumes"), keys("image", "reference")...),
 	} {
 		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)
 	}
@@ -365,6 +363,7 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 		"a custom resource's image reference": keys("spec", "image", "reference"),
 		"a volume of another place":           ref("spec", "other", "volumes"),
 		"a reference of another field":        append(ref("spec", "volumes")[:3:3], keys("reference")...),
+		"below the object's metadata":         append(keys("metadata"), ref("spec", "volumes")...),
 	} {
 		require.False(t, KustomizeWriters{Images: true}.MayWrite(path), name)
 	}
