@@ -1,8 +1,11 @@
 package kustomize
 
 import (
+	"slices"
+
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -42,6 +45,32 @@ func (r *Renderer) sourceTarget(rs *resource.Resource, chain []string, attr *mod
 		return nil, nil, false
 	}
 	return m, obj, true
+}
+
+// previousIdentityAnnotations are the annotations Kustomize reads an object's
+// previous identities from, which it resolves references under.
+var previousIdentityAnnotations = []string{
+	konfig.ConfigAnnoDomain + "/previousNames", konfig.ConfigAnnoDomain + "/previousNamespaces",
+	konfig.ConfigAnnoDomain + "/previousKinds",
+}
+
+// declaresPreviousIdentity reports whether a document, or an item of a
+// collection Kustomize flattens, declares a previous identity. Another
+// annotation of Kustomize's domain, such as Helm's generated marker, does not.
+func declaresPreviousIdentity(doc *yaml.Node) bool {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		doc = doc.Content[0]
+	}
+	annotations := mappingValue(mappingValue(doc, metadataField), "annotations")
+	if annotations != nil && annotations.Kind == yaml.MappingNode {
+		for i := 0; i < len(annotations.Content); i += 2 {
+			if slices.Contains(previousIdentityAnnotations, annotations.Content[i].Value) {
+				return true
+			}
+		}
+	}
+	items := mappingValue(doc, "items")
+	return items != nil && items.Kind == yaml.SequenceNode && slices.ContainsFunc(items.Content, declaresPreviousIdentity)
 }
 
 // declaresIdentity reports whether a source document writes an annotation

@@ -3570,8 +3570,6 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		}
 	})
 	t.Run("how names may have been renamed", func(t *testing.T) {
-		identity := "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n" +
-			"    internal.config.kubernetes.io/previousNamespaces: default\n    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
 		formsOf := func(files map[string]string) (*Result, *model.KustomizeRenames) {
 			res, err := render(t, writeTree(t, files), "o")
 			require.NoError(t, err)
@@ -3582,15 +3580,6 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.Equal(t, &model.KustomizeRenames{Prefixes: []string{"dev-"}, Suffixes: []string{"-x"}}, forms)
 		_, forms = formsOf(with("configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", nil))
 		require.Equal(t, &model.KustomizeRenames{Hashes: true}, forms)
-		_, forms = formsOf(with("", map[string]string{
-			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
-			"base/sa.yaml":            "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n" + identity,
-		}))
-		require.True(t, forms.PreviousNames, "a source declaring a previous name")
-		_, forms = formsOf(helmTree("helmCharts:\n  - name: web\n    releaseName: r\n", map[string]string{
-			"o/charts/web/templates/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n" + identity,
-		}))
-		require.True(t, forms.PreviousNames, "a chart's object declaring a previous name")
 
 		// Kustomize rewrites the reference to a hashed Secret, then drops the
 		// Secret as local configuration: the new name is still a renamed one.
@@ -3613,6 +3602,59 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.True(t, forms.Hashes)
 		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
 		require.False(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo("tls"))
+	})
+	t.Run("a previous identity may write any field", func(t *testing.T) {
+		previous := "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n" +
+			"    internal.config.kubernetes.io/previousNamespaces: legacy\n    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
+		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  namespace: prod\n" + previous
+		hash := "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n"
+		svc := map[string]string{"o/svc.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: own\n"}
+		for name, tc := range map[string]struct {
+			files map[string]string
+			any   bool
+		}{
+			"a source": {files: with(hash, map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
+			}), any: true},
+			// Kustomize flattens the list before it resolves references.
+			"an item of a list": {files: with(hash, map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+				"base/sa.yaml":            "apiVersion: v1\nkind: ServiceAccountList\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
+			}), any: true},
+			"a chart's object": {files: helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n"+hash, map[string]string{
+				"o/charts/web/templates/sa.yaml": sa, "o/svc.yaml": svc["o/svc.yaml"],
+			}), any: true},
+			"a generator's data only": {files: with("configMapGenerator:\n- name: cfg\n  files: [sa.yaml]\n", map[string]string{
+				"o/sa.yaml": sa,
+			})},
+			"a generator's data also listed as a resource": {files: with("configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n", map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
+			}), any: true},
+			// Helm's generated marker is in Kustomize's domain, and declares no previous identity.
+			"a chart without one": {files: helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n"+hash, svc)},
+		} {
+			kind := "Deployment"
+			if _, chart := tc.files["o/charts/web/Chart.yaml"]; chart {
+				kind = "Service" // the chart's Deployment has no source to write
+			}
+			require.Equal(t, tc.any, objectOf(t, tc.files, kind).Writers.Any, name)
+		}
+		// Kustomize resolves the subject under the previous namespace and
+		// rewrites it, with no namespace transformer.
+		files := with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml, rb.yaml]\n", "base/sa.yaml": sa,
+			"base/rb.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: rb\n" +
+				"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: r}\n" +
+				"subjects:\n- kind: ServiceAccount\n  name: old\n  namespace: legacy\n",
+		})
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		for _, d := range res.Documents {
+			if d.Kustomize.Kind == "ClusterRoleBinding" {
+				require.Contains(t, string(d.Content), "namespace: prod")
+				require.True(t, d.Kustomize.Writers.Any, "the subject's namespace was rewritten")
+			}
+		}
 	})
 
 	t.Run("transformers that write any field", func(t *testing.T) {

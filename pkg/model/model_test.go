@@ -421,8 +421,6 @@ func TestKustomizeWritersMayWriteValue(t *testing.T) {
 	}
 	require.True(t, names.MayWriteValue(containerName, "settings", nil), "an unknown render may rename anything")
 	require.True(t, names.MayWriteValue(containerName, "settings", &KustomizeObjects{}))
-	require.True(t, names.MayWriteValue(containerName, "settings", &KustomizeObjects{Renames: &KustomizeRenames{PreviousNames: true}}),
-		"a previous name makes any name a new one")
 	require.True(t, names.MayWriteValue(keys("metadata", "annotations", "a"), "other", objects),
 		"an annotation may name an object among other text")
 	require.False(t, names.MayWriteValue(keys("subjects", "kind"), "Group", objects), "a field selected beside a reference")

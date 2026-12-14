@@ -49,6 +49,9 @@ type sourceDoc struct {
 	// identity is set when the document writes an annotation that steers
 	// Kustomize's identity of it: see declaresIdentity.
 	identity bool
+	// previous is set when the document, or an item of a collection,
+	// declares a previous identity: see declaresPreviousIdentity.
+	previous bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -82,6 +85,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
+	g.previousIdentity = r.declaresPreviousIdentity(g, res)
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -97,7 +101,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		return err
 	}
 	objects := &model.KustomizeObjects{
-		Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renames: r.renameForms(g, res),
+		Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renames: r.renameForms(g),
 	}
 	for i := range res.Documents {
 		attribution := res.Documents[i].Kustomize
@@ -116,28 +120,47 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 }
 
 // renameForms returns how the render may have renamed objects, nil when
-// unknown. A source that declares a previous name, among the files the render
-// read and the manifests of the charts it inflated, may give any object a new
-// name, even one Kustomize then drops.
-func (r *Renderer) renameForms(g *loadGraph, res *Result) *model.KustomizeRenames {
+// unknown.
+func (r *Renderer) renameForms(g *loadGraph) *model.KustomizeRenames {
 	if r.renderRenames(g).Any {
 		return nil
 	}
 	forms := *g.renameForms
+	return &forms
+}
+
+// declaresPreviousIdentity reports whether a resource the render loads, or an
+// object of a chart it inflated, declares a previous identity: Kustomize then
+// resolves references to it under that identity, and may rewrite any of them,
+// a subject's namespace as well as a name, even for an object it then drops.
+// A file the render reads only as a generator's data is no resource, unless an
+// entry also lists it or a load is unproven.
+func (r *Renderer) declaresPreviousIdentity(g *loadGraph, res *Result) bool {
+	listed := map[string]bool{}
+	for _, files := range g.listed {
+		for _, f := range files {
+			listed[f] = true
+		}
+	}
+	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
 	for _, p := range res.Reads {
-		if _, kust := r.Kustomization(p); !kust && slices.ContainsFunc(r.sourceDocuments(p), func(d sourceDoc) bool { return d.identity }) {
-			forms.PreviousNames = true
-			return &forms
+		if _, kust := r.Kustomization(p); kust {
+			continue
+		}
+		if _, generated := data[p]; generated && !listed[p] && len(g.unproven) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(r.sourceDocuments(p), func(d sourceDoc) bool { return d.previous }) {
+			return true
 		}
 	}
 	for _, manifest := range res.inflated {
 		nodes, failed := decodeSource(manifest)
-		if failed || slices.ContainsFunc(nodes, declaresIdentity) {
-			forms.PreviousNames = true
-			return &forms
+		if failed || slices.ContainsFunc(nodes, declaresPreviousIdentity) {
+			return true
 		}
 	}
-	return &forms
+	return false
 }
 
 type mappingKey struct {
@@ -449,7 +472,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 // rename in a sibling base rewrites the references to it from every object the
 // render root loads.
 func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed rootFollowed) model.KustomizeWriters {
-	if chain == nil || !proven {
+	if chain == nil || !proven || g.previousIdentity {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
@@ -716,7 +739,8 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node)})
+			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node),
+			previous: declaresPreviousIdentity(node)})
 	}
 	if failed {
 		docs = append(docs, sourceDoc{schema: true})

@@ -46,6 +46,9 @@ type loadGraph struct {
 	renames      model.KustomizeWriters
 	renameForms  *model.KustomizeRenames
 	renamesKnown bool
+	// previousIdentity is set when a source of the render declares a
+	// previous identity: see declaresPreviousIdentity.
+	previousIdentity bool
 	// listed are the files and directories each kustomization's entries name,
 	// and entryOf maps every kustomization and file the walk reaches past the
 	// root's entries to the only root entry, as written, it is reached
