@@ -453,6 +453,9 @@ func withOriginAnnotations(content []byte) []byte {
 	return out
 }
 
+// virtualFileMode is the read-only mode of a manifest served from memory.
+const virtualFileMode fs.FileMode = 0o444
+
 // virtualInfo is the file information of a manifest served from memory.
 type virtualInfo struct {
 	name string
@@ -461,7 +464,7 @@ type virtualInfo struct {
 
 func (i virtualInfo) Name() string       { return i.name }
 func (i virtualInfo) Size() int64        { return i.size }
-func (i virtualInfo) Mode() fs.FileMode  { return 0o444 }
+func (i virtualInfo) Mode() fs.FileMode  { return virtualFileMode }
 func (i virtualInfo) ModTime() time.Time { return time.Time{} }
 func (i virtualInfo) IsDir() bool        { return false }
 func (i virtualInfo) Sys() any           { return nil }

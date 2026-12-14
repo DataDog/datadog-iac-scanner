@@ -63,16 +63,24 @@ func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error
 
 // validateHelm refuses a helmCharts entry the renderer cannot inflate as
 // Kustomize would: a chart without a plain name, a name template, which makes
-// the release name unknowable, or a values merge Kustomize rejects. The paths
-// it reads are checked with the others.
+// the release name unknowable, a values merge Kustomize rejects, or a chart
+// home or values file that is not a plain local path.
 func validateHelm(k *types.Kustomization) error {
+	if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" && !isPlainLocalPath(k.HelmGlobals.ChartHome) {
+		return errRefused
+	}
 	for i := range k.HelmCharts {
 		c := &k.HelmCharts[i]
 		if c.Name == "" || c.Name == "." || c.Name == ".." || strings.ContainsAny(c.Name, `/\`) || c.NameTemplate != "" {
 			return errRefused
 		}
-		if !slices.Contains([]string{"", "merge", "override", "replace"}, c.ValuesMerge) {
+		if !slices.Contains([]string{"", valuesMergeMerge, "override", valuesMergeReplace}, c.ValuesMerge) {
 			return errRefused
+		}
+		for _, p := range append([]string{c.ValuesFile}, c.AdditionalValuesFiles...) {
+			if p != "" && !isPlainLocalPath(p) {
+				return errRefused
+			}
 		}
 	}
 	return nil
@@ -82,7 +90,7 @@ func validateHelm(k *types.Kustomization) error {
 // plain local path. Its entries are refs, as refsOf reads them, with the CRDs
 // of k, which the planner does not read.
 func validatePaths(k *types.Kustomization, refs kustomizationRefs) error {
-	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated, refs.helm) {
+	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
 		if p != "" && !isPlainLocalPath(p) {
 			return errRefused
 		}

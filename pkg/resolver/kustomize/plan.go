@@ -40,9 +40,6 @@ type kustomizationRefs struct {
 	// generated are the files handed to a configMapGenerator or secretGenerator,
 	// and the env files of one: their contents become data of a generated object.
 	generated []string
-	// helm are the paths a helmCharts entry reads: the chart home and its values
-	// files. Charts themselves are read by the Helm renderer, not planned.
-	helm []string
 }
 
 // refsOf returns the entries of k that load files. A patchesStrategicMerge
@@ -66,13 +63,6 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	}
 	for _, r := range k.Replacements {
 		refs.fragments = append(refs.fragments, r.Path)
-	}
-	if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" {
-		refs.helm = append(refs.helm, k.HelmGlobals.ChartHome)
-	}
-	for i := range k.HelmCharts {
-		refs.helm = append(refs.helm, k.HelmCharts[i].ValuesFile)
-		refs.helm = append(refs.helm, k.HelmCharts[i].AdditionalValuesFiles...)
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, kind)

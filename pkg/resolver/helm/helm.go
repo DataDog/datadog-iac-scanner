@@ -118,7 +118,8 @@ func chartKubeVersionConstraint(ch *chart.Chart) string {
 //
 // nolint:gocritic
 func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chartIndex, attach bool, client *action.Install,
-	valueOpts *values.Options, marks *invocationMarks, inflation *Inflation) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
+	valueOpts *values.Options, marks *invocationMarks, inflation *Inflation,
+) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
 	contextLogger := logger.FromContext(ctx)
 	defer logger.SilenceStdLog()()
 
@@ -127,15 +128,9 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	// The release name is fixed in newClient and the chart path is local, so
 	// LocateChart's disk stat and repository resolution is unnecessary.
 
-	var vals map[string]interface{}
-	if inflation != nil {
-		vals = inflation.Values
-	} else {
-		var err error
-		vals, err = valueOpts.MergeValues(getter.All(settings))
-		if err != nil {
-			return nil, nil, nil, []string{}, nil, err
-		}
+	vals, err := installValues(valueOpts, inflation)
+	if err != nil {
+		return nil, nil, nil, []string{}, nil, err
 	}
 	contextLogger.Debug().Msgf("Merged helm values successfully, values count: %d", len(vals))
 
@@ -166,10 +161,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
-	sources := stampedSources{}
-	if inflation == nil {
-		sources = setID(chartRequested, marks)
-	}
+	sources := stampSources(chartRequested, marks, inflation)
 
 	client.ReleaseName = defaultReleaseNameFor(chartRequested.Name())
 	client.Namespace = releaseNamespace
@@ -198,21 +190,37 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 		if dropConstraint {
 			chartRequested.Metadata.KubeVersion = ""
 		}
-		if inflation == nil {
-			sources = setID(chartRequested, marks)
-		}
+		sources = stampSources(chartRequested, marks, inflation)
 		helmRelease, err = client.Run(chartRequested, vals)
 	}
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, failed(err)
 	}
-	if inflation == nil || !inflation.SkipHooks {
+	if inflation.keepsHooks() {
 		helmRelease.Manifest = withHooks(helmRelease)
 	}
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
 	return helmRelease, chartRequested, sources, excluded, locator, nil
+}
+
+// installValues returns the values of the render: the entry's when a Kustomize
+// helmCharts entry is inflated, those of the options otherwise.
+func installValues(opts *values.Options, inflation *Inflation) (map[string]interface{}, error) {
+	if inflation != nil {
+		return inflation.Values, nil
+	}
+	return opts.MergeValues(getter.All(settings))
+}
+
+// stampSources stamps the chart's templates for line mapping. An inflated chart
+// is not stamped: its manifest is read whole, never mapped back to a template.
+func stampSources(ch *chart.Chart, marks *invocationMarks, inflation *Inflation) stampedSources {
+	if inflation != nil {
+		return stampedSources{}
+	}
+	return setID(ch, marks)
 }
 
 // renderFailure marks err as the failure to render the chart called name, with

@@ -12,6 +12,13 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// valuesMergeReplace and valuesMergeMerge are the valuesMerge options Kustomize
+// reads besides the default, override.
+const (
+	valuesMergeReplace = "replace"
+	valuesMergeMerge   = "merge"
+)
+
 // helmGeneratorKind is the Generator.Kind of an object a helmCharts entry makes.
 const helmGeneratorKind = "HelmChart"
 
@@ -170,9 +177,9 @@ func (a *adapter) chartValues(c *types.HelmChart, dir, home string) (map[string]
 	}
 	if len(c.ValuesInline) > 0 {
 		switch c.ValuesMerge {
-		case "replace":
+		case valuesMergeReplace:
 			values = c.ValuesInline
-		case "merge":
+		case valuesMergeMerge:
 			values = mergeValues(c.ValuesInline, values)
 		default:
 			values = mergeValues(values, c.ValuesInline)

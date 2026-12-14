@@ -30,6 +30,10 @@ type Inflation struct {
 	SkipHooks bool
 }
 
+// keepsHooks reports whether the manifest holds the chart's hooks: always for a
+// scan, unless the entry skips them.
+func (in *Inflation) keepsHooks() bool { return in == nil || !in.SkipHooks }
+
 func (in *Inflation) configure(client *action.Install) {
 	if in.ReleaseName != "" {
 		client.ReleaseName = in.ReleaseName
@@ -57,6 +61,7 @@ func (r *Resolver) Inflate(ctx context.Context, chartDir string, in *Inflation) 
 			manifest, err = nil, fmt.Errorf("panic during inflation of %s: %v", chartDir, p)
 		}
 	}()
+	//nolint:dogsled // the other results serve the scan's line mapping
 	rel, _, _, _, _, err := runInstall(ctx, chartDir, r.filesystem(), nil, false,
 		newClient(ctx), nil, &invocationMarks{none: true}, in)
 	if err != nil {
