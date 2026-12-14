@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -176,6 +177,12 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
 	scope *provider.PathFilter, maxResolverDepth int, scanName func(string) (string, bool)) {
 	seen := map[*model.KustomizePatchSource]bool{}
+	// The comments of a file are read once, whichever declarations name it.
+	type fileComments struct {
+		commands model.CommentsCommands
+		ignore   []int
+	}
+	read := map[string]*fileComments{}
 	for i := range docs {
 		a := docs[i].Kustomize
 		if a == nil || a.Patches == nil {
@@ -202,16 +209,24 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			if !ok || scope != nil && scope.ExcludesAny(paths...) {
 				continue
 			}
-			content := []byte(strings.Join(src.Lines, "\n"))
-			ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth)
-			if err != nil {
+			comments, done := read[canonical]
+			if !done {
+				content := []byte(strings.Join(src.Lines, "\n"))
+				if ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth); err == nil {
+					comments = &fileComments{
+						commands: s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
+						ignore:   ignore,
+					}
+				}
+				read[canonical] = comments
+			}
+			if comments == nil {
 				continue
 			}
-			ignore = append(ignore, s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)...)
 			src.Path = name
 			src.Comments = &model.FileComments{
-				Commands:    s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
-				IgnoreLines: ignore,
+				Commands:    comments.commands,
+				IgnoreLines: append(slices.Clone(comments.ignore), s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)...),
 			}
 		}
 	}

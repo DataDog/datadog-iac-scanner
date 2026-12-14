@@ -4311,6 +4311,31 @@ func TestRenderPatchWritesReplaceSchemalessLists(t *testing.T) {
 // TestRenderPatchWrites: the nodes recorded for an object are those of the
 // patches Kustomize applies to it, at the lines that hold them, and nothing
 // is followed where a patch's target or nodes cannot be told.
+// TestRenderPatchDeclarationsShareLines: a patch declared directly and through
+// a link is two sources of one file, which share its lines.
+func TestRenderPatchDeclarationsShareLines(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- {path: ../shared/fix.yaml, target: {kind: Deployment}}\n- {path: link.yaml, target: {kind: Deployment}}\n",
+		"shared/fix.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	if err := os.Symlink(filepath.FromSlash("../shared/fix.yaml"), filepath.Join(dir, "o", "link.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	sources := res.Documents[0].Kustomize.Patches.Sources
+	require.Len(t, sources, 2)
+	var lines [][]string
+	for _, src := range sources {
+		lines = append(lines, src.Lines)
+	}
+	require.NotEmpty(t, lines[0])
+	require.Same(t, &lines[0][0], &lines[1][0], "the declarations hold one copy of the lines")
+}
+
 func TestRenderPatchWrites(t *testing.T) {
 	labeled := strings.Replace(identityDeployment, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1)
 	other := strings.Replace(identityDeployment, "name: web", "name: other", 1)

@@ -356,9 +356,26 @@ func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
 	if src, ok := w.sources[file]; ok {
 		return src
 	}
-	src := &model.KustomizePatchSource{Lines: *utils.SplitLines(content)}
+	lines := w.declaredLines(file)
+	if lines == nil {
+		lines = *utils.SplitLines(content)
+	}
+	src := &model.KustomizePatchSource{Lines: lines}
 	w.sources[file] = src
 	return src
+}
+
+// declaredLines returns the lines of another declaration of the file, a link to
+// it or the file itself, nil when there is none: declarations share a file's
+// lines, and differ in what the scan's scope says of each.
+func (w *patchWriter) declaredLines(file string) []string {
+	canonical := w.r.canonical(file)
+	for other, src := range w.sources {
+		if w.r.canonical(other) == canonical {
+			return src.Lines
+		}
+	}
+	return nil
 }
 
 // fileLine returns line at of file lines, which holds line n of a text of
