@@ -24,6 +24,10 @@ func TestDropShadowedRawFindings(t *testing.T) {
 	reportedAt := func(file string, line int) func(*Vulnerability) {
 		return func(v *Vulnerability) { v.ReportLocation = &SourceLocation{Filename: file, LineStart: line} }
 	}
+	searchKey := func(key string) func(*Vulnerability) {
+		return func(v *Vulnerability) { v.SearchKey = key }
+	}
+	severity := func(v *Vulnerability) { v.Severity = SeverityTrace }
 	platform := func(name string) func(*Vulnerability) {
 		return func(v *Vulnerability) { v.Platform = name }
 	}
@@ -60,6 +64,23 @@ func TestDropShadowedRawFindings(t *testing.T) {
 				finding("p.yaml", 11, "r", platform("Terraform")),
 			},
 			files: []string{"p.yaml:11:a", "p.yaml:12:", "p.yaml:11:", "q.yaml:11:", "p.yaml:11:"},
+		},
+		{
+			name: "two subjects of one rule on one line are two places",
+			in: []Vulnerability{
+				finding("p.yaml", 11, "r", rendered("a"), searchKey("containers.name={{a}}")),
+				finding("p.yaml", 11, "r", searchKey("containers.name={{a}}")),
+				finding("p.yaml", 11, "r", searchKey("containers.name={{b}}")),
+			},
+			files: []string{"p.yaml:11:a", "p.yaml:11:"},
+		},
+		{
+			name: "a render finding of severity trace is not reported and stands for nothing",
+			in: []Vulnerability{
+				finding("p.yaml", 11, "r", rendered("a"), severity),
+				finding("p.yaml", 11, "r"),
+			},
+			files: []string{"p.yaml:11:a", "p.yaml:11:"},
 		},
 		{
 			name: "findings of renders are never dropped, two roots of one place included",

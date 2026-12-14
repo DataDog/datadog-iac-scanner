@@ -1543,6 +1543,19 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"shared/privileged.yaml", "a", 11}, {"shared/privileged.yaml", "b", 11}}, got)
 	})
 
+	t.Run("an inline patch of a kustomization linked to a file the scan does not list is reported there", func(t *testing.T) {
+		// A file without an extension is not an inventory file, and its name
+		// is not a kustomization's: the render loaded it as one.
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml":  "symlink:settings",
+			"app/settings": "resources:\n  - ../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/settings", "app", 8}}, got)
+	})
+
 	t.Run("an inline patch is reported when the scan path goes through a symlink", func(t *testing.T) {
 		// The scan is pointed at a link to the repository, as on a system whose
 		// temporary directory is one: every path the render reads is canonical,

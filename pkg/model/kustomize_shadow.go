@@ -20,13 +20,14 @@ import "path/filepath"
 // the as-written scan of a root that was not rendered, which keeps reporting.
 //
 // A place is a reported file (a finding's report location when it has one),
-// line, rule and platform. findings is not modified; it is returned as is when
+// line, rule, platform and search key: two subjects of one rule on one line, as
+// a flow-style patch can hold, are two places. findings is not modified; it is returned as is when
 // nothing is dropped.
 func DropShadowedRawFindings(findings []Vulnerability, pathExtractionMap map[string]ExtractedPathObject,
 	repoDir string) []Vulnerability {
 	type place struct {
-		file, rule, platform string
-		line                 int
+		file, rule, platform, searchKey string
+		line                            int
 	}
 	placeOf := func(v *Vulnerability) place {
 		file, line := "", v.Line
@@ -35,13 +36,14 @@ func DropShadowedRawFindings(findings []Vulnerability, pathExtractionMap map[str
 		} else {
 			file = resolvePath(v.FileName, pathExtractionMap, repoDir)
 		}
-		return place{file: filepath.ToSlash(file), line: line, rule: v.QueryID, platform: v.Platform}
+		return place{file: filepath.ToSlash(file), line: line, rule: v.QueryID, platform: v.Platform, searchKey: v.SearchKey}
 	}
 	// rendered holds, for each place a render reports, whether it reports it
 	// unsuppressed.
 	rendered := map[place]bool{}
 	for i := range findings {
-		if findings[i].RenderRoot == "" {
+		if findings[i].RenderRoot == "" || findings[i].Severity == SeverityTrace {
+			// A finding of severity trace is not reported: it stands for nothing.
 			continue
 		}
 		p := placeOf(&findings[i])

@@ -187,8 +187,10 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			}
 			seen[src] = true
 			name, ok := listed[file]
-			if !ok && kustomize.IsKustomizationFile(filepath.Base(file)) {
-				// Kustomizations are not listed for the manifest parsers.
+			if !ok {
+				// A file the render read that is not listed: a kustomization, or
+				// a file the inventory skips for its name, as it does for a
+				// document of a render. The scan's scope still judges it.
 				name, ok = scanName(file)
 			}
 			paths := []string{name, file}

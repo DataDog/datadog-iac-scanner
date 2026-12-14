@@ -4449,6 +4449,28 @@ func TestRenderPatchWrites(t *testing.T) {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: 2 # {\"$openapi\":\"replicas\"}\n")}),
 			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas opaque o/fix.yaml:0 root"},
 		},
+		"a comment giving the patch its schema": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": "{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}, " +
+				"spec: {template: {spec: {containers: [{name: c, image: x}]}}}} # {\"$openapi\":\"containers\"}\n"}),
+			want: []string{" opaque o/fix.yaml:0 root"},
+		},
+		"a test of a name before a write of the element": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n      path: /spec/template/spec/containers/0/name\n      value: c\n"+
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
+			want: []string{"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:10 root"},
+		},
+		"a replacement of a name": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: d\n"+
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
+			want: []string{
+				"spec.template.spec.containers.[0=d] opaque o/kustomization.yaml:0 root",
+				"spec.template.spec.containers.[0=d].name set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[0=d].image set o/kustomization.yaml:10 root",
+			},
+		},
+		"an annotation selector naming the origin annotation": {
+			files: tree("patches:\n- target: {annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+		},
 		"a position whose name another element has": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/env/0/value\n      value: x\n",
 				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),

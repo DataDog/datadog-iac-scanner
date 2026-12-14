@@ -197,13 +197,12 @@ func (w *patchWriter) pinElements(obj map[string]any) {
 // movedByOther reports whether a patch other than group may have moved the
 // elements of the list at path.
 func (w *patchWriter) movedByOther(path []model.KustomizePatchStep, group int) bool {
-	probe := &model.KustomizePatches{}
 	for _, list := range w.out.Reordered {
-		if list.Group != group {
-			probe.Reordered = append(probe.Reordered, list)
+		if list.Group != group && model.Overlaps(path, list.Path) {
+			return true
 		}
 	}
-	return probe.Reorders(path)
+	return false
 }
 
 // renderedAt returns the value of obj at path, nil when there is none or the
@@ -450,6 +449,11 @@ func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bo
 	if target.LabelSelector == "" && target.AnnotationSelector == "" {
 		return selected, known, maybe
 	}
+	if strings.Contains(target.AnnotationSelector, buildAnnotationDomain) {
+		// Kustomize matched the object with the annotations it adds while it
+		// builds, the origin among them, which the rendered object no longer has.
+		return false, false, false
+	}
 	w.selectsByMetadata = true
 	// Its labels and annotations aside, the target may have selected the
 	// object under the ones it had then.
@@ -541,8 +545,9 @@ func (n *nodeWriter) reorders(path []model.KustomizePatchStep) {
 // strategicDocument records a strategic merge patch document. Its kind,
 // apiVersion, name and namespace pick the object, which keeps them.
 func (n *nodeWriter) strategicDocument(doc *yaml.Node) {
-	if doc.Kind != yaml.MappingNode || unfollowed(doc) {
-		// $patch: replace, say, replaces the whole object.
+	if doc.Kind != yaml.MappingNode || unfollowed(doc) || hasSchemaComment(doc) {
+		// $patch: replace, say, replaces the whole object. A schema comment on
+		// the patch's own mapping can state how its lists merge.
 		n.add(nil, model.PatchOpaque, 0)
 		return
 	}
@@ -720,11 +725,13 @@ func (n *nodeWriter) operation(op jsonpatch.Operation, node *yaml.Node) bool {
 	if len(steps) == 0 || writtenField(node, "path") != path {
 		return false
 	}
-	if renames(steps) {
-		// The element may now answer to another name than its source's.
+	kind := op.Kind()
+	if kind != opTest && renames(steps) {
+		// The element may now answer to another name than its source's. A test
+		// only reads it.
 		n.add(steps[:len(steps)-1], model.PatchOpaque, 0)
 	}
-	switch kind := op.Kind(); kind {
+	switch kind {
 	case opAdd, "replace":
 		value := mappingValue(node, "value")
 		if value == nil {
