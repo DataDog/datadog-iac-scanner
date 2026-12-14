@@ -384,7 +384,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 		return
 	}
 	if mode != renameAny {
-		w := r.fieldWriters(g, chain, proven, true, rootFollowed{})
+		w := r.fieldWriters(g, chain, proven, true, chainFollowed{})
 		if !w.Any {
 			if g.patchSources == nil {
 				g.patchSources = map[string]*model.KustomizePatchSource{}
@@ -396,30 +396,28 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 			}
 		}
 	}
-	attr.Writers = r.fieldWriters(g, chain, proven, false, rootFollowed{})
+	attr.Writers = r.fieldWriters(g, chain, proven, false, chainFollowed{})
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
-// above a source, may write: their patches aside when patchesApart, and the
-// render root's images and replicas aside when followed. An unproven chain, or
+// above a source, may write: their patches aside when patchesApart, and their
+// images and replicas aside when followed. An unproven chain, or
 // a source loaded through several, may be written by anything. Names and
 // namespaces are also written from outside the chain: a generator's hash or a
 // rename in a sibling base rewrites the references to it from every object the
 // render root loads.
-func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed rootFollowed) model.KustomizeWriters {
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed chainFollowed) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
-	for i, p := range chain {
+	for _, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
 			return model.KustomizeWriters{Any: true}
 		}
 		kw := kustomizationWriters(k, patchesApart)
-		if i == 0 {
-			kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
-		}
+		kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas

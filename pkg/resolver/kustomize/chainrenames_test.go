@@ -131,7 +131,7 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 				"o/kustomization.yaml": "resources: [../base]\nnamespace: prod\nnamePrefix: dev-\npatches:\n- target: {kind: ClusterRole, name: r}\n" +
 					"  patch: |-\n    - op: add\n      path: /aggregationRule\n      value: {}\n",
 			},
-			kind: "ClusterRole", want: []string{"aggregationRule set o/kustomization.yaml:9 root"},
+			kind: "ClusterRole", want: []string{"aggregationRule set o/kustomization.yaml:9 overlay"},
 		},
 		// Kustomize rewrites an annotation naming a renamed object once the
 		// patches selected by it, whether they matched it as written or as
@@ -163,15 +163,15 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 				"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nconfigMapGenerator:\n- name: cfg\n  literals: [a=b]\n" +
 					json("patches", "{labelSelector: app=web}"),
 			}),
-			want: []string{"spec.replicas set o/kustomization.yaml:11 root"},
+			want: []string{"spec.replicas set o/kustomization.yaml:11 overlay"},
 		},
 		"root replicas naming the source": {
 			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nreplicas:\n- name: web\n  count: 7\n"}),
-			want:  []string{"spec.replicas set o/kustomization.yaml:5 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:5 overlay"},
 		},
 		"root replicas naming the prefixed name": {
 			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nreplicas:\n- name: dev-web\n  count: 7\n"}),
-			want:  []string{"spec.replicas set o/kustomization.yaml:5 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:5 overlay"},
 		},
 		// Kustomize reads previous identities from build annotations a
 		// source may write, which the replay does not see.
@@ -250,6 +250,6 @@ func TestRenderPatchWritesBesideAChartsObjects(t *testing.T) {
 		}
 		require.Equal(t, "dev-own", a.RenderedName)
 		require.False(t, a.Writers.Any)
-		require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:11 root"}, patchedNodes(a))
+		require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:11 overlay"}, patchedNodes(a))
 	}
 }

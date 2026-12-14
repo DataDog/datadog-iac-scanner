@@ -31,35 +31,58 @@ var replicaKinds = []string{"Deployment", "ReplicationController", "ReplicaSet",
 // crdKind is the kind the images transformer leaves alone.
 const crdKind = "CustomResourceDefinition"
 
-// rootFollowed says which of the render root's images and replicas are
-// followed in an object: what they write is among its nodes, on the entry that
+// chainFollowed says which of the images and replicas of an object's chain
+// are followed in it: what they write is among its nodes, on the entry that
 // wrote it, so they are not among its writers.
-type rootFollowed struct {
+type chainFollowed struct {
 	images, replicas bool
 }
 
-// transformers records what the images and replicas of the render root's
-// kustomization, found at path, write in the object, once the patches of the
-// chain are recorded: Kustomize applies them after the patches, and each
-// entry applies to what the entries before it left. A field they write is
-// reported on the entry that wrote it, as one a patch writes is reported on
-// the patch. What is not followed stays among the object's writers.
-func (w *patchWriter) transformers(path string, k *types.Kustomization) rootFollowed {
-	if len(k.Images)+len(k.Replicas) == 0 {
-		return rootFollowed{images: true, replicas: true}
+// chainLevel is a kustomization of the chain, at path, and whether it is an
+// overlay of the object (see model.KustomizePatchNode.Overlay).
+type chainLevel struct {
+	path    string
+	k       *types.Kustomization
+	overlay bool
+}
+
+// replicaEntry is entry index of the replicas of levels[level].
+type replicaEntry struct {
+	level, index int
+}
+
+// level records k, at path, once its patches are recorded and its renames
+// applied to the target: Kustomize applies its replicas and images after
+// them, and the replicas entries name the object by any name it has had up to
+// k. An entry of a kustomization above sets spec.replicas again.
+func (w *patchWriter) level(path string, k *types.Kustomization, overlay bool) {
+	w.levels = append(w.levels, chainLevel{path: path, k: k, overlay: overlay})
+	if kind, _ := w.rendered[kindField].(string); !slices.Contains(replicaKinds, kind) {
+		return
 	}
-	entries := &rootEntries{w: w, path: path}
-	// The patches' nodes alone, which an entry's write must not overlap.
-	patched := &model.KustomizePatches{Nodes: slices.Clone(w.out.Nodes), Reordered: w.out.Reordered}
-	return rootFollowed{
-		replicas: w.replicas(path, k.Replicas, entries),
-		images:   w.images(path, k.Images, entries, patched),
+	for i := range k.Replicas {
+		named := func(id resid.ResId) bool { return id.Name == k.Replicas[i].Name }
+		if len(w.target.GetMatchingResourcesByAnyId(named)) > 0 {
+			w.replica = &replicaEntry{level: len(w.levels) - 1, index: i}
+		}
 	}
 }
 
-// rootEntries are the entries of the render root's kustomization as written,
-// read once an object needs them.
-type rootEntries struct {
+// transformers records what the images and replicas of the chain's
+// kustomizations write in the object, once the patches of the chain are
+// recorded. Each applies to what the entries before it left, a
+// kustomization's after those of the ones below it. A field they write is
+// reported on the entry that wrote it, as one a patch writes is reported on
+// the patch. What is not followed stays among the object's writers.
+func (w *patchWriter) transformers() chainFollowed {
+	// The patches' nodes alone, which an entry's write must not overlap.
+	patched := &model.KustomizePatches{Nodes: slices.Clone(w.out.Nodes), Reordered: w.out.Reordered}
+	return chainFollowed{replicas: w.replicas(), images: w.images(patched)}
+}
+
+// kustEntries are the entries of a kustomization as written, read once an
+// object needs them.
+type kustEntries struct {
 	w      *patchWriter
 	path   string
 	read   bool
@@ -68,7 +91,20 @@ type rootEntries struct {
 	served bool
 }
 
-func (e *rootEntries) load() bool {
+// entriesOf returns the entries of the kustomization at path.
+func (w *patchWriter) entriesOf(path string) *kustEntries {
+	if e, ok := w.entries[path]; ok {
+		return e
+	}
+	if w.entries == nil {
+		w.entries = map[string]*kustEntries{}
+	}
+	e := &kustEntries{w: w, path: path}
+	w.entries[path] = e
+	return e
+}
+
+func (e *kustEntries) load() bool {
 	if !e.read {
 		e.read = true
 		content, ok := e.w.r.Source(e.path)
@@ -81,7 +117,7 @@ func (e *rootEntries) load() bool {
 }
 
 // lineOf returns the line of n in the kustomization, 0 when it has none there.
-func (e *rootEntries) lineOf(n *yaml.Node) int {
+func (e *kustEntries) lineOf(n *yaml.Node) int {
 	if n == nil || n.Line < 1 || n.Line > e.lines {
 		return 0
 	}
@@ -89,46 +125,61 @@ func (e *rootEntries) lineOf(n *yaml.Node) int {
 }
 
 // replicas records the entry that wrote spec.replicas: the last one naming the
-// object by any name it had, which sets it whatever it held. An object of
-// another kind is not written.
-func (w *patchWriter) replicas(path string, replicas []types.Replica, entries *rootEntries) bool {
-	if len(replicas) == 0 {
+// object (see level), which sets it whatever it held. An object of another
+// kind is not written.
+func (w *patchWriter) replicas() bool {
+	if w.replica == nil {
 		return true
 	}
-	if kind, _ := w.rendered[kindField].(string); !slices.Contains(replicaKinds, kind) {
-		return true
-	}
-	last := -1
-	for i := range replicas {
-		named := func(id resid.ResId) bool { return id.Name == replicas[i].Name }
-		if len(w.target.GetMatchingResourcesByAnyId(named)) > 0 {
-			last = i
-		}
-	}
-	if last < 0 {
-		return true
-	}
+	at := w.levels[w.replica.level]
+	replicas, entries := at.k.Replicas, w.entriesOf(at.path)
 	if !entries.load() {
 		return false
 	}
-	item := entries.nodes.at("replicas", last, "")
+	item := entries.nodes.at("replicas", w.replica.index, "")
 	if item == nil || entries.nodes.length("replicas") != len(replicas) {
 		return false
 	}
 	spec, _ := w.rendered["spec"].(map[string]any)
-	if fmt.Sprint(spec["replicas"]) != fmt.Sprint(replicas[last].Count) || len(w.out.Nodes) >= maxPatchNodes {
+	if fmt.Sprint(spec["replicas"]) != fmt.Sprint(replicas[w.replica.index].Count) || len(w.out.Nodes) >= maxPatchNodes {
 		return false
 	}
 	w.group++
 	w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
-		Path:  []model.KustomizePatchStep{{Key: "spec"}, {Key: "replicas"}},
-		Kind:  model.PatchSet,
-		Group: w.group,
-		File:  path,
-		Line:  entries.lineOf(foldedValue(item, "count")),
-		Root:  true,
+		Path:    []model.KustomizePatchStep{{Key: "spec"}, {Key: "replicas"}},
+		Kind:    model.PatchSet,
+		Group:   w.group,
+		File:    at.path,
+		Line:    entries.lineOf(foldedValue(item, "count")),
+		Overlay: at.overlay,
 	})
 	return true
+}
+
+// imageEntry is entry index of the images of levels[level].
+type imageEntry struct {
+	level, index int
+}
+
+// chainImages returns the images entries of the chain in the order Kustomize
+// applies them, deepest kustomization first, each with where it is written.
+// ok is false when a kustomization's entries as written do not line up with
+// its images: a legacy imageTags list is appended to images when the
+// kustomization is read, and has no entry there.
+func (w *patchWriter) chainImages() (images []types.Image, from []imageEntry, ok bool) {
+	for level, at := range w.levels {
+		if len(at.k.Images) == 0 {
+			continue
+		}
+		if entries := w.entriesOf(at.path); !entries.load() || entries.nodes.length("images") != len(at.k.Images) {
+			return nil, nil, false
+		}
+		for i := range at.k.Images {
+			images = append(images, at.k.Images[i])
+			from = append(from, imageEntry{level: level, index: i})
+		}
+	}
+	return images, from, true
 }
 
 // images records the entry that wrote each image of the object. Each image is
@@ -137,10 +188,11 @@ func (w *patchWriter) replicas(path string, replicas []types.Replica, entries *r
 // it. Every image must come out as Kustomize rendered it, and none may be
 // written by a patch: an entry that matches the value a patch left, even
 // without changing it, is the last to write it, and the replay from the source
-// cannot tell. Otherwise nothing is recorded and the images stay among the
-// writers.
-func (w *patchWriter) images(path string, images []types.Image, entries *rootEntries, patched *model.KustomizePatches) bool {
-	if len(images) == 0 {
+// cannot tell. A patch of any kustomization runs between the images of the
+// ones below and its own, so the replay through all of them holds only then.
+// Otherwise nothing is recorded and the images stay among the writers.
+func (w *patchWriter) images(patched *model.KustomizePatches) bool {
+	if !slices.ContainsFunc(w.levels, func(at chainLevel) bool { return len(at.k.Images) > 0 }) {
 		return true
 	}
 	// The images transformer leaves a custom resource definition alone, and
@@ -152,9 +204,8 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 	if len(leaves) == 0 {
 		return true
 	}
-	// A legacy imageTags list is appended to images when the kustomization
-	// is read, and has no entry here.
-	if !entries.load() || entries.nodes.length("images") != len(images) {
+	images, from, ok := w.chainImages()
+	if !ok {
 		return false
 	}
 	doc, ok := w.object.node()
@@ -178,13 +229,15 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 		if entry < 0 {
 			continue
 		}
+		at := w.levels[from[entry].level]
+		entries := w.entriesOf(at.path)
 		nodes = append(nodes, model.KustomizePatchNode{
-			Path:  steps,
-			Kind:  model.PatchSet,
-			Group: w.group + 1 + len(nodes),
-			File:  path,
-			Line:  entries.lineOf(imageEntryLine(entries.nodes.at("images", entry, ""), &images[entry], before, got)),
-			Root:  true,
+			Path:    steps,
+			Kind:    model.PatchSet,
+			Group:   w.group + 1 + len(nodes),
+			File:    at.path,
+			Line:    entries.lineOf(imageEntryLine(entries.nodes.at("images", from[entry].index, ""), &images[entry], before, got)),
+			Overlay: at.overlay,
 		})
 	}
 	// Past the bound on an object's nodes, the images are not followed; the

@@ -115,9 +115,10 @@ type VulnerabilityLines struct {
 	// ReportedComments is set when the finding is reported in another file than the scanned one, as
 	// a plan finding mapped to HCL: that file's dd-iac-scan comments.
 	ReportedComments *FileComments
-	// KustomizeRootPatch is set when the line is in a patch the render root's kustomization
-	// declares, where the finding is reported rather than at the entry loading its object.
-	KustomizeRootPatch bool
+	// KustomizeOverlayPatch is set when the line is in a patch an overlay of the object declares
+	// (see KustomizePatchNode.Overlay), where the finding is reported rather than at the entry
+	// loading its object.
+	KustomizeOverlayPatch bool
 }
 
 // TFPlanResource is the plan resource instance a Terraform plan finding was raised on, its change,
@@ -1235,9 +1236,9 @@ type Vulnerability struct {
 	// ReportedComments, when set, are the dd-iac-scan comments of the file the finding is reported
 	// in, that file not being the scanned one (a plan finding mapped to HCL).
 	ReportedComments *FileComments `json:"-" db:"-"`
-	// KustomizeRootPatch is set when the finding is detected in a patch the render root's
-	// kustomization declares: it is reported there, not at a call site.
-	KustomizeRootPatch bool `json:"-" db:"-"`
+	// KustomizeOverlayPatch is set when the finding is detected in a patch an overlay of the object
+	// declares (see KustomizePatchNode.Overlay): it is reported there, not at a call site.
+	KustomizeOverlayPatch bool `json:"-" db:"-"`
 	// MappedModuleCall is, for a plan finding mapped into a local module's own files, the root
 	// module call reaching it (its file and line), and MappedModuleCallComments that file's
 	// dd-iac-scan comments: the caller's directives, ignore comments and rule path filters apply to

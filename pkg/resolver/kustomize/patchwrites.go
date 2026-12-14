@@ -58,21 +58,29 @@ type patchWriter struct {
 	// object is the object's source document. When it may give a field its
 	// schema in a comment, no strategic merge applying to it is followed.
 	object sourceRef
+	// levels are the kustomizations of the chain whose patches are recorded,
+	// deepest first, and replica the last replicas entry naming the object;
+	// see level.
+	levels  []chainLevel
+	replica *replicaEntry
+	// entries are the kustomizations' entries as written, by path, read once
+	// an object needs them.
+	entries map[string]*kustEntries
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
 // elements into by keys.
 type keyedList struct {
-	path  []model.KustomizePatchStep
-	keys  []string
-	group int
-	file  string
-	root  bool
+	path    []model.KustomizePatchStep
+	keys    []string
+	group   int
+	file    string
+	overlay bool
 }
 
 // patchWrites returns the nodes the patches of chain write in rs, which
 // Kustomize applies in each kustomization of chain, and those the images and
-// replicas of the render root write after them, with which of the two are
+// replicas of each write after its patches, with which of the two are
 // followed. ok is false when the patches cannot be told: a patch that does not
 // decode, is not served, or whose target cannot be decided.
 // Identities may change only by the namespace, name prefix and suffix of the
@@ -84,37 +92,37 @@ type keyedList struct {
 // object's source document, attr its attribution.
 func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
 	loadedDirs map[string][]string, sources map[string]*model.KustomizePatchSource, lines map[string][]string,
-	writers model.KustomizeWriters, object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
+	writers model.KustomizeWriters, object sourceRef) (*model.KustomizePatches, chainFollowed, bool) {
 	target, renamed, ok := r.sourceTarget(rs, chain, attr, object)
 	if !ok {
-		return nil, rootFollowed{}, false
+		return nil, chainFollowed{}, false
 	}
 	obj, err := rs.Map()
 	if err != nil {
-		return nil, rootFollowed{}, false
+		return nil, chainFollowed{}, false
 	}
 	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
 		object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i := len(chain) - 1; i >= 0; i-- {
 		k, ok := r.Kustomization(chain[i])
+		// The source's own kustomization is the last of the chain; every one
+		// above it, the root included, is an overlay of the object.
+		overlay := i == 0 || i < len(chain)-1
 		// A proven chain holds no kustomization linked from another directory.
-		if !ok || !w.kustomization(kustomizationDirs(chain[i], loadedDirs)[0], chain[i], k, i == 0, renamed, attr.Kind) {
-			return nil, rootFollowed{}, false
+		if !ok || !w.kustomization(kustomizationDirs(chain[i], loadedDirs)[0], chain[i], k, overlay, renamed, attr.Kind) {
+			return nil, chainFollowed{}, false
 		}
+		w.level(chain[i], k, overlay)
 	}
 	if renamed.GetName() != attr.RenderedName || renamed.GetNamespace() != attr.RenderedNamespace || !w.selectorsStable(writers) {
-		return nil, rootFollowed{}, false
+		return nil, chainFollowed{}, false
 	}
 	if len(w.out.Nodes) > maxPatchNodes {
-		return nil, rootFollowed{}, false
+		return nil, chainFollowed{}, false
 	}
 	w.rekeyed()
 	w.pinElements(obj)
-	root, ok := r.Kustomization(chain[0])
-	if !ok {
-		return nil, rootFollowed{}, false
-	}
-	return w.out, w.transformers(chain[0], root), true
+	return w.out, w.transformers(), true
 }
 
 // rekeyed makes unknown the lists strategic merge patches merged elements
@@ -129,7 +137,7 @@ func (w *patchWriter) rekeyed() {
 				n := &w.out.Nodes[j]
 				if n.Group != list.group && changesKey(n, list) && !w.keepsKeys(n.Group, list) {
 					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
-						Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Root: list.root,
+						Path: list.path, Kind: model.PatchOpaque, Group: list.group, File: list.file, Overlay: list.overlay,
 					})
 					break
 				}
@@ -272,14 +280,14 @@ func uniqueName(list []any, index int) string {
 // kustomization records the patches of k, loaded from dir as path, and
 // applies its renames to obj, the object of kind in the target, between its
 // patches and its legacy JSON 6902 patches, as Kustomize does.
-func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, root bool, obj *resource.Resource, kind string) bool {
+func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, overlay bool, obj *resource.Resource, kind string) bool {
 	if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 		return renameAs(obj, k, kind)
 	}
 	inline := inlinePatchNodes(w.r, path)
 	for i := range k.Patches {
 		p := &k.Patches[i]
-		if !w.patch(dir, p.Path, p.Patch, inline.at("patches", i, "patch"), p.Target, path, root) {
+		if !w.patch(dir, p.Path, p.Patch, inline.at("patches", i, "patch"), p.Target, path, overlay) {
 			return false
 		}
 	}
@@ -288,7 +296,7 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ro
 		if IsInlinePatch(file) {
 			file, text = "", file
 		}
-		if !w.strategicMerge(dir, file, text, inline.at("patchesStrategicMerge", i, ""), nil, path, root) {
+		if !w.strategicMerge(dir, file, text, inline.at("patchesStrategicMerge", i, ""), nil, path, overlay) {
 			return false
 		}
 	}
@@ -297,7 +305,7 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ro
 	}
 	for i := range k.PatchesJson6902 { //nolint:staticcheck // legacy patchesJson6902
 		p := &k.PatchesJson6902[i] //nolint:staticcheck // legacy patchesJson6902
-		if !w.json6902(dir, p.Path, p.Patch, inline.at("patchesJson6902", i, "patch"), p.Target, path, root) {
+		if !w.json6902(dir, p.Path, p.Patch, inline.at("patchesJson6902", i, "patch"), p.Target, path, overlay) {
 			return false
 		}
 	}
@@ -307,15 +315,15 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ro
 // patch records a patches entry, read as PatchTransformer reads it: a
 // strategic merge patch when it decodes as resources, a JSON 6902 patch
 // otherwise.
-func (w *patchWriter) patch(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+func (w *patchWriter) patch(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, overlay bool) bool {
 	body, ok := w.r.patchText(dir, file, strings.TrimSpace(text))
 	if !ok {
 		return false
 	}
 	if _, err := resourceFactory.SliceFromBytes([]byte(body)); err == nil {
-		return w.strategicMerge(dir, file, strings.TrimSpace(text), at, target, kust, root)
+		return w.strategicMerge(dir, file, strings.TrimSpace(text), at, target, kust, overlay)
 	}
-	return w.json6902(dir, file, text, at, target, kust, root)
+	return w.json6902(dir, file, text, at, target, kust, overlay)
 }
 
 // patchSource returns the text of a patch, the file holding it and how a line
@@ -393,7 +401,7 @@ func fileLine(lines []string, at, n, count int) int {
 // strategicMerge records strategic merge patches: each document applies to
 // the only object of its own identity, or, alone in its entry, to the objects
 // the entry's target selects.
-func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, overlay bool) bool {
 	body, holder, line, ok := w.patchSource(dir, file, text, at, kust)
 	if !ok {
 		return false
@@ -414,7 +422,7 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		case applies && w.object.schemaCommented():
 			return false
 		}
-		n := w.nodeWriter(holder, line, root, applies)
+		n := w.nodeWriter(holder, line, overlay, applies)
 		n.strategicDocument(docs[i])
 		w.recorded(n, applies, maybe)
 	}
@@ -423,13 +431,13 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 
 // nodeWriter returns the writer of a new patch's nodes: into the object's
 // when the patch applies to it, else apart.
-func (w *patchWriter) nodeWriter(file string, line func(int) int, root, applies bool) *nodeWriter {
+func (w *patchWriter) nodeWriter(file string, line func(int) int, overlay, applies bool) *nodeWriter {
 	w.group++
 	out := w.out
 	if !applies {
 		out = &model.KustomizePatches{}
 	}
-	return &nodeWriter{w: w, out: out, first: len(out.Nodes), file: file, line: line, root: root}
+	return &nodeWriter{w: w, out: out, first: len(out.Nodes), file: file, line: line, overlay: overlay}
 }
 
 // recorded notes whether the patch n wrote, which may have applied to the
@@ -519,7 +527,7 @@ func sameAPIVersion(patch *resource.Resource, m resmap.ResMap) bool {
 
 // json6902 records a JSON 6902 patch applied to the objects target selects:
 // Kustomize refuses one without a target.
-func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, root bool) bool {
+func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *types.Selector, kust string, overlay bool) bool {
 	body, holder, line, ok := w.patchSource(dir, file, text, at, kust)
 	if !ok {
 		return false
@@ -537,7 +545,7 @@ func (w *patchWriter) json6902(dir, file, text string, at *yaml.Node, target *ty
 		return false
 	}
 	for i, op := range ops {
-		n := w.nodeWriter(holder, line, root, applies)
+		n := w.nodeWriter(holder, line, overlay, applies)
 		if !n.operation(op, docs[0].Content[i]) {
 			return false
 		}
@@ -572,10 +580,10 @@ type nodeWriter struct {
 	w   *patchWriter
 	out *model.KustomizePatches
 	// first is the index in out of the patch's first node.
-	first int
-	file  string
-	line  func(int) int
-	root  bool
+	first   int
+	file    string
+	line    func(int) int
+	overlay bool
 }
 
 func (n *nodeWriter) add(path []model.KustomizePatchStep, kind model.KustomizePatchNodeKind, at int) {
@@ -584,7 +592,7 @@ func (n *nodeWriter) add(path []model.KustomizePatchStep, kind model.KustomizePa
 		line = n.line(at)
 	}
 	n.out.Nodes = append(n.out.Nodes, model.KustomizePatchNode{
-		Path: path, Kind: kind, Group: n.w.group, File: n.file, Line: line, Root: n.root,
+		Path: path, Kind: kind, Group: n.w.group, File: n.file, Line: line, Overlay: n.overlay,
 	})
 }
 
@@ -668,7 +676,8 @@ func (n *nodeWriter) strategicList(key, value *yaml.Node, path []model.Kustomize
 			if n.w.keyed == nil {
 				n.w.keyed = map[int][]keyedList{}
 			}
-			n.w.keyed[n.w.group] = append(n.w.keyed[n.w.group], keyedList{path: path, keys: keys, group: n.w.group, file: n.file, root: n.root})
+			n.w.keyed[n.w.group] = append(n.w.keyed[n.w.group],
+				keyedList{path: path, keys: keys, group: n.w.group, file: n.file, overlay: n.overlay})
 		}
 		for _, item := range value.Content {
 			element := appendStep(path, mergedElement(list, item, keys))
