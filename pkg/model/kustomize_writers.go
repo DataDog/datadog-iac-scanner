@@ -1,9 +1,15 @@
 package model
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // imageKey is the key of an image reference.
 const imageKey = "image"
+
+// metadataKey is the first step of a search key, which names the object.
+const metadataKey = "metadata"
 
 // KustomizeWriters records which fields of a rendered document the transformers
 // above its source may have written, from the kustomizations between the render
@@ -45,8 +51,10 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	return w.Metadata && metadata
 }
 
-// isImageReference reports whether path ends in the reference of an image
-// volume, which the images transformer rewrites as it does a container's image.
+// isImageReference reports whether path is the reference of an image volume of
+// a pod or of a pod template, the two paths of it the images transformer
+// rewrites as it does a container's image. A search key names the object in its
+// first step, which is not a field.
 func isImageReference(path SourcePath) bool {
 	var keys []string
 	for _, segment := range path {
@@ -54,8 +62,17 @@ func isImageReference(path SourcePath) bool {
 			keys = append(keys, segment.Key)
 		}
 	}
-	n := len(keys)
-	return n >= 2 && keys[n-1] == "reference" && keys[n-2] == imageKey
+	if len(keys) > 0 && keys[0] == metadataKey {
+		keys = keys[1:]
+	}
+	tail := []string{"spec", "volumes", imageKey, "reference"}
+	switch len(keys) {
+	case len(tail):
+		return slices.Equal(keys, tail)
+	case len(tail) + 2:
+		return slices.Equal(keys, []string{"spec", "template", "spec", "volumes", imageKey, "reference"})
+	}
+	return false
 }
 
 // isNameReference reports whether key holds the name of an object: name, and

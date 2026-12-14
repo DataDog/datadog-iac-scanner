@@ -347,10 +347,26 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.True(t, KustomizeWriters{Any: true}.MayWrite(nil))
 
 	require.True(t, KustomizeWriters{Images: true}.MayWrite(image))
-	volume := append(keys("spec", "template", "spec", "volumes"), PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "image"})
-	require.True(t, KustomizeWriters{Images: true}.MayWrite(append(volume, PathSegment{Key: "reference"})), "an image volume's reference")
-	require.False(t, KustomizeWriters{Images: true}.MayWrite(append(keys("spec", "template", "spec", "volumes"), PathSegment{Index: 0, IsIndex: true},
-		PathSegment{Key: "reference"})), "a reference that is not an image's")
+	ref := func(prefix ...string) SourcePath {
+		path := keys(prefix...)
+		path = append(path, PathSegment{Index: 0, IsIndex: true})
+		return append(path, keys("image", "reference")...)
+	}
+	for name, path := range map[string]SourcePath{
+		"a pod's image volume":           ref("spec", "volumes"),
+		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
+		"as a search key names it":       append(keys("metadata"), ref("spec", "volumes")...),
+		"as a search key names the template": append(keys("metadata"), ref("spec", "template", "spec", "volumes")...),
+	} {
+		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)
+	}
+	for name, path := range map[string]SourcePath{
+		"a custom resource's image reference": keys("spec", "image", "reference"),
+		"a volume of another place":           ref("spec", "other", "volumes"),
+		"a reference of another field":        append(ref("spec", "volumes")[:3:3], keys("reference")...),
+	} {
+		require.False(t, KustomizeWriters{Images: true}.MayWrite(path), name)
+	}
 	require.False(t, KustomizeWriters{Images: true}.MayWrite(privileged))
 	require.True(t, KustomizeWriters{Replicas: true}.MayWrite(keys("spec", "replicas")))
 	require.False(t, KustomizeWriters{Replicas: true}.MayWrite(privileged))
