@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -652,14 +653,32 @@ func TestDecodeWrittenYAMLIndexesLikeTheParser(t *testing.T) {
 
 func TestSearchKeyFields(t *testing.T) {
 	key := func(k string) model.PathSegment { return model.PathSegment{Key: k} }
-	for searchKey, want := range map[string]model.SourcePath{
-		"metadata.name={{web}}.spec.volumes.name={{v}}.image.reference": {key("spec"), key("volumes"), key("image"), key("reference")},
+	containers := model.SourcePath{key("spec"), key("template"), key("spec"), key("containers")}
+	for searchKey, want := range map[string]struct {
+		path     model.SourcePath
+		selector *keySelector
+	}{
+		"metadata.name={{web}}.spec.volumes.name={{v}}.image.reference": {
+			path: model.SourcePath{key("spec"), key("volumes"), key("image"), key("reference")},
+		},
 		"metadata.name={{web}}.metadata.namespace={{ns}}.spec.volumes.name={{v}}.image.reference": {
-			key("spec"), key("volumes"), key("image"), key("reference"),
+			path: model.SourcePath{key("spec"), key("volumes"), key("image"), key("reference")},
 		},
 		// A key that ends in the object's name points at the name.
-		"metadata.name={{web}}": {key("metadata"), key("name")},
+		"metadata.name={{web}}": {
+			path:     model.SourcePath{key("metadata")},
+			selector: &keySelector{field: model.SourcePath{key("metadata"), key("name")}, value: "web"},
+		},
+		// A key that ends in an element selector points at the element.
+		"metadata.name={{web}}.spec.template.spec.containers.name={{app}}": {
+			path:     containers,
+			selector: &keySelector{field: append(slices.Clone(containers), key("name")), value: "app"},
+		},
+		// A selector whose value cannot be read is a field, as before.
+		"metadata.name={{web}}.spec.template.spec.containers.name=app": {path: append(slices.Clone(containers), key("name"))},
 	} {
-		require.Equal(t, want, searchKeyFields(searchKey), searchKey)
+		path, selector := searchKeyFields(searchKey)
+		require.Equal(t, want.path, path, searchKey)
+		require.Equal(t, want.selector, selector, searchKey)
 	}
 }

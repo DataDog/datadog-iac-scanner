@@ -96,13 +96,17 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if err := r.assignResourceIDs(res, m.Resources(), expired); err != nil {
 		return err
 	}
-	objects := &model.KustomizeObjects{Objects: make([]model.KustomizeObject, 0, len(res.Documents))}
+	objects := &model.KustomizeObjects{Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renamed: map[string]bool{}}
 	for i := range res.Documents {
-		attribution := res.Documents[i].Kustomize
+		d := &res.Documents[i]
+		attribution := d.Kustomize
 		objects.Objects = append(objects.Objects, model.KustomizeObject{
 			Kind: attribution.Kind, Namespace: attribution.RenderedNamespace,
 			Name: attribution.RenderedName, ResourceID: attribution.ResourceID,
 		})
+		if mayBeRenamed(r, d) {
+			objects.Renamed[attribution.RenderedName] = true
+		}
 	}
 	for i := range res.Documents {
 		res.Documents[i].Kustomize.Objects = objects
@@ -111,6 +115,17 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		return &RenderError{Reason: ReasonTimeout}
 	}
 	return nil
+}
+
+// mayBeRenamed reports whether the rendered name of d may differ from the
+// name it had before the build, which is its source document's or generator
+// entry's, empty when it is not matched to one: d is rendered under another
+// name, declares a previous name, or is a chart's object, whose name before
+// the build is unknown.
+func mayBeRenamed(r *Renderer, d *model.ResolvedHelm) bool {
+	a := d.Kustomize
+	return a.SourceName != a.RenderedName || a.Generator != nil && a.Generator.Kind == helmGeneratorKind ||
+		sourceRef{r: r, file: d.FileName, index: d.SourceDocumentIndex}.declaresIdentity()
 }
 
 type mappingKey struct {
@@ -478,7 +493,7 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	w := model.KustomizeWriters{
 		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas:   len(k.Replicas) > 0,
-		Names:      k.NamePrefix != "" || k.NameSuffix != "" || len(k.ConfigMapGenerator) > 0 || len(k.SecretGenerator) > 0,
+		Names:      k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k),
 		Namespaces: k.Namespace != "",
 		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
 			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
@@ -499,6 +514,25 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	}
 	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
 	return w
+}
+
+// generatorsHash reports whether a generator entry of k may add a hash suffix
+// to the name of what it generates, which rewrites every reference to it.
+// Kustomize hashes names once, after the whole build, the objects its build
+// annotation marks: an entry marks its object unless generatorOptions or its
+// own options disable the hash, and a merge or replace keeps the merging
+// entry's mark. A hashed name thus needs an entry that may hash, and the
+// render's names are checked over all its kustomizations (renderRenames).
+func generatorsHash(k *types.Kustomization) bool {
+	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
+		args := generatorArgs(k, genKind)
+		for i := range args {
+			if !generatorHashDisabled(k, &args[i]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // matchGenerator returns the generator entry of genKind in file attr renders.
@@ -781,13 +815,11 @@ func (r *Renderer) generatorName(path, genKind, rendered, prefix, suffix string)
 		return nil
 	}
 	args := generatorArgs(k, genKind)
-	hashOff := k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash
 	var best *types.GeneratorArgs
 	for i := range args {
 		n := args[i].Name
-		off := hashOff || args[i].Options != nil && args[i].Options.DisableNameSuffixHash
 		switch {
-		case n == "" || !generatedAs(rendered, prefix+n+suffix, off):
+		case n == "" || !generatedAs(rendered, prefix+n+suffix, generatorHashDisabled(k, &args[i])):
 		case best != nil:
 			return nil
 		default:

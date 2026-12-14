@@ -27,7 +27,8 @@ type KustomizeWriters struct {
 	// Images, Replicas, Names, Namespaces and Metadata are set by the images,
 	// replicas, name prefix and suffix, namespace and label or annotation
 	// transformers, which write only the fields their name suggests. Names is
-	// also set by a generator, whose hash suffix renames what refers to it.
+	// also set by a generator that may hash a name, which renames what refers
+	// to it.
 	Images, Replicas, Names, Namespaces, Metadata bool
 }
 
@@ -53,6 +54,29 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 		return true
 	}
 	return w.Metadata && metadata
+}
+
+// MayWriteValue reports whether a transformer could have written value at
+// path: as MayWrite, except that a name reference holding a name no object of
+// the render may have been renamed to was not rewritten by a rename.
+func (w KustomizeWriters) MayWriteValue(path SourcePath, value string, objects *KustomizeObjects) bool {
+	if w.Any || !w.Names {
+		return w.MayWrite(path)
+	}
+	rest := w
+	rest.Names = false
+	if rest.MayWrite(path) {
+		return true
+	}
+	last, _, annotated := pathFlags(path)
+	switch {
+	case annotated:
+		// An annotation may name an object among other text.
+		return true
+	case !isNameReference(last):
+		return false
+	}
+	return objects.MayBeRenamedTo(value)
 }
 
 // IsKustomizeImageField reports whether path, in its document, is one of

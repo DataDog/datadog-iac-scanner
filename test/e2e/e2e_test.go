@@ -42,6 +42,8 @@ var fingerprintRuleIDByQueryID = map[string]string{
 	"kubernetes-container-is-privileged":                "dd29336b-fe57-445b-a26e-e6aa867ae609",
 	"kubernetes-image-uses-latest-tag":                  "7b0f3f6e-1f1b-4a3c-8c0e-0a9d3b8f1a21",
 	"kubernetes-too-many-replicas":                      "2c6e9d14-5a77-4e0b-9f43-6d1c8b7e5a02",
+	"kubernetes-container-without-cpu-limits":           "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e51",
+	"kubernetes-container-reads-config-map":             "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e52",
 	"test-kubernetes-secret-with-data":                  "00000000-0000-4000-8000-00000000c1de",
 	"test-kubernetes-deployment-without-network-policy": "00000000-0000-4000-8000-00000000c0de",
 }
@@ -1095,6 +1097,49 @@ func Test_E2EKustomize(t *testing.T) {
 		// The root lists the file itself, so the finding stays in it: the
 		// privileged flag is on line 17, in its second document.
 		require.Equal(t, []kustomizeFinding{{"dev/all.yaml", "dev", 17}}, got)
+	})
+
+	t.Run("a generator keeps container findings on the container unless it renames the value", func(t *testing.T) {
+		// The container is named like the generated ConfigMap it reads.
+		deploy := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+			"      containers:\n        - name: cfg\n          image: nginx\n          envFrom:\n" +
+			"            - configMapRef:\n                name: cfg\n"
+		off := "    options: {disableNameSuffixHash: true}\n"
+		cfg := "  - name: cfg\n    literals: [A=b]\n"
+		identity := []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}
+		// Line 9 is the container, line 13 the reference to the ConfigMap.
+		for name, tc := range map[string]struct {
+			generators string
+			want       []kustomizeFinding
+		}{
+			"hash disabled by generatorOptions": {
+				generators: "generatorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n" + cfg,
+				want:       []kustomizeFinding{{"app/deploy.yaml", "app", 9}, {"app/deploy.yaml", "app", 13}},
+			},
+			"hash disabled on the entry": {
+				generators: "configMapGenerator:\n" + cfg + off,
+				want:       []kustomizeFinding{{"app/deploy.yaml", "app", 9}, {"app/deploy.yaml", "app", 13}},
+			},
+			// The reference holds the hashed name: it was rewritten.
+			"hashed": {
+				generators: "configMapGenerator:\n" + cfg,
+				want:       []kustomizeFinding{{"app/deploy.yaml", "app", 1}, {"app/deploy.yaml", "app", 9}},
+			},
+			// Another entry hashes: the reference to the unhashed one was not rewritten.
+			"another entry hashed": {
+				generators: "configMapGenerator:\n" + cfg + off + "  - name: other\n    literals: [A=b]\n",
+				want:       []kustomizeFinding{{"app/deploy.yaml", "app", 9}, {"app/deploy.yaml", "app", 13}},
+			},
+		} {
+			got, _ := scanKustomize(t, map[string]string{
+				"app/kustomization.yaml": "resources:\n  - deploy.yaml\n" + tc.generators,
+				"app/deploy.yaml":        deploy,
+			}, true, identity, "k8s_container")
+			require.ElementsMatch(t, tc.want, got, name)
+		}
+		raw, _ := scanKustomize(t, map[string]string{"app/deploy.yaml": deploy}, false, nil, "k8s_container")
+		require.ElementsMatch(t, []kustomizeFinding{{"app/deploy.yaml", "", 9}, {"app/deploy.yaml", "", 13}}, raw,
+			"the raw scan reports the same lines")
 	})
 
 	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {

@@ -3514,6 +3514,92 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			require.Equal(t, model.KustomizeWriters{Names: true}, w, "%s: a hash suffix rewrites the names that refer to the generated object", name)
 		}
 	})
+	t.Run("generators that cannot hash rename nothing", func(t *testing.T) {
+		cfg := "- name: cfg\n  literals: [A=b]\n"
+		off := "  options: {disableNameSuffixHash: true}\n"
+		for name, tc := range map[string]struct {
+			overlay, base string
+			// names are the ConfigMaps Kustomize renders; renames whether a name may have been hashed.
+			names   []string
+			renames bool
+		}{
+			"generatorOptions": {overlay: "generatorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n" + cfg +
+				"secretGenerator:\n- name: sec\n  literals: [A=b]\n", names: []string{"cfg"}},
+			"every entry":             {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n" + off, names: []string{"cfg", "two"}},
+			"one entry of two hashes": {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n", renames: true},
+			"an entry hashes under options that do not disable it": {
+				overlay: "generatorOptions: {disableNameSuffixHash: false, labels: {a: b}}\nconfigMapGenerator:\n" + cfg, renames: true,
+			},
+			// Kustomize hashes once, after the build, as the merging entry's options say.
+			"merge without hash into a hashed base entry": {
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg,
+				names: []string{"cfg"}, renames: true,
+			},
+			"merge with hash into an unhashed base entry": {
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n", base: "configMapGenerator:\n" + cfg + off, renames: true,
+			},
+			"merge without hash into an unhashed base entry": {
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg + off,
+				names: []string{"cfg"},
+			},
+			"replace without hash into an unhashed base entry": {
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: replace\n" + off, base: "configMapGenerator:\n" + cfg + off,
+				names: []string{"cfg"},
+			},
+		} {
+			files := with(tc.overlay, map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\n" + tc.base})
+			res, err := render(t, writeTree(t, files), "o")
+			require.NoError(t, err, name)
+			var names []string
+			var w model.KustomizeWriters
+			for _, d := range res.Documents {
+				switch d.Kustomize.Kind {
+				case "ConfigMap":
+					names = append(names, d.Kustomize.RenderedName)
+				case "Deployment":
+					w = d.Kustomize.Writers
+				}
+			}
+			require.Equal(t, tc.renames, w.Names, name)
+			if !tc.renames {
+				require.ElementsMatch(t, tc.names, names, "%s: Kustomize keeps the entry names", name)
+				require.Equal(t, model.KustomizeWriters{}, w, name)
+			} else if tc.names != nil {
+				require.ElementsMatch(t, tc.names, names, "%s: a render that does not hash, flagged since the base may", name)
+			}
+		}
+	})
+	t.Run("the names objects may have been renamed to", func(t *testing.T) {
+		sa := map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+			"base/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n  annotations:\n" +
+				"    internal.config.kubernetes.io/previousNames: old\n    internal.config.kubernetes.io/previousNamespaces: default\n" +
+				"    internal.config.kubernetes.io/previousKinds: ServiceAccount\n",
+		}
+		renamedIn := func(overlay string, extra map[string]string) map[string]bool {
+			res, err := render(t, writeTree(t, with(overlay, extra)), "o")
+			require.NoError(t, err)
+			return res.Documents[0].Kustomize.Objects.Renamed
+		}
+		renamed := renamedIn("namePrefix: dev-\nconfigMapGenerator:\n- name: plain\n  literals: [A=b]\n"+
+			"  options: {disableNameSuffixHash: true}\n", nil)
+		require.Equal(t, map[string]bool{"dev-web": true, "dev-plain": true}, renamed, "prefixed")
+		renamed = renamedIn("configMapGenerator:\n- name: plain\n  literals: [A=b]\n  options: {disableNameSuffixHash: true}\n", nil)
+		require.Empty(t, renamed, "an entry that does not hash keeps its name")
+		res, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\n    releaseName: r\n", nil)), "o")
+		require.NoError(t, err)
+		require.Equal(t, map[string]bool{"r-web": true}, res.Documents[0].Kustomize.Objects.Renamed,
+			"a chart's object has no known name before the build")
+		renamed = renamedIn("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, list.yaml]\n",
+			"base/list.yaml":          "apiVersion: v1\nkind: ConfigMapList\nitems:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: item\n",
+		})
+		require.True(t, renamed["item"], "an object matched to no source document")
+		renamed = renamedIn("configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", sa)
+		require.False(t, renamed["web"], "the Deployment keeps its source name")
+		require.True(t, renamed["kept"], "a source declaring a previous name")
+		require.Len(t, renamed, 2, "and the hashed ConfigMap: %v", renamed)
+	})
 	t.Run("transformers that write any field", func(t *testing.T) {
 		for name, overlay := range map[string]string{
 			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",

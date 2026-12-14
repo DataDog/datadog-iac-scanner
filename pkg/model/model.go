@@ -1365,6 +1365,17 @@ type KustomizeAttribution struct {
 // KustomizeObjects indexes the objects emitted by one render.
 type KustomizeObjects struct {
 	Objects []KustomizeObject
+	// Renamed holds the rendered name of every object that may have been
+	// renamed: rendered under another name than its source document's or
+	// generator entry's, or not matched to one. Kustomize rewrites a name
+	// reference only to the new name of a renamed object.
+	Renamed map[string]bool
+}
+
+// MayBeRenamedTo reports whether a name reference holding name may have been
+// rewritten to it; an unknown render may have rewritten any.
+func (o *KustomizeObjects) MayBeRenamedTo(name string) bool {
+	return o == nil || o.Renamed == nil || o.Renamed[name]
 }
 
 // KustomizeObject is an object in a rendered Kustomize result.

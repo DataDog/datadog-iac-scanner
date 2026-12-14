@@ -1,0 +1,14 @@
+{
+  "id": "kubernetes-container-without-cpu-limits",
+  "legacyId": "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e51",
+  "queryName": "Container without CPU limits",
+  "severity": "LOW",
+  "category": "Insecure Configurations",
+  "descriptionText": "Containers should set a CPU limit.",
+  "descriptionUrl": "https://docs.datadoghq.com/security/code_security/iac_security/iac_rules/k8s/kubernetes-container-without-cpu-limits",
+  "platform": "Kubernetes",
+  "descriptionID": "3c1d2e4f",
+  "cwe": "269",
+  "providerUrl": "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+  "cloudProvider": ""
+}

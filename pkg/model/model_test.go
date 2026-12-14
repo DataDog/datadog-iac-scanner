@@ -394,3 +394,33 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.True(t, KustomizeWriters{Metadata: true}.MayWrite(keys("spec", "template", "metadata", "annotations", "a")))
 	require.False(t, KustomizeWriters{Metadata: true}.MayWrite(privileged))
 }
+
+// TestKustomizeWritersMayWriteValue: a rename rewrites a name reference only to
+// the new name of a renamed object; any other writer is as MayWrite says.
+func TestKustomizeWritersMayWriteValue(t *testing.T) {
+	objects := &KustomizeObjects{Renamed: map[string]bool{"settings-5h2m7": true}}
+	names := KustomizeWriters{Names: true}
+	containerName := keys("spec", "template", "spec", "containers", "name")
+	require.False(t, names.MayWriteValue(containerName, "settings", objects), "a container named like a reference")
+	require.True(t, names.MayWriteValue(containerName, "settings-5h2m7", objects), "a value a rename produces")
+	for _, field := range [][]string{
+		{"spec", "template", "spec", "containers", "envFrom", "configMapRef", "name"},
+		{"spec", "template", "spec", "containers", "env", "valueFrom", "secretKeyRef", "name"},
+		{"spec", "template", "spec", "volumes", "configMap", "name"},
+		{"spec", "template", "spec", "serviceAccountName"},
+	} {
+		require.True(t, names.MayWriteValue(keys(field...), "settings-5h2m7", objects), field)
+		require.False(t, names.MayWriteValue(keys(field...), "other", objects), field)
+	}
+	require.True(t, names.MayWriteValue(containerName, "settings", nil), "an unknown render may rename anything")
+	require.True(t, names.MayWriteValue(containerName, "settings", &KustomizeObjects{}))
+	require.True(t, names.MayWriteValue(keys("metadata", "annotations", "a"), "other", objects),
+		"an annotation may name an object among other text")
+	require.False(t, names.MayWriteValue(keys("spec", "template", "spec", "containers", "image"), "settings-5h2m7", objects))
+	// The other writers do not depend on the value.
+	require.True(t, KustomizeWriters{Names: true, Images: true}.MayWriteValue(
+		keys("spec", "template", "spec", "containers", "image"), "nginx", objects))
+	require.True(t, KustomizeWriters{Names: true, Namespaces: true}.MayWriteValue(keys("metadata", "name"), "web", objects))
+	require.True(t, KustomizeWriters{Any: true}.MayWriteValue(containerName, "settings", objects))
+	require.False(t, KustomizeWriters{}.MayWriteValue(containerName, "settings-5h2m7", objects))
+}
