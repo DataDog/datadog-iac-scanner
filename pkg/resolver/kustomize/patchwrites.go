@@ -313,11 +313,9 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 		if !ok {
 			return "", "", nil, false
 		}
-		holder = w.r.canonical(filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)))
+		// A link to a file is another declaration of it, with its own scope.
+		holder = filepath.Join(w.r.canonical(dir), filepath.FromSlash(file))
 		src := w.source(holder, body)
-		if declared := filepath.Join(w.r.canonical(dir), filepath.FromSlash(file)); !slices.Contains(src.Declared, declared) {
-			src.Declared = append(src.Declared, declared)
-		}
 		count := len(*utils.SplitLines(body))
 		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, count) }, true
 	}
@@ -471,12 +469,17 @@ func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bo
 	return selected, known, maybe || len(found) == 1
 }
 
+// transformationsAnnotation is the annotation Kustomize records the
+// transformations of an object in, and removes unless asked to keep it.
+const transformationsAnnotation = "alpha.config.kubernetes.io/transformations"
+
 // selectsByBuildAnnotation reports whether an annotation selector names an
 // annotation Kustomize adds to an object while it builds: the origin, or one
 // of its internal domain. Others, such as a local-config annotation an author
 // wrote, are still on the rendered object.
 func selectsByBuildAnnotation(selector string) bool {
-	return strings.Contains(selector, originAnnotation) || strings.Contains(selector, konfig.ConfigAnnoDomain+"/")
+	return strings.Contains(selector, originAnnotation) || strings.Contains(selector, transformationsAnnotation) ||
+		strings.Contains(selector, konfig.ConfigAnnoDomain+"/")
 }
 
 func sameAPIVersion(patch *resource.Resource, m resmap.ResMap) bool {

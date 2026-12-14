@@ -1574,6 +1574,30 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
 	})
 
+	t.Run("a patch declared directly and through an excluded link is judged per declaration", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - web.yaml\n  - api.yaml\n",
+			"base/web.yaml":           plainDeployment,
+			"base/api.yaml":           strings.Replace(plainDeployment, "name: web", "name: api", 1),
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n" +
+				"  - path: ../../shared/privileged.yaml\n    target: {kind: Deployment, name: web}\n" +
+				"  - path: fix.yaml\n    target: {kind: Deployment, name: api}\n",
+			"overlays/dev/fix.yaml":  "symlink:../../shared/privileged.yaml",
+			"shared/privileged.yaml": privilegedPatch,
+		}
+		identity := []model.KustomizeIdentity{
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}, {RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||api"},
+		}
+		got, _, _ := scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "dev", "fix.yaml")}
+		})
+		// The declaration through the excluded link gives no location; the
+		// direct one keeps its line.
+		require.Equal(t, []kustomizeFinding{
+			{"overlays/dev/kustomization.yaml", "overlays/dev", 2}, {"shared/privileged.yaml", "overlays/dev", 11},
+		}, got)
+	})
+
 	t.Run("an inline patch is reported when the scan path goes through a symlink", func(t *testing.T) {
 		// The scan is pointed at a link to the repository, as on a system whose
 		// temporary directory is one: every path the render reads is canonical,

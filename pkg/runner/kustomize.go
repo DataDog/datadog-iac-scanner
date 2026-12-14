@@ -186,21 +186,18 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 				continue
 			}
 			seen[src] = true
-			name, ok := listed[file]
+			// file is the path the patches were declared by, a link perhaps.
+			canonical := absPath(file)
+			name, ok := listed[canonical]
 			if !ok {
 				// A file the render read that is not listed: a kustomization, or
 				// a file the inventory skips for its name, as it does for a
 				// document of a render. The scan's scope still judges it.
-				name, ok = scanName(file)
+				name, ok = scanName(canonical)
 			}
-			paths := []string{name, file}
-			for _, declared := range src.Declared {
-				// A patch declared by a link is judged by the link as well as
-				// by its target.
-				paths = append(paths, declared)
-				if linked, found := scanName(declared); found {
-					paths = append(paths, linked)
-				}
+			paths := []string{name, file, canonical}
+			if linked, found := scanName(file); found {
+				paths = append(paths, linked)
 			}
 			if !ok || scope != nil && scope.ExcludesAny(paths...) {
 				continue
