@@ -26,6 +26,9 @@ var imageFieldSpecs = types.FsSlice{
 	{Path: "spec/template/spec/volumes[]/image/reference", CreateIfNotPresent: true},
 }
 
+// imageField is the key of a container's image reference.
+const imageField = "image"
+
 // replicaKinds are the kinds the replicas transformer writes spec.replicas of.
 var replicaKinds = []string{"Deployment", "ReplicationController", "ReplicaSet", "StatefulSet"}
 
@@ -310,7 +313,7 @@ func imageLeaves(obj any, path []model.KustomizePatchStep) [][]model.KustomizePa
 	case map[string]any:
 		for key, value := range v {
 			step := appendStep(path, model.KustomizePatchStep{Key: key})
-			if _, isString := value.(string); isString && (key == "image" || key == "reference" && lastKey(path) == "image") {
+			if _, isString := value.(string); isString && (key == imageField || key == "reference" && lastKey(path) == imageField) {
 				leaves = append(leaves, step)
 				continue
 			}
@@ -346,10 +349,13 @@ func imageEntryLine(entry *yaml.Node, image *types.Image, before, after string) 
 	afterName, afterRef := splitImage(after)
 	switch {
 	case beforeName == afterName && beforeRef != afterRef:
-		for _, key := range []string{"digest", "newTag", "tagSuffix"} {
-			if set := map[string]string{"digest": image.Digest, "newTag": image.NewTag, "tagSuffix": image.TagSuffix}[key]; set != "" {
-				return foldedValue(entry, key)
-			}
+		switch {
+		case image.Digest != "":
+			return foldedValue(entry, "digest")
+		case image.NewTag != "":
+			return foldedValue(entry, "newTag")
+		case image.TagSuffix != "":
+			return foldedValue(entry, "tagSuffix")
 		}
 	case beforeName != afterName && beforeRef == afterRef:
 		return foldedValue(entry, "newName")
