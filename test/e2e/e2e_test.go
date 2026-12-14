@@ -1196,6 +1196,49 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
 	})
 
+	t.Run("an overlay's namespace and name affixes keep its patches located", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		fix := func(name, field string) string {
+			return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            " + field + ": true\n"
+		}
+		files := func(deployment, overlay, patch string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":            deployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + overlay + "patches:\n  - path: fix.yaml\n",
+				"overlays/dev/fix.yaml":           patch,
+			}
+		}
+		namespaced := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|prod|web"}}
+		prefixed := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||prod-web"}}
+
+		// The patch writes the flag: it is reported on the patch's line, under
+		// a namespace as under a prefix.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+			scanKustomizeDetected(t, files(unprivileged, "namespace: prod\n", fix("web", "privileged")), namespaced))
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+			scanKustomizeDetected(t, files(unprivileged, "namePrefix: prod-\n", fix("web", "privileged")), prefixed))
+		// A field the patch leaves keeps the source's line.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+			scanKustomizeDetected(t, files(privilegedDeployment, "namespace: prod\n", fix("web", "readOnlyRootFilesystem")), namespaced))
+		// A patch naming the object by the name the overlay's own prefix gives
+		// it selects nothing: Kustomize applies patches before the prefix.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+			scanKustomizeDetected(t, map[string]string{
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":    privilegedDeployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\nnamePrefix: prod-\npatches:\n" +
+					"  - target: {kind: Deployment, name: prod-web}\n    patch: |-\n      - op: replace\n" +
+					"        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			}, prefixed))
+		// An ignore comment in the patch suppresses what it writes.
+		got, raw := scanKustomize(t, files(unprivileged, "namespace: prod\n",
+			strings.Replace(fix("web", "privileged"), "            privileged", "            # dd-iac-scan ignore-line\n            privileged", 1)), true, namespaced)
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/fix.yaml", "overlays/dev", 12}}, got)
+		require.Equal(t, map[string]bool{"overlays/dev/fix.yaml": true}, suppressedByURI(t, raw))
+	})
+
 	t.Run("a field an images or replicas entry writes is reported on the entry's line", func(t *testing.T) {
 		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
 		base := map[string]string{

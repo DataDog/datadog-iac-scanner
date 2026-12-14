@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/filters/imagetag"
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/resid"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -87,9 +88,9 @@ func (e *rootEntries) lineOf(n *yaml.Node) int {
 	return n.Line
 }
 
-// replicas records the entry that wrote spec.replicas: the last one of the
-// object's name, which sets it whatever it held. An object of another kind is
-// not written.
+// replicas records the entry that wrote spec.replicas: the last one naming the
+// object by any name it had, which sets it whatever it held. An object of
+// another kind is not written.
 func (w *patchWriter) replicas(path string, replicas []types.Replica, entries *rootEntries) bool {
 	if len(replicas) == 0 {
 		return true
@@ -97,11 +98,10 @@ func (w *patchWriter) replicas(path string, replicas []types.Replica, entries *r
 	if kind, _ := w.rendered[kindField].(string); !slices.Contains(replicaKinds, kind) {
 		return true
 	}
-	meta, _ := w.rendered[metadataField].(map[string]any)
-	name, _ := meta["name"].(string)
 	last := -1
 	for i := range replicas {
-		if replicas[i].Name == name {
+		named := func(id resid.ResId) bool { return id.Name == replicas[i].Name }
+		if len(w.target.GetMatchingResourcesByAnyId(named)) > 0 {
 			last = i
 		}
 	}

@@ -34,13 +34,15 @@ type patchWriter struct {
 	// lines are the lines of the files holding patches, by canonical file,
 	// shared by the declarations of a file.
 	lines map[string][]string
-	// target is the object alone, for matching patch targets as Kustomize does.
+	// target is the object alone, under the identities it has where the
+	// patches being recorded apply (see sourceTarget).
 	target resmap.ResMap
 	out    *model.KustomizePatches
 	group  int
-	// selectsByMetadata is set once a patch target selects by labels or
-	// annotations, which only the object's final ones are known of.
-	selectsByMetadata bool
+	// selectsByLabels and selectsByAnnotations are set once a patch target
+	// selects by labels or by annotations, which only the object's final ones
+	// are known of.
+	selectsByLabels, selectsByAnnotations bool
 	// rendered is the object as rendered, and schema its OpenAPI schema,
 	// nil for a kind Kustomize has none of.
 	rendered map[string]any
@@ -73,15 +75,18 @@ type keyedList struct {
 // replicas of the render root write after them, with which of the two are
 // followed. ok is false when the patches cannot be told: a patch that does not
 // decode, is not served, or whose target cannot be decided.
-// Identities must be stable across the render, so that the object answers each
-// patch target under its rendered kind, name and namespace; metadata tells
-// whether its labels and annotations may differ from the rendered ones when a
-// patch applied, and object is the object's source document.
-func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
-	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
-	object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
-	target := resmap.New()
-	if err := target.Append(rs.DeepCopy()); err != nil {
+// Identities may change only by the namespace, name prefix and suffix of the
+// chain: the kustomizations are visited deepest first, as Kustomize builds
+// them, renaming the object as each does, so that each patch target selects
+// it under the identities it had there, and the replay must end on the
+// rendered identity. writers tells whether its labels and annotations may
+// differ from the rendered ones when a patch applied, and object is the
+// object's source document, attr its attribution.
+func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
+	loadedDirs map[string][]string, sources map[string]*model.KustomizePatchSource, lines map[string][]string,
+	writers model.KustomizeWriters, object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
+	target, renamed, ok := r.sourceTarget(rs, chain, attr, object)
+	if !ok {
 		return nil, rootFollowed{}, false
 	}
 	obj, err := rs.Map()
@@ -90,20 +95,14 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 	}
 	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
 		object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
-	for i, p := range chain {
-		k, ok := r.Kustomization(p)
-		if !ok {
-			return nil, rootFollowed{}, false
-		}
-		if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
-			continue
-		}
+	for i := len(chain) - 1; i >= 0; i-- {
+		k, ok := r.Kustomization(chain[i])
 		// A proven chain holds no kustomization linked from another directory.
-		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i == 0) {
+		if !ok || !w.kustomization(kustomizationDirs(chain[i], loadedDirs)[0], chain[i], k, i == 0, renamed, attr.Kind) {
 			return nil, rootFollowed{}, false
 		}
 	}
-	if w.selectsByMetadata && (metadata || w.metadataWritten) {
+	if renamed.GetName() != attr.RenderedName || renamed.GetNamespace() != attr.RenderedNamespace || !w.selectorsStable(writers) {
 		return nil, rootFollowed{}, false
 	}
 	if len(w.out.Nodes) > maxPatchNodes {
@@ -270,8 +269,13 @@ func uniqueName(list []any, index int) string {
 	return name
 }
 
-// kustomization records the patches of k, loaded from dir as path.
-func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, root bool) bool {
+// kustomization records the patches of k, loaded from dir as path, and
+// applies its renames to obj, the object of kind in the target, between its
+// patches and its legacy JSON 6902 patches, as Kustomize does.
+func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, root bool, obj *resource.Resource, kind string) bool {
+	if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
+		return renameAs(obj, k, kind)
+	}
 	inline := inlinePatchNodes(w.r, path)
 	for i := range k.Patches {
 		p := &k.Patches[i]
@@ -287,6 +291,9 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ro
 		if !w.strategicMerge(dir, file, text, inline.at("patchesStrategicMerge", i, ""), nil, path, root) {
 			return false
 		}
+	}
+	if !renameAs(obj, k, kind) {
+		return false
 	}
 	for i := range k.PatchesJson6902 { //nolint:staticcheck // legacy patchesJson6902
 		p := &k.PatchesJson6902[i] //nolint:staticcheck // legacy patchesJson6902
@@ -478,8 +485,19 @@ func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bo
 		// builds, the origin among them, which the rendered object no longer has.
 		return false, false, false
 	}
-	w.selectsByMetadata = true
+	w.selectsByLabels = w.selectsByLabels || target.LabelSelector != ""
+	w.selectsByAnnotations = w.selectsByAnnotations || target.AnnotationSelector != ""
 	return selected, known, maybe || len(found) == 1
+}
+
+// selectorsStable reports whether the labels and annotations the patch
+// targets selected by are the rendered ones: no transformer of the chain and
+// no patch wrote them, and, for annotations, nothing renames, since Kustomize
+// rewrites annotations that name a renamed object, such as an Ingress's auth
+// secret, once the patches have selected.
+func (w *patchWriter) selectorsStable(writers model.KustomizeWriters) bool {
+	stable := !writers.Metadata && !w.metadataWritten
+	return (!w.selectsByLabels || stable) && (!w.selectsByAnnotations || stable && !writers.Names)
 }
 
 // transformationsAnnotation is the annotation Kustomize records the

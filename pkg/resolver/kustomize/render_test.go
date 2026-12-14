@@ -3460,7 +3460,8 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	})
 	t.Run("field transformers", func(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
-		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
+		// The root's images and replicas entries are followed under its renames.
+		require.Equal(t, model.KustomizeWriters{Names: true, Namespaces: true, Metadata: true}, w)
 	})
 	t.Run("generators rename what refers to them", func(t *testing.T) {
 		for name, overlay := range map[string]string{
@@ -4593,6 +4594,11 @@ func TestRenderPatchWrites(t *testing.T) {
 		},
 		"a renaming kustomization": {
 			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:8 root"},
+		},
+		"a renaming kustomization over a source a list holds": {
+			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSuffix(identityDeployment, "\n"), "\n", "\n  ") + "\n"}),
 		},
 		"a targeted strategic merge patch of another apiVersion": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    apiVersion: apps/v2\n    kind: Deployment\n    metadata:\n      name: web\n    spec:\n      replicas: 2\n", nil),
