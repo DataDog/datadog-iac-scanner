@@ -78,9 +78,19 @@ func declaresHash(doc *yaml.Node) bool {
 
 // annotates reports whether the annotations of a document, or of an item of a
 // collection Kustomize flattens (isCollection), match. They are read as
-// Kustomize reads them, aliases resolved; a document that does not decode so
-// may match.
+// Kustomize reads them, aliases resolved; an object that does not decode so
+// may match. A document that is not a mapping, such as a JSON patch, is no
+// object.
 func annotates(doc *yaml.Node, match func(map[string]string) bool) bool {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		doc = doc.Content[0]
+	}
+	if doc.Kind == yaml.AliasNode && doc.Alias != nil {
+		doc = doc.Alias
+	}
+	if doc.Kind != yaml.MappingNode {
+		return false
+	}
 	var object struct {
 		Kind     string `yaml:"kind"`
 		Metadata struct {
