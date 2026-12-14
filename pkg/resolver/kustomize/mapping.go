@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -289,7 +290,21 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 	return slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
 }
 
+// mapObjectHook, set only by tests, runs before each rendered object is
+// mapped: it stands in for a panic in mapping that no known input causes.
+var mapObjectHook atomic.Pointer[func(name string)]
+
+// SetMapObjectHookForTest makes f run before each rendered object is mapped,
+// with the object's rendered name, until restore is called. Tests only.
+func SetMapObjectHookForTest(f func(name string)) (restore func()) {
+	mapObjectHook.Store(&f)
+	return func() { mapObjectHook.Store(nil) }
+}
+
 func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph, mode renameMode) (model.ResolvedHelm, bool) {
+	if hook := mapObjectHook.Load(); hook != nil {
+		(*hook)(rs.GetName())
+	}
 	rootKust := g.rootKust
 	origin, _ := rs.GetOrigin()
 	ann := rs.GetAnnotations()

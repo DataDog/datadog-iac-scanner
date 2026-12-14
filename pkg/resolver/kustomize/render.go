@@ -393,7 +393,7 @@ func (r *Renderer) completeRender(
 	mapStart := time.Now()
 	// The documents decoded for the objects of one render are not kept for the next.
 	defer r.dropNodes()
-	if err := r.mapResources(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
+	if err := r.mapRecovered(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the
 		// phase deadline or once the scan is canceled, stop rendering.
 		if isTimeout(err) {
@@ -404,6 +404,20 @@ func (r *Renderer) completeRender(
 	}
 	res.MapNs = time.Since(mapStart)
 	return res, nil
+}
+
+// mapRecovered maps the objects of a render, failing the root instead of the
+// scan when mapping panics: it feeds repository input to Kustomize's resource
+// map, JSON patch decoding and kyaml. The render lock is already released, and
+// every cache mapping fills is written whole or not at all.
+func (r *Renderer) mapRecovered(ctx context.Context, res *Result, m resmap.ResMap, rootKust string,
+	closure map[string]Affixes, deadline time.Time) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = &RenderError{Reason: ReasonPanic}
+		}
+	}()
+	return r.mapResources(ctx, res, m, rootKust, closure, deadline)
 }
 
 func (r *Renderer) recordDeadlineTimeout(ctx context.Context, err error) {

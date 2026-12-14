@@ -1134,6 +1134,48 @@ func TestRenderSerializationFailureFailsRoot(t *testing.T) {
 	}
 }
 
+// TestRenderMappingPanicFailsRoot: a panic while mapping one root's objects
+// fails that root alone, the renderer keeps no state of it, and the next root
+// renders as if it never happened.
+func TestRenderMappingPanicFailsRoot(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"boom/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+		"boom/deployment.yaml":    strings.ReplaceAll(deployment, "name: web", "name: boom"),
+		"b/kustomization.yaml":    "resources:\n  - deployment.yaml\n",
+		"b/deployment.yaml":       deployment,
+	})
+	defer SetMapObjectHookForTest(func(name string) {
+		if name == "boom" {
+			panic("mapping defect")
+		}
+	})()
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "boom"), nil)
+	var re *RenderError
+	if res != nil || !errors.As(err, &re) || re.Reason != ReasonPanic {
+		t.Fatalf("got a result: %t, error %v", res != nil, err)
+	}
+	if r.SafetyNetTripped() {
+		t.Fatal("a mapping panic tripped the wall-clock safety net")
+	}
+	r.mu.Lock()
+	nodes, dead := len(r.nodes), r.dead
+	r.mu.Unlock()
+	if nodes != 0 || dead {
+		t.Fatalf("after the panic: %d decoded files kept, renderer dead: %t", nodes, dead)
+	}
+	// The render lock is free.
+	owner := runLock.acquire(context.Background(), time.Now().Add(time.Second))
+	if owner == nil {
+		t.Fatal("the render lock is still held")
+	}
+	runLock.release(owner)
+	res, err = render(t, dir, "b")
+	if err != nil || len(res.Documents) != 2 || res.MappingFailures != 0 {
+		t.Fatalf("next root: %v, %+v", err, res)
+	}
+}
+
 // TestRenderLoadGraphUnprovenStaysLocal keeps a proven paths count when an
 // unrelated kustomization is unproven: the root's own generator maps under its
 // prefix though a child kustomization is linked from another directory, whose
