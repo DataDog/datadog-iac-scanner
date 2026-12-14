@@ -134,25 +134,10 @@ func (r *Renderer) renameForms(g *loadGraph) *model.KustomizeRenames {
 // of the charts it inflated, declare beyond what renderRenames reads: a
 // previous identity, under which Kustomize resolves references and may
 // rewrite any of them, a subject's namespace as well as a name, even for an
-// object it then drops; and a hash of an object's name. A file the render
-// reads only as a generator's data is no resource, unless an entry also lists
-// it or a load is unproven.
+// object it then drops; and a hash of an object's name.
 func (r *Renderer) readSources(g *loadGraph, res *Result) {
-	listed := map[string]bool{}
-	for _, files := range g.listed {
-		for _, f := range files {
-			listed[f] = true
-		}
-	}
-	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
 	var previous, hashes bool
-	for _, p := range res.Reads {
-		if _, kust := r.Kustomization(p); kust {
-			continue
-		}
-		if _, generated := data[p]; generated && !listed[p] && len(g.unproven) == 0 {
-			continue
-		}
+	for _, p := range r.resourceFiles(g, res) {
 		for _, d := range r.sourceDocuments(p) {
 			previous, hashes = previous || d.previous, hashes || d.hashes
 		}
@@ -166,6 +151,28 @@ func (r *Renderer) readSources(g *loadGraph, res *Result) {
 	if hashes && !r.renderRenames(g).Any {
 		g.renames.Names, g.renameForms.Hashes = true, true
 	}
+}
+
+// resourceFiles returns the files the render read that are not
+// kustomizations, leaving out one read only as a generator's data unless an
+// entry also lists it or a load is unproven.
+func (r *Renderer) resourceFiles(g *loadGraph, res *Result) []string {
+	listed := map[string]bool{}
+	for _, files := range g.listed {
+		for _, f := range files {
+			listed[f] = true
+		}
+	}
+	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
+	var out []string
+	for _, p := range res.Reads {
+		_, kust := r.Kustomization(p)
+		_, generated := data[p]
+		if !kust && (!generated || listed[p] || len(g.unproven) > 0) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 type mappingKey struct {
