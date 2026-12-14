@@ -3621,14 +3621,32 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.True(t, strings.HasPrefix(rewritten, "tls-prod-") && rewritten != "tls-prod", rewritten)
 		require.Equal(t, &model.KustomizeRenames{Suffixes: []string{"-prod"}, Hashes: true}, forms)
 		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
-		for name, kustomization := range map[string]string{
-			"commonAnnotations": "resources: [ing.yaml]\ncommonAnnotations: {" + needsHash + "}\n",
-			"a generator's options": "resources: [ing.yaml]\nconfigMapGenerator:\n- name: c\n  literals: [a=b]\n" +
-				"  options: {disableNameSuffixHash: true, annotations: {" + needsHash + "}}\n",
+		disabled := strings.Replace(needsHash, "enabled", "disabled", 1)
+		unhashed := "configMapGenerator:\n- name: c\n  literals: [a=b]\n  options: {disableNameSuffixHash: true"
+		for name, tc := range map[string]struct {
+			kustomization string
+			hashes        bool
+		}{
+			"commonAnnotations":          {"resources: [ing.yaml]\ncommonAnnotations: {" + needsHash + "}\n", true},
+			"commonAnnotations disabled": {"resources: [ing.yaml]\ncommonAnnotations: {" + disabled + "}\n", false},
+			"a generator's options":      {"resources: [ing.yaml]\n" + unhashed + ", annotations: {" + needsHash + "}}\n", true},
+			"generatorOptions": {
+				"resources: [ing.yaml]\ngeneratorOptions: {annotations: {" + needsHash + "}}\n" + unhashed + "}\n", true,
+			},
+			"an entry's options over generatorOptions": {
+				"resources: [ing.yaml]\ngeneratorOptions: {annotations: {" + needsHash + "}}\n" + unhashed +
+					", annotations: {" + disabled + "}}\n", false,
+			},
 		} {
-			_, forms = formsOf(map[string]string{"o/kustomization.yaml": kustomization, "o/ing.yaml": ingress})
-			require.True(t, forms.Hashes, name)
+			_, forms = formsOf(map[string]string{"o/kustomization.yaml": tc.kustomization, "o/ing.yaml": ingress})
+			require.Equal(t, tc.hashes, forms.Hashes, name)
 		}
+		_, forms = formsOf(map[string]string{
+			"o/kustomization.yaml": "resources: [ing.yaml, tls.yaml]\n",
+			"o/ing.yaml":           ingress,
+			"o/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + disabled + "\n",
+		})
+		require.False(t, forms.Hashes, "Kustomize hashes only when the annotation is enabled")
 		w := writersOf(t, with("", map[string]string{
 			"base/kustomization.yaml": "resources: [deploy.yaml, tls.yaml]\n",
 			"base/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + needsHash + "\n",
@@ -3661,6 +3679,12 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			})},
 			"a generator's data also listed as a resource": {files: with("configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n", map[string]string{
 				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
+			}), any: true},
+			// Kustomize reads the kind as decoded, an alias resolved.
+			"an item of a list whose kind is an alias": {files: with(hash, map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+				"base/sa.yaml": "apiVersion: v1\nmetadata:\n  name: l\n  annotations: {note: &k ServiceAccountList}\nkind: *k\nitems:\n- " +
+					strings.ReplaceAll(sa, "\n", "\n  "),
 			}), any: true},
 			// Kustomize flattens only a kind ending in List.
 			"items of a custom resource": {files: with(hash, map[string]string{

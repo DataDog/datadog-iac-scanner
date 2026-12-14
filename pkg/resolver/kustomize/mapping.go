@@ -531,8 +531,7 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 		if k.NameSuffix != "" {
 			forms.Suffixes = append(forms.Suffixes, k.NameSuffix)
 		}
-		_, annotated := k.CommonAnnotations[needsHashAnnotation]
-		forms.Hashes = forms.Hashes || generatorsHash(k) || annotated
+		forms.Hashes = forms.Hashes || generatorsHash(k) || k.CommonAnnotations[needsHashAnnotation] == hashEnabled
 		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
 	}
 	g.renames.Names = len(forms.Prefixes) > 0 || len(forms.Suffixes) > 0 || forms.Hashes
@@ -583,7 +582,7 @@ func generatorsHash(k *types.Kustomization) bool {
 	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, genKind)
 		for i := range args {
-			if !generatorHashDisabled(k, &args[i]) || generatorAnnotates(k, &args[i], needsHashAnnotation) {
+			if !generatorHashDisabled(k, &args[i]) || generatorAnnotation(k, &args[i], needsHashAnnotation) == hashEnabled {
 				return true
 			}
 		}
@@ -857,18 +856,18 @@ func generatorArgs(k *types.Kustomization, genKind string) []types.GeneratorArgs
 	return args
 }
 
-// generatorAnnotates reports whether the options of k or of its entry arg
-// give the generated object the annotation key.
-func generatorAnnotates(k *types.Kustomization, arg *types.GeneratorArgs, key string) bool {
-	for _, o := range []*types.GeneratorOptions{k.GeneratorOptions, arg.Options} {
+// generatorAnnotation returns the value of the annotation key the options of
+// entry arg give the generated object, the entry's over k's.
+func generatorAnnotation(k *types.Kustomization, arg *types.GeneratorArgs, key string) string {
+	for _, o := range []*types.GeneratorOptions{arg.Options, k.GeneratorOptions} {
 		if o == nil {
 			continue
 		}
-		if _, ok := o.Annotations[key]; ok {
-			return true
+		if v, ok := o.Annotations[key]; ok {
+			return v
 		}
 	}
-	return false
+	return ""
 }
 
 func generatorHashDisabled(k *types.Kustomization, arg *types.GeneratorArgs) bool {

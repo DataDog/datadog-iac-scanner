@@ -55,43 +55,51 @@ var previousIdentityAnnotations = []string{
 }
 
 // needsHashAnnotation makes Kustomize hash the name of the object that
-// carries it, as a generator's are.
-const needsHashAnnotation = konfig.ConfigAnnoDomain + "/needsHashSuffix"
+// carries it with the value enabled, as a generator's are.
+const (
+	needsHashAnnotation = konfig.ConfigAnnoDomain + "/needsHashSuffix"
+	hashEnabled         = "enabled"
+)
 
 // declaresPreviousIdentity reports whether a document, or an item of a
 // collection Kustomize flattens, declares a previous identity. Another
 // annotation of Kustomize's domain, such as Helm's generated marker, does not.
 func declaresPreviousIdentity(doc *yaml.Node) bool {
-	return annotates(doc, previousIdentityAnnotations)
+	return annotates(doc, func(a map[string]string) bool {
+		return slices.ContainsFunc(previousIdentityAnnotations, func(k string) bool { _, ok := a[k]; return ok })
+	})
 }
 
 // declaresHash reports whether a document, or an item of a collection
 // Kustomize flattens, asks Kustomize to hash its name.
 func declaresHash(doc *yaml.Node) bool {
-	return annotates(doc, []string{needsHashAnnotation})
+	return annotates(doc, func(a map[string]string) bool { return a[needsHashAnnotation] == hashEnabled })
 }
 
-// annotates reports whether a document, or an item of a collection Kustomize
-// flattens (isCollection), carries one of keys among its annotations.
-func annotates(doc *yaml.Node, keys []string) bool {
-	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
-		doc = doc.Content[0]
+// annotates reports whether the annotations of a document, or of an item of a
+// collection Kustomize flattens (isCollection), match. They are read as
+// Kustomize reads them, aliases resolved; a document that does not decode so
+// may match.
+func annotates(doc *yaml.Node, match func(map[string]string) bool) bool {
+	var object struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Annotations map[string]string `yaml:"annotations"`
+		} `yaml:"metadata"`
 	}
-	annotations := mappingValue(mappingValue(doc, metadataField), "annotations")
-	if annotations != nil && annotations.Kind == yaml.MappingNode {
-		for i := 0; i < len(annotations.Content); i += 2 {
-			if slices.Contains(keys, annotations.Content[i].Value) {
-				return true
-			}
-		}
+	if doc.Decode(&object) != nil || match(object.Metadata.Annotations) {
+		return true
 	}
-	kind := mappingValue(doc, kindField)
-	if kind == nil || !isCollection(doc, kind.Value) {
+	if !isCollection(doc, object.Kind) {
 		return false
 	}
-	items := mappingValue(doc, "items")
-	return items != nil && items.Kind == yaml.SequenceNode &&
-		slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotates(item, keys) })
+	var list struct {
+		Items []*yaml.Node `yaml:"items"`
+	}
+	if doc.Decode(&list) != nil {
+		return true
+	}
+	return slices.ContainsFunc(list.Items, func(item *yaml.Node) bool { return item != nil && annotates(item, match) })
 }
 
 // declaresIdentity reports whether a source document writes an annotation
