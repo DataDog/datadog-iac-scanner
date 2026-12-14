@@ -78,7 +78,8 @@ func isImageReference(path SourcePath) bool {
 			keys = append(keys, segment.Key)
 		}
 	}
-	if len(keys) > 0 && keys[0] == metadataKey {
+	// The name and the namespace of the object are two steps of a search key.
+	for len(keys) > 0 && keys[0] == metadataKey {
 		keys = keys[1:]
 	}
 	switch len(keys) {

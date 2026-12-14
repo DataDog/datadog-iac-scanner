@@ -356,6 +356,7 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 		"a pod's image volume":           ref("spec", "volumes"),
 		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
 		"as a search key names it":       append(keys("metadata"), ref("spec", "volumes")...),
+		"as a search key names the object by name and namespace": append(keys("metadata", "metadata"), ref("spec", "volumes")...),
 		"as a search key names the template": append(keys("metadata"), ref("spec", "template", "spec", "volumes")...),
 	} {
 		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)
