@@ -5075,6 +5075,13 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 	}, "Ingress")
 	require.Nil(t, generated.Patches)
 	require.True(t, generated.Writers.Any)
+	// Labels are never rewritten for a rename: a label selector stays followed.
+	labeled := deploymentOf(t, tree(map[string]string{
+		"base/deploy.yaml": strings.Replace(deploy, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1),
+		"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nconfigMapGenerator:\n- name: cfg\n  literals: [a=b]\n" +
+			json("patches", "{labelSelector: app=web}"),
+	}))
+	require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:11 root"}, patchedNodes(labeled))
 
 	// The root's replicas name the object by any name it had.
 	for _, entry := range []string{"web", "dev-web"} {
@@ -5518,4 +5525,27 @@ func TestRenderHelmChartsIgnoredLink(t *testing.T) {
 	res, err := render(t, dir, "o")
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 1)
+}
+
+// TestRenderPatchWritesBesideAChartsObjects checks that a chart inflated beside
+// an overlay's own resources leaves their patches followed under its renames,
+// while the chart's objects answer at their helmCharts entry.
+func TestRenderPatchWritesBesideAChartsObjects(t *testing.T) {
+	files := helmTree("namePrefix: dev-\nnamespace: prod\nresources: [own.yaml]\nhelmCharts:\n  - name: web\n"+
+		"patches:\n- target: {kind: Deployment, name: own}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 7\n",
+		map[string]string{"o/own.yaml": strings.Replace(identityDeployment, "name: web", "name: own", 1)})
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 2)
+	for _, d := range res.Documents {
+		a := d.Kustomize
+		if a.Generator != nil {
+			require.Equal(t, helmGeneratorKind, a.Generator.Kind)
+			require.Nil(t, a.Patches, "a chart's object has no source to patch")
+			continue
+		}
+		require.Equal(t, "dev-own", a.RenderedName)
+		require.False(t, a.Writers.Any)
+		require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:11 root"}, patchedNodes(a))
+	}
 }

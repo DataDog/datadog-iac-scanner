@@ -43,6 +43,8 @@ type patchWriter struct {
 	// selectsByMetadata is set once a patch target selects by labels or
 	// annotations, which only the object's final ones are known of.
 	selectsByMetadata bool
+	// selectsByAnnotations is set once one selects by annotations.
+	selectsByAnnotations bool
 	// rendered is the object as rendered, and schema its OpenAPI schema,
 	// nil for a kind Kustomize has none of.
 	rendered map[string]any
@@ -70,6 +72,14 @@ type keyedList struct {
 	root  bool
 }
 
+// patchMetadata says how the labels and annotations of an object may differ
+// from the rendered ones when a patch selected it: written by a transformer of
+// its chain, or, for annotations, rewritten by Kustomize where they name an
+// object the render renames, such as an Ingress's auth secret.
+type patchMetadata struct {
+	written, annotationsRenamed bool
+}
+
 // patchWrites returns the nodes the patches of chain write in rs, which
 // Kustomize applies in each kustomization of chain, and those the images and
 // replicas of the render root write after them, with which of the two are
@@ -82,7 +92,7 @@ type keyedList struct {
 // object is the object's source document, attr its attribution.
 func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
 	loadedDirs map[string][]string, sources map[string]*model.KustomizePatchSource, lines map[string][]string,
-	metadata bool, object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
+	metadata patchMetadata, object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
 	targets, ok := r.chainTargets(rs, chain, attr)
 	if !ok {
 		return nil, rootFollowed{}, false
@@ -106,7 +116,7 @@ func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttri
 			return nil, rootFollowed{}, false
 		}
 	}
-	if w.selectsByMetadata && (metadata || w.metadataWritten) {
+	if w.selectsByMetadata && (metadata.written || w.metadataWritten) || w.selectsByAnnotations && metadata.annotationsRenamed {
 		return nil, rootFollowed{}, false
 	}
 	if len(w.out.Nodes) > maxPatchNodes {
@@ -486,6 +496,7 @@ func (w *patchWriter) selects(target *types.Selector) (selected, known, maybe bo
 		return false, false, false
 	}
 	w.selectsByMetadata = true
+	w.selectsByAnnotations = w.selectsByAnnotations || target.AnnotationSelector != ""
 	return selected, known, maybe || len(found) == 1
 }
 
