@@ -50,8 +50,9 @@ type sourceDoc struct {
 	// Kustomize's identity of it: see declaresIdentity.
 	identity bool
 	// previous is set when the document, or an item of a collection,
-	// declares a previous identity: see declaresPreviousIdentity.
-	previous bool
+	// declares a previous identity, and hashes when it asks for its name to
+	// be hashed: see declaresPreviousIdentity and declaresHash.
+	previous, hashes bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -85,7 +86,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
-	g.previousIdentity = r.declaresPreviousIdentity(g, res)
+	r.readSources(g, res)
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -129,13 +130,14 @@ func (r *Renderer) renameForms(g *loadGraph) *model.KustomizeRenames {
 	return &forms
 }
 
-// declaresPreviousIdentity reports whether a resource the render loads, or an
-// object of a chart it inflated, declares a previous identity: Kustomize then
-// resolves references to it under that identity, and may rewrite any of them,
-// a subject's namespace as well as a name, even for an object it then drops.
-// A file the render reads only as a generator's data is no resource, unless an
-// entry also lists it or a load is unproven.
-func (r *Renderer) declaresPreviousIdentity(g *loadGraph, res *Result) bool {
+// readSources records what the resources the render loads, and the objects
+// of the charts it inflated, declare beyond what renderRenames reads: a
+// previous identity, under which Kustomize resolves references and may
+// rewrite any of them, a subject's namespace as well as a name, even for an
+// object it then drops; and a hash of an object's name. A file the render
+// reads only as a generator's data is no resource, unless an entry also lists
+// it or a load is unproven.
+func (r *Renderer) readSources(g *loadGraph, res *Result) {
 	listed := map[string]bool{}
 	for _, files := range g.listed {
 		for _, f := range files {
@@ -143,6 +145,7 @@ func (r *Renderer) declaresPreviousIdentity(g *loadGraph, res *Result) bool {
 		}
 	}
 	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
+	var previous, hashes bool
 	for _, p := range res.Reads {
 		if _, kust := r.Kustomization(p); kust {
 			continue
@@ -150,17 +153,19 @@ func (r *Renderer) declaresPreviousIdentity(g *loadGraph, res *Result) bool {
 		if _, generated := data[p]; generated && !listed[p] && len(g.unproven) == 0 {
 			continue
 		}
-		if slices.ContainsFunc(r.sourceDocuments(p), func(d sourceDoc) bool { return d.previous }) {
-			return true
+		for _, d := range r.sourceDocuments(p) {
+			previous, hashes = previous || d.previous, hashes || d.hashes
 		}
 	}
 	for _, manifest := range res.inflated {
 		nodes, failed := decodeSource(manifest)
-		if failed || slices.ContainsFunc(nodes, declaresPreviousIdentity) {
-			return true
-		}
+		previous = previous || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
+		hashes = hashes || failed || slices.ContainsFunc(nodes, declaresHash)
 	}
-	return false
+	g.previousIdentity = previous
+	if hashes && !r.renderRenames(g).Any {
+		g.renames.Names, g.renameForms.Hashes = true, true
+	}
 }
 
 type mappingKey struct {
@@ -519,7 +524,8 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 		if k.NameSuffix != "" {
 			forms.Suffixes = append(forms.Suffixes, k.NameSuffix)
 		}
-		forms.Hashes = forms.Hashes || generatorsHash(k)
+		_, annotated := k.CommonAnnotations[needsHashAnnotation]
+		forms.Hashes = forms.Hashes || generatorsHash(k) || annotated
 		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
 	}
 	g.renames.Names = len(forms.Prefixes) > 0 || len(forms.Suffixes) > 0 || forms.Hashes
@@ -570,7 +576,7 @@ func generatorsHash(k *types.Kustomization) bool {
 	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, genKind)
 		for i := range args {
-			if !generatorHashDisabled(k, &args[i]) {
+			if !generatorHashDisabled(k, &args[i]) || generatorAnnotates(k, &args[i], needsHashAnnotation) {
 				return true
 			}
 		}
@@ -740,7 +746,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
 			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node),
-			previous: declaresPreviousIdentity(node)})
+			previous: declaresPreviousIdentity(node), hashes: declaresHash(node)})
 	}
 	if failed {
 		docs = append(docs, sourceDoc{schema: true})
@@ -842,6 +848,20 @@ func generatorArgs(k *types.Kustomization, genKind string) []types.GeneratorArgs
 		}
 	}
 	return args
+}
+
+// generatorAnnotates reports whether the options of k or of its entry arg
+// give the generated object the annotation key.
+func generatorAnnotates(k *types.Kustomization, arg *types.GeneratorArgs, key string) bool {
+	for _, o := range []*types.GeneratorOptions{k.GeneratorOptions, arg.Options} {
+		if o == nil {
+			continue
+		}
+		if _, ok := o.Annotations[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func generatorHashDisabled(k *types.Kustomization, arg *types.GeneratorArgs) bool {

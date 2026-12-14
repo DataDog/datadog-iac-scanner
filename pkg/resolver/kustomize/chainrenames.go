@@ -54,23 +54,44 @@ var previousIdentityAnnotations = []string{
 	konfig.ConfigAnnoDomain + "/previousKinds",
 }
 
+// needsHashAnnotation makes Kustomize hash the name of the object that
+// carries it, as a generator's are.
+const needsHashAnnotation = konfig.ConfigAnnoDomain + "/needsHashSuffix"
+
 // declaresPreviousIdentity reports whether a document, or an item of a
 // collection Kustomize flattens, declares a previous identity. Another
 // annotation of Kustomize's domain, such as Helm's generated marker, does not.
 func declaresPreviousIdentity(doc *yaml.Node) bool {
+	return annotates(doc, previousIdentityAnnotations)
+}
+
+// declaresHash reports whether a document, or an item of a collection
+// Kustomize flattens, asks Kustomize to hash its name.
+func declaresHash(doc *yaml.Node) bool {
+	return annotates(doc, []string{needsHashAnnotation})
+}
+
+// annotates reports whether a document, or an item of a collection Kustomize
+// flattens (isCollection), carries one of keys among its annotations.
+func annotates(doc *yaml.Node, keys []string) bool {
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
 		doc = doc.Content[0]
 	}
 	annotations := mappingValue(mappingValue(doc, metadataField), "annotations")
 	if annotations != nil && annotations.Kind == yaml.MappingNode {
 		for i := 0; i < len(annotations.Content); i += 2 {
-			if slices.Contains(previousIdentityAnnotations, annotations.Content[i].Value) {
+			if slices.Contains(keys, annotations.Content[i].Value) {
 				return true
 			}
 		}
 	}
+	kind := mappingValue(doc, kindField)
+	if kind == nil || !isCollection(doc, kind.Value) {
+		return false
+	}
 	items := mappingValue(doc, "items")
-	return items != nil && items.Kind == yaml.SequenceNode && slices.ContainsFunc(items.Content, declaresPreviousIdentity)
+	return items != nil && items.Kind == yaml.SequenceNode &&
+		slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotates(item, keys) })
 }
 
 // declaresIdentity reports whether a source document writes an annotation

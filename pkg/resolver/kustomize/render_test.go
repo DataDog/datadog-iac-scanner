@@ -3602,6 +3602,38 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.True(t, forms.Hashes)
 		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
 		require.False(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo("tls"))
+
+		// A resource, a kustomization or a generator's options may ask for a
+		// hash, which Kustomize appends after the suffixes.
+		needsHash := "internal.config.kubernetes.io/needsHashSuffix: enabled"
+		ingress := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: i\nspec:\n  tls:\n  - secretName: tls\n"
+		res, forms = formsOf(map[string]string{
+			"o/kustomization.yaml": "nameSuffix: -prod\nresources: [ing.yaml, tls.yaml]\n",
+			"o/ing.yaml":           ingress,
+			"o/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + needsHash + "\n",
+		})
+		for _, d := range res.Documents {
+			if d.Kustomize.Kind == "Ingress" {
+				require.NoError(t, yaml.Unmarshal(d.Content, &ing))
+			}
+		}
+		rewritten = ing.Spec.TLS[0].SecretName
+		require.True(t, strings.HasPrefix(rewritten, "tls-prod-") && rewritten != "tls-prod", rewritten)
+		require.Equal(t, &model.KustomizeRenames{Suffixes: []string{"-prod"}, Hashes: true}, forms)
+		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
+		for name, kustomization := range map[string]string{
+			"commonAnnotations": "resources: [ing.yaml]\ncommonAnnotations: {" + needsHash + "}\n",
+			"a generator's options": "resources: [ing.yaml]\nconfigMapGenerator:\n- name: c\n  literals: [a=b]\n" +
+				"  options: {disableNameSuffixHash: true, annotations: {" + needsHash + "}}\n",
+		} {
+			_, forms = formsOf(map[string]string{"o/kustomization.yaml": kustomization, "o/ing.yaml": ingress})
+			require.True(t, forms.Hashes, name)
+		}
+		w := writersOf(t, with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, tls.yaml]\n",
+			"base/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + needsHash + "\n",
+		}))
+		require.Equal(t, model.KustomizeWriters{Names: true}, w, "a resource asking for a hash renames what refers to it")
 	})
 	t.Run("a previous identity may write any field", func(t *testing.T) {
 		previous := "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n" +
@@ -3630,6 +3662,11 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			"a generator's data also listed as a resource": {files: with("configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n", map[string]string{
 				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
 			}), any: true},
+			// Kustomize flattens only a kind ending in List.
+			"items of a custom resource": {files: with(hash, map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, bundle.yaml]\n",
+				"base/bundle.yaml":        "apiVersion: example.com/v1\nkind: Bundle\nmetadata:\n  name: b\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
+			})},
 			// Helm's generated marker is in Kustomize's domain, and declares no previous identity.
 			"a chart without one": {files: helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n"+hash, svc)},
 		} {
