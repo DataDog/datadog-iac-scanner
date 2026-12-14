@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/api/resource"
@@ -155,9 +154,7 @@ func (r *Renderer) GeneratorInputs(reads []string, loadedDirs map[string][]strin
 			for i := range args {
 				for _, source := range args[i].FileSources {
 					// An entry is "path" or "key=path".
-					if _, file, found := strings.Cut(source, "="); found {
-						source = file
-					}
+					source = fileSourcePath(source)
 					dirs := loadedDirs[path]
 					if len(dirs) == 0 {
 						dirs = []string{filepath.Dir(path)}
