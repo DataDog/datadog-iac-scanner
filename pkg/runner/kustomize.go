@@ -68,7 +68,8 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
-		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth)
+		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth,
+			func(file string) (string, bool) { return scanPath(settings.RepoPath, repo, file) })
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -173,7 +174,7 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 // lines. A file out of the scan's scope is left unnamed: its lines are not
 // reported, as the raw scan would not report them either.
 func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
-	scope *provider.PathFilter, maxResolverDepth int) {
+	scope *provider.PathFilter, maxResolverDepth int, scanName func(string) (string, bool)) {
 	seen := map[*model.KustomizePatchSource]bool{}
 	for i := range docs {
 		a := docs[i].Kustomize
@@ -188,7 +189,7 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			name, ok := listed[file]
 			if !ok && kustomize.IsKustomizationFile(filepath.Base(file)) {
 				// Kustomizations are not listed for the manifest parsers.
-				name, ok = file, true
+				name, ok = scanName(file)
 			}
 			paths := []string{name, file}
 			if !ok || scope != nil && scope.ExcludesAny(paths...) {
@@ -207,6 +208,19 @@ func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm,
 			}
 		}
 	}
+}
+
+// scanPath names a file the render read, which is canonical, as the scan names
+// its files: below the path it was pointed at (repoPath), where the reports
+// resolve a name against it. A scan reached through a symlink would otherwise
+// report the file outside the repository. It reports false for a file outside
+// the repository (repo, canonical).
+func scanPath(repoPath, repo, file string) (string, bool) {
+	rel, err := filepath.Rel(repo, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.Join(repoPath, rel), true
 }
 
 // embeddedIgnoreLines returns the ignore lines of the patches a file holds as
@@ -397,6 +411,11 @@ func (c *consumption) reachedUnrendered(p string) bool {
 	return has(c.shared, filepath.Dir(p)) || has(c.sharedFiles, p)
 }
 
+// A file that stays in the raw scan while a render reports on it (a patch the
+// render sets fields of, which an unrendered root also loads) can have a place
+// reported by both: the scan reports it once, by the render
+// (model.DropShadowedRawFindings).
+//
 // drops reports whether the raw scan leaves f, which is a Kubernetes file when
 // kubernetes is set. A kustomization is dropped once a render read it. Another
 // file is a manifest, so the raw scan reads it only when no render stands for

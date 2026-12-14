@@ -280,6 +280,10 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 		return nil, err
 	}
 
+	// The renders and the raw scan can both report a place: it is reported
+	// once, by the render when there is one.
+	results = model.DropShadowedRawFindings(results, executeScanParameters.extractedPaths.ExtractionMap, c.ScanParams.RepoPath)
+
 	files, err := c.Storage.GetFiles(ctx, c.ScanParams.ScanID)
 	if err != nil {
 		contextLogger.Err(err).Msgf("failed to get files %v", err)
