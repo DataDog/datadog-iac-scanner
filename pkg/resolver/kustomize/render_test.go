@@ -28,6 +28,7 @@ import (
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -4732,4 +4733,80 @@ func TestRenderTransformerWrites(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestRenderTransformerWritesLeaveThePatchesFollowed(t *testing.T) {
+	// A patch renames the image the entry would write: the entry's write is not
+	// told, so the images stay among the writers. The patch of another field
+	// keeps its line.
+	a := deploymentOf(t, map[string]string{
+		"o/kustomization.yaml": "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n" +
+			"- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n" +
+			"    - op: add\n      path: /spec/replicas\n      value: 2\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	require.False(t, a.Writers.Any)
+	require.True(t, a.Writers.Images)
+	require.False(t, a.Writers.Replicas)
+	require.NotNil(t, a.Patches)
+	require.Contains(t, patchedNodes(a), "spec.replicas set o/kustomization.yaml:13 root")
+	// Nothing of the entries is recorded.
+	require.NotContains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root")
+}
+
+func TestRenderTransformerWritesOfSeveralObjectsInOneFile(t *testing.T) {
+	statefulSet := strings.NewReplacer("kind: Deployment", "kind: StatefulSet", "name: web", "name: db").Replace(identityDeployment)
+	files := map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: db\n  count: 3\n",
+		"base/kustomization.yaml": "resources: [objects.yaml]\n",
+		"base/objects.yaml":       identityDeployment + "---\n" + statefulSet,
+	}
+	const image = ".template.spec.containers.[0=c].image set o/kustomization.yaml:4 root"
+	require.Equal(t, []string{"spec" + image}, patchedNodes(deploymentOf(t, files)))
+	require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:7 root", "spec" + image},
+		sortedCopy(patchedNodes(objectOf(t, files, "StatefulSet"))))
+}
+
+func sortedCopy(in []string) []string {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return out
+}
+
+func TestImageEntryLine(t *testing.T) {
+	entry := func(text string) *yaml.Node {
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(text), &doc))
+		return doc.Content[0]
+	}
+	const digest = "@sha256:0123456789abcdef"
+	for name, tc := range map[string]struct {
+		yaml          string
+		image         types.Image
+		before, after string
+		line          int
+	}{
+		"a tag":                       {"name: nginx\nnewTag: a\n", types.Image{NewTag: "a"}, "nginx", "nginx:a", 2},
+		"a tag of a name with a port": {"name: r:5000/nginx\nnewTag: a\n", types.Image{NewTag: "a"}, "r:5000/nginx", "r:5000/nginx:a", 2},
+		"a tag, the digest kept":      {"name: nginx\nnewTag: latest\n", types.Image{NewTag: "latest"}, "nginx:stable" + digest, "nginx:latest" + digest, 2},
+		"a digest":                    {"name: nginx\ndigest: sha256:1\n", types.Image{Digest: "sha256:1"}, "nginx:a", "nginx@sha256:1", 2},
+		"a new name":                  {"name: nginx\nnewName: m/nginx\n", types.Image{NewName: "m/nginx"}, "nginx:a", "m/nginx:a", 2},
+		"a new name, the digest kept": {"name: nginx\nnewName: m/nginx\n", types.Image{NewName: "m/nginx"}, "nginx" + digest, "m/nginx" + digest, 2},
+		"a name and a tag":            {"name: nginx\nnewName: m/nginx\nnewTag: a\n", types.Image{NewName: "m/nginx", NewTag: "a"}, "nginx", "m/nginx:a", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := imageEntryLine(entry(tc.yaml), &tc.image, tc.before, tc.after)
+			require.NotNil(t, got)
+			require.Equal(t, tc.line, got.Line)
+		})
+	}
+}
+
+func TestUniqueNames(t *testing.T) {
+	list := []any{
+		map[string]any{"name": "a"}, map[string]any{"name": "b"}, map[string]any{"name": "a"}, map[string]any{}, "x",
+		map[string]any{"name": ""}, map[string]any{"name": ""},
+	}
+	require.Equal(t, []string{"", "b", "", "", "", "", ""}, uniqueNames(list))
 }

@@ -35,22 +35,20 @@ var replicaKinds = []string{"Deployment", "ReplicationController", "ReplicaSet",
 // transformers records what the images and replicas of the render root's
 // kustomization, found at path, write in the object: a field they write is
 // reported on the entry that wrote it, as one a patch writes is reported on the
-// patch. ok is false when it cannot be told, and the object's images or
-// replicas may then have been written anywhere.
+// patch. What cannot be told is returned as unfollowed: the object's images or
+// replicas may then have been written anywhere, and the patches are followed
+// all the same.
 //
 // They run after the patches, name and namespace transformers, and each entry
 // applies to what the entries before it left.
-func (w *patchWriter) transformers(path string, k *types.Kustomization) bool {
-	if len(k.Images)+len(k.ImageTags)+len(k.Replicas) == 0 { //nolint:staticcheck // legacy imageTags
-		return true
-	}
-	// A legacy image tag is applied with the images, in an order not followed.
-	if len(k.ImageTags) > 0 { //nolint:staticcheck // legacy imageTags
-		return false
+func (w *patchWriter) transformers(path string, k *types.Kustomization) (unfollowed model.KustomizeWriters) {
+	images, replicas := len(k.Images) > 0 || len(k.ImageTags) > 0, len(k.Replicas) > 0 //nolint:staticcheck // legacy imageTags
+	if !images && !replicas {
+		return unfollowed
 	}
 	content, ok := w.r.Source(path)
 	if !ok {
-		return false
+		return model.KustomizeWriters{Images: images, Replicas: replicas}
 	}
 	entries := inlinePatchNodes(w.r, path)
 	src := w.source(path, string(content))
@@ -60,7 +58,10 @@ func (w *patchWriter) transformers(path string, k *types.Kustomization) bool {
 		}
 		return n.Line
 	}
-	return w.replicas(path, k.Replicas, entries, lineOf) && w.images(path, k.Images, entries, lineOf)
+	unfollowed.Replicas = !w.replicas(path, k.Replicas, entries, lineOf)
+	// A legacy image tag is applied with the images, in an order not followed.
+	unfollowed.Images = len(k.ImageTags) > 0 || !w.images(path, k.Images, entries, lineOf) //nolint:staticcheck // legacy imageTags
+	return unfollowed
 }
 
 // replicas records the entry that wrote spec.replicas: the last one of the
@@ -140,21 +141,24 @@ func (w *patchWriter) images(path string, images []types.Image, entries inlineNo
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	for _, key := range keys {
+	// Nothing is recorded unless every image holds.
+	nodes := make([]model.KustomizePatchNode, 0, len(keys))
+	for i, key := range keys {
 		c := last[key]
 		if got, _ := renderedAt(w.rendered, c.indexes).(string); got != c.after || !namesAlign(w.rendered, c.nodes) {
 			return false
 		}
-		w.group++
-		w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+		nodes = append(nodes, model.KustomizePatchNode{
 			Path:  c.nodes,
 			Kind:  model.PatchSet,
-			Group: w.group,
+			Group: w.group + 1 + i,
 			File:  path,
 			Line:  lineOf(imageEntryLine(entries.at("images", c.entry, ""), &images[c.entry], c.before, c.after)),
 			Root:  true,
 		})
 	}
+	w.group += len(nodes)
+	w.out.Nodes = append(w.out.Nodes, nodes...)
 	return true
 }
 
@@ -291,10 +295,11 @@ func diffLists(before, after []any, indexes, nodes []model.KustomizePatchStep, o
 	if len(before) != len(after) {
 		return false
 	}
+	names := uniqueNames(before)
 	for i := range before {
 		byIndex := model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}
 		byNode := byIndex
-		if name := uniqueName(before, i); name != "" {
+		if name := names[i]; name != "" {
 			byNode = model.KustomizePatchStep{Kind: model.PatchElement, Index: i, Key: name}
 		}
 		if !diffLeaves(before[i], after[i], appendStep(indexes, byIndex), appendStep(nodes, byNode), out) {
@@ -302,6 +307,24 @@ func diffLists(before, after []any, indexes, nodes []model.KustomizePatchStep, o
 		}
 	}
 	return true
+}
+
+// uniqueNames returns, for each element of list, its name when no other
+// element has it, else "".
+func uniqueNames(list []any) []string {
+	counts := map[string]int{}
+	names := make([]string, len(list))
+	for i, item := range list {
+		element, _ := item.(map[string]any)
+		names[i], _ = element["name"].(string)
+		counts[names[i]]++
+	}
+	for i, name := range names {
+		if counts[name] != 1 {
+			names[i] = ""
+		}
+	}
+	return names
 }
 
 // imageLeaves returns the paths of obj that hold an image reference the images
@@ -345,31 +368,32 @@ func imageEntryLine(entry *yaml.Node, image *types.Image, before, after string) 
 	if entry == nil {
 		return nil
 	}
-	beforeName, beforeRef := splitImage(before)
-	afterName, afterRef := splitImage(after)
+	beforeName, beforeTag, beforeDigest := splitImage(before)
+	afterName, afterTag, afterDigest := splitImage(after)
+	tagChanged, digestChanged := beforeTag != afterTag, beforeDigest != afterDigest
 	switch {
-	case beforeName == afterName && beforeRef != afterRef:
+	case beforeName == afterName && (tagChanged || digestChanged):
 		switch {
-		case image.Digest != "":
+		case digestChanged && image.Digest != "":
 			return foldedValue(entry, "digest")
-		case image.NewTag != "":
+		case tagChanged && image.NewTag != "":
 			return foldedValue(entry, "newTag")
-		case image.TagSuffix != "":
+		case tagChanged && image.TagSuffix != "":
 			return foldedValue(entry, "tagSuffix")
 		}
-	case beforeName != afterName && beforeRef == afterRef:
+	case beforeName != afterName && !tagChanged && !digestChanged:
 		return foldedValue(entry, "newName")
 	}
 	return entry
 }
 
-// splitImage splits an image reference into its name and its tag or digest.
-func splitImage(image string) (name, ref string) {
+// splitImage splits an image reference into its name, its tag and its digest.
+func splitImage(image string) (name, tag, digest string) {
 	if i := strings.Index(image, "@"); i >= 0 {
-		return image[:i], image[i:]
+		image, digest = image[:i], image[i:]
 	}
 	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
-		return image[:i], image[i:]
+		return image[:i], image[i:], digest
 	}
-	return image, ""
+	return image, "", digest
 }

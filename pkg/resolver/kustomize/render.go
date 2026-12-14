@@ -13,6 +13,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/types"
@@ -128,6 +129,7 @@ type Renderer struct {
 	safetyNetTripped bool
 	deadline         time.Time
 	docs             map[string][]sourceDoc
+	nodes            map[string][]*yaml.Node
 	timeout          time.Duration
 }
 
@@ -154,6 +156,7 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 		},
 		deadline: time.Now().Add(PhaseTimeout),
 		docs:     map[string][]sourceDoc{},
+		nodes:    map[string][]*yaml.Node{},
 		timeout:  rootTimeout,
 	}
 }
@@ -224,6 +227,7 @@ func (r *Renderer) Release() {
 	r.cache.mu.Unlock()
 	r.mu.Lock()
 	r.docs = map[string][]sourceDoc{}
+	r.nodes = map[string][]*yaml.Node{}
 	r.mu.Unlock()
 }
 

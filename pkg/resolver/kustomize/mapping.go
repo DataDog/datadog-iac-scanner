@@ -372,7 +372,9 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 				g.patchLines = map[string][]string{}
 			}
-			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, sourceSchema, objectSource); ok {
+			if patches, unfollowed, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata,
+				sourceSchema, objectSource); ok {
+				w.Images, w.Replicas = w.Images || unfollowed.Images, w.Replicas || unfollowed.Replicas
 				attr.Writers, attr.Patches = w, patches
 				return
 			}
@@ -651,21 +653,36 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 // sourceDocumentNode returns the document at index of the source file, indexed
 // as sourceDocuments does.
 func (r *Renderer) sourceDocumentNode(path string, index int) (*yaml.Node, bool) {
+	nodes := r.sourceNodes(path)
+	if index < 0 || index >= len(nodes) {
+		return nil, false
+	}
+	return nodes[index], true
+}
+
+// sourceNodes returns the documents of the source file as sourceDocuments
+// indexes them, decoded once for all the objects of the file. They are only
+// read.
+func (r *Renderer) sourceNodes(path string) []*yaml.Node {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if nodes, ok := r.nodes[path]; ok {
+		return nodes
+	}
 	content, _ := r.Source(path)
+	var nodes []*yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(content))
-	for n := 0; ; {
+	for {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
-			return nil, false
+			break
 		}
-		if yamlparser.IsSkippedDocument(&node, true) {
-			continue
+		if !yamlparser.IsSkippedDocument(&node, true) {
+			nodes = append(nodes, &node)
 		}
-		if n == index {
-			return &node, true
-		}
-		n++
 	}
+	r.nodes[path] = nodes
+	return nodes
 }
 
 // generatedAs reports whether name is the output of generator entry name n:

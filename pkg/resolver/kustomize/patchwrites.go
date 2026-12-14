@@ -73,7 +73,8 @@ type keyedList struct {
 // patchWrites returns the nodes the patches of chain write in rs, which
 // Kustomize applies in each kustomization of chain. ok is false when they
 // cannot be told: a patch that does not decode, is not served, or whose target
-// cannot be decided.
+// cannot be decided. unfollowed are the writers of the render root's images or
+// replicas that were not followed: they may have written the object anywhere.
 // Identities must be stable across the render, so that the object answers each
 // patch target under its rendered kind, name and namespace; metadata tells
 // whether its labels and annotations may differ from the rendered ones when a
@@ -81,45 +82,47 @@ type keyedList struct {
 // its schema in a comment, which a strategic merge then merges by.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
 	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
-	sourceSchema func() bool, objectSource func() (*yaml.Node, bool)) (*model.KustomizePatches, bool) {
+	sourceSchema func() bool, objectSource func() (*yaml.Node, bool)) (*model.KustomizePatches, model.KustomizeWriters, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
-		return nil, false
+		return nil, model.KustomizeWriters{}, false
 	}
 	obj, err := rs.Map()
 	if err != nil {
-		return nil, false
+		return nil, model.KustomizeWriters{}, false
 	}
 	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
 		sourceSchema: sourceSchema, objectSource: objectSource,
 		schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+	var unfollowed model.KustomizeWriters
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
-			return nil, false
+			return nil, model.KustomizeWriters{}, false
 		}
 		// The render root's images and replicas are followed apart; those of
-		// the kustomizations below it stay among the writers.
-		if i == 0 && !w.transformers(p, k) {
-			return nil, false
+		// the kustomizations below it stay among the writers, and so do the
+		// ones that cannot be followed, which leave its patches followed.
+		if i == 0 {
+			unfollowed = w.transformers(p, k)
 		}
 		if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 			continue
 		}
 		// A proven chain holds no kustomization linked from another directory.
 		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i == 0) {
-			return nil, false
+			return nil, model.KustomizeWriters{}, false
 		}
 	}
 	if w.selectsByMetadata && (metadata || w.metadataWritten) {
-		return nil, false
+		return nil, model.KustomizeWriters{}, false
 	}
 	if len(w.out.Nodes) > maxPatchNodes {
-		return nil, false
+		return nil, model.KustomizeWriters{}, false
 	}
 	w.rekeyed()
 	w.pinElements(obj)
-	return w.out, true
+	return w.out, unfollowed, true
 }
 
 // rekeyed makes unknown the lists strategic merge patches merged elements
