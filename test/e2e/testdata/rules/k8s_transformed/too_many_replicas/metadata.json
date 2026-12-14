@@ -1,0 +1,14 @@
+{
+  "id": "kubernetes-too-many-replicas",
+  "legacyId": "2c6e9d14-5a77-4e0b-9f43-6d1c8b7e5a02",
+  "queryName": "Too many replicas",
+  "severity": "LOW",
+  "category": "Insecure Configurations",
+  "descriptionText": "A Deployment should not ask for more than five replicas.",
+  "descriptionUrl": "https://docs.datadoghq.com/security/code_security/iac_security/iac_rules/k8s/kubernetes-too-many-replicas",
+  "platform": "Kubernetes",
+  "descriptionID": "2c6e9d14",
+  "cwe": "269",
+  "providerUrl": "https://kubernetes.io/docs/concepts/workloads/pods/#privileged-mode-for-containers",
+  "cloudProvider": ""
+}

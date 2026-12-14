@@ -649,3 +649,17 @@ func TestDecodeWrittenYAMLIndexesLikeTheParser(t *testing.T) {
 		require.Len(t, documents, want, "documents of a %s source", kind)
 	}
 }
+
+func TestSearchKeyFields(t *testing.T) {
+	key := func(k string) model.PathSegment { return model.PathSegment{Key: k} }
+	for searchKey, want := range map[string]model.SourcePath{
+		"metadata.name={{web}}.spec.volumes.name={{v}}.image.reference": {key("spec"), key("volumes"), key("image"), key("reference")},
+		"metadata.name={{web}}.metadata.namespace={{ns}}.spec.volumes.name={{v}}.image.reference": {
+			key("spec"), key("volumes"), key("image"), key("reference"),
+		},
+		// A key that ends in the object's name points at the name.
+		"metadata.name={{web}}": {key("metadata"), key("name")},
+	} {
+		require.Equal(t, want, searchKeyFields(searchKey), searchKey)
+	}
+}

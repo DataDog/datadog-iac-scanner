@@ -237,13 +237,20 @@ func SourceSearchKey(a *model.KustomizeAttribution, searchKey string) string {
 	return strings.TrimPrefix(searchKey, rendered+".")
 }
 
-// searchKeyFields reads the field a search key points at as a source path, for
-// asking whether a transformer could have written it: the element selectors in
-// the middle of the key (name={{web}}) pick an element and are not fields.
+// searchKeyFields reads the field a search key points at as a path in its
+// object's document, for asking whether a transformer could have written it:
+// the name and namespace that pick the object, which the document is already,
+// and the element selectors in the middle of the key (name={{web}}) are not
+// fields.
 func searchKeyFields(searchKey string) model.SourcePath {
 	segments, _ := splitLegacySearchKey(searchKey, splitLiteralDots)
 	var path model.SourcePath
-	for i, segment := range segments {
+	for i := 0; i < len(segments); i++ {
+		if picksObject(segments, i) {
+			i++
+			continue
+		}
+		segment := segments[i]
 		key, _, selector := strings.Cut(segment, "=")
 		if selector && i < len(segments)-1 {
 			continue

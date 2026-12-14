@@ -40,6 +40,8 @@ func mustAbs(t *testing.T, p string) string {
 
 var fingerprintRuleIDByQueryID = map[string]string{
 	"kubernetes-container-is-privileged":                "dd29336b-fe57-445b-a26e-e6aa867ae609",
+	"kubernetes-image-uses-latest-tag":                  "7b0f3f6e-1f1b-4a3c-8c0e-0a9d3b8f1a21",
+	"kubernetes-too-many-replicas":                      "2c6e9d14-5a77-4e0b-9f43-6d1c8b7e5a02",
 	"test-kubernetes-secret-with-data":                  "00000000-0000-4000-8000-00000000c1de",
 	"test-kubernetes-deployment-without-network-policy": "00000000-0000-4000-8000-00000000c0de",
 }
@@ -1194,6 +1196,47 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
 	})
 
+	t.Run("a field an images or replicas entry writes is reported on the entry's line", func(t *testing.T) {
+		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
+		base := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+		}
+		with := func(overlay string, extra map[string]string) map[string]string {
+			files := map[string]string{"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + overlay}
+			for k, v := range base {
+				files[k] = v
+			}
+			for k, v := range extra {
+				files[k] = v
+			}
+			return files
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+		findings := func(files map[string]string) []kustomizeFinding {
+			got, _ := scanKustomize(t, files, true, identity, "k8s_transformed")
+			return got
+		}
+		dev := "overlays/dev/kustomization.yaml"
+
+		// The overlay's entry sets the tag: that is where the image is wrong.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 5}},
+			findings(with("images:\n  - name: nginx\n    newTag: latest\n", nil)))
+		// An entry that fixes the tag leaves nothing to report.
+		require.Empty(t, findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n",
+			map[string]string{"base/deployment.yaml": strings.Replace(deployment, "image: nginx", "image: nginx:latest", 1)})))
+		// An entry of another image leaves the base's own line.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 2}},
+			findings(with("images:\n  - name: redis\n    newTag: \"1.2\"\n",
+				map[string]string{"base/deployment.yaml": strings.Replace(deployment, "image: nginx", "image: nginx:latest", 1)})))
+		// The count the overlay sets is where the replicas are wrong.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 5}},
+			findings(with("replicas:\n  - name: web\n    count: 9\n", nil)))
+		// The last entry that sets an image is the one reported.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 7}},
+			findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n  - name: nginx\n    newTag: latest\n", nil)))
+	})
+
 	t.Run("an ignore comment in a patch suppresses the finding it writes", func(t *testing.T) {
 		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
 		got, raw := scanKustomize(t, map[string]string{
@@ -1205,6 +1248,34 @@ func Test_E2EKustomize(t *testing.T) {
 		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
 		require.Equal(t, []kustomizeFinding{{"app/fix.yaml", "app", 12}}, got)
 		require.Equal(t, map[string]bool{"app/fix.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an ignore comment on an images entry suppresses the finding it writes", func(t *testing.T) {
+		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\nimages:\n  - name: nginx\n" +
+				"    # dd-iac-scan ignore-line\n    newTag: latest\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 6}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an images entry that sets back what a patch changed is not reported on the patch", func(t *testing.T) {
+		deployment := strings.NewReplacer("          securityContext:\n            privileged: true\n", "",
+			"image: nginx", "image: nginx:latest").Replace(privilegedDeployment)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\nimages:\n  - name: nginx\n    newTag: latest\n" +
+				"patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/template/spec/containers/0/image\n        # dd-iac-scan ignore-line\n        value: nginx:1.2\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_transformed")
+		// The entry wrote the rendered tag, not the patch: neither the patch's
+		// line nor its comment stands for the finding.
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 2}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
 	})
 
 	t.Run("an ignore comment in an inline patch suppresses the finding it writes", func(t *testing.T) {

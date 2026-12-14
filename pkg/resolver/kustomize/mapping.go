@@ -314,7 +314,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	}
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
-		func() bool { return r.sourceSchemaCommented(file, index) })
+		sourceRef{r: r, file: file, index: index})
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -374,43 +374,47 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // under its rendered identity. A generated object has no source file to
 // write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
-	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema func() bool) {
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, object sourceRef) {
 	if attr.Generator != nil {
 		return
 	}
 	if mode == renameNone {
-		w := r.fieldWriters(g, chain, proven, true)
+		w := r.fieldWriters(g, chain, proven, true, rootFollowed{})
 		if !w.Any {
 			if g.patchSources == nil {
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 				g.patchLines = map[string][]string{}
 			}
-			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, sourceSchema); ok {
-				attr.Writers, attr.Patches = w, patches
+			if patches, followed, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, object); ok {
+				attr.Writers, attr.Patches = r.fieldWriters(g, chain, proven, true, followed), patches
 				return
 			}
 		}
 	}
-	attr.Writers = r.fieldWriters(g, chain, proven, false)
+	attr.Writers = r.fieldWriters(g, chain, proven, false, rootFollowed{})
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
-// above a source, may write, their patches aside when patchesApart. An
-// unproven chain, or a source loaded through several, may be written by
-// anything. Names and namespaces are also written
-// from outside the chain: a generator's hash or a rename in a sibling base
-// rewrites the references to it from every object the render root loads.
-func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool) model.KustomizeWriters {
+// above a source, may write: their patches aside when patchesApart, and the
+// render root's images and replicas aside when followed. An unproven chain, or
+// a source loaded through several, may be written by anything. Names and
+// namespaces are also written from outside the chain: a generator's hash or a
+// rename in a sibling base rewrites the references to it from every object the
+// render root loads.
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed rootFollowed) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
-	for _, p := range chain {
+	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
 			return model.KustomizeWriters{Any: true}
 		}
 		kw := kustomizationWriters(k, patchesApart)
+		if i == 0 {
+			kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
+		}
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -626,22 +630,9 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		return docs
 	}
 	content, _ := r.Source(path)
-	var docs []sourceDoc
-	dec := yaml.NewDecoder(bytes.NewReader(content))
-	for {
-		var node yaml.Node
-		err := dec.Decode(&node)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			docs = append(docs, sourceDoc{schema: true})
-			break
-		}
-		// Index documents as the runtime YAML parser does.
-		if yamlparser.IsSkippedDocument(&node, true) {
-			continue
-		}
+	nodes, failed := decodeSource(content)
+	docs := make([]sourceDoc, 0, len(nodes)+1)
+	for _, node := range nodes {
 		var d struct {
 			Kind     string `yaml:"kind"`
 			Metadata struct {
@@ -651,10 +642,74 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(&node, d.Kind), schema: schemaCommented(&node)})
+			list: isCollection(node, d.Kind), schema: schemaCommented(node)})
+	}
+	if failed {
+		docs = append(docs, sourceDoc{schema: true})
 	}
 	r.docs[path] = docs
 	return docs
+}
+
+// sourceRef is an object's source document: the document at index of file,
+// as sourceDocuments indexes them.
+type sourceRef struct {
+	r     *Renderer
+	file  string
+	index int
+}
+
+// schemaCommented reports whether the document may give a field its schema in
+// a comment; an unknown document may.
+func (s sourceRef) schemaCommented() bool {
+	return s.r.sourceSchemaCommented(s.file, s.index)
+}
+
+// node returns the document, decoded once for all the objects of its file in a
+// render. It is only read.
+func (s sourceRef) node() (*yaml.Node, bool) {
+	nodes := s.r.sourceNodes(s.file)
+	if s.index < 0 || s.index >= len(nodes) || nodes[s.index] == nil {
+		return nil, false
+	}
+	return nodes[s.index], true
+}
+
+// sourceNodes returns the documents of the source file, indexed as
+// sourceDocuments indexes them: nil for the one that does not decode.
+func (r *Renderer) sourceNodes(path string) []*yaml.Node {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if nodes, ok := r.nodes[path]; ok {
+		return nodes
+	}
+	content, _ := r.Source(path)
+	nodes, failed := decodeSource(content)
+	if failed {
+		nodes = append(nodes, nil)
+	}
+	r.nodes[path] = nodes
+	return nodes
+}
+
+// decodeSource decodes the documents of a source file the runtime YAML parser
+// indexes. failed is set when one does not decode: it and the documents after
+// it are unknown.
+func decodeSource(content []byte) (nodes []*yaml.Node, failed bool) {
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	for {
+		var node yaml.Node
+		err := dec.Decode(&node)
+		if errors.Is(err, io.EOF) {
+			return nodes, false
+		}
+		if err != nil {
+			return nodes, true
+		}
+		if !yamlparser.IsSkippedDocument(&node, true) {
+			nodes = append(nodes, &node)
+		}
+	}
 }
 
 // generatedAs reports whether name is the output of generator entry name n:
