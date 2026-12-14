@@ -244,6 +244,13 @@ func (a *adapter) walkNamespaces() {
 	for len(queue) > 0 {
 		n := queue[0]
 		queue = queue[1:]
+		// Kustomize resolves a link to a directory before it follows the relative
+		// entries below it; a link to a file keeps the directory it was loaded from.
+		dir, ok := a.resolve(n.dir)
+		if !ok {
+			continue
+		}
+		n.dir = dir
 		abs, k, ok := a.kustomizationIn(n.dir)
 		if !ok {
 			continue

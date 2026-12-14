@@ -4757,15 +4757,19 @@ func TestRenderHelmChartsFailClosed(t *testing.T) {
 // transformer skips them.
 func TestRenderHelmChartsNamespace(t *testing.T) {
 	configMap := map[string]string{"o/charts/web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: bare\n"}
-	namespaces := func(t *testing.T, files map[string]string) map[string]string {
+	namespacesOf := func(t *testing.T, dir string) map[string]string {
 		t.Helper()
-		res, err := render(t, writeTree(t, files), "o")
+		res, err := render(t, dir, "o")
 		require.NoError(t, err)
 		got := map[string]string{}
 		for _, d := range res.Documents {
 			got[d.Kustomize.Kind] = d.Kustomize.RenderedNamespace
 		}
 		return got
+	}
+	namespaces := func(t *testing.T, files map[string]string) map[string]string {
+		t.Helper()
+		return namespacesOf(t, writeTree(t, files))
 	}
 	t.Run("the kustomization's namespace", func(t *testing.T) {
 		require.Equal(t, map[string]string{"Deployment": "prod", "ConfigMap": ""},
@@ -4819,6 +4823,24 @@ func TestRenderHelmChartsNamespace(t *testing.T) {
 			got[d.Kustomize.RenderedName] = d.Kustomize.RenderedNamespace
 		}
 		require.Equal(t, map[string]string{"a-web-web": "prod", "b-web-web": "prod"}, got)
+	})
+	t.Run("a link to a directory is followed from where it points", func(t *testing.T) {
+		files := map[string]string{
+			"o/kustomization.yaml":       "namespace: prod\nresources:\n  - ../x/link\n",
+			"y/real/kustomization.yaml":  "resources:\n  - ../base\n",
+			"y/base/kustomization.yaml":  "helmCharts:\n  - name: web\n",
+			"x/other/kustomization.yaml": "resources: []\n",
+		}
+		for p, c := range helmTree("", nil) {
+			if !strings.HasSuffix(p, "kustomization.yaml") {
+				files[strings.Replace(p, "o/", "y/base/", 1)] = c
+			}
+		}
+		dir := writeTree(t, files)
+		if err := os.Symlink(filepath.Join(dir, "y", "real"), filepath.Join(dir, "x", "link")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		require.Equal(t, "prod", namespacesOf(t, dir)["Deployment"])
 	})
 	t.Run("the items of a typed list keep their namespace", func(t *testing.T) {
 		list := map[string]string{"o/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
