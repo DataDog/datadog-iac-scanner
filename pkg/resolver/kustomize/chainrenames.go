@@ -1,0 +1,93 @@
+package kustomize
+
+import (
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/resmap"
+	"sigs.k8s.io/kustomize/api/resource"
+	"sigs.k8s.io/kustomize/api/types"
+)
+
+// sourceTarget returns a copy of rs alone in a resource map, as the patches of
+// the deepest kustomization of chain select it: under the name and namespace
+// of its source document when the chain renames, else as rendered. The
+// patches of each kustomization then select it as Kustomize's do, once
+// renameAs applied the ones below. Kustomize reads the identities an object
+// had from build annotations, so a source that declares one, which the replay
+// would not see, is not followed.
+func (r *Renderer) sourceTarget(rs *resource.Resource, chain []string, attr *model.KustomizeAttribution,
+	object sourceRef) (resmap.ResMap, *resource.Resource, bool) {
+	renamed := false
+	for _, p := range chain {
+		k, ok := r.Kustomization(p)
+		if !ok {
+			return nil, nil, false
+		}
+		renamed = renamed || k.Namespace != "" || k.NamePrefix != "" || k.NameSuffix != ""
+	}
+	if doc, ok := object.node(); ok && declaresIdentity(doc) {
+		return nil, nil, false
+	}
+	// An unmatched source has no identity to replay from, which the final
+	// check would refuse: the copy is not made.
+	if renamed && attr.SourceName == "" {
+		return nil, nil, false
+	}
+	obj := rs.DeepCopy()
+	if renamed && (obj.SetName(attr.SourceName) != nil || obj.SetNamespace(attr.SourceNamespace) != nil) {
+		return nil, nil, false
+	}
+	m := resmap.New()
+	if m.Append(obj) != nil {
+		return nil, nil, false
+	}
+	return m, obj, true
+}
+
+// declaresIdentity reports whether a source document writes an annotation
+// that steers Kustomize's identity of it, such as a previous name.
+func declaresIdentity(doc *yaml.Node) bool {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		doc = doc.Content[0]
+	}
+	annotations := mappingValue(mappingValue(doc, metadataField), "annotations")
+	if annotations == nil || annotations.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i < len(annotations.Content); i += 2 {
+		if steersIdentity(annotations.Content[i].Value) {
+			return true
+		}
+	}
+	return false
+}
+
+// renameAs applies to obj, of kind, the namespace, name prefix and suffix of
+// k, in Kustomize's order, storing the identity each leaves. The namespace
+// transformer sets the namespace of a kind Kustomize does not know as
+// cluster-scoped, and stores the identity either way.
+func renameAs(obj *resource.Resource, k *types.Kustomization, kind string) bool {
+	if k.Namespace != "" {
+		obj.StorePreviousId()
+		if !obj.GetGvk().IsClusterScoped() && obj.SetNamespace(k.Namespace) != nil {
+			return false
+		}
+	}
+	// affixSkipped is broader than Kustomize's skip list, which names
+	// APIService only in apiregistration.k8s.io, and lacks Namespace, which
+	// mapping never follows under a rename: a difference ends the replay off
+	// the rendered name, and the patches are not followed.
+	if affixSkipped[kind] {
+		return true
+	}
+	for _, affix := range [][2]string{{k.NamePrefix, ""}, {"", k.NameSuffix}} {
+		if affix == [2]string{} {
+			continue
+		}
+		obj.StorePreviousId()
+		if obj.SetName(affix[0]+obj.GetName()+affix[1]) != nil {
+			return false
+		}
+	}
+	return true
+}

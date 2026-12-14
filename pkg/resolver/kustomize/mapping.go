@@ -387,8 +387,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 				g.patchLines = map[string][]string{}
 			}
-			metadata := patchMetadata{written: w.Metadata, annotationsRenamed: w.Names}
-			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patchSources, g.patchLines, metadata, object); ok {
+			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patchSources, g.patchLines, w, object); ok {
 				attr.Writers, attr.Patches = r.fieldWriters(g, chain, proven, true, followed), patches
 				return
 			}
