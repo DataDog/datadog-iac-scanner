@@ -52,12 +52,38 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomiza
 }
 
 // validateKustomization refuses k when it runs plugins, changes global OpenAPI
-// state or has a path that is not plain and local, where refs are k's entries.
+// state, inflates a chart the renderer cannot or has a path that is not plain
+// and local, where refs are k's entries.
 func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
-	if len(k.OpenAPI) > 0 || runsPlugins(k) || len(k.HelmChartInflationGenerator) > 0 || k.HelmGlobals != nil {
+	if len(k.OpenAPI) > 0 || runsPlugins(k) || validateHelm(k) != nil {
 		return errRefused
 	}
 	return validatePaths(k, refs)
+}
+
+// validateHelm refuses a helmCharts entry the renderer cannot inflate as
+// Kustomize would: a chart without a plain name, a name template, which makes
+// the release name unknowable, a values merge Kustomize rejects, or a chart
+// home or values file that is not a plain local path.
+func validateHelm(k *types.Kustomization) error {
+	if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" && !isPlainLocalPath(k.HelmGlobals.ChartHome) {
+		return errRefused
+	}
+	for i := range k.HelmCharts {
+		c := &k.HelmCharts[i]
+		if c.Name == "" || c.Name == "." || c.Name == ".." || strings.ContainsAny(c.Name, `/\`) || c.NameTemplate != "" {
+			return errRefused
+		}
+		if !slices.Contains([]string{"", valuesMergeMerge, "override", valuesMergeReplace}, c.ValuesMerge) {
+			return errRefused
+		}
+		for _, p := range append([]string{c.ValuesFile}, c.AdditionalValuesFiles...) {
+			if p != "" && !isPlainLocalPath(p) {
+				return errRefused
+			}
+		}
+	}
+	return nil
 }
 
 // validatePaths checks every path-bearing entry of the kustomization is a

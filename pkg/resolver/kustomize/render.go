@@ -231,6 +231,7 @@ func (r *Renderer) dropNodes() {
 func (r *Renderer) Release() {
 	r.cache.mu.Lock()
 	r.cache.files = map[string][]byte{}
+	r.cache.inflated, r.cache.inflatedFiles = nil, nil
 	r.cache.mu.Unlock()
 	r.mu.Lock()
 	r.docs = map[string][]sourceDoc{}
@@ -305,7 +306,11 @@ func (r *Renderer) Render(ctx context.Context, root string, closure map[string]A
 		budget = r.timeout
 	}
 	deadline := time.Now().Add(budget)
-	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	// The adapter's own context ends with the root's deadline, so a render that
+	// was abandoned starts no more charts; the render's other checks keep ctx.
+	adapterCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: adapterCtx}
 	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
 	if err != nil {
 		return nil, err
@@ -454,6 +459,15 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 		reason := a.reason
 		if reason == "" {
 			reason = ReasonMissingFile
+		}
+		return "", &RenderError{Reason: reason}
+	}
+	a.rootDir = root
+	a.recordLoadedDir(kustFile, root)
+	if content, err = a.inflate(kustFile, content); err != nil {
+		reason := a.reason
+		if reason == "" {
+			reason = ReasonRenderError
 		}
 		return "", &RenderError{Reason: reason}
 	}

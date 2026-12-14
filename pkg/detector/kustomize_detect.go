@@ -423,6 +423,8 @@ func generatorSection(kind string) string {
 		return "configMapGenerator"
 	case "SecretGenerator":
 		return "secretGenerator"
+	case "HelmChart":
+		return "helmCharts"
 	default:
 		return ""
 	}

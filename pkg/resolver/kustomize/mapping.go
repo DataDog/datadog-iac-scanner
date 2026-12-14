@@ -126,6 +126,9 @@ func rejectCollisions(res *Result) {
 		a := d.Kustomize
 		k := mappingKey{file: d.FileName, namespace: a.RenderedNamespace, index: d.SourceDocumentIndex}
 		switch {
+		case a.Generator != nil && a.Generator.Kind == helmGeneratorKind:
+			// An entry makes any number of objects: they share what they answer at.
+			continue
 		case a.Generator != nil && a.Generator.Name != "":
 			k.generator = a.Generator.Kind + "/" + a.Generator.Name
 		case d.SourceDocumentIndex < 0:
@@ -233,7 +236,7 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
-// replicas, inputs, generators with their options (the hash is matched apart),
+// replicas, inputs, generators and inflated charts with their options (the hash is matched apart),
 // and metadata of the build itself. Any other field, including one added to
 // the schema later, may rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
@@ -241,6 +244,8 @@ var identitySafe = map[string]bool{
 	"Labels": true, "Images": true, "ImageTags": true, "Replicas": true, "Resources": true, "Components": true,
 	"Bases": true, "ConfigMapGenerator": true, "SecretGenerator": true, "GeneratorOptions": true,
 	"SortOptions": true, "BuildMetadata": true,
+	// Inflated charts add objects of their own and rename none.
+	"HelmCharts": true, "HelmGlobals": true, "HelmChartInflationGenerator": true,
 }
 
 // kustomizationDirs returns the directories the kustomization file at path
@@ -340,6 +345,18 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 	case origin != nil && origin.Path != "" && origin.Repo == "":
 		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
 		doc.FileName = r.canonical(originPath)
+		if chart, ok := r.cache.inflatedFileAt(doc.FileName); ok {
+			// An object of an inflated chart is generated: it has no source file,
+			// and answers at the helmCharts entry that makes it.
+			doc.FileName = chart.kustomization
+			attr.SourcePaths = []string{chart.kustomization}
+			attr.Generator = &model.KustomizeGenerator{Kind: helmGeneratorKind, Name: chart.chart}
+			if !chart.unique {
+				attr.Generator.Name = ""
+			}
+			attr.SourceName, attr.SourceNamespace = attr.RenderedName, attr.RenderedNamespace
+			return
+		}
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
 		doc.SourceDocumentIndex = idx

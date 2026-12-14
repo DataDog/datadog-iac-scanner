@@ -2039,4 +2039,91 @@ func Test_E2EKustomize(t *testing.T) {
 		}, true, nil, "k8s_scoped")
 		require.Equal(t, []kustomizeFinding{{"raw/deployment.yaml", "", 4}}, got)
 	})
+
+	t.Run("helmCharts", func(t *testing.T) {
+		chart := map[string]string{
+			"app/charts/web/Chart.yaml":  "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+			"app/charts/web/values.yaml": "privileged: false\n",
+			"app/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}-web\n" +
+				"spec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: nginx\n" +
+				"          securityContext:\n            privileged: {{ .Values.privileged }}\n",
+		}
+		with := func(extra map[string]string) map[string]string {
+			files := map[string]string{}
+			for k, v := range chart {
+				files[k] = v
+			}
+			for k, v := range extra {
+				files[k] = v
+			}
+			return files
+		}
+		unpatch := "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+			"        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n"
+
+		t.Run("a vendored chart renders with the entry's values and is reported at the entry", func(t *testing.T) {
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "namespace: prod\nresources:\n  - own.yaml\nhelmCharts:\n  - name: web\n    releaseName: rel\n" +
+					"    valuesInline:\n      privileged: true\n" + unpatch,
+				"app/own.yaml": privilegedDeployment,
+			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}})
+			// The chart, whose own values are safe, is privileged as the entry
+			// sets it: its object answers at the entry. The patch fixes the
+			// source object next to it, which the chart's object is not.
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 5}}, got)
+		})
+
+		t.Run("the values of the entry can make the chart safe", func(t *testing.T) {
+			// The raw scan of the chart reports its own values: the chart is
+			// a chart of its own, whatever a kustomization makes of it.
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/charts/web/values.yaml": "privileged: true\n",
+				"app/kustomization.yaml":     "helmCharts:\n  - name: web\n    valuesInline:\n      privileged: false\n",
+			}), true, nil)
+			require.Equal(t, []kustomizeFinding{{"app/charts/web/templates/deploy.yaml", "", 12}}, got)
+		})
+
+		t.Run("an ignore comment on the entry suppresses what the chart makes", func(t *testing.T) {
+			got, raw := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "helmCharts:\n  # dd-iac-scan ignore-line\n  - name: web\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web-web"}})
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}}, got)
+			require.Equal(t, []bool{true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
+		})
+
+		t.Run("every object of one entry answers at it, whatever their number", func(t *testing.T) {
+			second := "---\n" + strings.Replace(chart["app/charts/web/templates/deploy.yaml"], "-web", "-worker", 1)
+			got, raw := scanKustomize(t, with(map[string]string{
+				"app/charts/web/templates/second.yaml": second,
+				"app/kustomization.yaml":               "helmCharts:\n  # dd-iac-scan ignore-line\n  - name: web\n    releaseName: rel\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{
+				{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}, {RenderRoot: "app", ResourceID: "apps/Deployment||rel-worker"},
+			})
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}, {"app/kustomization.yaml", "app", 3}}, got)
+			require.Equal(t, []bool{true, true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
+		})
+
+		t.Run("two releases of one chart are told apart by the release, the entry staying coarse", func(t *testing.T) {
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "helmCharts:\n  - name: web\n    releaseName: one\n    valuesInline:\n      privileged: true\n" +
+					"  - name: web\n    releaseName: two\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{
+				{RenderRoot: "app", ResourceID: "apps/Deployment||one-web"}, {RenderRoot: "app", ResourceID: "apps/Deployment||two-web"},
+			})
+			// Which of the entries made an object cannot be told from the chart's
+			// name alone, so both answer at the kustomization's first line.
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 1}, {"app/kustomization.yaml", "app", 1}}, got)
+		})
+
+		t.Run("a chart that is not vendored leaves the root to the raw scan", func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"app/kustomization.yaml": "resources:\n  - own.yaml\nhelmCharts:\n  - name: remote\n    repo: https://example.invalid/charts\n" +
+					"    version: 1.0.0\n" + unpatch,
+				"app/own.yaml": privilegedDeployment,
+			}, true, []model.KustomizeIdentity{})
+			// Kustomize would pull the chart with helm: the scanner never does,
+			// and the files stay as written.
+			require.Equal(t, []kustomizeFinding{{"app/own.yaml", "", 12}}, got)
+		})
+	})
 }
