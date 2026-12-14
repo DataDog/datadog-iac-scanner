@@ -3460,7 +3460,8 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	})
 	t.Run("field transformers", func(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
-		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
+		// The root's images and replicas entries are followed under its renames.
+		require.Equal(t, model.KustomizeWriters{Names: true, Namespaces: true, Metadata: true}, w)
 	})
 	t.Run("generators rename what refers to them", func(t *testing.T) {
 		for name, overlay := range map[string]string{
@@ -4593,6 +4594,11 @@ func TestRenderPatchWrites(t *testing.T) {
 		},
 		"a renaming kustomization": {
 			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:8 root"},
+		},
+		"a renaming kustomization over a source a list holds": {
+			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSuffix(identityDeployment, "\n"), "\n", "\n  ") + "\n"}),
 		},
 		"a targeted strategic merge patch of another apiVersion": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    apiVersion: apps/v2\n    kind: Deployment\n    metadata:\n      name: web\n    spec:\n      replicas: 2\n", nil),
@@ -4944,4 +4950,141 @@ func TestSourceImageKeepsRenderedListsApart(t *testing.T) {
 	_, _, ok = w.sourceImage(&doc, []model.KustomizePatchStep{key("spec"), key("pods"), index(1), key("containers"), index(1), key("image")},
 		&model.KustomizePatches{}, lists)
 	require.False(t, ok, "the source holds no element d there")
+}
+
+// TestRenderPatchWritesUnderRenames checks that a patch is recorded as applying
+// to an object exactly when Kustomize applied it, through the namespaces and
+// name affixes of the chain: each kustomization's patches select the object
+// under the identities it had there.
+func TestRenderPatchWritesUnderRenames(t *testing.T) {
+	deploy := strings.Replace(identityDeployment, "spec:\n", "spec:\n  replicas: 1\n", 1)
+	json := func(field, target string) string {
+		return field + ":\n- target: " + target + "\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 7\n"
+	}
+	smp := func(name string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  replicas: 7\n"
+	}
+	tree := func(files map[string]string) map[string]string {
+		out := map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\n", "base/deploy.yaml": deploy}
+		for k, v := range files {
+			out[k] = v
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		files   map[string]string
+		applies bool
+	}{
+		"a target naming the source under a prefix": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\n" + json("patches", "{kind: Deployment, name: web}")}), applies: true,
+		},
+		"a target naming what the kustomization's own prefix gives": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\n" + json("patches", "{kind: Deployment, name: dev-web}")}),
+		},
+		"a legacy JSON patch naming what the kustomization's own prefix gives": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\n" + json("patchesJson6902", "{group: apps, version: v1, kind: Deployment, name: dev-web}")}), applies: true,
+		},
+		"a legacy JSON patch naming the source under a suffix": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnameSuffix: -dev\n" + json("patchesJson6902", "{group: apps, version: v1, kind: Deployment, name: web}")}), applies: true,
+		},
+		"a strategic merge patch under a namespace": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamespace: prod\npatches:\n- path: fix.yaml\n", "o/fix.yaml": smp("web")}), applies: true,
+		},
+		"a target naming the namespace the kustomization's own namespace gives": {
+			files: tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamespace: prod\n" + json("patches", "{kind: Deployment, namespace: prod}")}),
+		},
+		"a target naming a base's namespace": {
+			files: tree(map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nnamespace: basens\n",
+				"o/kustomization.yaml":    "resources: [../base]\nnamespace: overns\n" + json("patches", "{kind: Deployment, namespace: basens}"),
+			}), applies: true,
+		},
+		"a target naming the name a base's prefix gives": {
+			files: tree(map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nnamePrefix: b-\n",
+				"o/kustomization.yaml":    "resources: [../base]\n" + json("patches", "{kind: Deployment, name: b-web}"),
+			}), applies: true,
+		},
+		"a target naming a name between the source's and the current one": {
+			files: tree(map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nnamePrefix: a-\n",
+				"mid/kustomization.yaml":  "resources: [../base]\nnamePrefix: b-\n",
+				"o/kustomization.yaml":    "resources: [../mid]\nnamePrefix: c-\n" + json("patches", "{kind: Deployment, name: a-web}"),
+			}),
+		},
+		"a strategic merge patch naming a name between the source's and the current one": {
+			files: tree(map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nnamePrefix: a-\n",
+				"mid/kustomization.yaml":  "resources: [../base]\nnamePrefix: b-\n",
+				"o/kustomization.yaml":    "resources: [../mid]\npatches:\n- path: fix.yaml\n",
+				"o/fix.yaml":              smp("a-web"),
+			}), applies: true,
+		},
+		"a base's patch under an overlay's prefix and namespace": {
+			files: tree(map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\n" + json("patches", "{kind: Deployment, name: web}"),
+				"o/kustomization.yaml":    "resources: [../base]\nnamePrefix: dev-\nnamespace: prod\n",
+			}), applies: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := render(t, writeTree(t, tc.files), "o")
+			require.NoError(t, err)
+			var d *model.ResolvedHelm
+			for i := range res.Documents {
+				if res.Documents[i].Kustomize.Kind == "Deployment" {
+					d = &res.Documents[i]
+				}
+			}
+			require.NotNil(t, d)
+			require.Equal(t, tc.applies, strings.Contains(string(d.Content), "replicas: 7"), "Kustomize's own render")
+			require.False(t, d.Kustomize.Writers.Any, "the patches are followed")
+			written := slices.ContainsFunc(patchedNodes(d.Kustomize), func(n string) bool { return strings.HasPrefix(n, "spec.replicas set ") })
+			require.Equal(t, tc.applies, written, "%v", patchedNodes(d.Kustomize))
+		})
+	}
+
+	// A cluster-scoped object keeps no namespace, and its patches are followed.
+	role := objectOf(t, map[string]string{
+		"base/kustomization.yaml": "resources: [role.yaml]\n",
+		"base/role.yaml":          "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: r\nrules: []\n",
+		"o/kustomization.yaml": "resources: [../base]\nnamespace: prod\nnamePrefix: dev-\npatches:\n- target: {kind: ClusterRole, name: r}\n" +
+			"  patch: |-\n    - op: add\n      path: /aggregationRule\n      value: {}\n",
+	}, "ClusterRole")
+	require.Equal(t, []string{"aggregationRule set o/kustomization.yaml:9 root"}, patchedNodes(role))
+
+	// The root's replicas name the object by any name it had.
+	for _, entry := range []string{"web", "dev-web"} {
+		a := deploymentOf(t, tree(map[string]string{"o/kustomization.yaml": "resources: [../base]\nnamePrefix: dev-\nreplicas:\n- name: " + entry + "\n  count: 7\n"}))
+		require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:5 root"}, patchedNodes(a), entry)
+		require.False(t, a.Writers.Replicas, entry)
+	}
+}
+
+// TestChainTargetsEndOnTheRenderedIdentity checks that a replay of the chain's
+// renames that does not explain the rendered identity is refused.
+func TestChainTargetsEndOnTheRenderedIdentity(t *testing.T) {
+	dir := writeTree(t, map[string]string{"o/kustomization.yaml": "resources: [deploy.yaml]\nnamePrefix: dev-\nnamespace: prod\n", "o/deploy.yaml": identityDeployment})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	attr := *res.Documents[0].Kustomize
+	rs, err := resourceFactory.FromBytes(res.Documents[0].Content)
+	require.NoError(t, err)
+	chain := []string{filepath.Join(dir, "o", "kustomization.yaml")}
+
+	targets, ok := r.chainTargets(rs, chain, &attr)
+	require.True(t, ok)
+	require.Equal(t, []string{"web", "web", "dev-web"}, targets.names)
+	for name, edit := range map[string]func(a *model.KustomizeAttribution){
+		"another source name":        func(a *model.KustomizeAttribution) { a.SourceName = "api" },
+		"no source":                  func(a *model.KustomizeAttribution) { a.SourceName = "" },
+		"another rendered namespace": func(a *model.KustomizeAttribution) { a.RenderedNamespace = "dev" },
+	} {
+		edited := attr
+		edit(&edited)
+		_, ok := r.chainTargets(rs, chain, &edited)
+		require.False(t, ok, name)
+	}
 }

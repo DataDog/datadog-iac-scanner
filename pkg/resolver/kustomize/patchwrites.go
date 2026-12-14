@@ -34,10 +34,12 @@ type patchWriter struct {
 	// lines are the lines of the files holding patches, by canonical file,
 	// shared by the declarations of a file.
 	lines map[string][]string
-	// target is the object alone, for matching patch targets as Kustomize does.
-	target resmap.ResMap
-	out    *model.KustomizePatches
-	group  int
+	// target is the object alone, as the patches being recorded select it, and
+	// targets the object as each kustomization of the chain does.
+	target  resmap.ResMap
+	targets chainTargets
+	out     *model.KustomizePatches
+	group   int
 	// selectsByMetadata is set once a patch target selects by labels or
 	// annotations, which only the object's final ones are known of.
 	selectsByMetadata bool
@@ -73,22 +75,23 @@ type keyedList struct {
 // replicas of the render root write after them, with which of the two are
 // followed. ok is false when the patches cannot be told: a patch that does not
 // decode, is not served, or whose target cannot be decided.
-// Identities must be stable across the render, so that the object answers each
-// patch target under its rendered kind, name and namespace; metadata tells
-// whether its labels and annotations may differ from the rendered ones when a
-// patch applied, and object is the object's source document.
-func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
-	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
-	object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
-	target := resmap.New()
-	if err := target.Append(rs.DeepCopy()); err != nil {
+// Identities may change only by the namespace, name prefix and suffix of the
+// chain, so that the object answers each patch target under the identities it
+// had there (see chainTargets); metadata tells whether its labels and
+// annotations may differ from the rendered ones when a patch applied, and
+// object is the object's source document, attr its attribution.
+func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
+	loadedDirs map[string][]string, sources map[string]*model.KustomizePatchSource, lines map[string][]string,
+	metadata bool, object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
+	targets, ok := r.chainTargets(rs, chain, attr)
+	if !ok {
 		return nil, rootFollowed{}, false
 	}
 	obj, err := rs.Map()
 	if err != nil {
 		return nil, rootFollowed{}, false
 	}
-	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
+	w := &patchWriter{r: r, sources: sources, lines: lines, targets: targets, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
 		object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
@@ -99,7 +102,7 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 			continue
 		}
 		// A proven chain holds no kustomization linked from another directory.
-		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i == 0) {
+		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i) {
 			return nil, rootFollowed{}, false
 		}
 	}
@@ -270,9 +273,11 @@ func uniqueName(list []any, index int) string {
 	return name
 }
 
-// kustomization records the patches of k, loaded from dir as path.
-func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, root bool) bool {
-	inline := inlinePatchNodes(w.r, path)
+// kustomization records the patches of k, loaded from dir as path, the
+// kustomization at level of the chain.
+func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, level int) bool {
+	inline, root := inlinePatchNodes(w.r, path), level == 0
+	w.target = w.targets.seen[level]
 	for i := range k.Patches {
 		p := &k.Patches[i]
 		if !w.patch(dir, p.Path, p.Patch, inline.at("patches", i, "patch"), p.Target, path, root) {
@@ -288,6 +293,8 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ro
 			return false
 		}
 	}
+	// Legacy JSON 6902 patches apply once k's namespace and affixes did.
+	w.target = w.targets.after[level]
 	for i := range k.PatchesJson6902 { //nolint:staticcheck // legacy patchesJson6902
 		p := &k.PatchesJson6902[i] //nolint:staticcheck // legacy patchesJson6902
 		if !w.json6902(dir, p.Path, p.Patch, inline.at("patchesJson6902", i, "patch"), p.Target, path, root) {

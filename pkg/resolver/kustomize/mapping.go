@@ -355,22 +355,22 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 
 // attributeWriters records which fields the kustomizations above attr's source
 // may have written, and what the patches among them write in rs. Patches are
-// followed only where no kustomization renames: each then selects the object
-// under its rendered identity. A generated object has no source file to
-// write.
+// followed only where nothing renames but namespaces and name affixes: each
+// then selects the object under the identities those leave (see
+// chainTargets). A generated object has no source file to write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
 	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, object sourceRef) {
 	if attr.Generator != nil {
 		return
 	}
-	if mode == renameNone {
+	if mode != renameAny {
 		w := r.fieldWriters(g, chain, proven, true, rootFollowed{})
 		if !w.Any {
 			if g.patchSources == nil {
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 				g.patchLines = map[string][]string{}
 			}
-			if patches, followed, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, object); ok {
+			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, object); ok {
 				attr.Writers, attr.Patches = r.fieldWriters(g, chain, proven, true, followed), patches
 				return
 			}
