@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +69,8 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
+		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth,
+			func(file string) (string, bool) { return scanPath(settings.RepoPath, repo, file) })
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -164,6 +167,121 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 		}
 		a.CallSiteCommands = commands
 	}
+}
+
+// setPatchSources names the files holding the patches of a render as the scan
+// lists them, a kustomization holding inline patches by its path, with their
+// dd-iac-scan comments, which then govern the findings reported on their
+// lines. A file out of the scan's scope is left unnamed: its lines are not
+// reported, as the raw scan would not report them either.
+func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
+	scope *provider.PathFilter, maxResolverDepth int, scanName func(string) (string, bool)) {
+	seen := map[*model.KustomizePatchSource]bool{}
+	// The comments of a file are read once, whichever declarations name it.
+	type fileComments struct {
+		commands model.CommentsCommands
+		ignore   []int
+	}
+	read := map[string]*fileComments{}
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || a.Patches == nil {
+			continue
+		}
+		for file, src := range a.Patches.Sources {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			// file is the path the patches were declared by, a link perhaps.
+			canonical := absPath(file)
+			name, ok := listed[canonical]
+			if !ok {
+				// A file the render read that is not listed: a kustomization, or
+				// a file the inventory skips for its name, as it does for a
+				// document of a render. The scan's scope still judges it.
+				name, ok = scanName(canonical)
+			}
+			paths := []string{name, file, canonical}
+			if linked, found := scanName(file); found {
+				paths = append(paths, linked)
+			}
+			if !ok || scope != nil && scope.ExcludesAny(paths...) {
+				continue
+			}
+			comments, done := read[canonical]
+			if !done {
+				content := []byte(strings.Join(src.Lines, "\n"))
+				if ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth); err == nil {
+					comments = &fileComments{
+						commands: s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
+						ignore:   ignore,
+					}
+				}
+				read[canonical] = comments
+			}
+			if comments == nil {
+				continue
+			}
+			src.Path = name
+			src.Comments = &model.FileComments{
+				Commands:    comments.commands,
+				IgnoreLines: append(slices.Clone(comments.ignore), s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)...),
+			}
+		}
+	}
+}
+
+// scanPath names a file the render read, which is canonical, as the scan names
+// its files: below the path it was pointed at (repoPath), where the reports
+// resolve a name against it. A scan reached through a symlink would otherwise
+// report the file outside the repository. It reports false for a file outside
+// the repository (repo, canonical).
+func scanPath(repoPath, repo, file string) (string, bool) {
+	rel, err := filepath.Rel(repo, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.Join(repoPath, rel), true
+}
+
+// embeddedIgnoreLines returns the ignore lines of the patches a file holds as
+// text, which are not the holder's own comments: each is read from its patch,
+// as it is, or put under a key so that a list of JSON patch operations is a
+// document too, one line down. A patch read neither way is marked unread: its
+// lines then give no location.
+func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded []model.KustomizePatchText,
+	maxResolverDepth int) []int {
+	var ignore []int
+	for i := range embedded {
+		patch := &embedded[i]
+		shift := 0
+		lines, err := s.patchIgnoreLines(ctx, name, []byte(patch.Text), maxResolverDepth)
+		if err != nil {
+			wrapped := "patch:\n  " + strings.ReplaceAll(patch.Text, "\n", "\n  ")
+			lines, err = s.patchIgnoreLines(ctx, name, []byte(wrapped), maxResolverDepth)
+			shift = 1
+		}
+		if err != nil {
+			patch.Unread = true
+			continue
+		}
+		for _, line := range lines {
+			ignore = append(ignore, patch.Offset+line-shift)
+		}
+	}
+	return ignore
+}
+
+// patchIgnoreLines returns the ignore lines of a file holding patches, read as
+// written: a patch is no Helm template, and the Helm preprocessing of rendered
+// sources would blank what follows a stray "{{" in it, ignore comments too.
+func (s *Service) patchIgnoreLines(ctx context.Context, name string, content []byte, maxResolverDepth int) ([]int, error) {
+	parsed, err := s.parseResolvedFile(ctx, name, blankPlainComments(content), model.KindKUSTOMIZE, false, maxResolverDepth)
+	if err != nil {
+		return nil, err
+	}
+	return parsed.IgnoreLines, nil
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope
@@ -315,6 +433,11 @@ func (c *consumption) reachedUnrendered(p string) bool {
 	return has(c.shared, filepath.Dir(p)) || has(c.sharedFiles, p)
 }
 
+// A file that stays in the raw scan while a render reports on it (a patch the
+// render sets fields of, which an unrendered root also loads) can have a place
+// reported by both: the scan reports it once, by the render
+// (model.DropShadowedRawFindings).
+//
 // drops reports whether the raw scan leaves f, which is a Kubernetes file when
 // kubernetes is set. A kustomization is dropped once a render read it. Another
 // file is a manifest, so the raw scan reads it only when no render stands for
