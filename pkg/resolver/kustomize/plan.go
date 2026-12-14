@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 
 	"sigs.k8s.io/kustomize/api/types"
@@ -16,13 +17,76 @@ import (
 type plannedKustomization struct {
 	k       *types.Kustomization
 	refused bool
-	// dependencies are the local graph edges when k could not be decoded for
-	// rendering.
-	dependencies []string
+	// refs are the entries k loads as files, as written. Its dependencies are
+	// the local graph edges, which for a k that could not be decoded for
+	// rendering come from decodePlanDependencies.
+	refs kustomizationRefs
 	// edgesKnown is false when the edges could not be read at all; every root
 	// whose closure includes the node is then skipped.
 	edgesKnown bool
 	found      bool
+}
+
+// kustomizationRefs partitions the entries a kustomization loads as files, as
+// written, by what Kustomize does with them.
+type kustomizationRefs struct {
+	// dependencies are the resources, bases and components: entries the render
+	// follows, and so the graph edges.
+	dependencies []string
+	// fragments are the entries loaded only into transformers: patches,
+	// replacements, configurations, and patchesStrategicMerge entries that are
+	// not patch content.
+	fragments []string
+	// generated are the files handed to a configMapGenerator or secretGenerator,
+	// and the env files of one: their contents become data of a generated object.
+	generated []string
+}
+
+// refsOf returns the entries of k that load files. A patchesStrategicMerge
+// entry is an inline patch, not a file, when Kustomize decodes it as a resource.
+func refsOf(k *types.Kustomization) kustomizationRefs {
+	var refs kustomizationRefs
+	refs.dependencies = append(refs.dependencies, k.Resources...)
+	refs.dependencies = append(refs.dependencies, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
+	refs.dependencies = append(refs.dependencies, k.Components...)
+	refs.fragments = append(refs.fragments, k.Configurations...)
+	for _, p := range k.Patches {
+		refs.fragments = append(refs.fragments, p.Path)
+	}
+	for _, p := range k.PatchesJson6902 { //nolint:staticcheck // legacy kustomizations still declare patchesJson6902
+		refs.fragments = append(refs.fragments, p.Path)
+	}
+	for _, p := range k.PatchesStrategicMerge { //nolint:staticcheck // legacy kustomizations still declare patchesStrategicMerge
+		if !IsInlinePatch(string(p)) {
+			refs.fragments = append(refs.fragments, string(p))
+		}
+	}
+	for _, r := range k.Replacements {
+		refs.fragments = append(refs.fragments, r.Path)
+	}
+	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
+		args := generatorArgs(k, kind)
+		for i := range args {
+			g := &args[i]
+			for _, source := range g.FileSources {
+				refs.generated = append(refs.generated, fileSourcePath(source))
+			}
+			refs.generated = append(refs.generated, g.EnvSources...)
+			if g.EnvSource != "" {
+				refs.generated = append(refs.generated, g.EnvSource)
+			}
+		}
+	}
+	return refs
+}
+
+// fileSourcePath returns the file of a generator's file source, an entry being
+// "path" or "key=path" as in Kustomize's ParseFileSource.
+func fileSourcePath(source string) string {
+	if _, file, found := strings.Cut(source, "="); found {
+		return file
+	}
+	return source
 }
 
 // Affixes are the name prefix and suffix the kustomizations from a render
@@ -47,6 +111,14 @@ type PlannedRoot struct {
 	// kustomizations themselves: the manifests it loads directly. A root that
 	// cannot be rendered leaves them to the raw scan.
 	Files map[string]struct{}
+	// Fragments holds the local files the root's kustomizations load only into
+	// transformers: patches, replacements and configurations. A root that
+	// cannot be rendered leaves them to the raw scan too, even when another
+	// root's render read them: no render reports what they set for this root.
+	Fragments map[string]struct{}
+	// Undecoded holds the directories of the kustomizations the render cannot
+	// build, which Closure leaves out: no render covers what they list.
+	Undecoded map[string]struct{}
 	// steps counts the nodes visited and the edges examined while planning
 	// the root's closure.
 	steps int
@@ -133,7 +205,7 @@ func discoverDependencies(ctx context.Context, graph map[string]plannedKustomiza
 			return err
 		}
 		dir := queue[next]
-		for _, child := range canonicalChildren(dir, graph[dir], canonical) {
+		for _, child := range canonicalChildren(dir, graph[dir].refs.dependencies, canonical) {
 			if _, seen := graph[child]; seen {
 				continue
 			}
@@ -150,20 +222,31 @@ func discoverDependencies(ctx context.Context, graph map[string]plannedKustomiza
 
 // selectRoots keeps the kustomization directories nothing references, that
 // are not components and that are not Helm charts, and plans each one.
+//
+// A referenced directory no root reaches, a member of a cycle nothing else
+// references or a directory only a chart references, is planned too, skipped:
+// no render reaches it, so it leaves its files and fragments to the raw scan,
+// as any root that cannot be rendered does.
 func selectRoots(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
 	kusts map[string]plannedKustomization, canonical func(string) (string, bool)) ([]PlannedRoot, error) {
 	referenced := referencedNodes(known, kusts, canonical)
+	visited := map[string]bool{}
 	var out []PlannedRoot
 	for node := range known {
 		kustomization := kusts[node]
-		if referenced[node] || charts[node] || isComponent(kustomization) {
+		if referenced[node] || charts[node] || isComponent(kustomization.k) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		out = append(out, planRoot(node, display[node], kusts, canonical))
+		out = append(out, planRoot(node, display[node], kusts, canonical, visited))
 	}
+	unreached, err := planUnreached(ctx, known, display, charts, kusts, canonical, referenced, visited)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, unreached...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Dir < out[j].Dir })
 	if err := ctx.Err(); err != nil {
 		// The context ended while the last root was planned: its closure may be
@@ -173,11 +256,57 @@ func selectRoots(ctx context.Context, known map[string]bool, display map[string]
 	return out, nil
 }
 
+// planUnreached plans the referenced directories no root reaches as skipped
+// roots. The tops of the chains, those no other unreached directory
+// references, come first, so each chain is planned once from its top whatever
+// the names of its directories; what remains, the members of cycles, follows in
+// name order.
+func planUnreached(ctx context.Context, known map[string]bool, display map[string]string, charts map[string]bool,
+	kusts map[string]plannedKustomization, canonical func(string) (string, bool),
+	referenced, visited map[string]bool) ([]PlannedRoot, error) {
+	var unreached []string
+	for node := range known {
+		if referenced[node] && !visited[node] && !charts[node] && !isComponent(kusts[node].k) {
+			unreached = append(unreached, node)
+		}
+	}
+	sort.Strings(unreached)
+	inner := map[string]bool{}
+	for _, node := range unreached {
+		for _, child := range canonicalChildren(node, kusts[node].refs.dependencies, canonical) {
+			if child != node {
+				inner[child] = true
+			}
+		}
+	}
+	order := make([]string, 0, len(unreached))
+	for _, wantInner := range [...]bool{false, true} {
+		for _, node := range unreached {
+			if inner[node] == wantInner {
+				order = append(order, node)
+			}
+		}
+	}
+	var out []PlannedRoot
+	for _, node := range order {
+		if visited[node] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		root := planRoot(node, display[node], kusts, canonical, visited)
+		root.Skip = ReasonPlanSkip
+		out = append(out, root)
+	}
+	return out, nil
+}
+
 func referencedNodes(known map[string]bool, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool)) map[string]bool {
 	referenced := map[string]bool{}
 	for dir, node := range kusts {
-		for _, child := range canonicalChildren(dir, node, canonical) {
+		for _, child := range canonicalChildren(dir, node.refs.dependencies, canonical) {
 			if known[child] && child != dir {
 				referenced[child] = true
 			}
@@ -186,14 +315,17 @@ func referencedNodes(known map[string]bool, kusts map[string]plannedKustomizatio
 	return referenced
 }
 
-func isComponent(node plannedKustomization) bool {
-	return node.k != nil && node.k.Kind == types.ComponentKind
+func isComponent(k *types.Kustomization) bool {
+	return k != nil && k.Kind == types.ComponentKind
 }
 
+// planRoot plans the closure of dir and adds the directories it walks to
+// visited.
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool)) PlannedRoot {
-	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{}}
-	if !planClosure(dir, kusts, canonical, root.Closure, root.Files, &root.steps) {
+	canonical func(string) (string, bool), visited map[string]bool) PlannedRoot {
+	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
+		Fragments: map[string]struct{}{}, Undecoded: map[string]struct{}{}}
+	if !planClosure(dir, kusts, canonical, &root, visited) {
 		root.Skip = ReasonPlanSkip
 	}
 	return root
@@ -215,10 +347,10 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 			}
 			continue
 		}
-		k, refused := decodeKustomizationForPlan(content)
+		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, dependencies: kustomizationDependencies(k), edgesKnown: true, found: true,
+				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
 			continue
 		}
@@ -226,8 +358,14 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		if !ok {
 			return unknown
 		}
+		// Its fragments come from a lenient decoding of the whole file, and only
+		// keep files in the raw scan: none when that fails.
+		lenientRefs := kustomizationRefs{dependencies: dependencies}
+		if lenient, ok := decodePlanLenient(content); ok {
+			lenientRefs.fragments = refsOf(lenient).fragments
+		}
 		files = append(files, plannedKustomization{
-			refused: true, dependencies: dependencies, edgesKnown: true, found: true,
+			refused: true, refs: lenientRefs, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
@@ -238,16 +376,36 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 	}
 	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
 	for _, file := range files {
-		combined.dependencies = append(combined.dependencies, file.dependencies...)
+		combined.refs.dependencies = append(combined.refs.dependencies, file.refs.dependencies...)
+		combined.refs.fragments = append(combined.refs.fragments, file.refs.fragments...)
+		combined.refs.generated = append(combined.refs.generated, file.refs.generated...)
 	}
 	return combined
 }
 
-func kustomizationDependencies(k *types.Kustomization) []string {
-	paths := append([]string(nil), k.Resources...)
-	paths = append(paths, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
-	paths = append(paths, k.Components...)
-	return paths
+// decodePlanLenient decodes a kustomization Kustomize refuses, as Kustomize
+// reads keys (YAML to JSON, then encoding/json), ignoring unknown fields and
+// normalizing as FixKustomization does. It reports false when the file does not
+// decode that way.
+func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
+	raw, err := yaml.YAMLToJSON(content)
+	if err != nil {
+		return nil, false
+	}
+	var k types.Kustomization
+	if err := json.Unmarshal(raw, &k); err != nil {
+		return nil, false
+	}
+	k.FixKustomization()
+	return &k, true
+}
+
+// runsPlugins reports whether k, as FixKustomization leaves it (with
+// helmChartInflationGenerator folded into helmCharts), runs generators,
+// transformers, validators or Helm: their configurations can load any file
+// and make objects of it.
+func runsPlugins(k *types.Kustomization) bool {
+	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 || len(k.HelmCharts) > 0
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that
@@ -277,8 +435,8 @@ func decodePlanDependencies(content []byte) ([]string, bool) {
 
 // canonicalChildren lists the entries a kustomization references, as paths
 // canonicalized inside the repository: entries that escape it are dropped.
-func canonicalChildren(dir string, node plannedKustomization, canonical func(string) (string, bool)) []string {
-	entries := node.dependencies
+func canonicalChildren(dir string, dependencies []string, canonical func(string) (string, bool)) []string {
+	entries := dependencies
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !isPlainLocalPath(entry) {
@@ -286,6 +444,33 @@ func canonicalChildren(dir string, node plannedKustomization, canonical func(str
 		}
 		if node, ok := canonical(filepath.Join(dir, filepath.FromSlash(entry))); ok {
 			out = append(out, node)
+		}
+	}
+	return out
+}
+
+// localFiles lists the entries Kustomize's file loader reads from disk, as
+// paths canonicalized inside the repository: every entry but an HTTP(S) URL,
+// relative to dir unless absolute. The render may refuse some of them, a name
+// with an @ for one; they only keep files in the raw scan, so the more the
+// safer.
+func localFiles(dir string, entries []string, canonical func(string) (string, bool)) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		lower := strings.ToLower(entry)
+		if entry == "" || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+			continue
+		}
+		path := filepath.FromSlash(entry)
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		} else if !strings.EqualFold(filepath.VolumeName(path), filepath.VolumeName(dir)) {
+			// Resolving a path on another volume, a network share on Windows,
+			// would reach out of the checkout before confinement is checked.
+			continue
+		}
+		if file, ok := canonical(path); ok {
+			out = append(out, file)
 		}
 	}
 	return out
@@ -299,13 +484,17 @@ func canonicalChildren(dir string, node plannedKustomization, canonical func(str
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
 func planClosure(dir string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool), closure map[string]Affixes, files map[string]struct{}, steps *int) bool {
+	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
-		closure: closure, files: files, steps: steps,
+		closure: root.Closure, files: root.Files, fragments: root.Fragments, undecoded: root.Undecoded, steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
-	if !planner.walk(dir, Affixes{}) {
+	valid := planner.walk(dir, Affixes{})
+	for d := range planner.state {
+		visited[d] = true
+	}
+	if !valid {
 		return false
 	}
 	planner.markMultiChain(dir)
@@ -317,6 +506,8 @@ type closurePlanner struct {
 	canonical func(string) (string, bool)
 	closure   map[string]Affixes
 	files     map[string]struct{}
+	fragments map[string]struct{}
+	undecoded map[string]struct{}
 	steps     *int
 	state     map[string]uint8 // 1 visiting, 2 done
 	postorder []string
@@ -332,14 +523,20 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	}
 	*p.steps++
 	node := p.kusts[dir]
+	if node.k == nil {
+		p.undecoded[dir] = struct{}{}
+	}
 	p.state[dir] = 1
 	affixes := outer
 	if node.k != nil {
 		affixes = Affixes{Prefix: outer.Prefix + node.k.NamePrefix, Suffix: node.k.NameSuffix + outer.Suffix}
 		p.closure[dir] = affixes
 	}
-	kids := canonicalChildren(dir, node, p.canonical)
+	kids := canonicalChildren(dir, node.refs.dependencies, p.canonical)
 	*p.steps += len(kids)
+	for _, fragment := range localFiles(dir, node.refs.fragments, p.canonical) {
+		p.fragments[fragment] = struct{}{}
+	}
 	valid := !node.refused && node.k != nil && node.edgesKnown
 	for _, child := range kids {
 		if _, reachable := p.kusts[child]; !reachable {

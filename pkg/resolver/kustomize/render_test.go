@@ -1938,7 +1938,8 @@ func TestPlan(t *testing.T) {
 	files := baseTree()
 	files["overlays/staging/kustomization.yaml"] = "namePrefix: stg-\nresources:\n  - ../dev\n"
 	files["lone/kustomization.yaml"] = "resources: []\n"
-	files["chart/kustomization.yaml"] = "resources: []\n"
+	files["chart/kustomization.yaml"] = "resources:\n  - ../chart-base\n"
+	files["chart-base/kustomization.yaml"] = "resources: []\n"
 	files["remote/kustomization.yaml"] = "resources:\n  - ../nested\n"
 	files["nested/kustomization.yaml"] = "resources:\n  - https://example.invalid/x\n"
 	files["cycle-a/kustomization.yaml"] = "resources:\n  - ../cycle-b\n"
@@ -1953,6 +1954,11 @@ func TestPlan(t *testing.T) {
 	}
 	want := map[string]string{
 		"overlays/staging": "", "overlays/prod": "", "lone": "", "remote": ReasonPlanSkip, "selfcycle": ReasonPlanSkip,
+		// A cycle nothing else references is planned once, from its first
+		// member, so that it is left to the raw scan.
+		"cycle-a": ReasonPlanSkip,
+		// Only a chart references it, and no render reaches it.
+		"chart-base": ReasonPlanSkip,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
@@ -1964,6 +1970,91 @@ func TestPlan(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPlanFragmentsOfUnrenderedRoots(t *testing.T) {
+	files := map[string]string{
+		// Kustomize's file loader reads a patch named with an @, which the
+		// render refuses, and a patch named by its absolute path.
+		"refused/kustomization.yaml": "resources: [deployment.yaml]\npatches:\n  - path: patch@v1.yaml\n" +
+			"  - path: ABS/abs.yaml\n  - path: https://example.invalid/remote.yaml\n",
+		"refused/deployment.yaml": "kind: Deployment\n",
+		"refused/patch@v1.yaml":   "kind: Deployment\n",
+		"refused/abs.yaml":        "kind: Deployment\n",
+		// No root reaches a cycle nothing else references.
+		"cycle-a/kustomization.yaml": "resources: [../cycle-b]\npatches:\n  - path: a.yaml\n",
+		"cycle-a/a.yaml":             "kind: Deployment\n",
+		"cycle-b/kustomization.yaml": "resources: [../cycle-a]\npatches:\n  - path: b.yaml\n",
+		"cycle-b/b.yaml":             "kind: Deployment\n",
+	}
+	dir := writeTree(t, files)
+	// The absolute path is only known once the tree is written.
+	k := strings.ReplaceAll(files["refused/kustomization.yaml"], "ABS", filepath.ToSlash(filepath.Join(dir, "refused")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "refused", "kustomization.yaml"), []byte(k), 0o600))
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "refused"), filepath.Join(dir, "cycle-a"), filepath.Join(dir, "cycle-b")}
+	roots := mustPlan(t, dirs, nil, r.BoundedRead(), r.Canonical)
+	got := map[string][]string{}
+	for _, r := range roots {
+		rel, _ := filepath.Rel(dir, r.Dir)
+		require.Equal(t, ReasonPlanSkip, r.Skip, rel)
+		var fragments []string
+		for f := range r.Fragments {
+			frel, _ := filepath.Rel(dir, f)
+			fragments = append(fragments, filepath.ToSlash(frel))
+		}
+		sort.Strings(fragments)
+		got[filepath.ToSlash(rel)] = fragments
+	}
+	require.Equal(t, map[string][]string{
+		"refused": {"refused/abs.yaml", "refused/patch@v1.yaml"},
+		"cycle-a": {"cycle-a/a.yaml", "cycle-b/b.yaml"},
+	}, got)
+}
+
+func TestPlanRecordsUndecodableDirectoriesOfAnUnrenderedRoot(t *testing.T) {
+	dir, roots := planTree(t, map[string]string{
+		"head/kustomization.yaml":  "resources: [../child, https://example.invalid/x.yaml]\n",
+		"child/kustomization.yaml": "resorces: [x.yaml]\n",
+	})
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	// Closure has no node for a kustomization Kustomize cannot decode.
+	require.NotContains(t, roots[0].Closure, filepath.Join(dir, "child"))
+	require.Contains(t, roots[0].Undecoded, filepath.Join(dir, "child"))
+}
+
+func TestPlanRecordsUnreadableDirectoriesOfSkippedRoots(t *testing.T) {
+	// "broken" is not valid YAML: it has no node in a closure, whether a chart
+	// chain or a refused root walks to it.
+	dir, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../top]\n",
+		"top/kustomization.yaml":    "resources: [../broken]\n",
+		"broken/kustomization.yaml": "resources: [unclosed\n",
+		"root/kustomization.yaml":   "resources: [../broken, https://example.invalid/x.yaml]\n",
+	}, "chart")
+	require.Len(t, roots, 2)
+	for _, r := range roots {
+		require.Equal(t, ReasonPlanSkip, r.Skip, r.Dir)
+		require.NotContains(t, r.Closure, filepath.Join(dir, "broken"), r.Dir)
+		require.Contains(t, r.Undecoded, filepath.Join(dir, "broken"), r.Dir)
+	}
+}
+
+func TestPlanChainOnlyAChartEntersIsPlannedOnce(t *testing.T) {
+	// The names sort leaf first, so planning in name order would plan every
+	// node of the chain and keep the nodes below each once more.
+	_, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../c-top]\n",
+		"c-top/kustomization.yaml":  "resources: [../b-mid]\n",
+		"b-mid/kustomization.yaml":  "resources: [../a-leaf]\n",
+		"a-leaf/kustomization.yaml": "resources: [deployment.yaml]\n",
+		"a-leaf/deployment.yaml":    "kind: Deployment\n",
+	}, "chart")
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	require.True(t, strings.HasSuffix(roots[0].Dir, "c-top"), roots[0].Dir)
+	require.Len(t, roots[0].Closure, 3)
 }
 
 func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
