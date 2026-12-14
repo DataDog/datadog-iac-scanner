@@ -236,7 +236,7 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
-// replicas, inputs, generators with their options (the hash is matched apart),
+// replicas, inputs, generators and inflated charts with their options (the hash is matched apart),
 // and metadata of the build itself. Any other field, including one added to
 // the schema later, may rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
@@ -244,6 +244,8 @@ var identitySafe = map[string]bool{
 	"Labels": true, "Images": true, "ImageTags": true, "Replicas": true, "Resources": true, "Components": true,
 	"Bases": true, "ConfigMapGenerator": true, "SecretGenerator": true, "GeneratorOptions": true,
 	"SortOptions": true, "BuildMetadata": true,
+	// Inflated charts add objects of their own and rename none.
+	"HelmCharts": true, "HelmGlobals": true, "HelmChartInflationGenerator": true,
 }
 
 // kustomizationDirs returns the directories the kustomization file at path

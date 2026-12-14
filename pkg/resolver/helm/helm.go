@@ -201,12 +201,19 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	return helmRelease, chartRequested, sources, excluded, locator, nil
 }
 
-// applyKubeVersion sets the Kubernetes version the chart renders against: the
-// one an inflated entry sets, which must parse and which the chart's own
-// constraint is checked against, or the scanner's default, dropping the
-// constraint only when nothing satisfies it. It reports whether it was dropped.
+// applyKubeVersion sets the Kubernetes version the chart renders against. An
+// inflated entry uses the version it sets, which must parse, or the default one,
+// and the chart's own constraint is checked against it. A scan picks a version
+// the constraint accepts, dropping the constraint when nothing satisfies it. It
+// reports whether it was dropped.
 func applyKubeVersion(client *action.Install, ch *chart.Chart, inflation *Inflation) (dropped bool, err error) {
-	if inflation != nil && inflation.KubeVersion != "" {
+	if inflation != nil {
+		// As `helm template`: the version the entry sets or the default one, and
+		// the chart's own constraint is checked against it, never adjusted.
+		if inflation.KubeVersion == "" {
+			client.KubeVersion = dryRunKubeVersion()
+			return false, nil
+		}
 		client.KubeVersion, err = chartutil.ParseKubeVersion(inflation.KubeVersion)
 		return false, err
 	}

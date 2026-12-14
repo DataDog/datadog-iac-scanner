@@ -5254,3 +5254,53 @@ func TestRenderHelmChartsConfined(t *testing.T) {
 	require.Len(t, res.Documents, 1)
 	require.NotContains(t, string(res.Documents[0].Content), "leaked")
 }
+
+// TestRenderHelmChartsAsKustomizeBuilds refuses what Kustomize and helm build
+// differently: a chart whose own kubeVersion constraint the default version
+// does not satisfy, a generator merging into an object only a chart makes, and
+// an abandoned render that would go on inflating.
+func TestRenderHelmChartsAsKustomizeBuilds(t *testing.T) {
+	t.Run("the default version is checked against the chart's constraint", func(t *testing.T) {
+		_, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "kubeVersion: '<1.20.0'\n"})), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonRenderError, re.Reason)
+	})
+	cm := map[string]string{"o/charts/web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: made\n"}
+	t.Run("a generator merging into a chart's object", func(t *testing.T) {
+		_, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: made\n    behavior: merge\n    literals:\n      - A=b\n", cm)), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonRenderError, re.Reason)
+	})
+	t.Run("a generator merging into another object renders", func(t *testing.T) {
+		files := helmTree("resources:\n  - base.yaml\nhelmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: base\n    behavior: merge\n    literals:\n      - A=b\n", cm)
+		files["o/base.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n"
+		_, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+	})
+	t.Run("an ended context starts no chart", func(t *testing.T) {
+		dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", nil))
+		k, err := decodeKustomization([]byte("helmCharts:\n  - name: web\n"))
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r := NewRenderer(vfs.Default(), dir, 5<<20)
+		a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: ctx}
+		_, err = a.inflateCharts(k, filepath.Join(dir, "o"), "")
+		require.ErrorIs(t, err, errRefused)
+		require.Equal(t, ReasonTimeout, a.reason)
+	})
+	t.Run("siblings of a chart keep their source document", func(t *testing.T) {
+		files := helmTree("resources:\n  - own.yaml\nhelmCharts:\n  - name: web\n", nil)
+		files["o/own.yaml"] = strings.Replace(deployment, "name: web", "name: own", 1)
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		for _, d := range res.Documents {
+			if d.Kustomize.RenderedName == "own" {
+				require.GreaterOrEqual(t, d.SourceDocumentIndex, 0)
+			}
+		}
+	})
+}

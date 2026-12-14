@@ -131,6 +131,11 @@ func (a *adapter) inflateCharts(k *types.Kustomization, dir, inherited string) (
 	served.Resources = append([]string(nil), k.Resources...)
 	for i := range k.HelmCharts {
 		c := &k.HelmCharts[i]
+		// The render's deadline ends the work of a render that was abandoned.
+		if a.ctx != nil && a.ctx.Err() != nil {
+			a.refuse(ReasonTimeout)
+			return nil, errRefused
+		}
 		manifest, err := a.inflateChart(c, dir, chartHome, a.chartNamespace(c, k, inherited))
 		if err != nil {
 			return nil, err
@@ -138,6 +143,10 @@ func (a *adapter) inflateCharts(k *types.Kustomization, dir, inherited string) (
 		out.charts = append(out.charts, inflatedChart{name: c.Name, manifest: manifest,
 			unique: countChartsNamed(k, c.Name) == 1})
 		served.Resources = append(served.Resources, inflatedFileName(i))
+	}
+	if a.mergesIntoCharts(k, out.charts) {
+		a.refuse(ReasonRenderError)
+		return nil, errRefused
 	}
 	content, err := yaml.Marshal(&served)
 	if err != nil {
@@ -383,4 +392,38 @@ func countChartsNamed(k *types.Kustomization, name string) int {
 		}
 	}
 	return n
+}
+
+// mergesIntoCharts reports whether a generator of k merges into or replaces an
+// object a chart makes. Kustomize runs the generators before it inflates, so
+// it finds no such object and fails the build; the scanner builds nothing it
+// would not.
+func (a *adapter) mergesIntoCharts(k *types.Kustomization, charts []inflatedChart) bool {
+	changes := func(behavior string) bool { return behavior == valuesMergeMerge || behavior == valuesMergeReplace }
+	var wanted []string
+	for i := range k.ConfigMapGenerator {
+		if changes(k.ConfigMapGenerator[i].Behavior) {
+			wanted = append(wanted, "ConfigMap/"+k.ConfigMapGenerator[i].Name)
+		}
+	}
+	for i := range k.SecretGenerator {
+		if changes(k.SecretGenerator[i].Behavior) {
+			wanted = append(wanted, "Secret/"+k.SecretGenerator[i].Name)
+		}
+	}
+	if len(wanted) == 0 {
+		return false
+	}
+	for _, chart := range charts {
+		resources, err := resourceFactory.SliceFromBytes(chart.manifest)
+		if err != nil {
+			return true
+		}
+		for _, r := range resources {
+			if slices.Contains(wanted, r.GetKind()+"/"+r.GetName()) {
+				return true
+			}
+		}
+	}
+	return false
 }
