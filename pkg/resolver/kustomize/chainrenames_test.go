@@ -157,6 +157,14 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 			},
 			kind: "Ingress",
 		},
+		"an annotation selector beside a generator that cannot hash": {
+			files: map[string]string{
+				"o/ing.yaml": ingress,
+				"o/kustomization.yaml": "resources: [ing.yaml]\nsecretGenerator:\n- name: s\n  literals: [a=b]\n" +
+					"  options: {disableNameSuffixHash: true}\n" + authSecret("s"),
+			},
+			kind: "Ingress", want: []string{"spec.ingressClassName set o/kustomization.yaml:11 root"},
+		},
 		"a label selector under a prefix and a generator": {
 			files: tree(map[string]string{
 				"base/deploy.yaml": strings.Replace(deploy, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1),
