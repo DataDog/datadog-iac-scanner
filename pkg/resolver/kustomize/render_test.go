@@ -4810,3 +4810,16 @@ func TestUniqueNames(t *testing.T) {
 	}
 	require.Equal(t, []string{"", "b", "", "", "", "", ""}, uniqueNames(list))
 }
+
+func TestRenderDropsTheDecodedDocumentsOfARender(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Documents)
+	require.Empty(t, r.nodes, "the documents decoded for one render are not kept for the next")
+}

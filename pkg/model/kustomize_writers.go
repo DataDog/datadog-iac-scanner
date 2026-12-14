@@ -2,6 +2,9 @@ package model
 
 import "strings"
 
+// imageKey is the key of an image reference.
+const imageKey = "image"
+
 // KustomizeWriters records which fields of a rendered document the transformers
 // above its source may have written, from the kustomizations between the render
 // root and the file that loaded the source. It is deliberately coarse: it says
@@ -28,7 +31,7 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	}
 	last, metadata, annotated := pathFlags(path)
 	switch {
-	case w.Images && last == "image":
+	case w.Images && (last == imageKey || isImageReference(path)):
 		return true
 	case w.Replicas && last == "replicas":
 		return true
@@ -40,6 +43,19 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 		return true
 	}
 	return w.Metadata && metadata
+}
+
+// isImageReference reports whether path ends in the reference of an image
+// volume, which the images transformer rewrites as it does a container's image.
+func isImageReference(path SourcePath) bool {
+	var keys []string
+	for _, segment := range path {
+		if !segment.IsIndex {
+			keys = append(keys, segment.Key)
+		}
+	}
+	n := len(keys)
+	return n >= 2 && keys[n-1] == "reference" && keys[n-2] == imageKey
 }
 
 // isNameReference reports whether key holds the name of an object: name, and

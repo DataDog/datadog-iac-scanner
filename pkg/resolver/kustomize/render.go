@@ -220,6 +220,13 @@ func (r *Renderer) Kustomization(path string) (*types.Kustomization, bool) {
 	return k, ok && k != nil
 }
 
+// dropNodes drops the decoded documents of the render that ended.
+func (r *Renderer) dropNodes() {
+	r.mu.Lock()
+	r.nodes = map[string][]*yaml.Node{}
+	r.mu.Unlock()
+}
+
 // Release drops the cached source bytes.
 func (r *Renderer) Release() {
 	r.cache.mu.Lock()
@@ -379,6 +386,8 @@ func (r *Renderer) completeRender(
 	}
 	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs}
 	mapStart := time.Now()
+	// The documents decoded for the objects of one render are not kept for the next.
+	defer r.dropNodes()
 	if err := r.mapResources(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the
 		// phase deadline or once the scan is canceled, stop rendering.

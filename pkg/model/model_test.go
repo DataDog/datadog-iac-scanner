@@ -347,6 +347,10 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.True(t, KustomizeWriters{Any: true}.MayWrite(nil))
 
 	require.True(t, KustomizeWriters{Images: true}.MayWrite(image))
+	volume := append(keys("spec", "template", "spec", "volumes"), PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "image"})
+	require.True(t, KustomizeWriters{Images: true}.MayWrite(append(volume, PathSegment{Key: "reference"})), "an image volume's reference")
+	require.False(t, KustomizeWriters{Images: true}.MayWrite(append(keys("spec", "template", "spec", "volumes"), PathSegment{Index: 0, IsIndex: true},
+		PathSegment{Key: "reference"})), "a reference that is not an image's")
 	require.False(t, KustomizeWriters{Images: true}.MayWrite(privileged))
 	require.True(t, KustomizeWriters{Replicas: true}.MayWrite(keys("spec", "replicas")))
 	require.False(t, KustomizeWriters{Replicas: true}.MayWrite(privileged))
