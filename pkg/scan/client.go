@@ -154,6 +154,8 @@ type Client struct {
 	// reportFilter is chartFilter plus the files discovery skipped by .gitignore;
 	// it drops findings reported on such files.
 	reportFilter *provider.PathFilter
+	// planDirFiles are the files under --plan-dir, which no path filter or .gitignore drops.
+	planDirFiles []string
 	contentCache map[string][]byte
 	// inventory is set while a scan that asked for an inventory runs.
 	inventory *inventoryRun
