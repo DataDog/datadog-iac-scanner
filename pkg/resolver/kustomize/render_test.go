@@ -4890,3 +4890,32 @@ func TestApplyImageRecovers(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "nginx:latest", got)
 }
+
+func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	kust, source := filepath.Join(dir, "o", "kustomization.yaml"), filepath.Join(dir, "base", "deploy.yaml")
+	// The files as a render serves them.
+	r.cache.files[kust] = []byte("resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n")
+	r.cache.files[source] = []byte(identityDeployment)
+	k := &types.Kustomization{Images: []types.Image{{Name: "nginx", NewTag: "1.2"}}}
+	var rendered map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(strings.Replace(identityDeployment, "image: nginx", "image: nginx:1.2", 1)), &rendered))
+	// The patches' nodes, short of the bound by room, on another field.
+	writer := func(room int) *patchWriter {
+		out := &model.KustomizePatches{Sources: map[string]*model.KustomizePatchSource{}}
+		for i := 0; i < maxPatchNodes-room; i++ {
+			out.Nodes = append(out.Nodes, model.KustomizePatchNode{
+				Path: []model.KustomizePatchStep{{Key: "metadata"}, {Key: "labels"}, {Key: fmt.Sprint(i)}}, Kind: model.PatchSet, Group: 1,
+			})
+		}
+		return &patchWriter{r: r, sources: out.Sources, lines: map[string][]string{}, out: out, rendered: rendered,
+			object: sourceRef{r: r, file: source, index: 0}}
+	}
+	w := writer(1)
+	require.True(t, w.transformers(kust, k).images, "the image's node fits")
+	require.Len(t, w.out.Nodes, maxPatchNodes)
+	w = writer(0)
+	require.False(t, w.transformers(kust, k).images, "past the bound, the images are not followed")
+	require.Len(t, w.out.Nodes, maxPatchNodes, "and the patches keep theirs")
+}

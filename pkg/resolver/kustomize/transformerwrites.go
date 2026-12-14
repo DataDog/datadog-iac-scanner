@@ -116,7 +116,7 @@ func (w *patchWriter) replicas(path string, replicas []types.Replica, entries *r
 		return false
 	}
 	spec, _ := w.rendered["spec"].(map[string]any)
-	if fmt.Sprint(spec["replicas"]) != fmt.Sprint(replicas[last].Count) {
+	if fmt.Sprint(spec["replicas"]) != fmt.Sprint(replicas[last].Count) || len(w.out.Nodes) >= maxPatchNodes {
 		return false
 	}
 	w.group++
@@ -162,8 +162,9 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 		return false
 	}
 	var nodes []model.KustomizePatchNode
+	lists := map[*yaml.Node]*listNames{}
 	for _, leaf := range leaves {
-		steps, value, ok := w.sourceImage(doc, leaf, patched)
+		steps, value, ok := w.sourceImage(doc, leaf, patched, lists)
 		if !ok {
 			return false
 		}
@@ -186,6 +187,11 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 			Root:  true,
 		})
 	}
+	// Past the bound on an object's nodes, the images are not followed; the
+	// patches keep theirs.
+	if len(w.out.Nodes)+len(nodes) > maxPatchNodes {
+		return false
+	}
 	w.group += len(nodes)
 	w.out.Nodes = append(w.out.Nodes, nodes...)
 	return true
@@ -196,8 +202,8 @@ func (w *patchWriter) images(path string, images []types.Image, entries *rootEnt
 // located by. An element with a name of its own is found by it, wherever a
 // patch moved it; one without is found by position, unless a patch may have
 // moved the elements of its list.
-func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchStep,
-	patched *model.KustomizePatches) (steps []model.KustomizePatchStep, value string, ok bool) {
+func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchStep, patched *model.KustomizePatches,
+	lists map[*yaml.Node]*listNames) (steps []model.KustomizePatchStep, value string, ok bool) {
 	at, node := any(w.rendered), doc
 	if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
 		node = node.Content[0]
@@ -207,25 +213,8 @@ func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchSte
 			m, _ := at.(map[string]any)
 			at, node = m[step.Key], mappingValue(node, step.Key)
 			steps = appendStep(steps, step)
-		} else {
-			list, _ := at.([]any)
-			if node == nil || node.Kind != yaml.SequenceNode || step.Index >= len(list) {
-				return nil, "", false
-			}
-			index := step.Index
-			if name := uniqueNames(list)[step.Index]; name != "" {
-				index = namedItem(node, name)
-				steps = appendStep(steps, model.KustomizePatchStep{Kind: model.PatchElement, Index: step.Index, Key: name})
-			} else {
-				if patched.Reorders(steps) {
-					return nil, "", false
-				}
-				steps = appendStep(steps, step)
-			}
-			if index < 0 || index >= len(node.Content) {
-				return nil, "", false
-			}
-			at, node = list[step.Index], node.Content[index]
+		} else if at, node, steps, ok = sourceElement(at, node, step, steps, patched, lists); !ok {
+			return nil, "", false
 		}
 		if node == nil {
 			return nil, "", false
@@ -237,18 +226,63 @@ func (w *patchWriter) sourceImage(doc *yaml.Node, leaf []model.KustomizePatchSte
 	return steps, node.Value, true
 }
 
-// namedItem returns the position of the only element of seq named name, or -1.
-func namedItem(seq *yaml.Node, name string) int {
-	found := -1
+// sourceElement follows step, a position in the rendered list at, into the
+// source list node: by the element's name when it has one of its own, else by
+// its position.
+func sourceElement(at any, node *yaml.Node, step model.KustomizePatchStep, steps []model.KustomizePatchStep,
+	patched *model.KustomizePatches, lists map[*yaml.Node]*listNames) (any, *yaml.Node, []model.KustomizePatchStep, bool) {
+	list, _ := at.([]any)
+	if node == nil || node.Kind != yaml.SequenceNode || step.Index >= len(list) {
+		return nil, nil, nil, false
+	}
+	names := lists[node]
+	if names == nil {
+		names = &listNames{rendered: uniqueNames(list), source: itemsByName(node)}
+		lists[node] = names
+	}
+	index := step.Index
+	if name := names.rendered[step.Index]; name != "" {
+		index = -1
+		if i, ok := names.source[name]; ok {
+			index = i
+		}
+		steps = appendStep(steps, model.KustomizePatchStep{Kind: model.PatchElement, Index: step.Index, Key: name})
+	} else {
+		if patched.Reorders(steps) {
+			return nil, nil, nil, false
+		}
+		steps = appendStep(steps, step)
+	}
+	if index < 0 || index >= len(node.Content) {
+		return nil, nil, nil, false
+	}
+	return list[step.Index], node.Content[index], steps, true
+}
+
+// listNames are the names of the elements of a list of the object, rendered
+// and in its source, indexed once for all the images in it.
+type listNames struct {
+	// rendered is the name of each rendered element when no other has it.
+	rendered []string
+	// source is the position of each name only one source element has.
+	source map[string]int
+}
+
+// itemsByName returns the position of each name only one element of seq has.
+func itemsByName(seq *yaml.Node) map[string]int {
+	positions, counts := map[string]int{}, map[string]int{}
 	for i, item := range seq.Content {
-		if n := mappingValue(item, "name"); n != nil && n.Kind == yaml.ScalarNode && n.Value == name {
-			if found >= 0 {
-				return -1
-			}
-			found = i
+		if n := mappingValue(item, "name"); n != nil && n.Kind == yaml.ScalarNode {
+			positions[n.Value] = i
+			counts[n.Value]++
 		}
 	}
-	return found
+	for name, count := range counts {
+		if count > 1 {
+			delete(positions, name)
+		}
+	}
+	return positions
 }
 
 // replayImage applies the entries in order to value, the image at leaf of the
