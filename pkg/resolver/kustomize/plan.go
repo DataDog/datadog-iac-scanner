@@ -40,6 +40,9 @@ type kustomizationRefs struct {
 	// generated are the files handed to a configMapGenerator or secretGenerator,
 	// and the env files of one: their contents become data of a generated object.
 	generated []string
+	// helm are the paths a helmCharts entry reads: the chart home and its values
+	// files. Charts themselves are read by the Helm renderer, not planned.
+	helm []string
 }
 
 // refsOf returns the entries of k that load files. A patchesStrategicMerge
@@ -63,6 +66,13 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	}
 	for _, r := range k.Replacements {
 		refs.fragments = append(refs.fragments, r.Path)
+	}
+	if k.HelmGlobals != nil && k.HelmGlobals.ChartHome != "" {
+		refs.helm = append(refs.helm, k.HelmGlobals.ChartHome)
+	}
+	for i := range k.HelmCharts {
+		refs.helm = append(refs.helm, k.HelmCharts[i].ValuesFile)
+		refs.helm = append(refs.helm, k.HelmCharts[i].AdditionalValuesFiles...)
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, kind)
@@ -400,12 +410,11 @@ func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
 	return &k, true
 }
 
-// runsPlugins reports whether k, as FixKustomization leaves it (with
-// helmChartInflationGenerator folded into helmCharts), runs generators,
-// transformers, validators or Helm: their configurations can load any file
-// and make objects of it.
+// runsPlugins reports whether k runs generators, transformers or validators:
+// their configurations can load any file and make objects of it. Helm charts
+// are not plugins here: the renderer inflates them itself (see inflate).
 func runsPlugins(k *types.Kustomization) bool {
-	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0 || len(k.HelmCharts) > 0
+	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that

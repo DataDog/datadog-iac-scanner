@@ -118,7 +118,7 @@ func chartKubeVersionConstraint(ch *chart.Chart) string {
 //
 // nolint:gocritic
 func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chartIndex, attach bool, client *action.Install,
-	valueOpts *values.Options, marks *invocationMarks) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
+	valueOpts *values.Options, marks *invocationMarks, inflation *Inflation) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
 	contextLogger := logger.FromContext(ctx)
 	defer logger.SilenceStdLog()()
 
@@ -127,10 +127,15 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	// The release name is fixed in newClient and the chart path is local, so
 	// LocateChart's disk stat and repository resolution is unnecessary.
 
-	p := getter.All(settings)
-	vals, err := valueOpts.MergeValues(p)
-	if err != nil {
-		return nil, nil, nil, []string{}, nil, err
+	var vals map[string]interface{}
+	if inflation != nil {
+		vals = inflation.Values
+	} else {
+		var err error
+		vals, err = valueOpts.MergeValues(getter.All(settings))
+		if err != nil {
+			return nil, nil, nil, []string{}, nil, err
+		}
 	}
 	contextLogger.Debug().Msgf("Merged helm values successfully, values count: %d", len(vals))
 
@@ -161,10 +166,16 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
-	sources := setID(chartRequested, marks)
+	sources := stampedSources{}
+	if inflation == nil {
+		sources = setID(chartRequested, marks)
+	}
 
 	client.ReleaseName = defaultReleaseNameFor(chartRequested.Name())
 	client.Namespace = releaseNamespace
+	if inflation != nil {
+		inflation.configure(client)
+	}
 	failed := func(err error) error { return renderFailure(chartRequested.Name(), err) }
 
 	if instErr := checkIfInstallable(chartRequested); instErr != nil {
@@ -187,13 +198,17 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 		if dropConstraint {
 			chartRequested.Metadata.KubeVersion = ""
 		}
-		sources = setID(chartRequested, marks)
+		if inflation == nil {
+			sources = setID(chartRequested, marks)
+		}
 		helmRelease, err = client.Run(chartRequested, vals)
 	}
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, failed(err)
 	}
-	helmRelease.Manifest = withHooks(helmRelease)
+	if inflation == nil || !inflation.SkipHooks {
+		helmRelease.Manifest = withHooks(helmRelease)
+	}
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))

@@ -221,6 +221,7 @@ func (r *Renderer) Kustomization(path string) (*types.Kustomization, bool) {
 func (r *Renderer) Release() {
 	r.cache.mu.Lock()
 	r.cache.files = map[string][]byte{}
+	r.cache.inflated, r.cache.inflatedFiles = nil, nil
 	r.cache.mu.Unlock()
 	r.mu.Lock()
 	r.docs = map[string][]sourceDoc{}
@@ -294,7 +295,7 @@ func (r *Renderer) Render(ctx context.Context, root string, closure map[string]A
 		budget = r.timeout
 	}
 	deadline := time.Now().Add(budget)
-	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
+	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: ctx}
 	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
 	if err != nil {
 		return nil, err
@@ -441,6 +442,14 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 		reason := a.reason
 		if reason == "" {
 			reason = ReasonMissingFile
+		}
+		return "", &RenderError{Reason: reason}
+	}
+	a.recordLoadedDir(kustFile, root)
+	if content, err = a.inflate(kustFile, content); err != nil {
+		reason := a.reason
+		if reason == "" {
+			reason = ReasonRenderError
 		}
 		return "", &RenderError{Reason: reason}
 	}

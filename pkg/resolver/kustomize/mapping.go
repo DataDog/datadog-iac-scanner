@@ -340,6 +340,15 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 	case origin != nil && origin.Path != "" && origin.Repo == "":
 		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
 		doc.FileName = r.canonical(originPath)
+		if chart, ok := r.cache.inflatedFileAt(doc.FileName); ok {
+			// An object of an inflated chart is generated: it has no source file,
+			// and answers at the helmCharts entry that makes it.
+			doc.FileName = chart.kustomization
+			attr.SourcePaths = []string{chart.kustomization}
+			attr.Generator = &model.KustomizeGenerator{Kind: helmGeneratorKind, Name: chart.chart}
+			attr.SourceName, attr.SourceNamespace = attr.RenderedName, attr.RenderedNamespace
+			return
+		}
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
 		doc.SourceDocumentIndex = idx
