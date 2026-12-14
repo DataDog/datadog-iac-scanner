@@ -350,8 +350,11 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 		"apiVersion: apps/v1", "kind: Deployment", "metadata:", "  name: other", // 19-22
 		"spec:", "  template:", "    spec:", "      containers:", // 23-26
 		"        - name: web", "          securityContext:", "            privileged: false", // 27-29
+		"---", "apiVersion: rbac.authorization.k8s.io/v1", "kind: RoleBinding", "metadata:", "  name: rb", // 30-34
+		"subjects:", "  - kind: Group", "    name: devs", // 35-37
 		"",
 	}, "\n")
+	hashed := &model.KustomizeObjects{Renames: &model.KustomizeRenames{Hashes: true}}
 	privileged := "metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.securityContext.privileged"
 	image := "metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}.image"
 	for name, tc := range map[string]struct {
@@ -361,22 +364,32 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 		sourceName string
 		want       int
 		exact      bool
+		objects    *model.KustomizeObjects
 	}{
-		"unwritten field of the second document":               {privileged, 1, model.KustomizeWriters{}, "web", 16, true},
-		"a field no transformer here can write":                {privileged, 1, model.KustomizeWriters{Images: true, Replicas: true}, "web", 16, true},
-		"a field a patch could have written":                   {privileged, 1, model.KustomizeWriters{Any: true}, "web", 6, false},
-		"the image under an images transformer":                {image, 1, model.KustomizeWriters{Images: true}, "web", 6, false},
-		"a field absent from the source, as a scan reports it": {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{}, "web", 10, true},
-		"a field absent from the source, patched":              {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{Any: true}, "web", 6, false},
-		"the same key in the third document":                   {strings.ReplaceAll(privileged, "dev-web", "dev-other"), 2, model.KustomizeWriters{}, "other", 29, true},
-		"another document's field is never borrowed":           {"metadata.name={{dev-first}}.spec.template.spec.containers.name={{web}}.securityContext.privileged", 0, model.KustomizeWriters{}, "first", 1, false},
-		"object not mapped to a source document":               {privileged, -1, model.KustomizeWriters{}, "web", 1, false},
-		"a name under a name transformer":                      {"metadata.name={{dev-web}}", 1, model.KustomizeWriters{Names: true}, "web", 6, false},
+		"unwritten field of the second document":               {privileged, 1, model.KustomizeWriters{}, "web", 16, true, nil},
+		"a field no transformer here can write":                {privileged, 1, model.KustomizeWriters{Images: true, Replicas: true}, "web", 16, true, nil},
+		"a field a patch could have written":                   {privileged, 1, model.KustomizeWriters{Any: true}, "web", 6, false, nil},
+		"the image under an images transformer":                {image, 1, model.KustomizeWriters{Images: true}, "web", 6, false, nil},
+		"a field absent from the source, as a scan reports it": {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{}, "web", 10, true, nil},
+		"a field absent from the source, patched":              {"metadata.name={{dev-web}}.spec.hostNetwork", 1, model.KustomizeWriters{Any: true}, "web", 6, false, nil},
+		"the same key in the third document":                   {strings.ReplaceAll(privileged, "dev-web", "dev-other"), 2, model.KustomizeWriters{}, "other", 29, true, nil},
+		"another document's field is never borrowed":           {"metadata.name={{dev-first}}.spec.template.spec.containers.name={{web}}.securityContext.privileged", 0, model.KustomizeWriters{}, "first", 1, false, nil},
+		"object not mapped to a source document":               {privileged, -1, model.KustomizeWriters{}, "web", 1, false, nil},
+		"a name under a name transformer":                      {"metadata.name={{dev-web}}", 1, model.KustomizeWriters{Names: true}, "web", 6, false, nil},
+		"a container selected beside a generator's hash": {
+			"metadata.name={{dev-web}}.spec.template.spec.containers.name={{web}}", 1, model.KustomizeWriters{Names: true}, "web", 14, true, hashed,
+		},
+		"a subject selected by kind beside a generator's hash": {
+			"metadata.name={{dev-rb}}.subjects.kind={{Group}}", 3, model.KustomizeWriters{Names: true}, "rb", 36, true, hashed,
+		},
+		"a subject selected by a hashed name": {
+			"metadata.name={{dev-rb}}.subjects.name={{devs-5h2m7c9bdk}}", 3, model.KustomizeWriters{Names: true}, "rb", 31, false, hashed,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			file := &model.FileMetadata{FilePath: "base/all.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE,
 				SourceDocumentIndex: tc.index, Kustomize: &model.KustomizeAttribution{Kind: "Deployment", SourceName: tc.sourceName,
-					RenderedName: "dev-" + tc.sourceName, Writers: tc.writers}}
+					RenderedName: "dev-" + tc.sourceName, Writers: tc.writers, Objects: tc.objects}}
 			got := NewDetectLine(3).DetectLine(context.Background(), file, tc.key)
 			require.Equal(t, tc.want, got.Line)
 			require.Equal(t, "base/all.yaml", got.ResolvedFile)

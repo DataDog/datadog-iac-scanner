@@ -116,6 +116,8 @@ type Result struct {
 	RunNs, MapNs time.Duration
 	// graphSteps counts the steps the load graph walks took.
 	graphSteps int
+	// inflated are the manifests of the charts the render inflated.
+	inflated map[string][]byte
 }
 
 // Renderer renders the kustomizations of one scan. Its methods are safe for
@@ -389,7 +391,7 @@ func (r *Renderer) completeRender(
 		}
 		return nil, &RenderError{Reason: reason}
 	}
-	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs}
+	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual}
 	mapStart := time.Now()
 	// The documents decoded for the objects of one render are not kept for the next.
 	defer r.dropNodes()

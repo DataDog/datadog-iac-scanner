@@ -1917,7 +1917,7 @@ func TestRenderIdentityMixedGeneratorSettings(t *testing.T) {
 			require.Equal(t, "/ConfigMap|b|"+names.literal, first["b"])
 			require.Equal(t, first["b"], second["b"])
 			for _, id := range []string{first["a"], second["a"]} {
-				require.NotRegexp(t, hashSuffix, id, "the content hash must not reach the identity")
+				require.NotRegexp(t, model.KustomizeHashSuffix, id, "the content hash must not reach the identity")
 			}
 			if names.hashed == "app-config" {
 				require.Equal(t, "/ConfigMap|a|app-config", first["a"])
@@ -3144,7 +3144,7 @@ func namedGeneratedIDs(t *testing.T, files map[string]string, literal ...string)
 		}
 		name := d.Kustomize.RenderedName
 		if !slices.Contains(literal, name) {
-			name = hashSuffix.ReplaceAllString(name, "")
+			name = model.KustomizeHashSuffix.ReplaceAllString(name, "")
 		}
 		ids[d.Kustomize.Kind+":"+d.Kustomize.RenderedNamespace+"/"+name] = d.Kustomize.ResourceID
 	}
@@ -3569,37 +3569,52 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the names objects may have been renamed to", func(t *testing.T) {
-		sa := map[string]string{
-			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
-			"base/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n  annotations:\n" +
-				"    internal.config.kubernetes.io/previousNames: old\n    internal.config.kubernetes.io/previousNamespaces: default\n" +
-				"    internal.config.kubernetes.io/previousKinds: ServiceAccount\n",
-		}
-		renamedIn := func(overlay string, extra map[string]string) map[string]bool {
-			res, err := render(t, writeTree(t, with(overlay, extra)), "o")
+	t.Run("how names may have been renamed", func(t *testing.T) {
+		identity := "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n" +
+			"    internal.config.kubernetes.io/previousNamespaces: default\n    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
+		formsOf := func(files map[string]string) (*Result, *model.KustomizeRenames) {
+			res, err := render(t, writeTree(t, files), "o")
 			require.NoError(t, err)
-			return res.Documents[0].Kustomize.Objects.Renamed
+			return res, res.Documents[0].Kustomize.Objects.Renames
 		}
-		renamed := renamedIn("namePrefix: dev-\nconfigMapGenerator:\n- name: plain\n  literals: [A=b]\n"+
-			"  options: {disableNameSuffixHash: true}\n", nil)
-		require.Equal(t, map[string]bool{"dev-web": true, "dev-plain": true}, renamed, "prefixed")
-		renamed = renamedIn("configMapGenerator:\n- name: plain\n  literals: [A=b]\n  options: {disableNameSuffixHash: true}\n", nil)
-		require.Empty(t, renamed, "an entry that does not hash keeps its name")
-		res, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\n    releaseName: r\n", nil)), "o")
-		require.NoError(t, err)
-		require.Equal(t, map[string]bool{"r-web": true}, res.Documents[0].Kustomize.Objects.Renamed,
-			"a chart's object has no known name before the build")
-		renamed = renamedIn("", map[string]string{
-			"base/kustomization.yaml": "resources: [deploy.yaml, list.yaml]\n",
-			"base/list.yaml":          "apiVersion: v1\nkind: ConfigMapList\nitems:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata:\n      name: item\n",
+		_, forms := formsOf(with("namePrefix: dev-\nnameSuffix: -x\nconfigMapGenerator:\n- name: plain\n  literals: [A=b]\n"+
+			"  options: {disableNameSuffixHash: true}\n", nil))
+		require.Equal(t, &model.KustomizeRenames{Prefixes: []string{"dev-"}, Suffixes: []string{"-x"}}, forms)
+		_, forms = formsOf(with("configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", nil))
+		require.Equal(t, &model.KustomizeRenames{Hashes: true}, forms)
+		_, forms = formsOf(with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+			"base/sa.yaml":            "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n" + identity,
+		}))
+		require.True(t, forms.PreviousNames, "a source declaring a previous name")
+		_, forms = formsOf(helmTree("helmCharts:\n  - name: web\n    releaseName: r\n", map[string]string{
+			"o/charts/web/templates/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: kept\n" + identity,
+		}))
+		require.True(t, forms.PreviousNames, "a chart's object declaring a previous name")
+
+		// Kustomize rewrites the reference to a hashed Secret, then drops the
+		// Secret as local configuration: the new name is still a renamed one.
+		res, forms := formsOf(map[string]string{
+			"o/kustomization.yaml": "resources: [ing.yaml]\nsecretGenerator:\n- name: tls\n  literals: [a=b]\n" +
+				"  options:\n    annotations: {config.kubernetes.io/local-config: \"true\"}\n",
+			"o/ing.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: i\nspec:\n  tls:\n  - secretName: tls\n",
 		})
-		require.True(t, renamed["item"], "an object matched to no source document")
-		renamed = renamedIn("configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", sa)
-		require.False(t, renamed["web"], "the Deployment keeps its source name")
-		require.True(t, renamed["kept"], "a source declaring a previous name")
-		require.Len(t, renamed, 2, "and the hashed ConfigMap: %v", renamed)
+		require.Len(t, res.Documents, 1, "the Secret is dropped")
+		var ing struct {
+			Spec struct {
+				TLS []struct {
+					SecretName string `yaml:"secretName"`
+				} `yaml:"tls"`
+			} `yaml:"spec"`
+		}
+		require.NoError(t, yaml.Unmarshal(res.Documents[0].Content, &ing))
+		rewritten := ing.Spec.TLS[0].SecretName
+		require.NotEqual(t, "tls", rewritten)
+		require.True(t, forms.Hashes)
+		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
+		require.False(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo("tls"))
 	})
+
 	t.Run("transformers that write any field", func(t *testing.T) {
 		for name, overlay := range map[string]string{
 			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",

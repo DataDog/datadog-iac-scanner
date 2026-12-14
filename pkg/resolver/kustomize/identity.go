@@ -3,15 +3,12 @@ package kustomize
 import (
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strconv"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"sigs.k8s.io/kustomize/api/hasher"
 	"sigs.k8s.io/kustomize/api/resource"
 )
-
-// hashSuffix is the content hash Kustomize appends to generated objects.
-var hashSuffix = regexp.MustCompile(`-[2456789bcdfghkmt]{10}$`)
 
 const (
 	configMapGeneratorID = "ConfigMapGenerator"
@@ -94,7 +91,7 @@ func contentHashRemoved(rs *resource.Resource, use hashUse) string {
 	if !use.on {
 		return name
 	}
-	stripped := hashSuffix.ReplaceAllString(name, "")
+	stripped := model.KustomizeHashSuffix.ReplaceAllString(name, "")
 	if stripped == "" || stripped == name {
 		return name
 	}

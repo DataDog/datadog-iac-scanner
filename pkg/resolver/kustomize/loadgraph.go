@@ -41,9 +41,10 @@ type loadGraph struct {
 	children    map[string][]string
 	// steps counts the entries, kustomization probes and walks taken.
 	steps int
-	// renames is what the kustomizations of the render may rename, once
-	// renamesKnown; see renderRenames.
+	// renames is what the kustomizations of the render may rename, and
+	// renameForms how, nil when unknown, once renamesKnown; see renderRenames.
 	renames      model.KustomizeWriters
+	renameForms  *model.KustomizeRenames
 	renamesKnown bool
 	// listed are the files and directories each kustomization's entries name,
 	// and entryOf maps every kustomization and file the walk reaches past the

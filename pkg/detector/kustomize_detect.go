@@ -39,7 +39,9 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	start := documents[index].Line
 	fallback := sourceFallback(file, start)
 	path, selector := searchKeyFields(searchKey)
-	if a.Writers.MayWrite(path) || selector != nil && a.Writers.MayWriteValue(selector.field, selector.value, a.Objects) {
+	// A selected field holds its parent's path: the parent is checked through it.
+	if selector == nil && a.Writers.MayWrite(path) ||
+		selector != nil && a.Writers.MayWriteValue(selector.field, selector.value, a.Objects) {
 		return fallback
 	}
 	verdict, node := a.Patches.Locate(searchKeySteps(searchKey))

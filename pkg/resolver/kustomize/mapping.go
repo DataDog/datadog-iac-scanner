@@ -96,17 +96,15 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if err := r.assignResourceIDs(res, m.Resources(), expired); err != nil {
 		return err
 	}
-	objects := &model.KustomizeObjects{Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renamed: map[string]bool{}}
+	objects := &model.KustomizeObjects{
+		Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renames: r.renameForms(g, res),
+	}
 	for i := range res.Documents {
-		d := &res.Documents[i]
-		attribution := d.Kustomize
+		attribution := res.Documents[i].Kustomize
 		objects.Objects = append(objects.Objects, model.KustomizeObject{
 			Kind: attribution.Kind, Namespace: attribution.RenderedNamespace,
 			Name: attribution.RenderedName, ResourceID: attribution.ResourceID,
 		})
-		if mayBeRenamed(r, d) {
-			objects.Renamed[attribution.RenderedName] = true
-		}
 	}
 	for i := range res.Documents {
 		res.Documents[i].Kustomize.Objects = objects
@@ -117,15 +115,29 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	return nil
 }
 
-// mayBeRenamed reports whether the rendered name of d may differ from the
-// name it had before the build, which is its source document's or generator
-// entry's, empty when it is not matched to one: d is rendered under another
-// name, declares a previous name, or is a chart's object, whose name before
-// the build is unknown.
-func mayBeRenamed(r *Renderer, d *model.ResolvedHelm) bool {
-	a := d.Kustomize
-	return a.SourceName != a.RenderedName || a.Generator != nil && a.Generator.Kind == helmGeneratorKind ||
-		sourceRef{r: r, file: d.FileName, index: d.SourceDocumentIndex}.declaresIdentity()
+// renameForms returns how the render may have renamed objects, nil when
+// unknown. A source that declares a previous name, among the files the render
+// read and the manifests of the charts it inflated, may give any object a new
+// name, even one Kustomize then drops.
+func (r *Renderer) renameForms(g *loadGraph, res *Result) *model.KustomizeRenames {
+	if r.renderRenames(g).Any {
+		return nil
+	}
+	forms := *g.renameForms
+	for _, p := range res.Reads {
+		if _, kust := r.Kustomization(p); !kust && slices.ContainsFunc(r.sourceDocuments(p), func(d sourceDoc) bool { return d.identity }) {
+			forms.PreviousNames = true
+			return &forms
+		}
+	}
+	for _, manifest := range res.inflated {
+		nodes, failed := decodeSource(manifest)
+		if failed || slices.ContainsFunc(nodes, declaresIdentity) {
+			forms.PreviousNames = true
+			return &forms
+		}
+	}
+	return &forms
 }
 
 type mappingKey struct {
@@ -463,22 +475,32 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 
 // renderRenames returns what the kustomizations of the whole render may rename,
 // computed once per render: Names and Namespaces from any of them, and Any when
-// one cannot be read.
+// one cannot be read. It also records how names may change (g.renameForms):
+// by the affixes of a kustomization, which every name it renames begins or
+// ends with, or by a generator's hash.
 func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 	if g.renamesKnown {
 		return g.renames
 	}
 	g.renamesKnown = true
+	forms := &model.KustomizeRenames{}
 	for p := range g.kusts {
 		k, ok := r.Kustomization(p)
 		if !ok {
 			g.renames = model.KustomizeWriters{Any: true}
 			return g.renames
 		}
-		kw := kustomizationWriters(k, false)
-		g.renames.Names = g.renames.Names || kw.Names
-		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
+		if k.NamePrefix != "" {
+			forms.Prefixes = append(forms.Prefixes, k.NamePrefix)
+		}
+		if k.NameSuffix != "" {
+			forms.Suffixes = append(forms.Suffixes, k.NameSuffix)
+		}
+		forms.Hashes = forms.Hashes || generatorsHash(k)
+		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
 	}
+	g.renames.Names = len(forms.Prefixes) > 0 || len(forms.Suffixes) > 0 || forms.Hashes
+	g.renameForms = forms
 	return g.renames
 }
 
@@ -491,10 +513,8 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 // patchesApart: then what they write is followed apart.
 func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.KustomizeWriters {
 	w := model.KustomizeWriters{
-		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
-		Replicas:   len(k.Replicas) > 0,
-		Names:      k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k),
-		Namespaces: k.Namespace != "",
+		Images:   len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
+		Replicas: len(k.Replicas) > 0,
 		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
 			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
 	}
@@ -780,7 +800,7 @@ func generatedAs(name, n string, hashOff bool) bool {
 	if hashOff {
 		return name == n
 	}
-	return name != n && hashSuffix.ReplaceAllString(name, "") == n
+	return name != n && model.KustomizeHashSuffix.ReplaceAllString(name, "") == n
 }
 
 // generatorArgs returns the ConfigMap and Secret generators of genKind
