@@ -8,6 +8,15 @@ import (
 // imageKey is the key of an image reference.
 const imageKey = "image"
 
+// specKey is the key of an object's spec.
+const specKey = "spec"
+
+// volumesKey is the key of a pod's volumes.
+const volumesKey = "volumes"
+
+// referenceKey is the key of an image volume's reference.
+const referenceKey = "reference"
+
 // metadataKey is the first step of a search key, which names the object.
 const metadataKey = "metadata"
 
@@ -51,6 +60,13 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	return w.Metadata && metadata
 }
 
+// The paths of the reference of an image volume the images transformer rewrites,
+// of a pod and of a pod template.
+var (
+	podImageReference      = []string{specKey, volumesKey, imageKey, referenceKey}
+	templateImageReference = []string{specKey, "template", specKey, volumesKey, imageKey, referenceKey}
+)
+
 // isImageReference reports whether path is the reference of an image volume of
 // a pod or of a pod template, the two paths of it the images transformer
 // rewrites as it does a container's image. A search key names the object in its
@@ -65,12 +81,11 @@ func isImageReference(path SourcePath) bool {
 	if len(keys) > 0 && keys[0] == metadataKey {
 		keys = keys[1:]
 	}
-	tail := []string{"spec", "volumes", imageKey, "reference"}
 	switch len(keys) {
-	case len(tail):
-		return slices.Equal(keys, tail)
-	case len(tail) + 2:
-		return slices.Equal(keys, []string{"spec", "template", "spec", "volumes", imageKey, "reference"})
+	case len(podImageReference):
+		return slices.Equal(keys, podImageReference)
+	case len(templateImageReference):
+		return slices.Equal(keys, templateImageReference)
 	}
 	return false
 }
