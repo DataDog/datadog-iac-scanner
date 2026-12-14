@@ -2,6 +2,19 @@ package model
 
 import "strings"
 
+// KustomizeImageFieldSpecs are the paths of the image references Kustomize's
+// images transformer writes by default, in its field spec notation. It also
+// writes the image of every element of a containers or initContainers list,
+// wherever the list is.
+var KustomizeImageFieldSpecs = []string{
+	"spec/containers[]/image",
+	"spec/initContainers[]/image",
+	"spec/volumes[]/image/reference",
+	"spec/template/spec/containers[]/image",
+	"spec/template/spec/initContainers[]/image",
+	"spec/template/spec/volumes[]/image/reference",
+}
+
 // KustomizeWriters records which fields of a rendered document the transformers
 // above its source may have written, from the kustomizations between the render
 // root and the file that loaded the source. It is deliberately coarse: it says
@@ -28,7 +41,7 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	}
 	last, metadata, annotated := pathFlags(path)
 	switch {
-	case w.Images && last == "image":
+	case w.Images && (last == "image" || IsKustomizeImageField(path)):
 		return true
 	case w.Replicas && last == "replicas":
 		return true
@@ -40,6 +53,25 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 		return true
 	}
 	return w.Metadata && metadata
+}
+
+// IsKustomizeImageField reports whether path, in its document, is one of
+// KustomizeImageFieldSpecs. The positions in lists are not compared: a search
+// key picks an element by what it holds.
+func IsKustomizeImageField(path SourcePath) bool {
+	keys := make([]string, 0, len(path))
+	for _, segment := range path {
+		if !segment.IsIndex {
+			keys = append(keys, segment.Key)
+		}
+	}
+	joined := strings.Join(keys, "/")
+	for _, spec := range KustomizeImageFieldSpecs {
+		if strings.ReplaceAll(spec, "[]", "") == joined {
+			return true
+		}
+	}
+	return false
 }
 
 // isNameReference reports whether key holds the name of an object: name, and

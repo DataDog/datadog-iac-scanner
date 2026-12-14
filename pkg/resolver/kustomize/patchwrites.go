@@ -53,9 +53,9 @@ type patchWriter struct {
 	// keyed are the lists whose elements strategic merge patches were matched
 	// to by merge-key values in the rendered object, by patch group.
 	keyed map[int][]keyedList
-	// sourceSchema reports whether the object's source may give a field its
-	// schema in a comment: no strategic merge applying to it is then followed.
-	sourceSchema func() bool
+	// object is the object's source document. When it may give a field its
+	// schema in a comment, no strategic merge applying to it is followed.
+	object sourceRef
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -69,50 +69,53 @@ type keyedList struct {
 }
 
 // patchWrites returns the nodes the patches of chain write in rs, which
-// Kustomize applies in each kustomization of chain. ok is false when they
-// cannot be told: a patch that does not decode, is not served, or whose target
-// cannot be decided.
+// Kustomize applies in each kustomization of chain, and those the images and
+// replicas of the render root write after them, with which of the two are
+// followed. ok is false when the patches cannot be told: a patch that does not
+// decode, is not served, or whose target cannot be decided.
 // Identities must be stable across the render, so that the object answers each
 // patch target under its rendered kind, name and namespace; metadata tells
 // whether its labels and annotations may differ from the rendered ones when a
-// patch applied, and sourceSchema whether the object's source may give a field
-// its schema in a comment, which a strategic merge then merges by.
+// patch applied, and object is the object's source document.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
 	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
-	sourceSchema func() bool) (*model.KustomizePatches, bool) {
+	object sourceRef) (*model.KustomizePatches, rootFollowed, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
-		return nil, false
+		return nil, rootFollowed{}, false
 	}
 	obj, err := rs.Map()
 	if err != nil {
-		return nil, false
+		return nil, rootFollowed{}, false
 	}
 	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		sourceSchema: sourceSchema,
-		schema:       openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+		object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
-			return nil, false
+			return nil, rootFollowed{}, false
 		}
 		if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 			continue
 		}
 		// A proven chain holds no kustomization linked from another directory.
 		if !w.kustomization(kustomizationDirs(p, loadedDirs)[0], p, k, i == 0) {
-			return nil, false
+			return nil, rootFollowed{}, false
 		}
 	}
 	if w.selectsByMetadata && (metadata || w.metadataWritten) {
-		return nil, false
+		return nil, rootFollowed{}, false
 	}
 	if len(w.out.Nodes) > maxPatchNodes {
-		return nil, false
+		return nil, rootFollowed{}, false
 	}
 	w.rekeyed()
 	w.pinElements(obj)
-	return w.out, true
+	root, ok := r.Kustomization(chain[0])
+	if !ok {
+		return nil, rootFollowed{}, false
+	}
+	return w.out, w.transformers(chain[0], root), true
 }
 
 // rekeyed makes unknown the lists strategic merge patches merged elements
@@ -401,7 +404,7 @@ func (w *patchWriter) strategicMerge(dir, file, text string, at *yaml.Node, targ
 		case applies && target != nil && !sameAPIVersion(patch, w.target):
 			// A targeted patch writes the apiVersion it holds.
 			return false
-		case applies && w.sourceSchema():
+		case applies && w.object.schemaCommented():
 			return false
 		}
 		n := w.nodeWriter(holder, line, root, applies)
@@ -982,6 +985,15 @@ func (in inlineNodes) at(field string, i int, key string) *yaml.Node {
 		return item
 	}
 	return foldedValue(item, key)
+}
+
+// length returns the number of items of the list field.
+func (in inlineNodes) length(field string) int {
+	list := foldedValue(in.doc, field)
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return 0
+	}
+	return len(list.Content)
 }
 
 // foldedValue returns the only value of m whose key folds to key.

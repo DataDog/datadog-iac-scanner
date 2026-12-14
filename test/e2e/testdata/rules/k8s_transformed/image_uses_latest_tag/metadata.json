@@ -1,0 +1,14 @@
+{
+  "id": "kubernetes-image-uses-latest-tag",
+  "legacyId": "7b0f3f6e-1f1b-4a3c-8c0e-0a9d3b8f1a21",
+  "queryName": "Image uses the latest tag",
+  "severity": "MEDIUM",
+  "category": "Insecure Configurations",
+  "descriptionText": "Containers should pin the image to a specific tag or digest, not the `latest` tag.",
+  "descriptionUrl": "https://docs.datadoghq.com/security/code_security/iac_security/iac_rules/k8s/kubernetes-image-uses-latest-tag",
+  "platform": "Kubernetes",
+  "descriptionID": "7b0f3f6e",
+  "cwe": "269",
+  "providerUrl": "https://kubernetes.io/docs/concepts/workloads/pods/#privileged-mode-for-containers",
+  "cloudProvider": ""
+}

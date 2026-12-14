@@ -13,6 +13,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/krusty"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/types"
@@ -128,6 +129,7 @@ type Renderer struct {
 	safetyNetTripped bool
 	deadline         time.Time
 	docs             map[string][]sourceDoc
+	nodes            map[string][]*yaml.Node
 	timeout          time.Duration
 }
 
@@ -154,6 +156,7 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 		},
 		deadline: time.Now().Add(PhaseTimeout),
 		docs:     map[string][]sourceDoc{},
+		nodes:    map[string][]*yaml.Node{},
 		timeout:  rootTimeout,
 	}
 }
@@ -217,6 +220,13 @@ func (r *Renderer) Kustomization(path string) (*types.Kustomization, bool) {
 	return k, ok && k != nil
 }
 
+// dropNodes drops the decoded documents of the render that ended.
+func (r *Renderer) dropNodes() {
+	r.mu.Lock()
+	r.nodes = map[string][]*yaml.Node{}
+	r.mu.Unlock()
+}
+
 // Release drops the cached source bytes.
 func (r *Renderer) Release() {
 	r.cache.mu.Lock()
@@ -224,6 +234,7 @@ func (r *Renderer) Release() {
 	r.cache.mu.Unlock()
 	r.mu.Lock()
 	r.docs = map[string][]sourceDoc{}
+	r.nodes = map[string][]*yaml.Node{}
 	r.mu.Unlock()
 }
 
@@ -375,6 +386,8 @@ func (r *Renderer) completeRender(
 	}
 	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs}
 	mapStart := time.Now()
+	// The documents decoded for the objects of one render are not kept for the next.
+	defer r.dropNodes()
 	if err := r.mapResources(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the
 		// phase deadline or once the scan is canceled, stop rendering.
