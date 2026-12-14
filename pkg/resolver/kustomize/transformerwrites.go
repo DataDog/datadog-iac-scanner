@@ -105,9 +105,8 @@ func (w *patchWriter) entriesOf(path string) *kustEntries {
 // is a source of the object's nodes under the name it was declared by.
 func (w *patchWriter) entryNode(at chainLevel, path []model.KustomizePatchStep, group int, n *yaml.Node) model.KustomizePatchNode {
 	name := w.named(at.path)
-	content, _ := w.r.Source(at.path)
 	line := 0
-	if lines := len(w.source(name, string(content)).Lines); n != nil && n.Line >= 1 && n.Line <= lines {
+	if lines := len(w.kustomizationSource(at.path).Lines); n != nil && n.Line >= 1 && n.Line <= lines {
 		line = n.Line
 	}
 	return model.KustomizePatchNode{Path: path, Kind: model.PatchSet, Group: group, File: name, Line: line, Overlay: at.overlay}

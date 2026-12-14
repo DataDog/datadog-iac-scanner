@@ -5007,6 +5007,10 @@ func TestRenderPatchesDecodeEntriesOncePerRender(t *testing.T) {
 	// The next object of the render reads the same decoded entries.
 	require.Same(t, first, (&patchWriter{r: r, renderPatches: shared}).entriesOf(kust))
 	require.NotSame(t, first, (&patchWriter{r: r, renderPatches: newRenderPatches()}).entriesOf(kust), "a render decodes its own")
+	// Its lines are copied once too: the next object's lookup copies nothing.
+	w := &patchWriter{r: r, renderPatches: shared}
+	require.Len(t, w.kustomizationSource(kust).Lines, 5)
+	require.Zero(t, testing.AllocsPerRun(10, func() { w.kustomizationSource(kust) }))
 }
 
 func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {

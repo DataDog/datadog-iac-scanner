@@ -355,14 +355,13 @@ func (w *patchWriter) patchSource(dir, file, text string, at *yaml.Node, kust st
 		count := len(*utils.SplitLines(body))
 		return body, holder, func(n int) int { return fileLine(src.Lines, n, n, count) }, true
 	}
-	content, served := w.r.Source(kust)
-	if text == "" || !served {
+	if _, served := w.r.Source(kust); text == "" || !served {
 		return "", "", nil, false
 	}
+	src := w.kustomizationSource(kust)
 	// The kustomization is another declaration of its file when reached
 	// through a link, with its own scope.
 	kust = w.named(kust)
-	src := w.source(kust, string(content))
 	// A literal block scalar holds the patch verbatim from the line after its
 	// indicator, text from where trimming left it; any other style folds or
 	// escapes it.
@@ -397,6 +396,18 @@ func (w *patchWriter) named(path string) string {
 		return name
 	}
 	return path
+}
+
+// kustomizationSource returns the source of the kustomization at path, under
+// the name it was declared by. Its bytes are copied only the first time a
+// render needs them.
+func (w *patchWriter) kustomizationSource(path string) *model.KustomizePatchSource {
+	name := w.named(path)
+	if src, ok := w.sources[name]; ok {
+		return src
+	}
+	content, _ := w.r.Source(path)
+	return w.source(name, string(content))
 }
 
 func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
