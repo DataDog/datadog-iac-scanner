@@ -81,6 +81,11 @@ type adapter struct {
 	// the canonical path they are served at.
 	virtual map[string][]byte
 	ctx     context.Context
+	// rootDir is the render root; inherited and ambiguous hold, by kustomization,
+	// the namespace the root hands down to it (see walkNamespaces).
+	rootDir   string
+	inherited map[string]string
+	ambiguous map[string]bool
 }
 
 func (a *adapter) refuse(reason string) {

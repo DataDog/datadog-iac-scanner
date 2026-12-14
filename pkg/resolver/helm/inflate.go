@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 )
 
@@ -34,7 +35,10 @@ type Inflation struct {
 // scan, unless the entry skips them.
 func (in *Inflation) keepsHooks() bool { return in == nil || !in.SkipHooks }
 
-func (in *Inflation) configure(client *action.Install) {
+// configure sets the release of client from the entry, and checks what
+// `helm template` checks before it renders: that each dependency the chart
+// declares is in charts/.
+func (in *Inflation) configure(client *action.Install, ch *chart.Chart) error {
 	if in.ReleaseName != "" {
 		client.ReleaseName = in.ReleaseName
 	}
@@ -42,13 +46,14 @@ func (in *Inflation) configure(client *action.Install) {
 	if in.Namespace != "" {
 		client.Namespace = in.Namespace
 	}
-	if kv, err := chartutil.ParseKubeVersion(in.KubeVersion); in.KubeVersion != "" && err == nil {
-		client.KubeVersion = kv
-	}
 	if len(in.APIVersions) > 0 {
 		client.APIVersions = chartutil.VersionSet(in.APIVersions)
 	}
 	client.IncludeCRDs = in.IncludeCRDs
+	// A values schema may $ref a document at a URL or outside the scan: it is
+	// not validated, so the render stays offline and confined.
+	client.SkipSchemaValidation = true
+	return action.CheckDependencies(ch, ch.Metadata.Dependencies)
 }
 
 // Inflate renders the chart in chartDir as `helm template` does for a Kustomize

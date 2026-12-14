@@ -445,6 +445,7 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 		}
 		return "", &RenderError{Reason: reason}
 	}
+	a.rootDir = root
 	a.recordLoadedDir(kustFile, root)
 	if content, err = a.inflate(kustFile, content); err != nil {
 		reason := a.reason

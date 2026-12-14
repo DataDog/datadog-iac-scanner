@@ -4651,7 +4651,8 @@ func TestRenderHelmChartsVendored(t *testing.T) {
 	res, doc := inflatedDeployment(t, helmTree("namePrefix: dev-\nnamespace: prod\nimages:\n  - name: nginx\n    newTag: \"1.27\"\n"+
 		"helmCharts:\n  - name: web\n    releaseName: rel\n    namespace: staging\n    valuesInline:\n      replicas: 3\n", nil))
 	require.Equal(t, "dev-rel-web", doc.Kustomize.RenderedName)
-	require.Equal(t, "prod", doc.Kustomize.RenderedNamespace, "the namespace transformer wins over .Release.Namespace")
+	require.Equal(t, "staging", doc.Kustomize.RenderedNamespace, "the namespace Helm rendered stays: the transformer leaves Helm objects alone")
+	require.NotContains(t, string(doc.Content), "helm-generated")
 	require.Contains(t, string(doc.Content), "replicas: 3")
 	require.Contains(t, string(doc.Content), "image: nginx:1.27", "the images transformer applies to the chart's objects")
 	require.Equal(t, &model.KustomizeGenerator{Kind: "HelmChart", Name: "web"}, doc.Kustomize.Generator)
@@ -4748,4 +4749,110 @@ func TestRenderHelmChartsFailClosed(t *testing.T) {
 			require.Equal(t, c.reason, re.Reason)
 		})
 	}
+}
+
+// TestRenderHelmChartsNamespace hands helm the namespace Kustomize does: the
+// entry's, else the kustomization's, else the one a kustomization above it
+// sets; and Helm's objects keep what the chart gave them, as the namespace
+// transformer skips them.
+func TestRenderHelmChartsNamespace(t *testing.T) {
+	configMap := map[string]string{"o/charts/web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: bare\n"}
+	namespaces := func(t *testing.T, files map[string]string) map[string]string {
+		t.Helper()
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, d := range res.Documents {
+			got[d.Kustomize.Kind] = d.Kustomize.RenderedNamespace
+		}
+		return got
+	}
+	t.Run("the kustomization's namespace", func(t *testing.T) {
+		require.Equal(t, map[string]string{"Deployment": "prod", "ConfigMap": ""},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n", configMap)))
+	})
+	t.Run("the entry's own wins", func(t *testing.T) {
+		require.Equal(t, map[string]string{"Deployment": "own", "ConfigMap": ""},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n    namespace: own\n", configMap)))
+	})
+	t.Run("inherited from the overlay that loads a base", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "namespace: prod\nresources:\n  - ../base\n"
+		require.Equal(t, "prod", namespaces(t, files)["Deployment"])
+	})
+	t.Run("reached under two namespaces fails closed", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "resources:\n  - ../a\n  - ../b\n"
+		files["a/kustomization.yaml"] = "namespace: one\nnameSuffix: -a\nresources:\n  - ../base\n"
+		files["b/kustomization.yaml"] = "namespace: two\nnameSuffix: -b\nresources:\n  - ../base\n"
+		_, err := render(t, writeTree(t, files), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonValidation, re.Reason)
+	})
+}
+
+// TestRenderHelmChartsSharedBase renders a base with a chart that two overlays
+// load, as Kustomize does, and keeps each overlay's objects apart.
+func TestRenderHelmChartsSharedBase(t *testing.T) {
+	files := map[string]string{
+		"o/kustomization.yaml": "resources:\n  - ../a\n  - ../b\n",
+		"a/kustomization.yaml": "nameSuffix: -a\nresources:\n  - ../base\n",
+		"b/kustomization.yaml": "nameSuffix: -b\nresources:\n  - ../base\n",
+	}
+	for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+		files[strings.Replace(p, "o/", "base/", 1)] = c
+	}
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	var names []string
+	for _, d := range res.Documents {
+		names = append(names, d.Kustomize.RenderedName)
+	}
+	require.ElementsMatch(t, []string{"web-web-a", "web-web-b"}, names)
+}
+
+// TestRenderHelmChartsAsKustomize follows what Kustomize and helm do with an
+// entry's settings, so that the scanner never builds what they refuse.
+func TestRenderHelmChartsAsKustomize(t *testing.T) {
+	t.Run("a values file replaced by inline values is not read", func(t *testing.T) {
+		_, doc := inflatedDeployment(t, helmTree("helmCharts:\n  - name: web\n    valuesFile: bad.yaml\n    valuesMerge: replace\n"+
+			"    valuesInline: {replicas: 4}\n", map[string]string{"o/bad.yaml": "a: [\n"}))
+		require.Contains(t, string(doc.Content), "replicas: 4")
+	})
+	fails := map[string]map[string]string{
+		"an unparsable kubeVersion": helmTree("helmCharts:\n  - name: web\n    kubeVersion: not-a-version\n", nil),
+		"a kubeVersion the chart excludes": helmTree("helmCharts:\n  - name: web\n    kubeVersion: v1.20.0\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "kubeVersion: '>=1.25.0'\n"}),
+		"a declared dependency that is missing": helmTree("helmCharts:\n  - name: web\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "dependencies:\n  - name: db\n    version: 1.0.0\n    repository: https://example.invalid\n"}),
+	}
+	for name, files := range fails {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, writeTree(t, files), "o")
+			var re *RenderError
+			require.ErrorAs(t, err, &re)
+			require.Equal(t, ReasonRenderError, re.Reason)
+		})
+	}
+}
+
+// TestRenderHelmChartsConfined reads a chart through the confined filesystem: a
+// link inside it that leaves the repository is not followed.
+func TestRenderHelmChartsConfined(t *testing.T) {
+	outside := writeTree(t, map[string]string{"leak.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: leaked\n"})
+	dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", nil))
+	if err := os.Symlink(filepath.Join(outside, "leak.yaml"), filepath.Join(dir, "o", "charts", "web", "templates", "leak.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	require.NotContains(t, string(res.Documents[0].Content), "leaked")
 }

@@ -152,23 +152,19 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 		return nil, nil, nil, []string{}, nil, err
 	}
 
-	// Set KubeVersion; clear the constraint only when unsatisfiable.
-	kubeVersion, dropConstraint := resolveChartKubeVersion(chartKubeVersionConstraint(chartRequested))
-	client.KubeVersion = kubeVersion
-	if dropConstraint && chartRequested.Metadata != nil {
-		chartRequested.Metadata.KubeVersion = ""
+	dropConstraint, err := applyKubeVersion(client, chartRequested, inflation)
+	if err != nil {
+		return nil, nil, nil, []string{}, locator, renderFailure(chartRequested.Name(), err)
 	}
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
 	sources := stampSources(chartRequested, marks, inflation)
 
-	client.ReleaseName = defaultReleaseNameFor(chartRequested.Name())
-	client.Namespace = releaseNamespace
-	if inflation != nil {
-		inflation.configure(client)
-	}
 	failed := func(err error) error { return renderFailure(chartRequested.Name(), err) }
+	if err := configureRelease(client, chartRequested, inflation); err != nil {
+		return nil, nil, nil, []string{}, locator, failed(err)
+	}
 
 	if instErr := checkIfInstallable(chartRequested); instErr != nil {
 		return nil, nil, nil, []string{}, locator, failed(instErr)
@@ -203,6 +199,34 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
 	return helmRelease, chartRequested, sources, excluded, locator, nil
+}
+
+// applyKubeVersion sets the Kubernetes version the chart renders against: the
+// one an inflated entry sets, which must parse and which the chart's own
+// constraint is checked against, or the scanner's default, dropping the
+// constraint only when nothing satisfies it. It reports whether it was dropped.
+func applyKubeVersion(client *action.Install, ch *chart.Chart, inflation *Inflation) (dropped bool, err error) {
+	if inflation != nil && inflation.KubeVersion != "" {
+		client.KubeVersion, err = chartutil.ParseKubeVersion(inflation.KubeVersion)
+		return false, err
+	}
+	var unsatisfiable bool
+	client.KubeVersion, unsatisfiable = resolveChartKubeVersion(chartKubeVersionConstraint(ch))
+	if unsatisfiable && ch.Metadata != nil {
+		ch.Metadata.KubeVersion = ""
+	}
+	return unsatisfiable, nil
+}
+
+// configureRelease names the release and its namespace: the scanner's own, or
+// those of an inflated entry.
+func configureRelease(client *action.Install, ch *chart.Chart, inflation *Inflation) error {
+	client.ReleaseName = defaultReleaseNameFor(ch.Name())
+	client.Namespace = releaseNamespace
+	if inflation == nil {
+		return nil
+	}
+	return inflation.configure(client, ch)
 }
 
 // installValues returns the values of the render: the entry's when a Kustomize

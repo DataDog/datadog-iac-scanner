@@ -126,6 +126,9 @@ func rejectCollisions(res *Result) {
 		a := d.Kustomize
 		k := mappingKey{file: d.FileName, namespace: a.RenderedNamespace, index: d.SourceDocumentIndex}
 		switch {
+		case a.Generator != nil && a.Generator.Kind == helmGeneratorKind:
+			// An entry makes any number of objects: they share what they answer at.
+			continue
 		case a.Generator != nil && a.Generator.Name != "":
 			k.generator = a.Generator.Kind + "/" + a.Generator.Name
 		case d.SourceDocumentIndex < 0:
@@ -346,6 +349,9 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 			doc.FileName = chart.kustomization
 			attr.SourcePaths = []string{chart.kustomization}
 			attr.Generator = &model.KustomizeGenerator{Kind: helmGeneratorKind, Name: chart.chart}
+			if !chart.unique {
+				attr.Generator.Name = ""
+			}
 			attr.SourceName, attr.SourceNamespace = attr.RenderedName, attr.RenderedNamespace
 			return
 		}

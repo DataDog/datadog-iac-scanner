@@ -1995,7 +1995,7 @@ func Test_E2EKustomize(t *testing.T) {
 				"app/kustomization.yaml": "namespace: prod\nresources:\n  - own.yaml\nhelmCharts:\n  - name: web\n    releaseName: rel\n" +
 					"    valuesInline:\n      privileged: true\n" + unpatch,
 				"app/own.yaml": privilegedDeployment,
-			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment|prod|rel-web"}})
+			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}})
 			// The chart, whose own values are safe, is privileged as the entry
 			// sets it: its object answers at the entry. The patch fixes the
 			// source object next to it, which the chart's object is not.
@@ -2018,6 +2018,18 @@ func Test_E2EKustomize(t *testing.T) {
 			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web-web"}})
 			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}}, got)
 			require.Equal(t, []bool{true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
+		})
+
+		t.Run("every object of one entry answers at it, whatever their number", func(t *testing.T) {
+			second := "---\n" + strings.Replace(chart["app/charts/web/templates/deploy.yaml"], "-web", "-worker", 1)
+			got, raw := scanKustomize(t, with(map[string]string{
+				"app/charts/web/templates/second.yaml": second,
+				"app/kustomization.yaml":               "helmCharts:\n  # dd-iac-scan ignore-line\n  - name: web\n    releaseName: rel\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{
+				{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}, {RenderRoot: "app", ResourceID: "apps/Deployment||rel-worker"},
+			})
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}, {"app/kustomization.yaml", "app", 3}}, got)
+			require.Equal(t, []bool{true, true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
 		})
 
 		t.Run("two releases of one chart are told apart by the release, the entry staying coarse", func(t *testing.T) {
