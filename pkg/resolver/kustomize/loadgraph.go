@@ -61,6 +61,8 @@ type loadGraph struct {
 	// patchSources are the files holding the patches of the render, shared
 	// by its objects; see patchWrites.
 	patchSources map[string]*model.KustomizePatchSource
+	// patchLines are the lines of those files, by canonical file.
+	patchLines map[string][]string
 }
 
 // rootAsNamed returns the kustomization file of the render root dir that

@@ -368,8 +368,9 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 		if !w.Any {
 			if g.patchSources == nil {
 				g.patchSources = map[string]*model.KustomizePatchSource{}
+				g.patchLines = map[string][]string{}
 			}
-			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, w.Metadata, sourceSchema); ok {
+			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, sourceSchema); ok {
 				attr.Writers, attr.Patches = w, patches
 				return
 			}

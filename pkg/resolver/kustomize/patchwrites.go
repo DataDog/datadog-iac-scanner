@@ -31,6 +31,9 @@ const maxPatchNodes = 10000
 type patchWriter struct {
 	r       *Renderer
 	sources map[string]*model.KustomizePatchSource
+	// lines are the lines of the files holding patches, by canonical file,
+	// shared by the declarations of a file.
+	lines map[string][]string
 	// target is the object alone, for matching patch targets as Kustomize does.
 	target resmap.ResMap
 	out    *model.KustomizePatches
@@ -75,7 +78,8 @@ type keyedList struct {
 // patch applied, and sourceSchema whether the object's source may give a field
 // its schema in a comment, which a strategic merge then merges by.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
-	sources map[string]*model.KustomizePatchSource, metadata bool, sourceSchema func() bool) (*model.KustomizePatches, bool) {
+	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
+	sourceSchema func() bool) (*model.KustomizePatches, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
 		return nil, false
@@ -84,7 +88,7 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 	if err != nil {
 		return nil, false
 	}
-	w := &patchWriter{r: r, sources: sources, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
+	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
 		sourceSchema: sourceSchema,
 		schema:       openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
@@ -356,26 +360,15 @@ func (w *patchWriter) source(file, content string) *model.KustomizePatchSource {
 	if src, ok := w.sources[file]; ok {
 		return src
 	}
-	lines := w.declaredLines(file)
-	if lines == nil {
+	canonical := w.r.canonical(file)
+	lines, shared := w.lines[canonical]
+	if !shared {
 		lines = *utils.SplitLines(content)
+		w.lines[canonical] = lines
 	}
 	src := &model.KustomizePatchSource{Lines: lines}
 	w.sources[file] = src
 	return src
-}
-
-// declaredLines returns the lines of another declaration of the file, a link to
-// it or the file itself, nil when there is none: declarations share a file's
-// lines, and differ in what the scan's scope says of each.
-func (w *patchWriter) declaredLines(file string) []string {
-	canonical := w.r.canonical(file)
-	for other, src := range w.sources {
-		if w.r.canonical(other) == canonical {
-			return src.Lines
-		}
-	}
-	return nil
 }
 
 // fileLine returns line at of file lines, which holds line n of a text of
