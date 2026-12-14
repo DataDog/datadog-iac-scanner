@@ -253,7 +253,9 @@ func (a *adapter) walkNamespaces() {
 		if prior, seen := a.inherited[abs]; seen && prior != n.inherited {
 			a.ambiguous[abs] = true
 		}
-		if key := abs + "\x00" + n.inherited; visited[key] {
+		// Relative entries resolve from the directory a kustomization is loaded from,
+		// which differs for two links to one file.
+		if key := strings.Join([]string{abs, n.dir, n.inherited}, "\x00"); visited[key] {
 			continue
 		} else {
 			visited[key] = true

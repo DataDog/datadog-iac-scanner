@@ -4797,6 +4797,29 @@ func TestRenderHelmChartsNamespace(t *testing.T) {
 		require.ErrorAs(t, err, &re)
 		require.Equal(t, ReasonValidation, re.Reason)
 	})
+	t.Run("a kustomization linked from two directories is walked from each", func(t *testing.T) {
+		files := map[string]string{"o/kustomization.yaml": "namespace: prod\nresources:\n  - ../a\n  - ../b\n", "a/kustomization.yaml": "resources:\n  - sub\n"}
+		for _, side := range []string{"a", "b"} {
+			files[side+"/sub/kustomization.yaml"] = "namePrefix: " + side + "-\nhelmCharts:\n  - name: web\n"
+			for p, c := range helmTree("", nil) {
+				if !strings.HasSuffix(p, "kustomization.yaml") {
+					files[strings.Replace(p, "o/", side+"/sub/", 1)] = c
+				}
+			}
+		}
+		dir := writeTree(t, files)
+		// b/'s kustomization is a link to a/'s: its "sub" is b/sub, not a/sub.
+		if err := os.Symlink(filepath.Join(dir, "a", "kustomization.yaml"), filepath.Join(dir, "b", "kustomization.yaml")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		res, err := render(t, dir, "o")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, d := range res.Documents {
+			got[d.Kustomize.RenderedName] = d.Kustomize.RenderedNamespace
+		}
+		require.Equal(t, map[string]string{"a-web-web": "prod", "b-web-web": "prod"}, got)
+	})
 	t.Run("the items of a typed list keep their namespace", func(t *testing.T) {
 		list := map[string]string{"o/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
 			"  - apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: item\n      namespace: kept\n"}
