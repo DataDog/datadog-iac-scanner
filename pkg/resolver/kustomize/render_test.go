@@ -4612,3 +4612,124 @@ func TestRenderPatchWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderTransformerWrites(t *testing.T) {
+	twoContainers := identityDeployment + "      - name: d\n        image: nginx\n"
+	const image = "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:"
+	tree := func(overlay string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"o/kustomization.yaml":    "resources: [../base]\n" + overlay,
+			"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+			"base/deploy.yaml":        identityDeployment,
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		// want are the nodes, or nil when the transformers are not followed:
+		// the object's images and replicas may then have been written
+		// anywhere.
+		want []string
+	}{
+		"a new tag": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a digest": {
+			files: tree("images:\n- name: nginx\n  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a new name": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a new name and tag are the entry": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n  newTag: \"1.2\"\n", nil),
+			want:  []string{image + "3 root"},
+		},
+		"an entry of another image": {
+			files: tree("images:\n- name: redis\n  newTag: \"1.2\"\n", nil),
+			want:  []string{},
+		},
+		"the last entry to change an image": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n- name: nginx\n  newTag: \"1.3\"\n", nil),
+			want:  []string{image + "6 root"},
+		},
+		"an entry matching what an earlier one wrote": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n- name: mirror/nginx\n  newTag: \"2\"\n", nil),
+			want:  []string{image + "6 root"},
+		},
+		"an entry that changes nothing after one that did": {
+			files: tree("images:\n- name: nginx\n  newTag: latest\n- name: nginx\n  newTag: latest\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"replicas": {
+			files: tree("replicas:\n- name: web\n  count: 3\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:4 root"},
+		},
+		"replicas of another object": {
+			files: tree("replicas:\n- name: other\n  count: 3\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "---\n" + strings.Replace(identityDeployment, "name: web", "name: other", 1),
+			}),
+			want: []string{},
+		},
+		"the last replicas entry of an object": {
+			files: tree("replicas:\n- name: web\n  count: 3\n- name: web\n  count: 4\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:6 root"},
+		},
+		"images and replicas": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:7 root", image + "4 root"},
+		},
+		"images of a base": {
+			files: map[string]string{
+				"o/kustomization.yaml":    "resources: [../base]\n",
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+				"base/deploy.yaml":        identityDeployment,
+			},
+		},
+		"a legacy image tag": {
+			files: tree("imageTags:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
+		},
+		"an image another patch writes too": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: nginx:2\n", nil),
+			want:  []string{image + "10 root", image + "4 root"},
+		},
+		"an image a patch renames": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n", nil),
+		},
+		"two images the entry changes": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", map[string]string{"base/deploy.yaml": twoContainers}),
+			want: []string{
+				"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root",
+				"spec.template.spec.containers.[1=d].image set o/kustomization.yaml:4 root",
+			},
+		},
+		"an element a patch removed": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0\n",
+				map[string]string{"base/deploy.yaml": twoContainers}),
+		},
+		"a source with an alias": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", map[string]string{
+				"base/deploy.yaml": strings.Replace(identityDeployment, "image: nginx", "image: &i nginx\n      - name: d\n        image: *i", 1),
+			}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := deploymentOf(t, tc.files)
+			if tc.want == nil {
+				require.True(t, a.Writers.Images || a.Writers.Replicas, "the images or replicas are among the writers")
+				return
+			}
+			require.False(t, a.Writers.Any)
+			require.False(t, a.Writers.Images)
+			require.False(t, a.Writers.Replicas)
+			got := patchedNodes(a)
+			slices.Sort(got)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

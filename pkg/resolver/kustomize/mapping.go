@@ -311,7 +311,8 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	}
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
-		func() bool { return r.sourceSchemaCommented(file, index) })
+		func() bool { return r.sourceSchemaCommented(file, index) },
+		func() (*yaml.Node, bool) { return r.sourceDocumentNode(file, index) })
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -359,7 +360,8 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // under its rendered identity. A generated object has no source file to
 // write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
-	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema func() bool) {
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, sourceSchema func() bool,
+	objectSource func() (*yaml.Node, bool)) {
 	if attr.Generator != nil {
 		return
 	}
@@ -370,7 +372,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 				g.patchSources = map[string]*model.KustomizePatchSource{}
 				g.patchLines = map[string][]string{}
 			}
-			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, sourceSchema); ok {
+			if patches, ok := r.patchWrites(rs, chain, loadedDirs, g.patchSources, g.patchLines, w.Metadata, sourceSchema, objectSource); ok {
 				attr.Writers, attr.Patches = w, patches
 				return
 			}
@@ -396,6 +398,10 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 			return model.KustomizeWriters{Any: true}
 		}
 		kw := kustomizationWriters(k, patchesApart)
+		if patchesApart && p == chain[0] {
+			// The render root's images and replicas are followed apart too.
+			kw.Images, kw.Replicas = false, false
+		}
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -640,6 +646,26 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 	}
 	r.docs[path] = docs
 	return docs
+}
+
+// sourceDocumentNode returns the document at index of the source file, indexed
+// as sourceDocuments does.
+func (r *Renderer) sourceDocumentNode(path string, index int) (*yaml.Node, bool) {
+	content, _ := r.Source(path)
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	for n := 0; ; {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
+			return nil, false
+		}
+		if yamlparser.IsSkippedDocument(&node, true) {
+			continue
+		}
+		if n == index {
+			return &node, true
+		}
+		n++
+	}
 }
 
 // generatedAs reports whether name is the output of generator entry name n:

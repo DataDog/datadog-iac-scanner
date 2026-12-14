@@ -56,6 +56,8 @@ type patchWriter struct {
 	// sourceSchema reports whether the object's source may give a field its
 	// schema in a comment: no strategic merge applying to it is then followed.
 	sourceSchema func() bool
+	// objectSource returns the object's source document, nil when it has none.
+	objectSource func() (*yaml.Node, bool)
 }
 
 // keyedList is a list of path a strategic merge patch of group merged
@@ -79,7 +81,7 @@ type keyedList struct {
 // its schema in a comment, which a strategic merge then merges by.
 func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs map[string][]string,
 	sources map[string]*model.KustomizePatchSource, lines map[string][]string, metadata bool,
-	sourceSchema func() bool) (*model.KustomizePatches, bool) {
+	sourceSchema func() bool, objectSource func() (*yaml.Node, bool)) (*model.KustomizePatches, bool) {
 	target := resmap.New()
 	if err := target.Append(rs.DeepCopy()); err != nil {
 		return nil, false
@@ -89,11 +91,16 @@ func (r *Renderer) patchWrites(rs *resource.Resource, chain []string, loadedDirs
 		return nil, false
 	}
 	w := &patchWriter{r: r, sources: sources, lines: lines, target: target, out: &model.KustomizePatches{Sources: sources}, rendered: obj,
-		sourceSchema: sourceSchema,
-		schema:       openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
+		sourceSchema: sourceSchema, objectSource: objectSource,
+		schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
+			return nil, false
+		}
+		// The render root's images and replicas are followed apart; those of
+		// the kustomizations below it stay among the writers.
+		if i == 0 && !w.transformers(p, k) {
 			return nil, false
 		}
 		if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
@@ -982,6 +989,15 @@ func (in inlineNodes) at(field string, i int, key string) *yaml.Node {
 		return item
 	}
 	return foldedValue(item, key)
+}
+
+// length returns the number of items of the list field.
+func (in inlineNodes) length(field string) int {
+	list := foldedValue(in.doc, field)
+	if list == nil || list.Kind != yaml.SequenceNode {
+		return 0
+	}
+	return len(list.Content)
 }
 
 // foldedValue returns the only value of m whose key folds to key.
