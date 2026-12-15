@@ -57,6 +57,7 @@ type inspectorOpts struct {
 	fsys             vfs.FS
 	useRulesCache    bool
 	inventory        engine.InventorySink
+	indexOccurrences bool
 }
 
 func newTestInspector(t *testing.T, opts inspectorOpts) *engine.Inspector {
@@ -97,19 +98,20 @@ func newTestInspectorWithHook(t *testing.T, opts inspectorOpts) (*engine.Inspect
 
 	hook := NewOrchestrator()
 	ins, err := engine.NewInspector(context.Background(), &engine.InspectorOptions{
-		QueriesSource: opts.querySource,
-		VulnBuilder:   opts.vb,
-		Tracker:       opts.tracker,
-		QueryParams:   opts.queryParameters,
-		RuleConfigs:   opts.ruleConfigs,
-		RepoPath:      opts.repoPath,
-		NeedsLog:      opts.needsLog,
-		NumWorkers:    opts.numWorkers,
-		FlagEvaluator: opts.flagEvaluator,
-		FS:            opts.fsys,
-		UseRulesCache: opts.useRulesCache,
-		PlatformHook:  hook,
-		Inventory:     opts.inventory,
+		QueriesSource:            opts.querySource,
+		VulnBuilder:              opts.vb,
+		Tracker:                  opts.tracker,
+		QueryParams:              opts.queryParameters,
+		RuleConfigs:              opts.ruleConfigs,
+		RepoPath:                 opts.repoPath,
+		NeedsLog:                 opts.needsLog,
+		NumWorkers:               opts.numWorkers,
+		FlagEvaluator:            opts.flagEvaluator,
+		FS:                       opts.fsys,
+		UseRulesCache:            opts.useRulesCache,
+		PlatformHook:             hook,
+		Inventory:                opts.inventory,
+		IndexResourceOccurrences: opts.indexOccurrences,
 	})
 	require.NoError(t, err)
 
