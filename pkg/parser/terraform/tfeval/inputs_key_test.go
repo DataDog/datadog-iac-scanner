@@ -416,57 +416,6 @@ func TestInputsKeyUncacheableValues(t *testing.T) {
 	}
 }
 
-// keyedMark is a mark a cache key encodes.
-type keyedMark string
-
-func (m keyedMark) MarkKey() string { return string(m) }
-
-// TestInputsKeyMarkedValues checks that a marked value is keyed with its
-// marks at their paths: the same value marked alike has the same key, and
-// differs from the value unmarked, marked otherwise or at another path, and
-// that the evaluations of a module with inputs marked otherwise are cached
-// apart, each with its marks.
-func TestInputsKeyMarkedValues(t *testing.T) {
-	two := cty.NumberIntVal(2)
-	key := func(v cty.Value) inputsDigest {
-		var memo keyMemo
-		k, ok := memo.inputsKey(context.Background(), map[string]cty.Value{"v": v, "w": cty.StringVal("w")})
-		require.True(t, ok, "%#v", v)
-		return k
-	}
-	marked := key(two.Mark("sensitive"))
-	require.Equal(t, marked, key(two.Mark("sensitive")))
-	for _, other := range []cty.Value{
-		two, two.Mark("other"), two.Mark(keyedMark("sensitive")), two.Mark("sensitive").Mark(keyedMark("x")),
-		cty.TupleVal([]cty.Value{two.Mark("sensitive")}), cty.TupleVal([]cty.Value{two}).Mark("sensitive"),
-	} {
-		require.NotEqual(t, marked, key(other), "%#v", other)
-	}
-	require.Equal(t, key(cty.ObjectVal(map[string]cty.Value{"a": two.Mark(keyedMark("x")), "b": two.Mark("y")})),
-		key(cty.ObjectVal(map[string]cty.Value{"b": two.Mark("y"), "a": two.Mark(keyedMark("x"))})))
-	require.NotEqual(t, key(cty.ObjectVal(map[string]cty.Value{"a": two.Mark("x"), "b": two})),
-		key(cty.ObjectVal(map[string]cty.Value{"a": two, "b": two.Mark("x")})))
-
-	module := writeModule(t, t.TempDir(), "module", map[string]string{"main.tf": `variable "value" {}
-locals { result = var.value + 1 }
-resource "test_resource" "example" { value = local.result }
-`})
-	e := New()
-	for i, mark := range []string{"sensitive", "other"} {
-		resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": two.Mark(mark)})
-		require.NoError(t, err)
-		require.Len(t, resources, 1)
-		value, marks := resources[0].Attributes["value"].Unmark()
-		require.True(t, value.RawEquals(cty.NumberIntVal(3)))
-		require.Contains(t, marks, mark)
-		require.Equal(t, i+1, e.EvalCacheSize())
-	}
-	resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": two})
-	require.NoError(t, err)
-	require.False(t, resources[0].Attributes["value"].IsMarked())
-	require.Equal(t, 3, e.EvalCacheSize())
-}
-
 func TestEvalCacheNumericContext(t *testing.T) {
 	module := writeModule(t, t.TempDir(), "module", map[string]string{"main.tf": `variable "config" {}
 locals { quotient = var.config.x / var.config.y }

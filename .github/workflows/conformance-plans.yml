@@ -39,7 +39,7 @@ jobs:
       - name: Compute the cache key
         id: key
         env:
-          INPUTS: ${{ hashFiles('testdata/conformance/generate.sh', 'cmd/cloudstub/**', 'testdata/conformance/**/*.tf', 'testdata/conformance/**/*.tf.json', 'testdata/conformance/**/*.tfvars', 'testdata/conformance/**/*.tfvars.json', 'testdata/conformance/**/sigma.json', 'testdata/conformance/**/*.tftest.hcl', 'testdata/conformance/**/prior.tfstate', 'testdata/conformance/**/.terraform.lock.hcl', 'test/e2e/testdata/scoped_rules/*/test/**') }}
+          INPUTS: ${{ hashFiles('testdata/conformance/generate.sh', 'testdata/conformance/**/*.tf', 'testdata/conformance/**/sigma.json', 'testdata/conformance/**/*.tftest.hcl', 'test/e2e/testdata/scoped_rules/*/test/**') }}
         run: echo "key=conformance-plans-terraform-$TERRAFORM_VERSION-$INPUTS" >> "$GITHUB_OUTPUT"
       - name: Look up the plans
         id: cache
@@ -66,18 +66,16 @@ jobs:
           unzip -q "terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -d terraform
           echo "TERRAFORM=$RUNNER_TEMP/terraform/terraform" >> "$GITHUB_ENV"
           echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/plugin-cache" >> "$GITHUB_ENV"
-      # The providers are keyed on their pins and lock files only, not on the
+      # The providers are keyed on their pins only, not on the
       # cases: an edit of a case downloads and saves the same providers again
       # otherwise, about 1.4 GB per cache entry.
       - name: Compute the providers key
         id: providers
         if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          LOCKS: ${{ hashFiles('testdata/conformance/**/.terraform.lock.hcl') }}
         run: |
           set -euo pipefail
           pins=$(git grep -hE 'source *= *"[^".][^"]*".*version *= *"' -- testdata/conformance test/e2e/testdata/scoped_rules | tr -d ' ' | sort -u | sha256sum | cut -c1-16)
-          echo "key=terraform-providers-$TERRAFORM_VERSION-$pins-$LOCKS" >> "$GITHUB_OUTPUT"
+          echo "key=terraform-providers-$TERRAFORM_VERSION-$pins" >> "$GITHUB_OUTPUT"
       - name: Cache the providers
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

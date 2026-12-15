@@ -20,51 +20,11 @@ import (
 
 // filepath: filepath.FromSlash("../../test/fixtures/test_helm"),
 
-type mergeMapsTest struct {
-	name string
-	args struct {
-		baseMap VariableMap
-		newMap  VariableMap
-	}
-	want VariableMap
-}
-
 type inputVarTest struct {
 	name     string
 	filename string
 	want     VariableMap
 	wantErr  bool
-}
-
-func setInputVariablesDefaultValues(filename string) (VariableMap, error) {
-	parsedFile, err := readAndParseFile(vfs.DiskFS{}, filename)
-	if err != nil || parsedFile == nil {
-		return nil, err
-	}
-	content, _, _ := parsedFile.Body.PartialContent(&hcl.BodySchema{
-		Blocks: []hcl.BlockHeaderSchema{
-			{
-				Type:       "variable",
-				LabelNames: []string{"name"},
-			},
-		},
-	})
-
-	defaultValuesMap := make(VariableMap)
-	for _, block := range content.Blocks {
-		if len(block.Labels) == 0 || block.Labels[0] == "" {
-			continue
-		}
-		attr, _ := block.Body.JustAttributes()
-		if len(attr) == 0 {
-			continue
-		}
-		if defaultValue, exists := attr["default"]; exists {
-			defaultVar, _ := defaultValue.Expr.Value(nil)
-			defaultValuesMap[block.Labels[0]] = defaultVar
-		}
-	}
-	return defaultValuesMap, nil
 }
 
 func TestGetInputVariablesFromFile(t *testing.T) {

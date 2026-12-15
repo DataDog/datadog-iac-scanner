@@ -355,18 +355,13 @@ var conformancePlans struct {
 }
 
 // CaseOptions says which files of a conformance case ConformanceCase leaves
-// out or replaces. The JSON twin directory, json/, is always left out: it is
-// the case's main.tf in another syntax, which Terraform and the decoder would
-// read beside main.tf as more declarations.
+// out.
 type CaseOptions struct {
 	// NoPlan leaves out plan.json.
 	NoPlan bool
 	// NoPrior leaves out prior.tf, the configuration generate.sh applies before
 	// it plans main.tf.
 	NoPrior bool
-	// Twin puts the JSON twin, json/main.tf.json, at main.tf.json in place of
-	// main.tf.
-	Twin bool
 }
 
 // ConformanceCase returns the files of the conformance case dir, by their
@@ -384,23 +379,15 @@ func ConformanceCase(t testing.TB, dir string, opts CaseOptions) map[string]stri
 		}
 		rel = filepath.ToSlash(rel)
 		switch {
-		case d.IsDir() && rel == "json":
-			return filepath.SkipDir
 		case d.IsDir(),
 			opts.NoPlan && rel == "plan.json",
-			opts.NoPrior && rel == "prior.tf",
-			opts.Twin && rel == "main.tf":
+			opts.NoPrior && rel == "prior.tf":
 			return nil
 		}
 		raw, err := os.ReadFile(filepath.Clean(path))
 		files[rel] = string(raw)
 		return err
 	})
-	if err == nil && opts.Twin {
-		var raw []byte
-		raw, err = os.ReadFile(filepath.Join(dir, "json", "main.tf.json"))
-		files["main.tf.json"] = string(raw)
-	}
 	if err != nil {
 		t.Fatalf("read the conformance case %s: %v", dir, err)
 	}

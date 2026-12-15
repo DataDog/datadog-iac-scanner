@@ -1,4 +1,0 @@
-{
-  "exact": false,
-  "runs": [{"api": "x1", "stage": "prod"}, {"api": "y2", "stage": "dev"}, {"api": "", "stage": ""}]
-}

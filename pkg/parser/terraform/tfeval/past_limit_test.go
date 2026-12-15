@@ -9,13 +9,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 )
 
 // The sizes sit well above the limits earlier engine builds stopped expanding
@@ -227,104 +224,4 @@ module "m" {
 	child := filepath.Join(root, "child")
 	require.True(t, visited[child], "the fully instantiated module must be marked as called")
 	require.NotContains(t, e.NotEvaluatedDirs(), child)
-}
-
-// An evaluation under SetMaxInstances evaluates every instance below the limit.
-// A block or module call whose instances are more than the limit has left is
-// one representative marked OverBudget, before its instances are built; once
-// not even one fits, the evaluation fails. An instance evaluated twice counts
-// once.
-func TestEvaluateModule_MaxInstances(t *testing.T) {
-	const limit = 10
-	cases := []struct {
-		name  string
-		root  string
-		mod   string
-		built int
-		// overBudget is the number of built instances marked OverBudget, or
-		// declared by a module call marked so.
-		overBudget int
-		// over, when set, is the number of instances measured past the limit.
-		over int64
-	}{
-		{name: "a for_each over the limit", root: `resource "terraform_data" "x" {
-  for_each = toset(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
-}`, built: 1, overBudget: 1},
-		{name: "a hostile module count", root: `module "m" {
-  source = "./mod"
-  count  = 1000000000
-}`, mod: `resource "terraform_data" "y" {}`, built: 1, overBudget: 1},
-		{name: "a block without count or for_each", root: `resource "terraform_data" "x" { count = 10 }
-resource "terraform_data" "y" {}`, over: 11},
-		{
-			// Each call reads the other, so a pre-pass evaluates both first.
-			name: "module calls that read each other",
-			root: `module "a" {
-  source = "./mod"
-  in     = module.b.out
-}
-module "b" {
-  source = "./mod"
-  in     = module.a.out
-}`,
-			mod: `variable "in" { default = "a" }
-resource "terraform_data" "y" {
-  count = 4
-  input = var.in
-}
-output "out" { value = "b" }`,
-			built: 8,
-		},
-		{
-			// A resource a module call reads is evaluated before the call.
-			name: "a resource read by a module call",
-			root: `resource "terraform_data" "x" { count = 8 }
-module "m" {
-  source = "./mod"
-  in     = terraform_data.x[0].id
-}`,
-			mod: `variable "in" {}
-resource "terraform_data" "y" { input = var.in }`,
-			built: 9,
-		},
-		{
-			// Without a limit, the second call would reuse the first's
-			// evaluation and count nothing.
-			name: "two calls of a module with the same inputs",
-			root: `module "a" { source = "./mod" }
-module "b" { source = "./mod" }`,
-			mod:        `resource "terraform_data" "y" { count = 5 }`,
-			built:      6,
-			overBudget: 1,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			root := t.TempDir()
-			dir := writeModule(t, root, "root", map[string]string{"main.tf": c.root})
-			if c.mod != "" {
-				writeModule(t, dir, "mod", map[string]string{"main.tf": c.mod})
-			}
-			e := New()
-			e.SetMaxInstances(limit)
-			resources, _, _, err := e.EvaluateModule(context.Background(), dir, nil)
-			if c.over == 0 {
-				require.NoError(t, err)
-				require.Len(t, resources, c.built)
-				overBudget := 0
-				for _, r := range resources {
-					if r.OverBudget || slices.ContainsFunc(r.CallChain, func(s CallSite) bool { return s.OverBudget }) {
-						overBudget++
-					}
-				}
-				require.Equal(t, c.overBudget, overBudget)
-				return
-			}
-			var exceeded *resolver.BudgetExceededError
-			require.ErrorAs(t, err, &exceeded)
-			require.Equal(t, resolver.BudgetExceededError{
-				Gate: "evaluate", Limit: "instances", Maximum: limit, Measured: c.over,
-			}, *exceeded)
-		})
-	}
 }

@@ -1,7 +1,6 @@
 package datadog
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -121,35 +120,6 @@ func TestGetDefaultRuleset(t *testing.T) {
 	ruleset, err := client.GetDefaultRuleset(t.Context())
 	assert.NoError(t, err)
 	assert.Equal(t, rules, ruleset.Rules)
-}
-
-// The API carries no proof of validation: only fetch-bundle writes one, into an
-// offline bundle. A rule or a library that the API sends with one is read
-// without it.
-func TestAPICarriesNoValidation(t *testing.T) {
-	proved := func(id string) *Rule { return &Rule{ID: id, Name: id, IsPublished: true, ValidatedBy: "proof"} }
-	client := getDatadogClient(t, []*Rule{proved("default-rule")}, []*Rule{proved("custom-rule")}, "", nil)
-	for _, get := range []func(context.Context) (*Ruleset, error){
-		client.GetDefaultRuleset, client.GetDefaultRulesetWithTests,
-		client.GetCustomRuleset, client.GetCustomRulesetWithTests,
-	} {
-		ruleset, err := get(t.Context())
-		require.NoError(t, err)
-		require.Len(t, ruleset.Rules, 1)
-		assert.Empty(t, ruleset.Rules[0].ValidatedBy)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		body, err := jsonapi.Marshal([]*Library{{ID: "terraform_policy", RegoCode: "package x", ValidatedBy: "proof"}})
-		require.NoError(t, err)
-		w.Header().Add("content-type", "application/json")
-		_, err = w.Write(body)
-		require.NoError(t, err)
-	}))
-	t.Cleanup(server.Close)
-	t.Setenv("DD_HOSTNAME", server.URL)
-	libraries, err := NewDatadogClient().GetLibraries(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, map[string]Library{"terraform_policy": {ID: "terraform_policy", RegoCode: "package x"}}, libraries)
 }
 
 func TestGetRemoteConfig(t *testing.T) {

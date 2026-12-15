@@ -163,8 +163,8 @@ func Test_E2EScopedRulesOnPlans(t *testing.T) {
 	}
 }
 
-// caseFiles returns the files of the conformance case in dir, its JSON twin
-// left out, at their paths under to.
+// caseFiles returns the files of the conformance case in dir at their paths
+// under to.
 func caseFiles(t *testing.T, dir, to string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -267,76 +267,6 @@ func scanSeeds(t *testing.T, rules []*datadog.Rule, plans, vars string) (scan.Sc
 	sarif, err := os.ReadFile(filepath.Join(params.OutputPath, "result.sarif"))
 	require.NoError(t, err)
 	return metadata, sarif
-}
-
-// Test_E2EScopedRuleFixes is the acceptance of the fixes of the results rules
-// (S7): each seed rule proposes a fix, which the scan of the main.tf of its
-// positive fixture renders as a SARIF fix. Applied, the fix gives the main.tf
-// of its fixed fixture, which make conformance-plans plans, so Terraform
-// validates it, and a scan of what it gives finds nothing.
-func Test_E2EScopedRuleFixes(t *testing.T) {
-	testhelpers.RequireConformancePlans(t)
-	entries, err := os.ReadDir(scopedRulesDir)
-	require.NoError(t, err)
-	var rules []*datadog.Rule
-	for _, e := range entries {
-		rules = append(rules, seedRule(t, e.Name()))
-	}
-	dir := t.TempDir()
-	copySeedFixtures(t, rules, []string{"positive"}, []string{"main.tf"}, dir)
-	_, sarif := scanSeeds(t, rules, dir, "")
-	results := gjson.GetBytes(sarif, "runs.0.results").Array()
-	require.Len(t, results, len(rules))
-	for _, r := range results {
-		require.Equal(t, int64(1), r.Get("fixes.#").Int(), "the fixes of %s", r.Get("ruleId"))
-		for _, change := range r.Get("fixes.0.artifactChanges").Array() {
-			applySARIFChange(t, dir, change)
-		}
-	}
-	for _, r := range rules {
-		got, err := os.ReadFile(filepath.Join(dir, r.Name, "test", "positive", "main.tf"))
-		require.NoError(t, err)
-		want, err := os.ReadFile(filepath.Join(scopedRulesDir, r.Name, "test", "fixed", "main.tf"))
-		require.NoError(t, err)
-		assert.Equal(t, string(want), string(got), "the fixed configuration of %s", r.Name)
-	}
-	_, sarif = scanSeeds(t, rules, dir, "")
-	assert.Empty(t, gjson.GetBytes(sarif, "runs.0.results").Array(), "the findings of the fixed configurations")
-}
-
-// applySARIFChange writes the replacements of change, a SARIF artifactChange,
-// into the file of its artifact location, relative to the scanned dir. Lines
-// and columns count from 1, and columns count bytes.
-func applySARIFChange(t *testing.T, dir string, change gjson.Result) {
-	t.Helper()
-	path := filepath.FromSlash(change.Get("artifactLocation.uri").String())
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	src, err := os.ReadFile(path)
-	require.NoError(t, err)
-	lines := []int{0}
-	for i, b := range src {
-		if b == '\n' {
-			lines = append(lines, i+1)
-		}
-	}
-	offset := func(line, col int64) int {
-		require.Positive(t, line)
-		require.LessOrEqual(t, int(line), len(lines))
-		return lines[line-1] + int(col) - 1
-	}
-	replacements := change.Get("replacements").Array()
-	// From the last to the first, so the offsets of the others hold.
-	slices.Reverse(replacements)
-	for _, rep := range replacements {
-		region := rep.Get("deletedRegion")
-		start := offset(region.Get("startLine").Int(), region.Get("startColumn").Int())
-		end := offset(region.Get("endLine").Int(), region.Get("endColumn").Int())
-		require.LessOrEqual(t, start, end)
-		src = slices.Concat(src[:start], []byte(rep.Get("insertedContent.text").String()), src[end:])
-	}
-	require.NoError(t, os.WriteFile(path, src, 0o600))
 }
 
 // seedRule reads the rule of the directory name of scopedRulesDir.

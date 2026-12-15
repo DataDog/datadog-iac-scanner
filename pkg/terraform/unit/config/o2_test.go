@@ -64,9 +64,8 @@ func (p linkProblem) String() string {
 
 // TestLinksHoldInEveryRun is O2. Each case of group 13 was applied by
 // terraform test with a mock aws provider in runs of its own (generate.sh),
-// whose states are in o2/. The unit of its configuration, of its JSON twin
-// and of its plan, or of the plan of each sigma run, must agree with every
-// run it stands for:
+// whose states are in o2/. The unit of its configuration and of its plan, or
+// of the plan of each sigma run, must agree with every run it stands for:
 //
 //   - a certain edge holds in every run: the referring value, or one of its
 //     strings, equals the attribute of the target the edge reads;
@@ -111,17 +110,15 @@ func TestLinksHoldInEveryRun(t *testing.T) {
 				t.Errorf("%s (%s): %s", name, form, p)
 			}
 		}
-		for _, form := range []struct{ name, root string }{{"hcl", dir}, {"json", stageTwin(t, dir)}} {
-			abs, err := filepath.Abs(form.root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			u, _, err := Decode(context.Background(), vfs.DiskFS{}, abs, nil, nil)
-			if err != nil {
-				t.Fatalf("%s: decode the configuration: %v", name, err)
-			}
-			report(form.name, o2Problems(t, u, runs, true))
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
+		u, _, err := Decode(context.Background(), vfs.DiskFS{}, abs, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: decode the configuration: %v", name, err)
+		}
+		report("hcl", o2Problems(t, u, runs, true))
 		for i, p := range casePlans(t, dir, len(runs)) {
 			against := runs
 			if len(p) == 1 {

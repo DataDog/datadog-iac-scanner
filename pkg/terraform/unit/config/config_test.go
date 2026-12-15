@@ -18,8 +18,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hashicorp/hcl/v2"
-	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
@@ -320,30 +318,4 @@ func valueAt(inst *unit.Instance, attr string) string {
 		return "absent"
 	}
 	return v.GoString()
-}
-
-// TestMergedBodyJustAttributes reads the arguments of a merged body as
-// Terraform merges an override: each argument of the override replaces the
-// declaration's, and the others stay.
-func TestMergedBodyJustAttributes(t *testing.T) {
-	parse := func(src string) hcl.Body {
-		f, diags := hclsyntax.ParseConfig([]byte(src), "f.tf", hcl.InitialPos)
-		if diags.HasErrors() {
-			t.Fatal(diags)
-		}
-		return f.Body
-	}
-	attrs, diags := mergedBody{base: parse("a = 1\nb = 2\n"), override: parse("b = 3\nc = 4\n")}.JustAttributes()
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-	got := map[string]string{}
-	for name, a := range attrs {
-		v, _ := a.Expr.Value(nil)
-		got[name] = v.GoString()
-	}
-	want := map[string]string{"a": "cty.NumberIntVal(1)", "b": "cty.NumberIntVal(3)", "c": "cty.NumberIntVal(4)"}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("got %v, want %v", got, want)
-	}
 }

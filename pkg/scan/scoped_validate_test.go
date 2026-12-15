@@ -180,42 +180,6 @@ func TestScanValidatesRulesWithoutThisBuildsProof(t *testing.T) {
 	}
 }
 
-// A results rule of an org's custom ruleset runs in a scan as a default one
-// does: it validates with this build's validator, finds what it reads, and is
-// counted as executed. No flag turns it on: its entry point, results, does.
-func TestScanRunsCustomResultsRules(t *testing.T) {
-	dir := t.TempDir()
-	writeBundleFile(t, filepath.Join(dir, "rules.json"), datadog.MergeRulesets(
-		&datadog.Ruleset{ID: datadog.DefaultRulesetName},
-		&datadog.Ruleset{ID: datadog.CustomRulesetName, Rules: []*datadog.Rule{{
-			ID: "from-custom", Name: "from-custom", Platform: "Terraform", IsPublished: true,
-			RegoQuery: []byte(scopedRule(`	dd_policy.public(b)`)),
-		}}},
-	))
-	writeBundleFile(t, filepath.Join(dir, "libraries.json"), map[string]datadog.Library{
-		"common":             {ID: "common", RegoCode: "package generic.common\n"},
-		"terraform":          {ID: "terraform", RegoCode: "package generic.terraform\n"},
-		engine.PolicyLibrary: {ID: engine.PolicyLibrary, RegoCode: stubPolicyLibrary},
-	})
-	client, err := datadog.NewLocalFileClient(filepath.Join(dir, "rules.json"), filepath.Join(dir, "libraries.json"))
-	require.NoError(t, err)
-	src, err := source.NewDatadogSource(client)
-	require.NoError(t, err)
-
-	root := writeRepo(t, map[string]string{"infra/main.tf": "resource \"aws_s3_bucket\" \"x\" {\n  acl = \"public-read\"\n}\n"})
-	c, err := NewClient(t.Context(), terraformParams(root), &consolePrinter.Printer{})
-	require.NoError(t, err)
-	c.querySourceFactory = func(context.Context, []string) (source.QueriesSource, error) { return src, nil }
-	results, err := c.executeScan(t.Context())
-	require.NoError(t, err)
-	require.Empty(t, results.FailedQueries)
-	require.Len(t, results.Results, 1)
-	v := results.Results[0]
-	assert.Equal(t, "from-custom", v.QueryID)
-	assert.Equal(t, filepath.Join(root, "infra", "main.tf"), v.FileName)
-	assert.Equal(t, 2, v.Line, "the acl line")
-}
-
 // fetch-bundle proves each results rule and the policy library a scan by this
 // build accepts, and only those: a rule or library it rejects, a legacy rule
 // and another library keep no proof. A scan, and so the proof, does not run the

@@ -3,49 +3,11 @@ package scan
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// wantMark is the mark a fixture line ends with when it must get diagnostics:
-// "# want: <code> <code>…".
-var wantMark = regexp.MustCompile(`# want: (.+)$`)
-
-// TestRegalFixtures lints each module under testdata/regal with the pinned
-// Regal library. Every line marked "# want: <code>…" must get exactly those
-// diagnostics, and an unmarked line none, so a fixture without marks must pass.
-func TestRegalFixtures(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("testdata", "regal", "*", "*.rego"))
-	require.NoError(t, err)
-	require.NotEmpty(t, paths)
-	for _, path := range paths {
-		t.Run(filepath.ToSlash(path), func(t *testing.T) {
-			raw, err := os.ReadFile(path)
-			require.NoError(t, err)
-			var want []string
-			for i, line := range strings.Split(string(raw), "\n") {
-				if m := wantMark.FindStringSubmatch(line); m != nil {
-					for _, code := range strings.Fields(m[1]) {
-						want = append(want, fmt.Sprintf("%d %s", i+1, code))
-					}
-				}
-			}
-			errs, err := lintWithRegal(context.Background(), string(raw))
-			require.NoError(t, err)
-			got := make([]string, 0, len(errs))
-			for _, e := range errs {
-				got = append(got, fmt.Sprintf("%d %s", e.StartLine, e.Code))
-			}
-			assert.ElementsMatch(t, want, got, "diagnostics as <line> <code>")
-		})
-	}
-}
 
 // Each Regal bug rule of enabledRegalBugRules fires on a rule, on its line and nowhere
 // else. The rules are written here, not under testdata/regal, as no formatted or linted

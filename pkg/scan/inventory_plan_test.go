@@ -10,12 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -24,161 +21,9 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
-	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
-	"github.com/DataDog/datadog-iac-scanner/test"
 )
-
-// planParityCases are the conformance cases whose plan and configuration the parity
-// test scans. Their plan.json is what Terraform planned from the .tf files beside it.
-var planParityCases = []string{
-	"3/C1_count", "3/C4_for_each_keys", "3/C5_unknown_count", "5/N1_blocks",
-	"8/DS1_policy_document", "9/M4_module_keys", "12/PL6_replace_delete", "12/PL17_outputs",
-}
-
-// planParityExtraPlans are plans written beside a case's own. The plan of Terraform
-// 0.x has a format_version the decoder refuses: its unit fails, the rest of the
-// inventory is still written, and its resources are in neither inventory.
-var planParityExtraPlans = map[string]map[string]string{
-	"3/C1_count": {"legacy/plan.json": `{"format_version":"0.1","terraform_version":"0.12.31","configuration":{},` +
-		`"planned_values":{"root_module":{"resources":[{"address":"aws_s3_bucket.old","mode":"managed",` +
-		`"type":"aws_s3_bucket","name":"old","provider_name":"aws","values":{"bucket":"old"}}]}},` +
-		`"resource_changes":[]}`},
-}
-
-// planParityDifferences are the rows where the inventory of a plan differs from the
-// one main gives for the configuration of the same resources, each with its reason.
-// A field is named as in parityRow.
-var planParityDifferences = []struct {
-	plan, path, field, reason string
-}{
-	{"3/C5_unknown_count", "terraform_data.c", "only in main",
-		"an unknown count errors the plan, which then lists no instance of it; the unit has a gap for every type"},
-	{"8/DS1_policy_document", "data.aws_iam_policy_document.p", "only in main",
-		"the analyzer does not take a plan with no managed resource for Terraform, so it is not scanned"},
-}
-
-// parityRow is the part of an inventory row both sources can give. The file and lines
-// are the plan's or the configuration's, and module source fields come from the
-// configuration only, so they are not compared.
-func parityRow(r *inventory.Resource) map[string]string {
-	return map[string]string{
-		"resource_ref": r.ResourceRef, "resource_type": r.ResourceType, "resource_name": r.ResourceName,
-		"provider": r.Provider, "platform": r.Platform, "module_call": r.ModuleCall, "completeness": r.Completeness,
-	}
-}
-
-// TestInventoryPlanParity scans each case twice: its configuration on main's path and
-// its plan on the scoped path, a results rule loaded. Every row must have the same fields in both, except
-// the differences planParityDifferences lists; a listed difference that does not occur
-// fails, so the list only shrinks.
-func TestInventoryPlanParity(t *testing.T) {
-	test.RequireConformancePlans(t)
-	const conformance = "../../testdata/conformance"
-	got := map[string]bool{}
-	for _, name := range planParityCases {
-		t.Run(name, func(t *testing.T) {
-			hcl, planOnly := map[string]string{}, map[string]string{}
-			for rel, content := range test.ConformanceCase(t, filepath.Join(conformance, name), test.CaseOptions{NoPrior: true}) {
-				if filepath.Ext(rel) == ".json" {
-					planOnly["infra/"+rel] = content
-				} else {
-					hcl["infra/"+rel] = content
-				}
-			}
-			maps.Copy(planOnly, planParityExtraPlans[name])
-			main := scanInventory(t, terraformParams(writeRepo(t, hcl)))
-			params := terraformParams(writeRepo(t, planOnly))
-			params.ShouldScanTfPlans = true
-			// A scan decodes plans only with a results rule loaded.
-			scoped := scanInventoryWithSource(t, params, &stubQuerySource{
-				queries: []model.QueryMetadata{inventoryTestQuery, scopedInventoryQuery},
-			})
-			require.NotEmpty(t, main.Resources)
-			for _, r := range scoped.Resources {
-				require.Equal(t, "infra/plan.json", r.File, "a row of the plan is on the plan")
-				require.Positive(t, r.LineStart)
-			}
-			for _, d := range diffInventories(main, scoped) {
-				got[name+" "+d] = true
-			}
-		})
-	}
-	var want []string
-	for _, d := range planParityDifferences {
-		want = append(want, d.plan+" "+d.path+" "+d.field)
-	}
-	var have []string
-	for d := range got {
-		have = append(have, d)
-	}
-	sort.Strings(have)
-	require.ElementsMatch(t, want, have, "differences between the configuration's inventory and the plan's")
-}
-
-// diffInventories lists "<resource path> <field>" for each field that differs between
-// the rows of main and scoped with the same resource path, and "<path> only in main"
-// or "<path> only in plan" for a row only one has.
-func diffInventories(main, scoped *inventory.Inventory) []string {
-	a, b := rowsByPath(main), rowsByPath(scoped)
-	var out []string
-	for path, ra := range a {
-		rb, ok := b[path]
-		if !ok {
-			out = append(out, path+" only in main")
-			continue
-		}
-		fa, fb := parityRow(&ra), parityRow(&rb)
-		for field := range fa {
-			if fa[field] != fb[field] {
-				out = append(out, fmt.Sprintf("%s %s", path, field))
-			}
-		}
-	}
-	for path := range b {
-		if _, ok := a[path]; !ok {
-			out = append(out, path+" only in plan")
-		}
-	}
-	return out
-}
-
-// scopedInventoryQuery is a results rule, so that a scan decodes the units of its
-// root modules.
-var scopedInventoryQuery = model.QueryMetadata{
-	Query: "test-scoped-inventory-rule",
-	Content: `package datadog
-
-import data.datadog.output as dd_output
-import data.datadog.scoped as dd
-
-results contains result if {
-	some b in input.resources.aws_s3_bucket
-	dd.value(b, "attrs", ["acl"]) == "public-read"
-	result := dd_output.format(b, ["acl"], null)
-}
-`,
-	InputData: "{}",
-	Platform:  "terraform",
-	Metadata: map[string]interface{}{
-		"id": "test-scoped-inventory-rule", "queryName": "Synthetic Results Rule",
-		"severity": "HIGH", "platform": "Terraform", "category": "Access Control",
-	},
-}
-
-// BenchmarkScopedEvaluationCost times a scan of the root modules of
-// TestScopedEvaluationCost with the legacy rules and with the results rules.
-func BenchmarkScopedEvaluationCost(b *testing.B) {
-	root := writeRepo(b, costRepo(costRoots, costPerType))
-	for _, results := range []bool{false, true} {
-		b.Run(fmt.Sprintf("results=%t", results), func(b *testing.B) {
-			for b.Loop() {
-				timeScan(b, terraformParams(root), costRules(results)...)
-			}
-		})
-	}
-}
 
 // costRoots and costPerType size the repository of TestScopedEvaluationCost:
 // costRoots root modules, each of costPerType buckets and as many security

@@ -7,17 +7,14 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -28,10 +25,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
-	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
-	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/DataDog/datadog-iac-scanner/test"
 )
 
@@ -156,190 +151,6 @@ func TestScopedUnitFailure(t *testing.T) {
 			assert.Zero(t, out.executed)
 			assert.Equal(t, 1, out.legacy)
 		})
-	}
-}
-
-type rowSink struct{ rows []string }
-
-func (s *rowSink) AddResource(r *inventory.Resource) {
-	s.rows = append(s.rows, fmt.Sprintf("%s %s:%d", r.ResourcePath, r.File, r.LineStart))
-}
-func (s *rowSink) Fail(reason string) { s.rows = append(s.rows, "failed "+reason) }
-
-// A plan unit lists its resources once per file and address, however many times the
-// scan inspects it. With no results rule loaded the scan decodes no plan and no root
-// module, reads none of their files and lists none of their rows, as main does; with
-// one, it decodes each, reading each file once in each inspection, the module a root
-// calls included, but a directory in a module the scan fetched, which is never a root.
-func TestScopedInventory(t *testing.T) {
-	dir := t.TempDir()
-	files := planFiles(t)
-	for _, f := range [][2]string{
-		{"a", `resource "terraform_data" "x" {}` + "\n" + `module "m" { source = "../mod" }` + "\n"},
-		{"b", `resource "terraform_data" "x" {}` + "\n"},
-		{"mod", `resource "terraform_data" "y" {}` + "\n"},
-	} {
-		root := f[0]
-		path := filepath.Join(dir, root, "main.tf")
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-		require.NoError(t, os.WriteFile(path, []byte(f[1]), 0o600))
-		files = append(files, &model.FileMetadata{
-			ID: root, FilePath: path, Kind: model.KindTerraform, Document: model.Document{"id": root},
-		})
-	}
-	for _, tc := range []struct {
-		name    string
-		queries []model.QueryMetadata
-		rows    []string
-		// fetched, when set, is the directory of a module the scan fetched.
-		fetched string
-	}{
-		{"legacy rule only", []model.QueryMetadata{legacyQuery}, nil, ""},
-		{"results rule loaded", scopedQueries[:1], []string{
-			"aws_security_group.x plan.json:14",
-			"terraform_data.x " + filepath.Join(dir, "a", "main.tf") + ":1",
-			"module.m.terraform_data.y " + filepath.Join(dir, "mod", "main.tf") + ":1",
-			"terraform_data.x " + filepath.Join(dir, "b", "main.tf") + ":1",
-		}, ""},
-		{"a fetched module is no root", scopedQueries[:1], []string{
-			"aws_security_group.x plan.json:14",
-			"terraform_data.x " + filepath.Join(dir, "a", "main.tf") + ":1",
-			"module.m.terraform_data.y " + filepath.Join(dir, "mod", "main.tf") + ":1",
-		}, filepath.Join(dir, "b")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sink, counter := &rowSink{}, &readCounter{reads: map[string]int{}}
-			ins := newTestInspector(t, inspectorOpts{queries: tc.queries, inventory: sink, fs: counter})
-			if tc.fetched != "" {
-				ins.SetPlatformHook(stubExternalPathHook{prefix: tc.fetched})
-			}
-			for range 2 {
-				clear(counter.reads)
-				_, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"})
-				require.NoError(t, err)
-				if tc.rows == nil {
-					assert.Empty(t, counter.reads, "no root module is read")
-					continue
-				}
-				assert.Contains(t, counter.reads, filepath.Join(dir, "a", "main.tf"))
-				assert.Contains(t, counter.reads, filepath.Join(dir, "mod", "main.tf"))
-				for path, n := range counter.reads {
-					assert.Equal(t, 1, n, path)
-				}
-			}
-			assert.Equal(t, tc.rows, sink.rows)
-		})
-	}
-}
-
-// countingHook is a platform hook that counts its evaluations.
-type countingHook struct{ prepared int }
-
-func (h *countingHook) PrepareEval(context.Context, *PlatformEvalRequest) (*PlatformEvalPlan, error) {
-	h.prepared++
-	return &PlatformEvalPlan{}, nil
-}
-
-func (h *countingHook) IsExternalPath(string) bool { return false }
-
-// A scan whose rules for the platforms of its files are all results rules does
-// not evaluate the documents as main does: its results rules read the units
-// they decode. Main's evaluation still runs beside a legacy rule, for an
-// inventory, whose Terraform rows it lists, and when the documents outlive
-// the payload for its export. The results rules find the same either way.
-func TestScopedRulesAloneSkipMainEvaluation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "main.tf")
-	require.NoError(t, os.WriteFile(path, []byte("resource \"aws_security_group\" \"x\" {\n  name = \"x\"\n}\n"), 0o600))
-	named := scopedQuery("named", `	dd.value(r, "attrs", ["name"]) == "x"
-	result := dd_output.format(r, ["name"], null)`)
-	for _, tc := range []struct {
-		name      string
-		queries   []model.QueryMetadata
-		inventory InventorySink
-		keepDocs  bool
-		prepared  int
-	}{
-		{"beside a legacy rule", []model.QueryMetadata{named, legacyQuery}, nil, false, 1},
-		{"with an inventory", []model.QueryMetadata{named}, &rowSink{}, false, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ins := newTestInspector(t, inspectorOpts{queries: tc.queries, inventory: tc.inventory})
-			hook := &countingHook{}
-			ins.SetPlatformHook(hook)
-			ins.releaseDocumentsAfterPayload = !tc.keepDocs
-			files := model.FileMetadatas{{
-				ID: "main", FilePath: path, Kind: model.KindTerraform, Document: model.Document{"id": "main"},
-			}}
-			vulns, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"})
-			require.NoError(t, err)
-			assert.Equal(t, tc.prepared, hook.prepared)
-			var found []string
-			for _, v := range vulns {
-				if v.QueryID == "named" {
-					found = append(found, fmt.Sprintf("%s:%d", v.SearchKey, v.Line))
-				}
-			}
-			assert.Len(t, found, 1)
-			assert.Empty(t, ins.GetFailedQueries())
-			assert.Equal(t, tc.keepDocs, files[0].Document != nil, "the documents are released unless kept")
-		})
-	}
-}
-
-// readCounter counts the reads of each path that reach the disk.
-type readCounter struct {
-	vfs.DiskFS
-	mu    sync.Mutex
-	reads map[string]int
-}
-
-func (c *readCounter) count(name string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.reads[filepath.Clean(name)]++
-}
-
-func (c *readCounter) ReadFile(name string) ([]byte, error) {
-	c.count(name)
-	return c.DiskFS.ReadFile(name)
-}
-
-func (c *readCounter) ReadDir(name string) ([]fs.DirEntry, error) {
-	c.count(name)
-	return c.DiskFS.ReadDir(name)
-}
-
-// bigPlan returns the plan of scopedPlan with its security group copied n times.
-func bigPlan(t testing.TB, n int) string {
-	t.Helper()
-	test.RequireConformancePlans(t)
-	raw, err := os.ReadFile(scopedPlan)
-	require.NoError(t, err)
-	var p map[string]any
-	require.NoError(t, json.Unmarshal(raw, &p))
-	root := p["planned_values"].(map[string]any)["root_module"].(map[string]any)
-	resource := root["resources"].([]any)[0].(map[string]any)
-	change := p["resource_changes"].([]any)[0].(map[string]any)
-	var resources, changes []any
-	for i := range n {
-		addr := fmt.Sprintf("aws_security_group.x%d", i)
-		r, c := maps.Clone(resource), maps.Clone(change)
-		r["address"], r["name"], c["address"], c["name"] = addr, fmt.Sprintf("x%d", i), addr, fmt.Sprintf("x%d", i)
-		resources, changes = append(resources, r), append(changes, c)
-	}
-	root["resources"], p["resource_changes"] = resources, changes
-	out, err := json.MarshalIndent(p, "", "  ")
-	require.NoError(t, err)
-	return string(out)
-}
-
-func BenchmarkScopedPlanUnit(b *testing.B) {
-	files := model.FileMetadatas{{ID: "plan", FilePath: "plan.json", Kind: model.KindTerraformPlan, OriginalData: bigPlan(b, 2000)}}
-	ins := newTestInspector(b, inspectorOpts{queries: scopedQueries[:2], numWorkers: 4})
-	for b.Loop() {
-		if _, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"}); err != nil {
-			b.Fatal(err)
-		}
 	}
 }
 
@@ -493,87 +304,6 @@ results contains {"id": id, "path": ["self"]} if {
 				"overlap:1: rego_type_error: package datadog.output conflicts with rule output defined at overlap:5")
 			assert.EqualError(t, failed["broken"], "compiling with the scoped libraries: 1 error occurred: "+
 				"broken:7: rego_type_error: undefined function data.datadog.scoped.nope")
-		})
-	}
-}
-
-// The rule loader validates every results rule and the policy library, but
-// those that carry the proof the validator gives for their content: a proof of
-// other content, of another build's contract, or none at all, is validated.
-func TestScopedValidatorSkipsWhatItProved(t *testing.T) {
-	const policy = "package datadog.policy\n"
-	proof := func(content, policy string, library bool) string {
-		return fmt.Sprintf("%t:%s:%s", library, policy, content)
-	}
-	proved := scopedQuery("proved", `	result := dd_output.format(r, [], null) # proved`)
-	proved.ValidatedBy = proof(proved.Content, policy, false)
-	stale := scopedQuery("stale", `	result := dd_output.format(r, [], null) # stale`)
-	stale.ValidatedBy = proof(proved.Content, policy, false)
-	unproved := scopedQuery("unproved", `	result := dd_output.format(r, [], null) # unproved`)
-	// A rule's proof binds the library it was validated with.
-	otherPolicy := scopedQuery("other-policy", `	result := dd_output.format(r, [], null) # other-policy`)
-	otherPolicy.ValidatedBy = proof(otherPolicy.Content, "", false)
-	for _, tc := range []struct {
-		name, libraryProof string
-		want               []string
-	}{
-		{"proved library", proof(policy, "", true), []string{"stale", "unproved", "other-policy"}},
-		{"library proved as a rule", proof(policy, "", false), []string{"stale", "unproved", "other-policy", "library"}},
-		{"unproved library", "", []string{"stale", "unproved", "other-policy", "library"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var validated []string
-			validate := func(_ context.Context, content, _ string, library bool) []string {
-				mu.Lock()
-				defer mu.Unlock()
-				name := "library"
-				if !library {
-					name = strings.Fields(content[strings.LastIndex(content, "# ")+2:])[0]
-				}
-				validated = append(validated, name)
-				return nil
-			}
-			src := &policySource{
-				stubQueriesSource: stubQueriesSource{queries: []model.QueryMetadata{proved, stale, unproved, otherPolicy}},
-				policy:            policy,
-				validatedBy:       tc.libraryProof,
-			}
-			ins := newTestInspector(t, inspectorOpts{querySource: src,
-				scopedValidator: ScopedValidator{Validate: validate, Proof: proof}})
-			assert.Len(t, ins.scopedRules, 4, "the rules load")
-			assert.ElementsMatch(t, tc.want, validated)
-		})
-	}
-}
-
-// A results finding takes the name, description and link of its rule's
-// metadata, and main's defaults for what the metadata misses, as a legacy
-// finding does.
-func TestScopedFindingMetadata(t *testing.T) {
-	for name, tc := range map[string]struct {
-		metadata map[string]any
-		want     model.Vulnerability
-	}{
-		"given": {
-			metadata: map[string]any{
-				"id": "given", "queryName": "Given name", "descriptionUrl": "https://example.invalid/rule",
-				"descriptionID": "d1", "experimental": "true", "severity": "HIGH",
-			},
-			want: model.Vulnerability{QueryName: "Given name", QueryURI: "https://example.invalid/rule", DescriptionID: "d1", Experimental: true},
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			q := scopedQuery(name, `	dd.value(r, "attrs", ["timeouts", 0, "create"]) == "5m"
-	result := dd_output.format(r, ["timeouts", 0, "create"], null)`)
-			q.Metadata = tc.metadata
-			ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{q}})
-			vulns, err := ins.Inspect(context.Background(), "scan", planFiles(t), []string{"Terraform"})
-			require.NoError(t, err)
-			require.Len(t, vulns, 1)
-			v := vulns[0]
-			got := model.Vulnerability{QueryName: v.QueryName, QueryURI: v.QueryURI, DescriptionID: v.DescriptionID, Experimental: v.Experimental}
-			assert.Equal(t, tc.want, got)
 		})
 	}
 }

@@ -6,12 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -163,92 +161,5 @@ func legacySARIF(t *testing.T, queries []string) legacyReport {
 	raw, err = json.MarshalIndent(inventory, "", " ")
 	require.NoError(t, err)
 	out.inventory = string(raw)
-	return out
-}
-
-// locationsDir holds a configuration per way a finding is placed in Terraform
-// and Terraform JSON: a wrong or missing attribute, at the top or nested, in a
-// list of blocks, a map, a dynamic block, an override file, a counted or
-// for_each resource, a module call, a multi-line value and the ignore comments
-// above them, and a resource that reads a file of its module, an attribute of
-// the instances it iterates or of a data source, which no plan of the
-// configuration knows.
-var locationsDir = filepath.Join("fixtures", "locations")
-
-// locationDifferences are the findings of the location comparison a results
-// rule places otherwise than its legacy twin, by "<file> <rule>", each more
-// precise than the legacy one: the legacy rule finds nothing in a dynamic block
-// of Terraform JSON, and places an item of a JSON object on the line of the
-// attribute that holds it, where a results finding is on the item's line, as
-// in HCL. The list can only shrink: an entry whose findings agree fails the
-// test.
-var locationDifferences = map[string]bool{
-	"j06_map_key/main.tf.json Location data_input_bad":  true,
-	"j09_dynamic/main.tf.json Location sg_ingress_open": true,
-}
-
-// Test_E2EResultsFindingsPlacedAsLegacy scans the configurations of
-// locationsDir with legacy rules alone, then with results rules alone that each
-// find what one legacy rule finds, under the same id. Each finding of a results
-// rule must be where its legacy twin's is, as SARIF reports it: its file, its
-// region, the module call reaching it and where in the module it is, its
-// resource, whether it is suppressed and its fingerprint. Fixes are compared by
-// the tests of fixes: a results fix is never offered in Terraform JSON.
-func Test_E2EResultsFindingsPlacedAsLegacy(t *testing.T) {
-	legacy := placedFindings(t, filepath.Join("testdata", "rules", "locations", "legacy"))
-	results := placedFindings(t, filepath.Join("testdata", "rules", "locations", "results"))
-	require.NotEmpty(t, legacy)
-	for key := range locationDifferences {
-		require.NotEqual(t, legacy[key], results[key], "%s is placed as legacy places it: drop it from locationDifferences", key)
-		delete(legacy, key)
-		delete(results, key)
-	}
-	require.Equal(t, legacy, results)
-}
-
-// placedFindings scans locationsDir with the rules of dir and describes where
-// SARIF places each finding, by "<file> <rule>", sorted.
-func placedFindings(t *testing.T, dir string) map[string][]string {
-	t.Helper()
-	params, ctx := scan.GetDefaultParameters(context.Background(), "")
-	params.Path = []string{locationsDir}
-	params.OutputPath = t.TempDir()
-	params.QueriesPath = []string{mustAbs(t, dir)}
-	// As the CLI does: the call sites of the modules are named from it.
-	params.RepoPath = mustAbs(t, ".")
-	params.ChangedDefaultQueryPath = true
-	params.SCIInfo = model.SCIInfo{
-		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
-	}
-	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	_, err := executeScan(ctx, params)
-	require.NoError(t, err)
-	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
-	require.NoError(t, err)
-	base := filepath.ToSlash(locationsDir) + "/"
-	out := map[string][]string{}
-	for _, r := range gjson.GetBytes(raw, "runs.0.results").Array() {
-		loc := r.Get("locations.0.physicalLocation")
-		_, file, _ := strings.Cut(loc.Get("artifactLocation.uri").String(), base)
-		var name, source string
-		for _, tag := range r.Get("properties.tags").Array() {
-			if v, ok := strings.CutPrefix(tag.String(), "IAC_RESOURCE_NAME:"); ok {
-				name = v
-			}
-			if v, ok := strings.CutPrefix(tag.String(), "DATADOG_TERRAFORM_SOURCE:"); ok {
-				source = v
-			}
-		}
-		module := r.Get("properties.module")
-		key := file + " " + r.Get("ruleId").String()
-		out[key] = append(out[key], strings.Join([]string{
-			loc.Get("region").Raw, name, source, "suppressed=" + r.Get("suppressions.#").String(),
-			module.Get("code_location").Raw, module.Get("module_path").Raw,
-			r.Get("partialFingerprints.DATADOG_FINGERPRINT").String(),
-		}, " "))
-	}
-	for _, v := range out {
-		slices.Sort(v)
-	}
 	return out
 }

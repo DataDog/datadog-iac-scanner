@@ -73,11 +73,8 @@ module_support
 /scanner
 
 # Terraform-written plans and states of the conformance cases and of the seed
-# results rules, and the JSON twins of the cases (make conformance-plans; CI
-# generates them)
+# results rules (make conformance-plans; CI generates them)
 /testdata/conformance/*/*/plan.json
-/testdata/conformance/*/*/json/
 /testdata/conformance/*/*/sigma/
 /testdata/conformance/*/*/o2/
-/testdata/conformance/*/*/validate.json
 /test/e2e/testdata/scoped_rules/*/test/*/plan.json

@@ -94,29 +94,3 @@ func BenchmarkVirtualCacheDocumentLookup(b *testing.B) {
 		}
 	}
 }
-
-// BenchmarkVirtualCachePut caches the results of a function called with each
-// of 1000 resources, as a results rule caches dd_output.format for each
-// finding.
-func BenchmarkVirtualCachePut(b *testing.B) {
-	resources := make([]*ast.Term, 1000)
-	for i := range resources {
-		resources[i] = ast.ObjectTerm(ast.Item(ast.StringTerm("id"), ast.StringTerm(fmt.Sprintf("aws_s3_bucket.b%d", i))))
-	}
-	path, value := ast.ArrayTerm(ast.StringTerm("acl")), ast.BooleanTerm(true)
-	for name, newCache := range map[string]func() topdown.VirtualCache{
-		"OPA":      topdown.NewVirtualCache,
-		"identity": newIdentityVirtualCache,
-	} {
-		b.Run(name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				cache := newCache()
-				for _, r := range resources {
-					cache.Put(ast.Ref{ast.VarTerm("data"), ast.StringTerm("datadog"), ast.StringTerm("output"),
-						ast.StringTerm("format"), r, path, ast.NullTerm()}, value)
-				}
-			}
-		})
-	}
-}

@@ -1,4 +1,0 @@
-{
-  "exact": true,
-  "runs": [{"name": "a", "tags": {"k": "v"}, "obj": {"a": "x"}, "size": 1}, {"name": "b", "tags": {}, "obj": {"a": "y", "b": 2}, "size": 2}, {"name": "", "tags": {"k": "w", "l": "m"}, "obj": {"a": "", "b": 0}, "size": 0}]
-}

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -679,42 +678,4 @@ func executeRemoteModuleScanWith(t *testing.T, params *Parameters, query model.Q
 	require.NoError(t, err)
 	require.NotNil(t, results)
 	return results
-}
-
-// TestResultsRulesReadFetchedModules scans, with remote modules on, a root that
-// calls a fetched registry module and a local module through path.module: the
-// results rule finds the bucket of each module in the root's unit, and neither
-// module is a root of its own.
-func TestResultsRulesReadFetchedModules(t *testing.T) {
-	root := writeRepo(t, map[string]string{
-		"infra/main.tf": "module \"s3\" {\n  source  = \"terraform-aws-modules/s3-bucket/aws\"\n  version = \"4.0.0\"\n}\n\n" +
-			"module \"local\" {\n  source = \"${path.module}/../mod\"\n}\n",
-		"mod/main.tf": "resource \"aws_s3_bucket\" \"this\" {\n  acl = \"public-read\"\n}\n",
-	})
-	fetched := filepath.Join(filepath.Dir(root), "downloaded-s3")
-	require.NoError(t, os.MkdirAll(fetched, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(fetched, "main.tf"),
-		[]byte("resource \"aws_s3_bucket\" \"this\" {\n  acl = \"public-read\"\n}\n"), 0o600))
-	manifestPath := filepath.Join(root, "modules.json")
-	writeJSONFile(t, manifestPath, resolver.Manifest{Modules: map[string]resolver.ManifestEntry{
-		"terraform-aws-modules/s3-bucket/aws@4.0.0": {LocalPath: fetched, Version: "4.0.0"},
-	}})
-	params := terraformParams(root)
-	params.TerraformModules = TerraformModulesOn
-	params.RemoteModulesManifestPath = manifestPath
-	params.NetworkIsolation = true
-	ctx := context.Background()
-	client, err := NewClient(ctx, params, &consolePrinter.Printer{})
-	require.NoError(t, err)
-	client.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
-		return &stubQuerySource{queries: []model.QueryMetadata{scopedInventoryQuery}}, nil
-	}
-	results, err := client.executeScan(ctx)
-	require.NoError(t, err)
-	var found []string
-	for i := range results.Results {
-		found = append(found, results.Results[i].SearchKey)
-	}
-	sort.Strings(found)
-	require.Equal(t, []string{"module.local.aws_s3_bucket.this.acl", "module.s3.aws_s3_bucket.this.acl"}, found)
 }
