@@ -1,0 +1,4 @@
+{
+  "exact": true,
+  "runs": [{"type": "application"}, {"type": "network"}]
+}

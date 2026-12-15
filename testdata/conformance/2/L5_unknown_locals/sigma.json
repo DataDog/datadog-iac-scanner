@@ -1,0 +1,4 @@
+{
+  "exact": true,
+  "runs": [{"env": "prod", "names": ["a"]}, {"env": "dev", "names": []}, {"env": "", "names": ["a", "b"]}]
+}

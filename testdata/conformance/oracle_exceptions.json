@@ -1,0 +1,156 @@
+[
+  {
+    "type": "aws_cloudwatch_log_metric_filter",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_cloudwatch_metric_alarm",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_db_instance",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_fsx_windows_file_system",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_instance",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_lakeformation_data_cells_filter",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_lb",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_redshift_cluster",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_s3_bucket",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_s3_bucket",
+    "path": "tags",
+    "kind": "unsound",
+    "configuration": "{\"Id\":unknown,\"Source\":\"seed-x\"}",
+    "plan": "unknown",
+    "reason": "the provider plans tags wholly unknown as soon as one value is unknown"
+  },
+  {
+    "type": "aws_s3_bucket",
+    "path": "tags_all",
+    "kind": "imprecise",
+    "reason": "tags_all is a derived key: effective_tags, group 7"
+  },
+  {
+    "type": "aws_s3_bucket_acl",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_s3_bucket_lifecycle_configuration",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_s3_bucket_lifecycle_configuration",
+    "path": "rule.filter.object_size_greater_than",
+    "kind": "imprecise",
+    "reason": "the provider plans a default for an omitted Optional and Computed attribute: the facts of group 6 set it"
+  },
+  {
+    "type": "aws_s3_bucket_lifecycle_configuration",
+    "path": "rule.filter.object_size_less_than",
+    "kind": "imprecise",
+    "reason": "the provider plans a default for an omitted Optional and Computed attribute: the facts of group 6 set it"
+  },
+  {
+    "type": "aws_s3_bucket_logging",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_s3_bucket_versioning",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_secretsmanager_secret",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_secretsmanager_secret_version",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "aws_security_group",
+    "path": "region",
+    "kind": "imprecise",
+    "reason": "aws 6 plans region from the provider's region, which the environment of the plan sets"
+  },
+  {
+    "type": "data.aws_iam_policy_document",
+    "path": "id",
+    "kind": "imprecise",
+    "reason": "Terraform reads a data source whose arguments are known while it plans; the unit does not read it"
+  },
+  {
+    "type": "data.aws_iam_policy_document",
+    "path": "json",
+    "kind": "imprecise",
+    "reason": "Terraform reads a data source whose arguments are known while it plans; the unit does not read it"
+  },
+  {
+    "type": "data.aws_iam_policy_document",
+    "path": "minified_json",
+    "kind": "imprecise",
+    "reason": "Terraform reads a data source whose arguments are known while it plans; the unit does not read it"
+  },
+  {
+    "type": "terraform.variable",
+    "path": "type",
+    "kind": "unsound",
+    "configuration": "null",
+    "plan": "unknown",
+    "reason": "show -json writes no type of a variable, so a plan has it unknown, and only the configuration knows that it is not written"
+  },
+  {
+    "type": "terraform_data",
+    "path": "input.local",
+    "kind": "imprecise",
+    "reason": "tfeval evaluates a local that reads path.module with its absolute directory, so the unit leaves it unknown"
+  }
+]

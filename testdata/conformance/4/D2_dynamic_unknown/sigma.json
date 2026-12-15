@@ -1,0 +1,4 @@
+{
+  "exact": true,
+  "runs": [{"rules": ["a"]}, {"rules": ["a", "b"]}, {"rules": ["c", "d", "e"]}, {"rules": []}]
+}
