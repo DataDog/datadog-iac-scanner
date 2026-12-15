@@ -77,36 +77,32 @@ func declaresHash(doc *yaml.Node) bool {
 
 // annotates reports whether an annotation of a document, or of an item of a
 // collection Kustomize flattens (a kind ending in List with items), matches.
-// The fields are read as Kustomize reads them, through aliases and merge
-// keys, in one pass over the nodes: decoding would compare every pair of
-// keys. Any occurrence of a key counts, whichever Kustomize keeps. A
+// Fields are read as YAML merges them, through aliases and merge keys, in
+// one pass over the nodes: decoding would compare every pair of keys. A
 // document that is not a mapping, such as a JSON patch, is no object.
 func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
+	return annotatesNode(doc, match, map[*yaml.Node]bool{})
+}
+
+// annotatesNode is annotates, each document once: an alias may make a list
+// hold itself.
+func annotatesNode(doc *yaml.Node, match func(key, value string) bool, seen map[*yaml.Node]bool) bool {
 	doc = resolvedNode(doc)
-	if doc == nil || doc.Kind != yaml.MappingNode {
+	if doc == nil || doc.Kind != yaml.MappingNode || seen[doc] {
 		return false
 	}
-	matched := false
-	for _, metadata := range fieldValues(doc, metadataField) {
-		for _, annotations := range fieldValues(metadata, "annotations") {
-			eachField(annotations, map[*yaml.Node]bool{}, func(key, value *yaml.Node) {
-				matched = matched || value.Kind == yaml.ScalarNode && match(key.Value, value.Value)
-			})
-		}
-	}
-	if matched {
-		return true
-	}
-	kinds, items := fieldValues(doc, kindField), fieldValues(doc, "items")
-	if !slices.ContainsFunc(kinds, func(k *yaml.Node) bool { return strings.HasSuffix(k.Value, "List") }) {
-		return false
-	}
-	for _, list := range items {
-		if list.Kind == yaml.SequenceNode && slices.ContainsFunc(list.Content, func(item *yaml.Node) bool { return annotates(item, match) }) {
+	seen[doc] = true
+	fields := effectiveFields(doc)
+	for key, value := range effectiveFields(effectiveFields(fields[metadataField])["annotations"]) {
+		if value.Kind == yaml.ScalarNode && match(key, value.Value) {
 			return true
 		}
 	}
-	return false
+	kind, items := fields[kindField], fields["items"]
+	if kind == nil || !strings.HasSuffix(kind.Value, "List") || items == nil || items.Kind != yaml.SequenceNode {
+		return false
+	}
+	return slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotatesNode(item, match, seen) })
 }
 
 // resolvedNode returns n, through a document and an alias.
@@ -120,41 +116,39 @@ func resolvedNode(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// fieldValues returns every value of key in mapping m, merged ones included.
-func fieldValues(m *yaml.Node, key string) []*yaml.Node {
-	var out []*yaml.Node
-	eachField(m, map[*yaml.Node]bool{}, func(k, v *yaml.Node) {
-		if k.Value == key {
-			out = append(out, v)
-		}
-	})
-	return out
+// effectiveFields returns the fields of mapping m, values resolved, as YAML
+// merges them: its own over those its merge keys bring in, an earlier merged
+// mapping over a later one. Each mapping is read once.
+func effectiveFields(m *yaml.Node) map[string]*yaml.Node {
+	fields := map[string]*yaml.Node{}
+	mergeFields(resolvedNode(m), fields, map[*yaml.Node]bool{})
+	return fields
 }
 
-// eachField visits the fields of mapping m, through aliases, and those of the
-// mappings merge keys bring in, each mapping once.
-func eachField(m *yaml.Node, seen map[*yaml.Node]bool, visit func(key, value *yaml.Node)) {
-	m = resolvedNode(m)
+func mergeFields(m *yaml.Node, fields map[string]*yaml.Node, seen map[*yaml.Node]bool) {
 	if m == nil || m.Kind != yaml.MappingNode || seen[m] {
 		return
 	}
 	seen[m] = true
+	var merged []*yaml.Node
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		key, value := resolvedNode(m.Content[i]), resolvedNode(m.Content[i+1])
-		if key == nil || value == nil {
-			continue
+		switch {
+		case key == nil || value == nil:
+		case key.Tag == mergeTag || key.Value == mergeKey:
+			if value.Kind == yaml.SequenceNode {
+				merged = append(merged, value.Content...)
+			} else {
+				merged = append(merged, value)
+			}
+		default:
+			if _, ok := fields[key.Value]; !ok {
+				fields[key.Value] = value
+			}
 		}
-		if key.Tag != mergeTag && key.Value != mergeKey {
-			visit(key, value)
-			continue
-		}
-		merged := []*yaml.Node{value}
-		if value.Kind == yaml.SequenceNode {
-			merged = value.Content
-		}
-		for _, mm := range merged {
-			eachField(mm, seen, visit)
-		}
+	}
+	for _, mm := range merged {
+		mergeFields(resolvedNode(mm), fields, seen)
 	}
 }
 

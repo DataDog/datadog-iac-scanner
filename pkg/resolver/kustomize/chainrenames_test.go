@@ -290,8 +290,25 @@ func TestAnnotationsReadLikeKustomize(t *testing.T) {
 	} {
 		require.Equal(t, tc.previous, declaresPreviousIdentity(doc(tc.src)), name)
 	}
-	require.True(t, declaresHash(doc("metadata:\n  annotations: {internal.config.kubernetes.io/needsHashSuffix: enabled}\n")))
-	require.False(t, declaresHash(doc("metadata:\n  annotations: {internal.config.kubernetes.io/needsHashSuffix: disabled}\n")))
+	hash := "internal.config.kubernetes.io/needsHashSuffix"
+	anchors := "on: &on {" + hash + ": enabled}\noff: &off {" + hash + ": disabled}\n"
+	for name, tc := range map[string]struct {
+		annotations string
+		hashes      bool
+	}{
+		"enabled":                        {"{" + hash + ": enabled}", true},
+		"disabled":                       {"{" + hash + ": disabled}", false},
+		"merged":                         {"{<<: *on}", true},
+		"its own over a merged one":      {"{<<: *on, " + hash + ": disabled}", false},
+		"an earlier merge over a later":  {"{<<: [*off, *on]}", false},
+		"a later merge under an earlier": {"{<<: [*on, *off]}", true},
+		"a merge that merges itself":     {"&self {<<: *self}", false},
+	} {
+		require.Equal(t, tc.hashes, declaresHash(doc(anchors+"metadata:\n  annotations: "+tc.annotations+"\n")), name)
+	}
+	// A list that holds itself through an alias ends.
+	require.False(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {name: a}}]}\n")))
+	require.True(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {annotations: {"+previous+": old}}}]}\n")))
 
 	// Nested aliases that would expand exponentially: each mapping is walked once.
 	var bomb strings.Builder
