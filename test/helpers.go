@@ -6,12 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
 const (
 	filePerm     = 0o600
+	dirPerm      = 0o750
 	positive     = "positive.tf"
 	positiveYaml = "test/fixtures/test_critical_custom_queries/amazon_mq_broker_encryption_disabled/test/positive1.yaml"
 )
@@ -312,4 +315,153 @@ var ComplexSummaryMock = model.Summary{
 		},
 		TotalCounter: 5,
 	},
+}
+
+// SkipOrFailInCIf skips the test when a prerequisite is missing, such as a
+// binary or a tool. When the CI environment variable is set it fails the test
+// instead, so a missing prerequisite can never turn a check into a pass.
+func SkipOrFailInCIf(t testing.TB, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+// RequireConformancePlans skips the test unless every conformance case and
+// every seed fixture of test/e2e has the plans and states that
+// testdata/conformance/generate.sh writes. They are not committed, so a
+// checkout has them only after `make conformance-plans`. Under CI, or with
+// CI_REQUIRE_CONFORMANCE_PLANS set, a missing plan fails the test instead.
+func RequireConformancePlans(t testing.TB) {
+	t.Helper()
+	conformancePlans.once.Do(func() { conformancePlans.missing = missingConformancePlans() })
+	missing := conformancePlans.missing
+	if len(missing) == 0 {
+		return
+	}
+	msg := fmt.Sprintf("%d conformance plans are missing, such as %s; run "+
+		"`TERRAFORM=<terraform of pkg/terraform/schema/versions.tf> TF_PLUGIN_CACHE_DIR=<dir> make conformance-plans`",
+		len(missing), missing[0])
+	if os.Getenv("CI_REQUIRE_CONFORMANCE_PLANS") != "" {
+		t.Fatal(msg)
+	}
+	SkipOrFailInCIf(t, "%s", msg)
+}
+
+var conformancePlans struct {
+	once    sync.Once
+	missing []string
+}
+
+// CaseOptions says which files of a conformance case ConformanceCase leaves
+// out or replaces. The JSON twin directory, json/, is always left out: it is
+// the case's main.tf in another syntax, which Terraform and the decoder would
+// read beside main.tf as more declarations.
+type CaseOptions struct {
+	// NoPlan leaves out plan.json.
+	NoPlan bool
+	// NoPrior leaves out prior.tf, the configuration generate.sh applies before
+	// it plans main.tf.
+	NoPrior bool
+	// Twin puts the JSON twin, json/main.tf.json, at main.tf.json in place of
+	// main.tf.
+	Twin bool
+}
+
+// ConformanceCase returns the files of the conformance case dir, by their
+// slash-separated path relative to it, as opts selects them.
+func ConformanceCase(t testing.TB, dir string, opts CaseOptions) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		switch {
+		case d.IsDir() && rel == "json":
+			return filepath.SkipDir
+		case d.IsDir(),
+			opts.NoPlan && rel == "plan.json",
+			opts.NoPrior && rel == "prior.tf",
+			opts.Twin && rel == "main.tf":
+			return nil
+		}
+		raw, err := os.ReadFile(filepath.Clean(path))
+		files[rel] = string(raw)
+		return err
+	})
+	if err == nil && opts.Twin {
+		var raw []byte
+		raw, err = os.ReadFile(filepath.Join(dir, "json", "main.tf.json"))
+		files["main.tf.json"] = string(raw)
+	}
+	if err != nil {
+		t.Fatalf("read the conformance case %s: %v", dir, err)
+	}
+	return files
+}
+
+// StageConformanceCase writes the files of the conformance case dir that
+// opts selects (ConformanceCase) under to, at their paths relative to dir.
+func StageConformanceCase(t testing.TB, dir, to string, opts CaseOptions) {
+	t.Helper()
+	for rel, content := range ConformanceCase(t, dir, opts) {
+		path := filepath.Join(to, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), filePerm); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// missingConformancePlans lists, relative to the repository root, the first
+// file generate.sh writes for each case that lacks it: plan.json, or
+// sigma/1.plan.json for a case with sigma.json, and o2/1.state.json for a case
+// of group 13.
+func missingConformancePlans() []string {
+	root, err := RepoRoot()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var dirs []string
+	for _, pattern := range []string{"testdata/conformance/*/*", "test/e2e/testdata/scoped_rules/*/test/*"} {
+		matches, _ := filepath.Glob(filepath.Join(root, pattern))
+		dirs = append(dirs, matches...)
+	}
+	var missing []string
+	for _, dir := range dirs {
+		tf, _ := filepath.Glob(filepath.Join(dir, "*.tf"))
+		tfJSON, _ := filepath.Glob(filepath.Join(dir, "*.tf.json"))
+		if len(tf)+len(tfJSON) == 0 {
+			continue
+		}
+		want := []string{"plan.json"}
+		if _, err := os.Stat(filepath.Join(dir, "sigma.json")); err == nil {
+			want = []string{filepath.Join("sigma", "1.plan.json")}
+		}
+		if filepath.Base(filepath.Dir(dir)) == "13" {
+			want = append(want, filepath.Join("o2", "1.state.json"))
+		}
+		// A case of the oracle O5 is not planned (generate.sh).
+		for _, name := range []string{"broken.tf", "refused.tf"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				want = []string{"validate.json"}
+			}
+		}
+		for _, name := range want {
+			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+				rel, _ := filepath.Rel(root, filepath.Join(dir, name))
+				missing = append(missing, filepath.ToSlash(rel))
+			}
+		}
+	}
+	return missing
 }
