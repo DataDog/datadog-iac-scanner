@@ -92,14 +92,8 @@ func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
 	if unread || unreadAnnotations {
 		return true
 	}
-	if annotations != nil {
-		for i := 0; i+1 < len(annotations.Content); i += 2 {
-			key, value := annotations.Content[i], annotations.Content[i+1]
-			if key.Kind != yaml.ScalarNode || value.Kind == yaml.AliasNode || isMergeKey(key) ||
-				value.Kind == yaml.ScalarNode && match(key.Value, value.Value) {
-				return true
-			}
-		}
+	if annotationMatches(annotations, match) {
+		return true
 	}
 	kind, unreadKind := plainField(doc, kindField)
 	items, unreadItems := plainField(doc, "items")
@@ -107,6 +101,19 @@ func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
 		return unreadKind
 	}
 	return unreadItems || slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotates(item, match) })
+}
+
+// annotationMatches reports whether an annotation of mapping annotations
+// matches, an alias or a merge key counting as one.
+func annotationMatches(annotations *yaml.Node, match func(key, value string) bool) bool {
+	for i := 0; annotations != nil && i+1 < len(annotations.Content); i += 2 {
+		key, value := annotations.Content[i], annotations.Content[i+1]
+		if key.Kind != yaml.ScalarNode || value.Kind == yaml.AliasNode || isMergeKey(key) ||
+			value.Kind == yaml.ScalarNode && match(key.Value, value.Value) {
+			return true
+		}
+	}
+	return false
 }
 
 // plainField returns the value of key in mapping m, and whether it may be
