@@ -1139,19 +1139,19 @@ func TestRenderSerializationFailureFailsRoot(t *testing.T) {
 // renders as if it never happened.
 func TestRenderMappingPanicFailsRoot(t *testing.T) {
 	dir := writeTree(t, map[string]string{
-		"boom/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+		// boom maps b's base, then panics halfway.
+		"boom/kustomization.yaml": "resources:\n  - ../base\n  - deployment.yaml\n",
 		"boom/deployment.yaml":    strings.ReplaceAll(deployment, "name: web", "name: boom"),
-		"b/kustomization.yaml":    "resources:\n  - deployment.yaml\n",
-		"b/deployment.yaml":       deployment,
+		"b/kustomization.yaml":    "resources:\n  - ../base\n",
+		"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+		"base/deployment.yaml":    deployment,
 	})
-	hook := func(name string) {
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	r.mapHook = func(name string) {
 		if name == "boom" {
 			panic("mapping defect")
 		}
 	}
-	mapObjectHook.Store(&hook)
-	defer mapObjectHook.Store(nil)
-	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err := r.Render(context.Background(), filepath.Join(dir, "boom"), nil)
 	var re *RenderError
 	if res != nil || !errors.As(err, &re) || re.Reason != ReasonPanic {
@@ -1172,10 +1172,13 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 		t.Fatal("the render lock is still held")
 	}
 	runLock.release(owner)
-	res, err = render(t, dir, "b")
-	if err != nil || len(res.Documents) != 2 || res.MappingFailures != 0 {
-		t.Fatalf("next root: %v, %+v", err, res)
-	}
+	// The same renderer maps the next root as a fresh one does.
+	res, err = r.Render(context.Background(), filepath.Join(dir, "b"), nil)
+	require.NoError(t, err)
+	fresh, err := render(t, dir, "b")
+	require.NoError(t, err)
+	require.Equal(t, fresh.Documents, res.Documents)
+	require.Equal(t, 0, res.MappingFailures)
 }
 
 // TestRenderLoadGraphUnprovenStaysLocal keeps a proven paths count when an
@@ -3564,6 +3567,11 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		} {
 			require.Equal(t, tc.renames, writersOf(t, tc.files).Names, name)
 		}
+		// The entry asking for a hash is still found, and its identity has none.
+		c := objectOf(t, with(unhashed+", annotations: {"+needsHash+"}}\n", nil), "ConfigMap")
+		require.NotEqual(t, "c", c.RenderedName)
+		require.NotNil(t, c.Generator)
+		require.Equal(t, "/ConfigMap||c", c.ResourceID)
 	})
 	t.Run("a previous identity may write any field", func(t *testing.T) {
 		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  namespace: prod\n  annotations:\n" +
@@ -3579,12 +3587,10 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		})
 		res, err := render(t, writeTree(t, files), "o")
 		require.NoError(t, err)
-		for _, d := range res.Documents {
-			if d.Kustomize.Kind == "ClusterRoleBinding" {
-				require.Contains(t, string(d.Content), "namespace: prod")
-				require.True(t, d.Kustomize.Writers.Any, "the subject's namespace was rewritten")
-			}
-		}
+		i := slices.IndexFunc(res.Documents, func(d model.ResolvedHelm) bool { return d.Kustomize.Kind == "ClusterRoleBinding" })
+		require.GreaterOrEqual(t, i, 0, "the ClusterRoleBinding renders")
+		require.Contains(t, string(res.Documents[i].Content), "namespace: prod")
+		require.True(t, res.Documents[i].Kustomize.Writers.Any, "the subject's namespace was rewritten")
 		// Kustomize flattens a list before it resolves references; an alias
 		// on the way is not read, and counts.
 		for name, list := range map[string]string{
@@ -3595,6 +3601,13 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			files := with("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": list})
 			require.True(t, writersOf(t, files).Any, name)
 		}
+		// Kustomize parses no object from a generator's data, unless an entry
+		// also lists the file as a resource.
+		data := "configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n"
+		require.False(t, writersOf(t, with(data, map[string]string{"base/sa.yaml": sa})).Any, "a generator's data")
+		require.True(t, writersOf(t, with(data, map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
+		})).Any, "a generator's data also listed as a resource")
 		// A kustomization can give one to what it loads or generates.
 		previous := "{internal.config.kubernetes.io/previousNames: old}"
 		for name, overlay := range map[string]string{

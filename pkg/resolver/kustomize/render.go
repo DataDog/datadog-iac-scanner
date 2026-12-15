@@ -133,6 +133,10 @@ type Renderer struct {
 	docs             map[string][]sourceDoc
 	nodes            map[string][]*yaml.Node
 	timeout          time.Duration
+	// mapHook, set only by tests, runs before each rendered object is
+	// mapped, with its rendered name: it stands in for a panic in mapping
+	// that no known input causes.
+	mapHook func(name string)
 }
 
 // NewRenderer returns a renderer reading through fsys, never outside confine.

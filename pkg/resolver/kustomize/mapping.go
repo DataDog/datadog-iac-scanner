@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -87,9 +86,11 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
-	if err := r.readSources(g, res, mode, expired); err != nil {
+	renames, err := r.renderRenames(g, res, mode, expired)
+	if err != nil {
 		return err
 	}
+	g.renames = renames
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -117,37 +118,6 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	}
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
-	}
-	return nil
-}
-
-// readSources records what the resources the render loads, and the objects
-// of the charts it inflated, declare beyond what renderRenames reads: a
-// previous identity, under which Kustomize resolves references and may
-// rewrite any of them, a subject's namespace as well as a name; and a hash of
-// an object's name. A kustomization that may rename beyond affixes (mode)
-// may also add that hash, by a patch or a transformer.
-func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode, expired func() bool) error {
-	hashes := mode == renameAny
-	for _, p := range res.Reads {
-		if expired() {
-			return &RenderError{Reason: ReasonTimeout}
-		}
-		if k, kust := r.Kustomization(p); kust {
-			g.previousIdentity = g.previousIdentity || annotatesPreviousIdentity(k)
-			continue
-		}
-		for _, d := range r.sourceDocuments(p) {
-			g.previousIdentity, hashes = g.previousIdentity || d.previous, hashes || d.hashes
-		}
-	}
-	previous, chartHashes, err := readInflated(res, expired)
-	if err != nil {
-		return err
-	}
-	g.previousIdentity, hashes = g.previousIdentity || previous, hashes || chartHashes
-	if hashes && !r.renderRenames(g).Any {
-		g.renames.Names = true
 	}
 	return nil
 }
@@ -368,14 +338,10 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 	return slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
 }
 
-// mapObjectHook, set only by tests, runs before each rendered object is
-// mapped, with its rendered name: it stands in for a panic in mapping that no
-// known input causes.
-var mapObjectHook atomic.Pointer[func(name string)]
 
 func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph, mode renameMode) (model.ResolvedHelm, bool) {
-	if hook := mapObjectHook.Load(); hook != nil {
-		(*hook)(rs.GetName())
+	if r.mapHook != nil {
+		r.mapHook(rs.GetName())
 	}
 	rootKust := g.rootKust
 	origin, _ := rs.GetOrigin()
@@ -494,7 +460,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 // rename in a sibling base rewrites the references to it from every object the
 // render root loads.
 func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed chainFollowed) model.KustomizeWriters {
-	if chain == nil || !proven || g.previousIdentity {
+	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
@@ -510,33 +476,70 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 		w.Replicas = w.Replicas || kw.Replicas
 		w.Metadata = w.Metadata || kw.Metadata
 	}
-	renames := r.renderRenames(g)
-	w.Any = w.Any || renames.Any
-	w.Names, w.Namespaces = renames.Names, renames.Namespaces
+	w.Any = w.Any || g.renames.Any
+	w.Names, w.Namespaces = g.renames.Names, g.renames.Namespaces
 	return w
 }
 
-// renderRenames returns what the kustomizations of the whole render may rename,
-// computed once per render: Names and Namespaces from any of them, and Any when
-// one cannot be read.
-func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
-	if g.renamesKnown {
-		return g.renames
-	}
-	g.renamesKnown = true
+// renderRenames returns what may rename across the whole render, read once
+// before mapping: Names and Namespaces from any kustomization, and Any when
+// one cannot be read. A kustomization, a resource the render loads or an
+// object of a chart it inflated may also declare a previous identity, under
+// which Kustomize resolves references and may rewrite any of them, a
+// subject's namespace as well as a name: Any; or ask for a name to be hashed:
+// Names. A kustomization that may rename beyond affixes (mode) may add that
+// hash too, by a patch or a transformer.
+func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, expired func() bool) (model.KustomizeWriters, error) {
+	var w model.KustomizeWriters
 	for p := range g.kusts {
 		k, ok := r.Kustomization(p)
-		if !ok {
-			g.renames = model.KustomizeWriters{Any: true}
-			return g.renames
+		if !ok || annotatesPreviousIdentity(k) {
+			return model.KustomizeWriters{Any: true}, nil
 		}
 		// A hash of a generated name, or of the names commonAnnotations ask
 		// to hash, renames what refers to them.
-		g.renames.Names = g.renames.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
+		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
 			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
-		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
+		w.Namespaces = w.Namespaces || k.Namespace != ""
 	}
-	return g.renames
+	w.Names = w.Names || mode == renameAny
+	for _, p := range r.resourceFiles(g, res) {
+		if expired() {
+			return w, &RenderError{Reason: ReasonTimeout}
+		}
+		for _, d := range r.sourceDocuments(p) {
+			if d.previous {
+				return model.KustomizeWriters{Any: true}, nil
+			}
+			w.Names = w.Names || d.hashes
+		}
+	}
+	previous, hashes, err := readInflated(res, expired)
+	w.Any, w.Names = previous, w.Names || hashes
+	return w, err
+}
+
+// resourceFiles returns the files the render read that are neither
+// kustomizations nor read only as a generator's data, which Kustomize does
+// not parse as objects: one an entry also lists, or read while a load is
+// unproven, is kept.
+func (r *Renderer) resourceFiles(g *loadGraph, res *Result) []string {
+	listed := map[string]bool{}
+	for _, files := range g.listed {
+		for _, f := range files {
+			listed[f] = true
+		}
+	}
+	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
+	var out []string
+	for _, p := range res.Reads {
+		_, kust := r.Kustomization(p)
+		_, generated := data[p]
+		if !kust && (!generated || listed[p] || len(g.unproven) > 0) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // kustomizationWriters reports which fields k may write in the objects below
@@ -582,7 +585,7 @@ func generatorsHash(k *types.Kustomization) bool {
 	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, genKind)
 		for i := range args {
-			if !generatorHashDisabled(k, &args[i]) || generatorAnnotation(k, &args[i], needsHashAnnotation) == hashEnabled {
+			if !generatorHashDisabled(k, &args[i]) {
 				return true
 			}
 		}
@@ -870,9 +873,13 @@ func generatorAnnotation(k *types.Kustomization, arg *types.GeneratorArgs, key s
 	return ""
 }
 
+// generatorHashDisabled reports whether entry arg of k generates an object
+// whose name Kustomize does not hash: generatorOptions or its options disable
+// the hash, and do not ask for it by the needsHashSuffix annotation.
 func generatorHashDisabled(k *types.Kustomization, arg *types.GeneratorArgs) bool {
-	return k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash ||
+	disabled := k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash ||
 		arg.Options != nil && arg.Options.DisableNameSuffixHash
+	return disabled && generatorAnnotation(k, arg, needsHashAnnotation) != hashEnabled
 }
 
 // generatorName returns the only generator entry of genKind
