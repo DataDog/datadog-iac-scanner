@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -52,13 +53,29 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomiza
 }
 
 // validateKustomization refuses k when it runs plugins, changes global OpenAPI
-// state, inflates a chart the renderer cannot or has a path that is not plain
-// and local, where refs are k's entries.
+// state, inflates a chart the renderer cannot, has an image name Kustomize
+// cannot match or has a path that is not plain and local, where refs are k's
+// entries.
 func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
-	if len(k.OpenAPI) > 0 || runsPlugins(k) || validateHelm(k) != nil {
+	if len(k.OpenAPI) > 0 || runsPlugins(k) || validateHelm(k) != nil || validateImages(k) != nil {
 		return errRefused
 	}
 	return validatePaths(k, refs)
+}
+
+// validateImages refuses an images entry whose name is not a pattern.
+// Kustomize builds a pattern of the name for every image it matches and drops
+// the compile error, so matching then dereferences a nil *regexp.Regexp. A
+// recovered hardware fault corrupts the heap on windows/amd64 hosts with a
+// large exception context (https://go.dev/issue/81238), so the name is checked
+// before Kustomize runs. The pattern is the one of image.IsImageMatched.
+func validateImages(k *types.Kustomization) error {
+	for i := range k.Images {
+		if _, err := regexp.Compile("^" + k.Images[i].Name + "(:[a-zA-Z0-9_.{}-]*)?(@sha256:[a-zA-Z0-9_.{}-]*)?$"); err != nil {
+			return errRefused
+		}
+	}
+	return nil
 }
 
 // validateHelm refuses a helmCharts entry the renderer cannot inflate as
