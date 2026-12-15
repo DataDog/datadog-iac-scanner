@@ -138,15 +138,11 @@ func jsonValue(v any) cty.Value {
 	if err != nil {
 		return cty.NilVal
 	}
-	ty, err := ctyjson.ImpliedType(raw)
-	if err != nil {
+	var out ctyjson.SimpleJSONValue
+	if out.UnmarshalJSON(raw) != nil {
 		return cty.NilVal
 	}
-	out, err := ctyjson.Unmarshal(raw, ty)
-	if err != nil {
-		return cty.NilVal
-	}
-	return out
+	return out.Value
 }
 
 // Types returns the data source types Lookup knows, sorted.

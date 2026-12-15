@@ -103,11 +103,9 @@ func decodeValue(v any, t cty.Type, mask any) (cty.Value, error) {
 
 // jsonValue decodes raw JSON with the type the JSON implies.
 func jsonValue(raw []byte) (cty.Value, error) {
-	t, err := ctyjson.ImpliedType(raw)
-	if err != nil {
-		return cty.NilVal, err
-	}
-	return ctyjson.Unmarshal(raw, t)
+	var v ctyjson.SimpleJSONValue
+	err := v.UnmarshalJSON(raw)
+	return v.Value, err
 }
 
 // ownType is the type of the plan's values in v, with the attributes that

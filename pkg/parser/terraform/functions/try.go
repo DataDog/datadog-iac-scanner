@@ -6,6 +6,8 @@
 package functions
 
 import (
+	"maps"
+
 	"github.com/hashicorp/hcl/v2/ext/customdecode"
 	"github.com/hashicorp/hcl/v2/ext/tryfunc"
 	"github.com/zclconf/go-cty/cty"
@@ -46,12 +48,8 @@ func closureMarks(args []cty.Value) cty.ValueMarks {
 		if v == cty.NilVal {
 			continue
 		}
-		_, pvm := v.UnmarkDeepWithPaths()
-		for _, m := range pvm {
-			for mark := range m.Marks {
-				marks[mark] = struct{}{}
-			}
-		}
+		_, m := v.UnmarkDeep()
+		maps.Copy(marks, m)
 	}
 	return marks
 }

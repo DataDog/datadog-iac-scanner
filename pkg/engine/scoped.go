@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -25,6 +24,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
@@ -687,7 +687,9 @@ func scopedSearchKey(inst *unit.Instance, path []any) string {
 			if hclsyntax.ValidIdentifier(s) {
 				b.WriteString("." + s)
 			} else {
-				b.WriteString("[" + strconv.Quote(s) + "]")
+				// Spelled as the addresses of instances spell their keys.
+				key, _ := address.FormatIndexKey(cty.StringVal(s))
+				b.WriteString(key)
 			}
 		case json.Number:
 			b.WriteString("[" + s.String() + "]")

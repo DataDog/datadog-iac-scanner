@@ -22,7 +22,7 @@ import (
 // concurrent use when its FS is.
 type Memo struct {
 	Wrapper
-	files, dirs, real sync.Map
+	files, dirs sync.Map
 }
 
 // memoRead is the result of the first read of a path.
@@ -77,32 +77,4 @@ func remember[T any](reads *sync.Map, name string, read func(string) (T, error))
 	first, _ := r.(*memoRead[T])
 	first.once.Do(func() { first.v, first.err = read(name) })
 	return first.v, first.err
-}
-
-// RealPathWith is the real path of name, as the FS of m gives it, once per
-// path. On an FS whose listings are whole, a name its directory lists as no
-// link is the real path of its directory joined with the name: siblings cost
-// one resolution of their directory rather than one of each element of
-// their path, which many workers resolving the root modules of a repository at
-// once would make wait on each other. A link, a name the listing lacks and a
-// relative path are resolved by evalSymlinks.
-func (m *Memo) RealPathWith(name string, evalSymlinks func(string) (string, error)) (string, error) {
-	return remember(&m.real, name, func(name string) (string, error) {
-		clean := filepath.Clean(name)
-		dir := filepath.Dir(clean)
-		if !ListsWhole(m.FS) || !filepath.IsAbs(clean) || dir == clean {
-			return m.Wrapper.RealPathWith(clean, evalSymlinks)
-		}
-		entries, err := m.ReadDir(dir)
-		base := filepath.Base(clean)
-		i := slices.IndexFunc(entries, func(e fs.DirEntry) bool { return e.Name() == base })
-		if err != nil || i < 0 || entries[i].Type()&fs.ModeSymlink != 0 {
-			return m.Wrapper.RealPathWith(clean, evalSymlinks)
-		}
-		realDir, err := m.RealPathWith(dir, evalSymlinks)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(realDir, base), nil
-	})
 }

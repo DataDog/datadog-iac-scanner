@@ -477,11 +477,11 @@ func (w *originWalk) element(v, e cty.Value, path []any) (int, cty.Value) {
 // the set.
 type setIndex struct {
 	elems []cty.Value
-	byKey map[string][]int
+	byKey map[int][]int
 }
 
 func newSetIndex(v cty.Value) setIndex {
-	ix := setIndex{byKey: map[string][]int{}}
+	ix := setIndex{byKey: map[int][]int{}}
 	if !v.IsKnown() || v.IsNull() || !v.Type().IsSetType() {
 		return ix
 	}
@@ -493,41 +493,10 @@ func newSetIndex(v cty.Value) setIndex {
 	return ix
 }
 
-// setKey spells v, unmarked, so that two values RawEquals finds equal have the
-// same key: an unknown is "?" whatever its refinements, and a number is
-// spelled to a fixed number of digits, which equal numbers share. Values
+// setKey is the hash cty gives v, unmarked, in a set: two values RawEquals
+// finds equal have the same key, an unknown whatever its refinements. Values
 // with the same key are not always equal.
-func setKey(v cty.Value) string {
-	var b strings.Builder
-	writeSetKey(&b, v)
-	return b.String()
-}
-
-// setKeyDigits is the number of digits setKey spells a number to.
-const setKeyDigits = 40
-
-func writeSetKey(b *strings.Builder, v cty.Value) {
-	t := v.Type()
-	switch {
-	case !v.IsKnown():
-		b.WriteByte('?')
-	case v.IsNull():
-		b.WriteByte('~')
-	case t == cty.String:
-		b.WriteString(strconv.Quote(v.AsString()))
-	case t == cty.Bool:
-		b.WriteString(strconv.FormatBool(v.True()))
-	case t == cty.Number:
-		b.WriteString(v.AsBigFloat().Text('e', setKeyDigits))
-	case v.CanIterateElements():
-		b.WriteByte('[')
-		for it := v.ElementIterator(); it.Next(); {
-			k, e := it.Element()
-			writeSetKey(b, k)
-			b.WriteByte(':')
-			writeSetKey(b, e)
-			b.WriteByte(',')
-		}
-		b.WriteByte(']')
-	}
+func setKey(v cty.Value) int {
+	u, _ := v.UnmarkDeep()
+	return u.Hash()
 }
