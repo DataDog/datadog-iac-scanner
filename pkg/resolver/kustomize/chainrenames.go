@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"gopkg.in/yaml.v3"
@@ -65,51 +66,96 @@ const (
 // collection Kustomize flattens, declares a previous identity. Another
 // annotation of Kustomize's domain, such as Helm's generated marker, does not.
 func declaresPreviousIdentity(doc *yaml.Node) bool {
-	return annotates(doc, func(a map[string]string) bool {
-		return slices.ContainsFunc(previousIdentityAnnotations, func(k string) bool { _, ok := a[k]; return ok })
-	})
+	return annotates(doc, func(key, _ string) bool { return slices.Contains(previousIdentityAnnotations, key) })
 }
 
 // declaresHash reports whether a document, or an item of a collection
 // Kustomize flattens, asks Kustomize to hash its name.
 func declaresHash(doc *yaml.Node) bool {
-	return annotates(doc, func(a map[string]string) bool { return a[needsHashAnnotation] == hashEnabled })
+	return annotates(doc, func(key, value string) bool { return key == needsHashAnnotation && value == hashEnabled })
 }
 
-// annotates reports whether the annotations of a document, or of an item of a
-// collection Kustomize flattens (isCollection), match. They are read as
-// Kustomize reads them, aliases resolved; an object that does not decode so
-// may match. A document that is not a mapping, such as a JSON patch, is no
-// object.
-func annotates(doc *yaml.Node, match func(map[string]string) bool) bool {
-	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
-		doc = doc.Content[0]
-	}
-	if doc.Kind == yaml.AliasNode && doc.Alias != nil {
-		doc = doc.Alias
-	}
-	if doc.Kind != yaml.MappingNode {
+// annotates reports whether an annotation of a document, or of an item of a
+// collection Kustomize flattens (a kind ending in List with items), matches.
+// The fields are read as Kustomize reads them, through aliases and merge
+// keys, in one pass over the nodes: decoding would compare every pair of
+// keys. Any occurrence of a key counts, whichever Kustomize keeps. A
+// document that is not a mapping, such as a JSON patch, is no object.
+func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
+	doc = resolvedNode(doc)
+	if doc == nil || doc.Kind != yaml.MappingNode {
 		return false
 	}
-	var object struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Annotations map[string]string `yaml:"annotations"`
-		} `yaml:"metadata"`
+	matched := false
+	for _, metadata := range fieldValues(doc, metadataField) {
+		for _, annotations := range fieldValues(metadata, "annotations") {
+			eachField(annotations, map[*yaml.Node]bool{}, func(key, value *yaml.Node) {
+				matched = matched || value.Kind == yaml.ScalarNode && match(key.Value, value.Value)
+			})
+		}
 	}
-	if doc.Decode(&object) != nil || match(object.Metadata.Annotations) {
+	if matched {
 		return true
 	}
-	if !isCollection(doc, object.Kind) {
+	kinds, items := fieldValues(doc, kindField), fieldValues(doc, "items")
+	if !slices.ContainsFunc(kinds, func(k *yaml.Node) bool { return strings.HasSuffix(k.Value, "List") }) {
 		return false
 	}
-	var list struct {
-		Items []*yaml.Node `yaml:"items"`
+	for _, list := range items {
+		if list.Kind == yaml.SequenceNode && slices.ContainsFunc(list.Content, func(item *yaml.Node) bool { return annotates(item, match) }) {
+			return true
+		}
 	}
-	if doc.Decode(&list) != nil {
-		return true
+	return false
+}
+
+// resolvedNode returns n, through a document and an alias.
+func resolvedNode(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.DocumentNode && len(n.Content) == 1 {
+		n = n.Content[0]
 	}
-	return slices.ContainsFunc(list.Items, func(item *yaml.Node) bool { return item != nil && annotates(item, match) })
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
+// fieldValues returns every value of key in mapping m, merged ones included.
+func fieldValues(m *yaml.Node, key string) []*yaml.Node {
+	var out []*yaml.Node
+	eachField(m, map[*yaml.Node]bool{}, func(k, v *yaml.Node) {
+		if k.Value == key {
+			out = append(out, v)
+		}
+	})
+	return out
+}
+
+// eachField visits the fields of mapping m, through aliases, and those of the
+// mappings merge keys bring in, each mapping once.
+func eachField(m *yaml.Node, seen map[*yaml.Node]bool, visit func(key, value *yaml.Node)) {
+	m = resolvedNode(m)
+	if m == nil || m.Kind != yaml.MappingNode || seen[m] {
+		return
+	}
+	seen[m] = true
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		key, value := resolvedNode(m.Content[i]), resolvedNode(m.Content[i+1])
+		if key == nil || value == nil {
+			continue
+		}
+		if key.Tag != mergeTag && key.Value != "<<" {
+			visit(key, value)
+			continue
+		}
+		merged := []*yaml.Node{value}
+		if value.Kind == yaml.SequenceNode {
+			merged = value.Content
+		}
+		for _, mm := range merged {
+			eachField(mm, seen, visit)
+		}
+	}
 }
 
 // declaresIdentity reports whether a source document writes an annotation
