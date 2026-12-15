@@ -16,14 +16,6 @@
   },
   {
     "case": "13/I12_conditional",
-    "from": "terraform_data.x",
-    "path": "input",
-    "to": "terraform_data.b",
-    "form": "json",
-    "reason": "hcl/json parses the template of a JSON string as it evaluates it, so the tracer cannot evaluate its condition first in an attribute the decoder reads"
-  },
-  {
-    "case": "13/I12_conditional",
     "from": "terraform_data.y",
     "path": "input",
     "to": "terraform_data.a",
