@@ -212,7 +212,11 @@ func (s *datadogClient) fetchRuleset(ctx context.Context, rulesetName string, in
 	if err := jsonapi.Unmarshal(b, &ruleset); err != nil {
 		return nil, err
 	}
-
+	if ruleset != nil {
+		for _, rule := range ruleset.Rules {
+			rule.ValidatedBy = ""
+		}
+	}
 	return ruleset, nil
 }
 
@@ -337,6 +341,13 @@ type Rule struct {
 	Tests       *RuleTests `jsonapi:"attribute" json:"tests,omitempty"`
 	IsTesting   bool       `jsonapi:"attribute" json:"is_testing"`
 	IsPublished bool       `jsonapi:"attribute" json:"is_published"`
+	// ValidatedBy is the proof that fetch-bundle's scoped contract accepted the
+	// rule's content, which the offline bundle keeps: a scan by a build with the
+	// same contract does not validate the rule again. The client of the API
+	// clears it: the API proves nothing about this build's contract. A proof
+	// is a digest, not a signature: whoever writes the bundle is trusted with
+	// it, as with the rules themselves.
+	ValidatedBy string `json:"validated_by,omitempty"`
 }
 
 // RuleArgument describes one configurable argument exposed by a rule.
@@ -417,6 +428,9 @@ type Library struct {
 	ID        string `jsonapi:"primary,iac_library" json:"id"`
 	RegoCode  string `jsonapi:"attribute" json:"rego_code"`
 	InputData string `jsonapi:"attribute" json:"input_data,omitempty"`
+	// ValidatedBy is the proof that fetch-bundle's scoped contract accepted the
+	// library's code, as on Rule. The client of the API clears it.
+	ValidatedBy string `json:"validated_by,omitempty"`
 }
 
 func (s *datadogClient) GetLibraries(ctx context.Context) (map[string]Library, error) {
@@ -438,6 +452,7 @@ func (s *datadogClient) GetLibraries(ctx context.Context) (map[string]Library, e
 	}
 	out := make(map[string]Library, len(libraries))
 	for _, lib := range libraries {
+		lib.ValidatedBy = ""
 		out[lib.ID] = *lib
 	}
 	return out, nil

@@ -85,6 +85,23 @@ func (d *DetectLine) DetectLine(ctx context.Context, file *model.FileMetadata, s
 	return d.defaultDetector.DetectLine(ctx, file, searchKey, d.outputLines)
 }
 
+// lineLocator is a kindDetectLine that locates a line known to be the
+// vulnerable one, as it locates the line a search key detects.
+type lineLocator interface {
+	LocateLine(ctx context.Context, file *model.FileMetadata, line, outputLines int) model.VulnerabilityLines
+}
+
+// LocateLine returns the location of line, 1-based, in file, as DetectLine
+// returns the location of the line it detects, and false when the detector of
+// the kind of file locates no line it is given.
+func (d *DetectLine) LocateLine(ctx context.Context, file *model.FileMetadata, line int) (model.VulnerabilityLines, bool) {
+	det, ok := d.detectors[file.Kind].(lineLocator)
+	if !ok {
+		return model.VulnerabilityLines{}, false
+	}
+	return det.LocateLine(ctx, file, line, d.outputLines), true
+}
+
 // cacheReleaser is implemented by kind detectors that cache parsed ASTs or
 // indexes during a scan and can release them once evaluation finishes.
 type cacheReleaser interface {

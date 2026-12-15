@@ -36,6 +36,9 @@ type QueryFilter struct {
 type RegoLibraries struct {
 	LibraryCode      string
 	LibraryInputData string
+	// ValidatedBy is the proof, of an offline bundle, that the scoped contract
+	// of a build accepted the library's code (engine.ScopedValidator.Proof).
+	ValidatedBy string
 }
 
 // QueriesSource wraps an interface that contains basic methods: GetQueries and GetQueryLibrary

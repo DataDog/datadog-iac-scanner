@@ -82,6 +82,7 @@ func (s *DatadogSource) loadLibraries(ctx context.Context) (map[string]RegoLibra
 		converted[strings.ToLower(id)] = RegoLibraries{
 			LibraryCode:      lib.RegoCode,
 			LibraryInputData: lib.InputData,
+			ValidatedBy:      lib.ValidatedBy,
 		}
 	}
 	s.mu.Lock()
@@ -120,7 +121,9 @@ func (s *DatadogSource) filterRules(ruleset *datadog.Ruleset, selection *QueryIn
 		if !checkIncluded(rule, selection) || checkExcluded(rule, selection) {
 			continue
 		}
-		out = append(out, ConvertRule(rule))
+		query := ConvertRule(rule)
+		query.ValidatedBy = rule.ValidatedBy
+		out = append(out, query)
 	}
 	return out, nil
 }

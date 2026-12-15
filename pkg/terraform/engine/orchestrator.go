@@ -86,6 +86,13 @@ func (o *Orchestrator) SetTerraformRootVars(vars map[string]cty.Value) {
 	o.rootVars = maps.Clone(vars)
 }
 
+// TerraformRootVars implements engine.TerraformRoots: the inputs of
+// SetTerraformRootVars, which the root modules of the results rules read as
+// main's evaluation does.
+func (o *Orchestrator) TerraformRootVars() map[string]cty.Value {
+	return o.rootVars
+}
+
 // IsExternalPath reports whether filePath lies inside a configured external
 // module path root.
 func (o *Orchestrator) IsExternalPath(filePath string) bool {
@@ -123,7 +130,10 @@ func (o *Orchestrator) buildModuleProvenanceLookup() moduleProvenanceLookup {
 	}
 }
 
-func (o *Orchestrator) buildRemoteResolver(repoPath string) tfeval.RemoteResolver {
+// RemoteResolver implements engine.TerraformRoots: it resolves a call of a remote
+// module, from a file of repoPath, to the directory the scan fetched it into.
+// It is nil when the scan fetched no module.
+func (o *Orchestrator) RemoteResolver(repoPath string) tfeval.RemoteResolver {
 	if len(o.remoteModules) == 0 {
 		return nil
 	}

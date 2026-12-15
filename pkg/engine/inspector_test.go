@@ -73,12 +73,15 @@ type inspectorOpts struct {
 	useRulesCache           bool
 	inventory               InventorySink
 	compactFindingsAtDecode bool
+	scopedValidator         ScopedValidator
+	// fs is the filesystem of the inspector, the disk when nil.
+	fs vfs.FS
 }
 
 // newTestInspector runs the real [NewInspector] against a configurable
 // [source.QueriesSource] so callers get the production constructor wiring
 // without loading any rules from disk.
-func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
+func newTestInspector(t testing.TB, opts inspectorOpts) *Inspector {
 	t.Helper()
 
 	if opts.querySource == nil {
@@ -105,6 +108,9 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 	if opts.flagEvaluator == nil {
 		opts.flagEvaluator = featureflags.NewLocalEvaluator()
 	}
+	if opts.fs == nil {
+		opts.fs = vfs.DiskFS{}
+	}
 
 	ins, err := NewInspector(context.Background(), &InspectorOptions{
 		QueriesSource:           opts.querySource,
@@ -115,10 +121,11 @@ func newTestInspector(t *testing.T, opts inspectorOpts) *Inspector {
 		NeedsLog:                opts.needsLog,
 		NumWorkers:              opts.numWorkers,
 		FlagEvaluator:           opts.flagEvaluator,
-		FS:                      vfs.DiskFS{},
+		FS:                      opts.fs,
 		UseRulesCache:           opts.useRulesCache,
 		Inventory:               opts.inventory,
 		CompactFindingsAtDecode: opts.compactFindingsAtDecode,
+		ScopedValidator:         opts.scopedValidator,
 	})
 	require.NoError(t, err)
 	return ins

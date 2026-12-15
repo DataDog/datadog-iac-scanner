@@ -35,6 +35,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
@@ -244,6 +245,10 @@ type InspectorOptions struct {
 	// line-info tree discarding during decode. OriginalData stays live
 	// through decode so discarded line-info trees can be rebuilt by reparse.
 	ReleasePostEvalData bool
+	// ScopedValidator, when set, checks each results rule and the library they
+	// import before they are compiled, but for those that carry its proof.
+	ScopedValidator ScopedValidator
+
 	// CompactFindingsAtDecode keeps one finding per identity as each rule's
 	// findings are decoded, so a module instantiated per count/for_each instance
 	// does not have every duplicate instance of its findings held in memory until
@@ -279,7 +284,11 @@ type Inspector struct {
 	ruleConfigs     map[string]config.IacRuleConfig
 	// pathFilter holds the scan's global ignore-paths and only-paths; nil means none.
 	pathFilter provider.FileFilter
-	detector   *detector.DetectLine
+	// scanFiles are the files of every Inspect call of the scan, whose root
+	// modules the plans of one call merge with (SetScanFiles); nil means the
+	// files of the call.
+	scanFiles model.FileMetadatas
+	detector  *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -311,12 +320,47 @@ type Inspector struct {
 	// findings are decoded (see findingSet) instead of returning every decoded
 	// finding (see InspectorOptions.CompactFindingsAtDecode).
 	compactFindingsAtDecode bool
+	// scopedQueries are the results rules, out of QueryLoader, scopedRules
+	// those that loaded, compiled once, and scopedBatches the batches that
+	// evaluate them. They run on the scan's plans and root modules.
+	scopedQueries []model.QueryMetadata
+	scopedRules   []scopedRule
+	scopedBatches []queryBatch
+	// unitFailed is set, under failedQueriesMu, when a unit could not be
+	// inspected, so no results rule ran on all of the scan's units.
+	unitFailed bool
+	// scopedRan is set, under failedQueriesMu, when an Inspect call inspected
+	// a plan or a root module, so that TrackScopedRules counts the results
+	// rules of the scan.
+	scopedRan bool
+	// inventoried holds the key (see inventoryKey) of each Terraform resource
+	// in the inventory: those of scoped units, by the plan file or root module
+	// of the unit, and those main's evaluation lists through a recordingSink,
+	// by their root module.
+	inventoried sync.Map
 }
 
 // SetPathFilter supplies the scan's global path filters, which also apply to the
 // file a Terragrunt unit's finding is reported on.
 func (c *Inspector) SetPathFilter(f provider.FileFilter) {
 	c.pathFilter = f
+}
+
+// SetScanFiles supplies the files of every Inspect call of the scan, before
+// the first. The parsers of a scan inspect their files one call each, so the
+// plans of a scan are inspected apart from the root modules they were made
+// from, which they merge with.
+func (c *Inspector) SetScanFiles(files model.FileMetadatas) {
+	c.scanFiles = files
+}
+
+// planRoots are the root modules the plans of an Inspect call merge with:
+// those of the scan (SetScanFiles), or roots, those of the call's files.
+func (c *Inspector) planRoots(roots *scopedRoots) *scopedRoots {
+	if c.scanFiles == nil {
+		return roots
+	}
+	return c.newScopedRoots(c.scanFiles)
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -435,6 +479,27 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 
 	contextLogger.Info().Msgf("Queries loaded: %d", len(queries))
 
+	failedQueries := make(map[string]error)
+	// A rule that defines results declares the scoped contract; one that
+	// defines CxPolicy is a legacy rule, as on main.
+	queries, scoped, scopedMods := splitScopedQueries(queries)
+	for i := range scoped {
+		opts.Tracker.TrackQueryLoad(scoped[i].Aggregation)
+	}
+	var scopedRules []scopedRule
+	var scopedBatches []queryBatch
+	// Without results rules, a scan loads no scoped library.
+	if len(scoped) > 0 {
+		// The units of the rules and the schema paths of their validation
+		// wait for the provider schemas, whose index a process builds once:
+		// it is built while the rules are validated and compile and the files
+		// parse.
+		go schema.Preload()
+		scopedRules, scopedBatches = prepareScopedRules(ctx, opts.QueriesSource, scoped, scopedMods, opts.ScopedValidator, opts.FlagEvaluator,
+			utils.AdjustNumWorkers(opts.NumWorkers), failedQueries)
+		contextLogger.Info().Msgf("Results rules loaded: %d of %d", len(scopedRules), len(scoped))
+	}
+
 	commonLibrary, err := opts.QueriesSource.GetQueryLibrary(ctx, "common")
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get library")
@@ -445,8 +510,6 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to prepare queries")
 	}
-
-	failedQueries := make(map[string]error)
 
 	if opts.NeedsLog {
 		contextLogger.Info().
@@ -459,7 +522,7 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		Add(&terraform.DetectKindLine{}, model.KindTerraform).
 		Add(detector.DockerComposeDetectLine{}, model.KindYAML)
 
-	return &Inspector{
+	c := &Inspector{
 		QueryLoader:                  &queryLoader,
 		queriesSource:                opts.QueriesSource,
 		vb:                           vb,
@@ -473,12 +536,16 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		fsys:                         fsys,
 		useRulesCache:                opts.UseRulesCache,
 		platformHook:                 opts.PlatformHook,
-		inventory:                    opts.Inventory,
 		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
 		compactFindingsAtDecode:      opts.CompactFindingsAtDecode,
-	}, nil
+		scopedQueries:                scoped,
+		scopedRules:                  scopedRules,
+		scopedBatches:                scopedBatches,
+	}
+	c.SetInventory(opts.Inventory)
+	return c, nil
 }
 
 func getPlatformLibraries(ctx context.Context, queriesSource source.QueriesSource,
@@ -625,24 +692,20 @@ func (c *Inspector) Inspect(
 
 	queries := c.getQueriesByPlat(platforms)
 	occurrences := c.inventoryDocuments(ctx, files)
-
-	var evalPlan *PlatformEvalPlan
-	if c.platformHook != nil {
-		var err error
-		evalPlan, err = c.platformHook.PrepareEval(ctx, &PlatformEvalRequest{
-			Files:         files,
-			Platforms:     platforms,
-			Queries:       queries,
-			RepoPath:      c.repoPath,
-			FS:            c.fsys,
-			Inventory:     c.inventory,
-			Occurrences:   occurrences,
-			RuleLibraries: c.platformRuleLibraries,
-		})
-		if err != nil {
-			return nil, err
-		}
+	roots := c.newScopedRoots(files)
+	// Before the legacy evaluation, which may release what the plans hold.
+	scopedVulns, plans := c.inspectPlanUnits(ctx, scanID, files, c.planRoots(roots))
+	if !c.readsLegacyDocuments(queries) {
+		scopedVulns = c.inspectScopedConfigs(ctx, scanID, roots, scopedVulns, plans)
+		c.releaseLegacyDocuments(files)
+		return scopedVulns, nil
 	}
+
+	evalPlan, err := c.prepareEval(ctx, files, platforms, queries, occurrences)
+	if err != nil {
+		return nil, err
+	}
+	scopedVulns = c.inspectScopedConfigs(ctx, scanID, roots, scopedVulns, plans)
 
 	// Must run after platform hook mutations (e.g. suppressing module bodies in place).
 	combinedFiles := files.Combine(ctx, false)
@@ -742,7 +805,50 @@ func (c *Inspector) Inspect(
 	}
 
 	c.releasePostEvalFileData(filesMap)
-	return vulnerabilities, nil
+	return append(vulnerabilities, scopedVulns...), nil
+}
+
+// prepareEval runs the platform hook, when there is one, on files.
+func (c *Inspector) prepareEval(
+	ctx context.Context, files model.FileMetadatas, platforms []string, queries []model.QueryMetadata,
+	occurrences DocumentOccurrenceIndex,
+) (*PlatformEvalPlan, error) {
+	if c.platformHook == nil {
+		return nil, nil
+	}
+	return c.platformHook.PrepareEval(ctx, &PlatformEvalRequest{
+		Files:         files,
+		Platforms:     platforms,
+		Queries:       queries,
+		RepoPath:      c.repoPath,
+		FS:            c.fsys,
+		Inventory:     c.inventory,
+		Occurrences:   occurrences,
+		RuleLibraries: c.platformRuleLibraries,
+	})
+}
+
+// readsLegacyDocuments reports whether something reads what main's evaluation
+// makes of the parsed documents of an Inspect call with the legacy rules
+// queries: the platform hook's expansion of the Terraform modules, the payload
+// and the evaluation. Results rules read the units they decode instead, which
+// read the modules through the same filesystem, so a content-push scan still
+// escalates a missing one. With results rules loaded and no legacy rule, two
+// consumers are left: the inventory, whose Terraform rows main's evaluation
+// lists (a unit lists only those it has not), and the JSON payload export,
+// which writes the documents the platform hook rewrote, so keeps them past
+// the payload.
+func (c *Inspector) readsLegacyDocuments(queries []model.QueryMetadata) bool {
+	return len(queries) > 0 || len(c.scopedQueries) == 0 || c.inventory != nil || !c.releaseDocumentsAfterPayload
+}
+
+// releaseLegacyDocuments releases what main's evaluation would have released
+// of files once done with them, when nothing evaluates them.
+func (c *Inspector) releaseLegacyDocuments(files model.FileMetadatas) {
+	for _, f := range files {
+		f.Document = nil
+	}
+	c.releasePostEvalFileData(files.ToMap())
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -1748,9 +1854,8 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 		return nil, false
 	}
 
-	commands, ignoreLines, ignoredFile := suppressionData(file, vulnerability)
+	commands, ignoreLines, ignoredFile := sourceComments(ctx, file, vulnerability)
 	if ignoredFile {
-		contextLogger.Debug().Msgf("Dropping finding in ignored file %s", vulnerability.FileName)
 		return nil, false
 	}
 	if reported := vulnerability.ReportedComments; reported != nil {
@@ -1762,11 +1867,7 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 			MarkSuppressed(vulnerability, model.SuppressionJustificationIgnoreComment)
 		}
 	}
-	if ShouldSkipVulnerability(commands, vulnerability.QueryID, vulnerability.LegacyQueryID, vulnerability.LegacyQueryIDs) {
-		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s",
-			file.FilePath, vulnerability.QueryName, vulnerability.QueryID)
-		MarkSuppressed(vulnerability, model.SuppressionJustificationDisableInFile)
-	}
+	suppressDisabledInFile(ctx, file, commands, vulnerability)
 
 	// Detect-line failures should not be reported (or drop the finding) once
 	// a suppression decision has already been taken; the SARIF entry is
@@ -1784,6 +1885,29 @@ func getVulnerabilitiesFromQuery(ctx context.Context, qCtx *QueryContext, c *Ins
 	file.Reported.Apply(vulnerability)
 
 	return vulnerability, false
+}
+
+// sourceComments returns the comments of file that apply to v
+// (suppressionData), and drops v, which it reports, when they are those of a
+// file a whole-file ignore opens.
+func sourceComments(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) (
+	commands model.CommentsCommands, ignoreLines []int, dropped bool) {
+	commands, ignoreLines, dropped = suppressionData(file, v)
+	if dropped {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf("Dropping finding in ignored file %s", v.FileName)
+	}
+	return commands, ignoreLines, dropped
+}
+
+// suppressDisabledInFile suppresses v, a finding of file, when commands, the
+// comments of its file, disable its rule.
+func suppressDisabledInFile(ctx context.Context, file *model.FileMetadata, commands model.CommentsCommands, v *model.Vulnerability) {
+	if ShouldSkipVulnerability(commands, v.QueryID, v.LegacyQueryID, v.LegacyQueryIDs) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Msgf("Suppressing vulnerability in file %s for query '%s':%s", file.FilePath, v.QueryName, v.QueryID)
+		MarkSuppressed(v, model.SuppressionJustificationDisableInFile)
+	}
 }
 
 // suppressionData returns the commands and ignore lines that apply to a finding
@@ -2432,7 +2556,7 @@ func (q *QueryLoader) planQueries(
 				return nil
 			}
 			plans[i].mod = mod
-			plans[i].isPartialSet = isPartialSetPolicy(mod)
+			plans[i].isPartialSet = isPartialSetPolicy(mod, policyRuleName)
 			if docIdx != nil {
 				libReadsInput := q.commonReadsInput || q.genericReadsInput[query.Platform]
 				filter := analyzeRuleFilter(mod, query.Platform, libReadsInput, q.genericSubtreeFuncs[query.Platform])
