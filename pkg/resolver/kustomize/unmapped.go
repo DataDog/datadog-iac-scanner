@@ -3,6 +3,7 @@ package kustomize
 import (
 	"bytes"
 	"path/filepath"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
@@ -15,32 +16,19 @@ var allowKindChange = []byte("allowKindChange")
 // that holds several, which the file's first line would put on another
 // object. An object is placed at the only document of its kind when nothing
 // of the render can change a kind, and no other object of the file claims
-// that document. Any other is reported at the root kustomization's first line,
-// as an object whose render cannot be followed is.
+// that document. Any other is reported at the root kustomization's entry that
+// loads its file, or its first line, as an object loaded through a base is.
 func (r *Renderer) locateUnmapped(res *Result, g *loadGraph) {
 	claims := map[mappingKey]int{}
 	placed := make([]int, len(res.Documents))
-	kept := -1
+	kept := sync.OnceValue(func() bool { return r.keepsKinds(res.Reads) })
 	for i := range res.Documents {
 		d := &res.Documents[i]
 		placed[i] = -1
 		switch {
-		case d.Kustomize.Generator != nil || d.FileName == g.rootKust:
-			continue
 		case d.SourceDocumentIndex >= 0:
-			claims[mappingKey{file: d.FileName, index: d.SourceDocumentIndex}]++
-			continue
-		case d.Kustomize.CallSite != nil || len(r.sourceDocuments(d.FileName)) < 2:
-			// Reported elsewhere, or the file's first line is the object's.
-			continue
-		}
-		if kept < 0 {
-			kept = 0
-			if r.keepsKinds(res.Reads) {
-				kept = 1
-			}
-		}
-		if kept == 1 && g.trusted(d.FileName) {
+			placed[i] = d.SourceDocumentIndex
+		case r.unplaced(d, g) && kept() && g.trusted(d.FileName):
 			placed[i] = r.onlyOfKind(d.FileName, d.Kustomize.Kind)
 		}
 		if placed[i] >= 0 {
@@ -49,14 +37,23 @@ func (r *Renderer) locateUnmapped(res *Result, g *loadGraph) {
 	}
 	for i := range res.Documents {
 		d := &res.Documents[i]
-		switch {
-		case placed[i] >= 0 && claims[mappingKey{file: d.FileName, index: placed[i]}] == 1:
-			d.Kustomize.ObjectDocument = placed[i] + 1
-		case d.Kustomize.Generator == nil && d.FileName != g.rootKust && d.SourceDocumentIndex < 0 &&
-			d.Kustomize.CallSite == nil && len(r.sourceDocuments(d.FileName)) > 1:
-			d.Kustomize.CallSite = r.renderFallbackSite(g)
+		if !r.unplaced(d, g) {
+			continue
 		}
+		if placed[i] >= 0 && claims[mappingKey{file: d.FileName, index: placed[i]}] == 1 {
+			d.Kustomize.ObjectDocument = placed[i] + 1
+			continue
+		}
+		d.Kustomize.CallSite, d.Kustomize.CallSiteIgnored = r.unmappedSite(g, d.FileName)
 	}
+}
+
+// unplaced reports whether d is an object of a source file mapped to none of
+// its documents, which the file's first line would not tell: the file holds
+// several, and the object is not already reported elsewhere.
+func (r *Renderer) unplaced(d *model.ResolvedHelm, g *loadGraph) bool {
+	return d.SourceDocumentIndex < 0 && d.Kustomize.Generator == nil && d.FileName != g.rootKust &&
+		d.Kustomize.CallSite == nil && len(r.sourceDocuments(d.FileName)) > 1
 }
 
 // onlyOfKind returns the index of the only document of kind in file, or -1:
@@ -99,11 +96,22 @@ func (r *Renderer) keepsKinds(reads []string) bool {
 			continue
 		}
 		k, ok := r.Kustomization(p)
-		if !ok || len(k.Transformers) > 0 || len(k.Replacements) > 0 || len(k.Vars) > 0 {
+		if !ok || len(k.Transformers) > 0 || len(k.Replacements) > 0 || len(k.Vars) > 0 { //nolint:staticcheck // legacy vars still render
 			return false
 		}
 	}
 	return true
+}
+
+// unmappedSite is where an object of file placed at no document is reported:
+// the only root entry that provably loads file, else the root
+// kustomization's first line; nil when that is not a repository file.
+func (r *Renderer) unmappedSite(g *loadGraph, file string) (*model.SourceLocation, bool) {
+	fallback := r.renderFallbackSite(g)
+	if fallback == nil || !g.trusted(file) {
+		return fallback, false
+	}
+	return r.entrySite(g, file, fallback)
 }
 
 // renderFallbackSite is the root kustomization's first line, under the name

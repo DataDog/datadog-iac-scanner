@@ -46,9 +46,8 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 		return true
 	case w.Replicas && last == "replicas":
 		return true
-	case w.Names && (isObjectName(path) || isNameReference(path) || annotated):
-		// The object's own name, the fields that refer to an object by name,
-		// and annotations, which can name an object too.
+	case w.Names && (annotated || isRenamed(path)):
+		// Annotations can name an object too.
 		return true
 	case w.Namespaces && (last == "namespace" || isObjectName(path)):
 		return true
@@ -114,6 +113,12 @@ func isNameReference(path SourcePath) bool {
 		}
 	}
 	return false
+}
+
+// isRenamed reports whether a rename may write path: the object's own name,
+// or a field that refers to an object by name.
+func isRenamed(path SourcePath) bool {
+	return isObjectName(path) || isNameReference(path)
 }
 
 // isObjectName reports whether path is the name of the object itself, which

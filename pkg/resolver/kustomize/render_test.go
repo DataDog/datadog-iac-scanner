@@ -1511,8 +1511,8 @@ func TestRenderAffixSameKind(t *testing.T) {
 
 // TestRenderUnmappedObjectDocument places an object no name match maps, in a
 // file of several documents: at the only document of its kind when nothing
-// can change a kind, else at the root kustomization, never on the file's
-// first line, which is another object's.
+// can change a kind, else at the root entry that loads the file, never on the
+// file's first line, which is another object's.
 func TestRenderUnmappedObjectDocument(t *testing.T) {
 	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n"
 	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
@@ -1520,7 +1520,7 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
 	for name, tc := range map[string]struct {
 		kustomization, all string
-		// want is the document each kind is placed at, 0 for the root.
+		// want is the document each kind is placed at, 0 for the root entry.
 		want map[string]int
 	}{
 		"the only document of its kind": {root, cm + deploy, map[string]int{"ConfigMap": 1, "Deployment": 2}},
@@ -1548,7 +1548,8 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 					require.Nil(t, a.CallSite, a.RenderedName)
 					continue
 				}
-				require.Equal(t, &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: 1, LineEnd: 1, ColumnStart: 1, ColumnEnd: 2},
+				// The root's "- all.yaml" entry.
+				require.Equal(t, &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: 5, LineEnd: 5, ColumnStart: 5, ColumnEnd: 13},
 					a.CallSite, a.RenderedName)
 			}
 		})

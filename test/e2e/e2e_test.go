@@ -1526,8 +1526,9 @@ func Test_E2EKustomize(t *testing.T) {
 				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
 		// A replacement may rename or rewrite anything, so no name or kind proves which document
-		// the object came from: the finding is reported at the start of the file Kustomize names.
-		require.Equal(t, []kustomizeFinding{{"replaced/all.yaml", "replaced", 1}}, got)
+		// the object came from: the finding is reported at the root entry that loads the file
+		// Kustomize names, since the file's first line is the ConfigMap's.
+		require.Equal(t, []kustomizeFinding{{"replaced/kustomization.yaml", "replaced", 2}}, got)
 	})
 
 	t.Run("an overlay's finding keeps its source line while it is reported at the entry", func(t *testing.T) {

@@ -45,6 +45,12 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 	if g.rootLists(file) {
 		return nil, false
 	}
+	return r.entrySite(g, file, fallback)
+}
+
+// entrySite returns the root entry the walk reaches file through, when it is
+// the only one, or fallback.
+func (r *Renderer) entrySite(g *loadGraph, file string, fallback *model.SourceLocation) (loc *model.SourceLocation, ignored bool) {
 	ref, reached := g.entryOf[file]
 	if !reached || ref.several {
 		return fallback, false
