@@ -2,7 +2,9 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -439,6 +441,38 @@ func Test_GetScanMetadata(t *testing.T) {
 			require.Equal(t, tt.expectedMetadata.StartTime, v.StartTime)
 			require.Equal(t, tt.expectedMetadata.Stats.Violations, v.Stats.Violations)
 			require.Equal(t, tt.expectedMetadata.Stats.ViolationBreakdowns, v.Stats.ViolationBreakdowns)
+		})
+	}
+}
+
+// A YAML file the global path filters exclude does not mark the SARIF run unsuccessful with its
+// parse diagnostics.
+func TestPostScanSkipsDiagnosticsOfExcludedFiles(t *testing.T) {
+	var aliases strings.Builder
+	aliases.WriteString("v0: &v0 [one,two,three,four,five,six,seven,eight,nine,ten]\n")
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&aliases, "v%d: &v%d [%s]\n", i, i, strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*v%d,", i-1), 10), ","))
+	}
+	pod := "apiVersion: v1\nkind: Pod\nmetadata: {name: test}\nspec: {hostNetwork: true}\n"
+	root := writeRepo(t, map[string]string{
+		"app/pod.yaml":     pod,
+		"ignored/pod.yaml": aliases.String() + pod,
+	})
+	for name, ignored := range map[string]bool{"no filter": false, "ignored": true} {
+		t.Run(name, func(t *testing.T) {
+			params := terraformParams(root)
+			params.Platform = []string{"Kubernetes"}
+			if ignored {
+				params.Config.IgnorePaths = []string{filepath.Join(root, "ignored")}
+			}
+			scanWithRules(t, context.Background(), params, inventoryTestQuery)
+			invocations := readSARIFRun(t, params).Invocations
+			if ignored {
+				require.Empty(t, invocations)
+			} else {
+				require.Len(t, invocations, 1)
+				require.False(t, invocations[0].ExecutionSuccessful)
+			}
 		})
 	}
 }

@@ -487,6 +487,11 @@ func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root str
 	}
 }
 
+// excluded reports a file, known by paths, the global path filters exclude.
+func (c *Client) excluded(paths ...string) bool {
+	return c.outOfScope != nil && c.outOfScope(paths...)
+}
+
 // chartOutOfScope reports a chart none of whose files the global path filters keep,
 // so that only-paths naming a template keeps its chart's render failures.
 func (c *Client) chartOutOfScope() func(root string) bool {

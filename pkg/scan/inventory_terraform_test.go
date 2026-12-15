@@ -509,6 +509,23 @@ func TestInventoryTerraformUnresolvedModule(t *testing.T) {
 	t.Logf("reason: %s", got.Reason)
 }
 
+// An unresolved module called only from a file the global path filters exclude leaves the
+// inventory complete.
+func TestInventoryTerraformUnresolvedModuleInExcludedRoot(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"app/main.tf":     "resource \"aws_s3_bucket\" \"b\" {}\n",
+		"ignored/main.tf": "module \"missing\" {\n  source  = \"terraform-aws-modules/missing/aws\"\n  version = \"1.0.0\"\n}\n",
+	})
+	params := terraformParams(root)
+	params.TerraformModules = TerraformModulesOn
+	params.NetworkIsolation = true
+	params.Config.IgnorePaths = []string{filepath.Join(root, "ignored")}
+
+	inv := scanInventory(t, params)
+	require.Equal(t, inventory.StatusComplete, inv.Status)
+	require.Empty(t, inv.UnresolvedSources)
+}
+
 func TestInventoryFailsWhenResourcesMayBeMissing(t *testing.T) {
 	inventoryPath := filepath.Join(t.TempDir(), "inventory.json")
 	c := &Client{ScanParams: &Parameters{InventoryPath: inventoryPath}}

@@ -9,6 +9,8 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -112,7 +114,7 @@ func (c *Client) resolveTerraformModulesForScan(
 			Msg("Terraform module excluded by resource budget")
 	}
 	logModuleResolutionFailures(&contextLogger, result.Failures)
-	c.inventory.noteModuleFailures(result.Failures)
+	c.inventory.noteModuleFailures(c.inScopeModuleFailures(result.Failures))
 	if len(result.ScanPaths) > 0 {
 		contextLogger.Info().Msgf("Adding %d remote module file(s) to scan", len(result.ScanPaths))
 	}
@@ -399,4 +401,20 @@ func platformsIncludeTerraform(platforms []string) bool {
 		}
 	}
 	return false
+}
+
+// inScopeModuleFailures drops the failures of module calls in repository files the global
+// path filters exclude. A call in a fetched module is kept.
+func (c *Client) inScopeModuleFailures(failures []modulegraph.ResolutionFailure) []modulegraph.ResolutionFailure {
+	return slices.DeleteFunc(slices.Clone(failures), func(f modulegraph.ResolutionFailure) bool {
+		return c.inRepo(f.CallerFile) && c.excluded(f.CallerFile)
+	})
+}
+
+// inRepo reports a path within the scanned repository.
+func (c *Client) inRepo(path string) bool {
+	if !filepath.IsAbs(path) || c.ScanParams.RepoPath == "" {
+		return true
+	}
+	return isUnder(path, c.ScanParams.RepoPath)
 }
