@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"index/suffixarray"
 	"regexp"
 	"slices"
@@ -999,7 +1000,9 @@ func (f *FileMetadata) UseLineInfoDocumentSections(
 		if err := f.ensureLineInfoDocumentLocked(ctx); err != nil {
 			return err
 		}
-		f.ensureLineInfoSectionsLocked(ctx, sections)
+		if err := f.ensureLineInfoSectionsLocked(ctx, sections); err != nil {
+			return err
+		}
 		if st.group != nil {
 			// The group owns the shared tree; this copy only holds it while in use,
 			// so discarding the group releases it.
@@ -1014,19 +1017,27 @@ func (f *FileMetadata) UseLineInfoDocumentSections(
 // ensureLineInfoSectionsLocked builds the sections of the tree that are not
 // there yet. A tree shared by copies of a file is read-only, so none is added
 // to it.
-func (f *FileMetadata) ensureLineInfoSectionsLocked(ctx context.Context, sections []string) {
+func (f *FileMetadata) ensureLineInfoSectionsLocked(ctx context.Context, sections []string) error {
 	st := f.lineInfo
 	if st.sectionLoader == nil || st.group != nil || f.LineInfoDocument == nil {
-		return
+		return nil
 	}
 	for _, name := range sections {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, built := f.LineInfoDocument[name]; built {
 			continue
 		}
 		if _, missing := st.sectionsMissing[name]; missing {
 			continue
 		}
-		if section, ok := st.sectionLoader(ctx, f, name); ok {
+		section, ok := st.sectionLoader(ctx, f, name)
+		// Cancellation is not evidence that the section does not exist.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if ok {
 			f.LineInfoDocument[name] = section
 			continue
 		}
@@ -1035,9 +1046,13 @@ func (f *FileMetadata) ensureLineInfoSectionsLocked(ctx context.Context, section
 		}
 		st.sectionsMissing[name] = struct{}{}
 	}
+	return nil
 }
 
 func (f *FileMetadata) ensureLineInfoDocumentLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.LineInfoDocument != nil {
 		return nil
 	}
@@ -1056,7 +1071,12 @@ func (f *FileMetadata) ensureLineInfoDocumentLocked(ctx context.Context) error {
 	}
 	doc, err := st.loader(ctx, f)
 	if err != nil {
-		st.err = err
+		if permanentLineInfoError(ctx, err) {
+			st.err = err
+		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	f.LineInfoDocument = doc
@@ -1077,7 +1097,7 @@ func (f *FileMetadata) ensureLineInfoDocumentLocked(ctx context.Context) error {
 
 // ensureGroupLineInfoDocument points f at its group's tree, building it on the
 // first use since the group was created or discarded. A load error is kept for
-// the group, as it is for a file that is not a copy.
+// the group, as it is for a file that is not a copy. Cancellation is retryable.
 func (f *FileMetadata) ensureGroupLineInfoDocument(ctx context.Context, st *lineInfoState) error {
 	g := st.group
 	g.mu.Lock()
@@ -1088,7 +1108,12 @@ func (f *FileMetadata) ensureGroupLineInfoDocument(ctx context.Context, st *line
 	if g.doc == nil {
 		doc, err := st.loader(ctx, f)
 		if err != nil {
-			g.err = err
+			if permanentLineInfoError(ctx, err) {
+				g.err = err
+			}
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		g.doc = doc
@@ -1096,6 +1121,12 @@ func (f *FileMetadata) ensureGroupLineInfoDocument(ctx context.Context, st *line
 	f.LineInfoDocument = g.doc
 	f.Lines()
 	return nil
+}
+
+// A context-specific failure must not become the parse result of a file or
+// every module instance sharing its line-info tree.
+func permanentLineInfoError(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // QueryMetadata is a representation of general information about a query

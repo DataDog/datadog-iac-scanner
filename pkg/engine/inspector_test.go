@@ -29,6 +29,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
+	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -1662,5 +1663,172 @@ func TestInspectorQueryConcurrency(t *testing.T) {
 	for _, workers := range []int{1, 2, utils.AvailableCPUs() + 1} {
 		inspector := &Inspector{numWorkers: workers}
 		require.Equal(t, min(workers, utils.AvailableCPUs()), inspector.QueryConcurrency())
+	}
+}
+
+func TestPreparedRuleMatchesInspection(t *testing.T) {
+	for _, matches := range []bool{false, true} {
+		t.Run(fmt.Sprint(matches), func(t *testing.T) {
+			query := model.QueryMetadata{Query: "prepared-rule", Platform: "Kubernetes", Content: `package datadog
+DatadogPolicy contains result if {
+ input.arguments.enabled
+ result := {"documentId": "doc", "searchKey": "kind"}
+}`, Metadata: map[string]interface{}{"id": "prepared-rule", "platform": "Kubernetes"}}
+			files := func() model.FileMetadatas {
+				return model.FileMetadatas{&model.FileMetadata{
+					ID: "doc", FilePath: "manifest.yaml", Kind: model.KindYAML,
+					Document: model.Document{"kind": "Pod"},
+				}}
+			}
+			builder := func(_ context.Context, _ *QueryContext, _ Tracker, value interface{},
+				_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
+				return &model.Vulnerability{FileID: value.(map[string]interface{})["documentId"].(string), Line: 1}, nil
+			}
+			makeInspector := func() *Inspector {
+				ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}, vb: builder, useRulesCache: true})
+				ins.ruleConfigs = map[string]config.IacRuleConfig{"prepared-rule": {Arguments: map[string]interface{}{"enabled": matches}}}
+				return ins
+			}
+			ctx := context.Background()
+			want, err := makeInspector().Inspect(ctx, "benchmark", files(), []string{"Kubernetes"})
+			require.NoError(t, err)
+			ins := makeInspector()
+			calls := 0
+			ins.SetPlatformHook(countingPreparationHook{calls: &calls})
+			prepared, err := ins.PrepareRule(ctx, files(), []string{"Kubernetes"})
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, prepared.Preparation, time.Duration(0))
+			for range 3 {
+				got, err := prepared.Evaluate(ctx)
+				require.NoError(t, err)
+				require.ElementsMatch(t, want, got.Findings)
+				require.True(t, got.Measured)
+				require.GreaterOrEqual(t, got.Evaluation, time.Duration(0))
+				require.GreaterOrEqual(t, got.Decode, time.Duration(0))
+			}
+			require.Equal(t, 1, calls, "repeated samples must not prepare the platform again")
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err = prepared.Evaluate(canceled)
+			require.ErrorIs(t, err, context.Canceled)
+			_, err = prepared.Evaluate(ctx)
+			require.NoError(t, err, "a canceled sample must not poison later samples")
+		})
+	}
+}
+
+type countingPreparationHook struct{ calls *int }
+
+func (h countingPreparationHook) PrepareEval(context.Context, *PlatformEvalRequest) (*PlatformEvalPlan, error) {
+	*h.calls++
+	return nil, nil
+}
+func (countingPreparationHook) IsExternalPath(string) bool { return false }
+
+func TestPreparedRuleRejectsInvalidPreparation(t *testing.T) {
+	query := model.QueryMetadata{Query: "broken", Platform: "Kubernetes", Content: "package datadog\nDatadogPolicy contains result if { result := missing_function() }"}
+	ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}})
+	_, err := ins.PrepareRule(context.Background(), nil, []string{"Kubernetes"})
+	require.Error(t, err, "compilation must fail during preparation, before evaluation timing starts")
+	for _, count := range []int{0, 2} {
+		queries := make([]model.QueryMetadata, count)
+		for i := range queries {
+			queries[i] = query
+		}
+		ins := newTestInspector(t, inspectorOpts{queries: queries})
+		_, err := ins.PrepareRule(context.Background(), nil, []string{"Kubernetes"})
+		require.ErrorContains(t, err, "exactly one")
+	}
+	query.Content = "package datadog\nDatadogPolicy contains result if { result := {} }"
+	for _, mode := range []string{"coverage", "inventory", "release-documents", "release-files"} {
+		t.Run(mode, func(t *testing.T) {
+			ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}})
+			switch mode {
+			case "coverage":
+				ins.EnableCoverageReport()
+			case "inventory":
+				ins.inventory = inventory.NewCollector(t.TempDir())
+			case "release-documents":
+				ins.releaseDocumentsAfterPayload = true
+			case "release-files":
+				ins.releasePostEvalData = true
+			}
+			_, err := ins.PrepareRule(context.Background(), nil, []string{"Kubernetes"})
+			require.ErrorContains(t, err, "does not support")
+		})
+	}
+}
+
+func TestPreparedRuleReturnsFindingErrors(t *testing.T) {
+	query := model.QueryMetadata{Query: "finding-error", Platform: "Kubernetes", Content: `package datadog
+DatadogPolicy contains result if { result := {"documentId": "doc", "searchKey": "kind"} }
+`, Metadata: map[string]interface{}{"id": "finding-error", "platform": "Kubernetes"}}
+	fail := true
+	builder := func(_ context.Context, _ *QueryContext, _ Tracker, _ interface{},
+		_ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
+		if fail {
+			return nil, ErrInvalidResult
+		}
+		return &model.Vulnerability{FileID: "doc", Line: 1}, nil
+	}
+	ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}, vb: builder})
+	files := model.FileMetadatas{&model.FileMetadata{ID: "doc", FilePath: "manifest.yaml", Kind: model.KindYAML,
+		Document: model.Document{"kind": "Pod"}}}
+	prepared, err := ins.PrepareRule(context.Background(), files, []string{"Kubernetes"})
+	require.NoError(t, err)
+	_, err = prepared.Evaluate(context.Background())
+	require.ErrorIs(t, err, ErrInvalidResult)
+	fail = false
+	got, err := prepared.Evaluate(context.Background())
+	require.NoError(t, err)
+	require.Len(t, got.Findings, 1)
+}
+
+func TestPreparedRuleRetriesCanceledLineDetection(t *testing.T) {
+	const sourceText = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  replicas: 2\n"
+	_, documents, _, _, err := yamlparser.Parse(context.Background(), nil, []byte(sourceText), "manifest.yaml", 0)
+	require.NoError(t, err)
+	for _, shared := range []bool{false, true} {
+		for _, childDeadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("shared=%t/child-deadline=%t", shared, childDeadline), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				loads := 0
+				file := &model.FileMetadata{ID: "doc", FilePath: "manifest.yaml", Kind: model.KindYAML,
+					Platform: "Kubernetes", Document: documents[0], OriginalData: sourceText}
+				file.SetLazyLines()
+				file.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+					loads++
+					if loads == 1 {
+						if childDeadline {
+							return nil, fmt.Errorf("child reparse: %w", context.DeadlineExceeded)
+						}
+						cancel()
+						return nil, fmt.Errorf("line reconstruction: %w", ctx.Err())
+					}
+					return documents[0], nil
+				})
+				if shared {
+					file = file.ShallowCopy()
+				}
+				query := model.QueryMetadata{Query: "lazy-rule", Platform: "Kubernetes", Content: `package datadog
+DatadogPolicy contains result if { result := {"documentId":"doc","searchKey":"spec.replicas"} }
+`, Metadata: map[string]interface{}{"id": "lazy-rule", "platform": "Kubernetes", "queryName": "Lazy rule", "severity": "HIGH"}}
+				ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}, vb: DefaultVulnerabilityBuilder})
+				prepared, err := ins.PrepareRule(context.Background(), model.FileMetadatas{file}, []string{"Kubernetes"})
+				require.NoError(t, err)
+				_, err = prepared.Evaluate(ctx)
+				if childDeadline {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.ErrorIs(t, err, context.Canceled)
+				}
+				got, err := prepared.Evaluate(context.Background())
+				require.NoError(t, err)
+				require.Len(t, got.Findings, 1)
+				require.Equal(t, 6, got.Findings[0].Line, "a canceled lazy load must not silently fall back to line 1 on retry")
+				require.Equal(t, 2, loads)
+			})
+		}
 	}
 }
