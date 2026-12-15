@@ -141,18 +141,30 @@ func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode, expir
 			g.previousIdentity, hashes = g.previousIdentity || d.previous, hashes || d.hashes
 		}
 	}
-	for _, manifest := range res.inflated {
-		if expired() {
-			return &RenderError{Reason: ReasonTimeout}
-		}
-		nodes, failed := decodeSource(manifest)
-		g.previousIdentity = g.previousIdentity || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
-		hashes = hashes || failed || slices.ContainsFunc(nodes, declaresHash)
+	previous, chartHashes, err := readInflated(res, expired)
+	if err != nil {
+		return err
 	}
+	g.previousIdentity, hashes = g.previousIdentity || previous, hashes || chartHashes
 	if hashes && !r.renderRenames(g).Any {
 		g.renames.Names = true
 	}
 	return nil
+}
+
+// readInflated reports whether an object of a chart the render inflated
+// declares a previous identity, and whether one asks for its name to be
+// hashed; a manifest that cannot be read does both.
+func readInflated(res *Result, expired func() bool) (previous, hashes bool, err error) {
+	for _, manifest := range res.inflated {
+		if expired() {
+			return false, false, &RenderError{Reason: ReasonTimeout}
+		}
+		nodes, failed := decodeSource(manifest)
+		previous = previous || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
+		hashes = hashes || failed || slices.ContainsFunc(nodes, declaresHash)
+	}
+	return previous, hashes, nil
 }
 
 // annotatesPreviousIdentity reports whether k gives the objects it loads or
@@ -164,9 +176,10 @@ func annotatesPreviousIdentity(k *types.Kustomization) bool {
 		maps = append(maps, k.GeneratorOptions.Annotations)
 	}
 	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
-		for _, arg := range generatorArgs(k, genKind) {
-			if arg.Options != nil {
-				maps = append(maps, arg.Options.Annotations)
+		args := generatorArgs(k, genKind)
+		for i := range args {
+			if args[i].Options != nil {
+				maps = append(maps, args[i].Options.Annotations)
 			}
 		}
 	}
