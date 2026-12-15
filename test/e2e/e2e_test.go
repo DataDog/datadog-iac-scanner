@@ -1,6 +1,9 @@
 package test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -600,18 +603,30 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 		"legacy/big.tf":                      "# " + strings.Repeat("x", 2<<20) + "\n",
 		"legacy/chart/Chart.yaml":            "apiVersion: v2\nname: broken\nversion: 0.1.0\n",
 		"legacy/chart/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
+		"web/Chart.yaml":                     "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"web/charts/dep-0.1.0.tgz": string(packChart(t, map[string]string{
+			"dep/Chart.yaml":        "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
+			"dep/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		})),
 	} {
 		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
 	}
 	for name, tc := range map[string]struct {
 		ignorePaths []string
+		onlyPaths   []string
 		status      string
 		failed      int
 		unresolved  int
 	}{
 		"no filter":      {status: "partial", failed: 1, unresolved: 1},
 		"legacy ignored": {ignorePaths: []string{"legacy"}, status: "complete"},
+		"legacy and packaged dependency ignored": {
+			ignorePaths: []string{"legacy", "web/charts/dep-0.1.0.tgz"}, status: "complete",
+		},
+		"only-paths selecting a failed chart's templates": {
+			onlyPaths: []string{"legacy/chart/templates"}, status: "partial", unresolved: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
@@ -622,6 +637,9 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
 			for _, p := range tc.ignorePaths {
 				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+			}
+			for _, p := range tc.onlyPaths {
+				params.Config.OnlyPaths = append(params.Config.OnlyPaths, filepath.Join(repo, p))
 			}
 			params.Platform = []string{"terraform", "kubernetes"}
 			params.FlagEvaluator = featureflags.NewLocalEvaluator()
@@ -2609,4 +2627,20 @@ func Test_E2EKustomize(t *testing.T) {
 			require.Equal(t, []kustomizeFinding{{"app/own.yaml", "", 12}}, got)
 		})
 	})
+}
+
+// packChart returns a packaged chart holding files.
+func packChart(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for name, body := range files {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(body))}))
+		_, err := tw.Write([]byte(body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	return buf.Bytes()
 }

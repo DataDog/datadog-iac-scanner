@@ -95,11 +95,13 @@ type Service struct {
 	RenderedFileFilter provider.FileFilter
 	// OutOfScope reports a file the configuration's path filters exclude: it is parsed for
 	// context, but not counted and its parse failures are not reported. nil keeps them all.
-	OutOfScope  func(paths ...string) bool
-	files       model.FileMetadatas
-	filesMu     sync.Mutex
-	ScanRoot    string
-	MaxFileSize int
+	OutOfScope func(paths ...string) bool
+	// ChartOutOfScope reports a chart none of whose files the path filters keep. nil uses OutOfScope.
+	ChartOutOfScope func(root string) bool
+	files           model.FileMetadatas
+	filesMu         sync.Mutex
+	ScanRoot        string
+	MaxFileSize     int
 	// PlanDir holds the files MaxFileSize does not apply to.
 	PlanDir *model.PlanDir
 	// Platforms is the scan's effective platform set, used to classify each

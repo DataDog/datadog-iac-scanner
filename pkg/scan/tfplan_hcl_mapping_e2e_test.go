@@ -599,6 +599,15 @@ func TestTFPlanHCLMapping_ModuleCallerPathFilter(t *testing.T) {
 	require.Len(t, scanTFPlanMappingCaseWithConfig(t, "module_call_suppression", cfg), 2)
 }
 
+// A global ignore-path excluding the caller drops a plan finding mapped into the module it calls.
+func TestTFPlanHCLMapping_ModuleCallerGlobalPathFilter(t *testing.T) {
+	root := tfplanMappingCaseRoot(t, "module_call_suppression")
+	cfg := &config.IacConfig{IgnorePaths: []string{filepath.Join(root, "main.tf")}}
+	require.Empty(t, describeTFPlanMappingScan(t, root, cfg))
+	cfg.IgnorePaths = []string{filepath.Join(root, "elsewhere")}
+	require.Len(t, describeTFPlanMappingScan(t, root, cfg), 2)
+}
+
 // A plan finding merged with its HCL finding is reported with the fingerprint the scan reports for
 // the HCL finding alone.
 func TestTFPlanHCLMapping_MergedFindingKeepsHCLFingerprint(t *testing.T) {

@@ -438,6 +438,7 @@ func (c *Client) createService(
 				Resolver:           combinedResolver,
 				RenderedFileFilter: renderedFileFilter,
 				OutOfScope:         c.outOfScope,
+				ChartOutOfScope:    c.chartOutOfScope(),
 				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
 				PlanDir:            model.PlanDirFromContext(ctx),
 				ScanRoot:           c.ScanParams.RepoPath,
@@ -484,6 +485,15 @@ func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root str
 		decided.Store(paths[0], out)
 		return out
 	}
+}
+
+// chartOutOfScope reports a chart none of whose files the global path filters keep,
+// so that only-paths naming a template keeps its chart's render failures.
+func (c *Client) chartOutOfScope() func(root string) bool {
+	if f, ok := c.pathFilter.(*provider.PathFilter); ok && f != nil {
+		return func(root string) bool { return !f.ChartInScope(root) }
+	}
+	return nil
 }
 
 // outputPaths are the files the scan writes itself, which it never scans.

@@ -60,7 +60,7 @@ func (s *Service) storeResolvedFiles(
 		if !s.supportsResolvedFile(kind, rfile.FileName) {
 			continue
 		}
-		tracked := s.trackResolvedFileFound(kind, rfile.FileName)
+		tracked := s.trackResolvedFileFound(kind, rfile.FileName, rfile.KnownPaths()...)
 
 		isMinified := minified.IsMinified(rfile.FileName, rfile.Content)
 		documents, err := s.parseResolvedFile(
@@ -565,9 +565,9 @@ func (s *Service) resolvedSourceCache(kind model.FileKind) map[string]*resolvedS
 	return s.kustomizeSources
 }
 
-// trackResolvedFileFound counts path as found and reports whether it was
+// trackResolvedFileFound counts path, known by knownPaths, as found and reports whether it was
 // counted: a Kustomize base rendered by several roots is one file.
-func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool {
+func (s *Service) trackResolvedFileFound(kind model.FileKind, path string, knownPaths ...string) bool {
 	if kind == model.KindKUSTOMIZE {
 		if s.kustomizeTracked == nil {
 			s.kustomizeTracked = map[string]struct{}{}
@@ -577,7 +577,7 @@ func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool 
 		}
 		s.kustomizeTracked[path] = struct{}{}
 	}
-	s.tracker(path).TrackFileFound(path)
+	s.tracker(knownPaths...).TrackFileFound(path)
 	return true
 }
 

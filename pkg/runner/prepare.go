@@ -217,11 +217,11 @@ func reportRenderFailure(ctx context.Context, services []*Service, kind model.Fi
 		}
 		// The render failed even if the chart's files parse elsewhere, such
 		// as a dependency rendered on its own.
-		if len(services) > 0 && services[0].Tracker != nil {
-			services[0].tracker(chartPath).TrackRenderFailed(chartPath)
+		if len(services) > 0 && services[0].Tracker != nil && !services[0].chartOutOfScope(chartPath) {
+			services[0].Tracker.TrackRenderFailed(chartPath)
 		}
 	}
-	if len(services) > 0 && services[0].outOfScope(chartPath) {
+	if len(services) > 0 && services[0].chartOutOfScope(chartPath) {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
 			Msgf("skipping unrenderable chart excluded by the path filters: %s", chartPath)

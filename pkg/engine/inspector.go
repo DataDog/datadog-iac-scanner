@@ -1860,6 +1860,10 @@ func (c *Inspector) reportedFileExcluded(ctx context.Context, file *model.FileMe
 	if file.Kind == model.KindTerraformPlan && model.PlanDirFromContext(ctx).Contains(file.FilePath) && !mappedPlanFinding(file, v) {
 		return false
 	}
+	// A plan finding mapped into a local module's own files is filtered at its caller too.
+	if call := v.MappedModuleCall; call != nil && c.globalPathExcluded(call.Filename) {
+		return true
+	}
 	paths := slices.DeleteFunc(findingPaths(file, v), c.isExternalModulePath)
 	return len(paths) > 0 && c.globalFilter.ExcludesAny(paths...)
 }

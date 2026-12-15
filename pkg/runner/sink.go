@@ -53,6 +53,14 @@ func (s *Service) outOfScope(paths ...string) bool {
 	return s.OutOfScope != nil && s.OutOfScope(paths...)
 }
 
+// chartOutOfScope reports a chart whose render failure concerns no in-scope file.
+func (s *Service) chartOutOfScope(root string) bool {
+	if s.ChartOutOfScope != nil {
+		return s.ChartOutOfScope(root)
+	}
+	return s.outOfScope(root)
+}
+
 // tracker returns the statistics tracker of a file known by paths: none for an out-of-scope one.
 func (s *Service) tracker(paths ...string) Tracker {
 	if s.outOfScope(paths...) {
