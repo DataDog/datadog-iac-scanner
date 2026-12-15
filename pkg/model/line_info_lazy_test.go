@@ -596,3 +596,90 @@ func TestLineInfoReleasePreservesRequiredSource(t *testing.T) {
 		})
 	}
 }
+
+func TestLineInfoLoadsRetryCancellation(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		for _, loadErr := range []error{context.Canceled, context.DeadlineExceeded, fmt.Errorf("reparse: %w", context.Canceled), errors.New("invalid source")} {
+			t.Run(fmt.Sprintf("shared=%t/%v", shared, loadErr), func(t *testing.T) {
+				loads := 0
+				file := &FileMetadata{ID: "id", FilePath: "main.tf", Kind: KindTerraform}
+				file.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) {
+					loads++
+					if loads == 1 {
+						return nil, loadErr
+					}
+					return map[string]interface{}{"resource": map[string]interface{}{}}, nil
+				})
+				next := file
+				if shared {
+					file, next = file.ShallowCopy(), file.ShallowCopy()
+				}
+				noop := func(map[string]interface{}) error { return nil }
+				require.ErrorIs(t, file.UseLineInfoDocument(context.Background(), noop), loadErr)
+				err := next.UseLineInfoDocument(context.Background(), noop)
+				if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) {
+					require.NoError(t, err)
+					require.Equal(t, 2, loads)
+				} else {
+					require.ErrorIs(t, err, loadErr)
+					require.Equal(t, 1, loads, "permanent parse errors remain cached")
+				}
+			})
+		}
+	}
+}
+
+func TestCanceledLineInfoLoadsDoNotPublishPartialState(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprint(shared), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			loads := 0
+			file := &FileMetadata{ID: "id", FilePath: "main.tf", Kind: KindTerraform}
+			file.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) {
+				loads++
+				if loads == 1 {
+					cancel()
+					return map[string]interface{}{"partial": true}, nil
+				}
+				return map[string]interface{}{"complete": true}, nil
+			})
+			if shared {
+				file = file.ShallowCopy()
+			}
+			require.ErrorIs(t, file.EnsureLineInfoDocument(ctx), context.Canceled)
+			require.Nil(t, file.LineInfoDocument)
+			require.NoError(t, file.UseLineInfoDocument(context.Background(), func(doc map[string]interface{}) error {
+				require.Contains(t, doc, "complete")
+				require.NotContains(t, doc, "partial")
+				return nil
+			}))
+			require.Equal(t, 2, loads)
+		})
+	}
+}
+
+func TestCanceledLineInfoSectionsRemainRetryable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	file := &FileMetadata{FilePath: "plan.json"}
+	file.SetLineInfoLoader(func(context.Context, *FileMetadata) (map[string]interface{}, error) {
+		return map[string]interface{}{}, nil
+	})
+	loads := 0
+	file.SetLineInfoSectionLoader(func(context.Context, *FileMetadata, string) (interface{}, bool) {
+		loads++
+		if loads == 1 {
+			cancel()
+			return nil, false
+		}
+		return "complete", true
+	})
+	noop := func(map[string]interface{}) error { return nil }
+	require.ErrorIs(t, file.UseLineInfoDocumentSections(ctx, []string{"resources"}, noop), context.Canceled)
+	require.NoError(t, file.UseLineInfoDocumentSections(context.Background(), []string{"resources"}, func(doc map[string]interface{}) error {
+		require.Equal(t, "complete", doc["resources"])
+		return nil
+	}))
+	require.Equal(t, 2, loads)
+}
