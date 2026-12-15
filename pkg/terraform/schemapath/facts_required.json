@@ -1,0 +1,17 @@
+[
+  {"type": "aws_network_acl", "path": "ingress.action", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_network_acl", "path": "ingress.from_port", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_network_acl", "path": "ingress.protocol", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_network_acl", "path": "ingress.rule_no", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_network_acl", "path": "ingress.to_port", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_security_group", "path": "egress.from_port", "reason": "aws 6 refuses an egress block without it"},
+  {"type": "aws_security_group", "path": "egress.protocol", "reason": "aws 6 refuses an egress block without it"},
+  {"type": "aws_security_group", "path": "egress.to_port", "reason": "aws 6 refuses an egress block without it"},
+  {"type": "aws_security_group", "path": "ingress.from_port", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_security_group", "path": "ingress.protocol", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "aws_security_group", "path": "ingress.to_port", "reason": "aws 6 refuses an ingress block without it"},
+  {"type": "azurerm_network_security_group", "path": "security_rule.access", "reason": "azurerm 4 refuses a security_rule block without it"},
+  {"type": "azurerm_network_security_group", "path": "security_rule.direction", "reason": "azurerm 4 refuses a security_rule block without it"},
+  {"type": "azurerm_network_security_group", "path": "security_rule.protocol", "reason": "azurerm 4 refuses a security_rule block without it"},
+  {"type": "azurerm_virtual_network", "path": "subnet.name", "reason": "azurerm 4 refuses a subnet block without it"}
+]
