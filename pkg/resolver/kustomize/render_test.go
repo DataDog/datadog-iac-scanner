@@ -305,6 +305,12 @@ func TestRenderRefusals(t *testing.T) {
 		"helm":     {map[string]string{"o/kustomization.yaml": "helmCharts:\n  - name: x\n"}, ReasonValidation},
 		"plugin":   {map[string]string{"o/kustomization.yaml": "generators:\n  - gen.yaml\n"}, ReasonValidation},
 		"absolute": {map[string]string{"o/kustomization.yaml": "resources:\n  - /etc/passwd\n"}, ReasonValidation},
+		// Kustomize would match images with a nil pattern: a hardware fault.
+		"image name not a pattern": {map[string]string{
+			"o/kustomization.yaml": "resources:\n  - ../b\n",
+			"b/kustomization.yaml": "resources:\n  - deploy.yaml\nimageTags:\n  - name: nginx(\n    newTag: latest\n",
+			"b/deploy.yaml":        deployment,
+		}, ReasonValidation},
 		"escape": {map[string]string{"o/kustomization.yaml": "resources:\n  - ../../../../../../../../etc/hosts\n"},
 			ReasonValidation},
 		"oversized": {map[string]string{
@@ -5007,10 +5013,6 @@ func TestRenderTransformerWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:10 overlay",
 			},
 		},
-		"an entry of a name Kustomize cannot match, once a patch removed the image": {
-			files: tree("images:\n- name: nginx(\n  newTag: latest\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/image\n", nil),
-			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 overlay"},
-		},
 		"an image a patch renames": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n", nil),
 		},
@@ -5168,17 +5170,6 @@ func TestRenderTransformerWritesKeepImagesApart(t *testing.T) {
 	}, "Thing")
 	require.False(t, a.Writers.Images)
 	require.Len(t, patchedNodes(a), 2)
-}
-
-func TestApplyImageRecovers(t *testing.T) {
-	obj := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "p"}}
-	leaf := []model.KustomizePatchStep{{Key: "spec"}, {Key: "containers"}, {Kind: model.PatchIndex}, {Key: "image"}}
-	// Kustomize builds a pattern of the name and panics when it is not one.
-	_, ok := applyImage(obj, leaf, "nginx", &types.Image{Name: "nginx(", NewTag: "latest"})
-	require.False(t, ok)
-	got, ok := applyImage(obj, leaf, "nginx", &types.Image{Name: "nginx", NewTag: "latest"})
-	require.True(t, ok)
-	require.Equal(t, "nginx:latest", got)
 }
 
 func TestRenderTransformerWritesMatchReplicasPerLevel(t *testing.T) {

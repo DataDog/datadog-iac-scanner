@@ -517,8 +517,10 @@ func TestInventoryFailuresDoNotFailTheScan(t *testing.T) {
 	t.Run("building the inventory panics", func(t *testing.T) {
 		inventoryPath := filepath.Join(t.TempDir(), "inventory.json")
 		c := &Client{ScanParams: &Parameters{InventoryPath: inventoryPath}}
-		// A run without a collector panics when it builds.
-		c.inventory = &inventoryRun{}
+		// A collector NewCollector did not make panics when it records a file.
+		// The test must not dereference nil: a recovered hardware fault corrupts
+		// the heap on some windows/amd64 hosts (https://go.dev/issue/81238).
+		c.inventory = &inventoryRun{collector: &inventory.Collector{}, tooLarge: map[string]string{"main.tf": "terraform"}}
 
 		status := c.finishInventory(context.Background(), nil, nil)
 		require.Equal(t, InventoryFailed, status.Status)

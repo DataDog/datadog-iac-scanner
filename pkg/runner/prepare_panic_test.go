@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser"
+	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -22,6 +25,13 @@ import (
 type panicOnReadDirFS struct{ vfs.FS }
 
 func (panicOnReadDirFS) ReadDir(string) ([]fs.DirEntry, error) { panic("boom") }
+
+// panicOnKindParser fails while the chart's files are being routed to a
+// parser. It panics rather than dereferencing nil: a recovered hardware fault
+// corrupts the heap on some windows/amd64 hosts (https://go.dev/issue/81238).
+type panicOnKindParser struct{ *yamlParser.Parser }
+
+func (panicOnKindParser) GetKind() model.FileKind { panic("boom") }
 
 type chartFailureRecorder struct {
 	preparedSource
@@ -62,7 +72,7 @@ func TestStoreChartHandlesPanic(t *testing.T) {
 	})
 	res, err := resolver.NewBuilder().Add(ctx, helm.NewResolver(memfs)).Build(ctx)
 	require.NoError(t, err)
-	service := &Service{Resolver: res} // no parser: storing the files panics
+	service := &Service{Resolver: res, Parser: &parser.Parser{Parsers: panicOnKindParser{}}} // routing the files panics
 	src := &chartFailureRecorder{}
 
 	chart, rendered := resolveChart(ctx, src, []*Service{service}, "chart", &unrenderedHelmCharts{})

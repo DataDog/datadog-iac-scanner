@@ -352,14 +352,9 @@ func replayImage(obj map[string]any, leaf []model.KustomizePatchStep, value stri
 // applyImage returns value, the image at leaf of obj, as the images transformer
 // leaves it with entry: Kustomize's filters run on a document holding only that
 // image, at its path in an object of obj's kind, which is all they read of it.
-// ok is false when an entry fails, or panics as Kustomize does on a name that is
-// not a valid pattern.
-func applyImage(obj map[string]any, leaf []model.KustomizePatchStep, value string, entry *types.Image) (out string, ok bool) {
-	defer func() {
-		if recover() != nil {
-			out, ok = "", false
-		}
-	}()
+// ok is false when an entry fails. Entry names are patterns: validateImages
+// refused the others.
+func applyImage(obj map[string]any, leaf []model.KustomizePatchStep, value string, entry *types.Image) (string, bool) {
 	doc, at := imageDocument(obj, leaf, value)
 	rn, err := kyaml.FromMap(doc)
 	if err != nil {
@@ -376,7 +371,7 @@ func applyImage(obj map[string]any, leaf []model.KustomizePatchStep, value strin
 	if err != nil {
 		return "", false
 	}
-	out, ok = renderedAt(m, at).(string)
+	out, ok := renderedAt(m, at).(string)
 	return out, ok
 }
 
