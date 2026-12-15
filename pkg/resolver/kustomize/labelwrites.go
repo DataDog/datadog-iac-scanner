@@ -372,10 +372,11 @@ type metadataWrite struct {
 
 // replayMetadata applies entries in order to obj, each pair writing a marker
 // of its entry and key, and returns where a marker is left, in the order of
-// the paths. ok is false when an entry fails, or obj already holds a marker,
-// which the replay could not tell from its own.
+// the paths. ok is false when an entry fails, obj already holds a marker,
+// which the replay could not tell from its own, or a mapping with a key that
+// is not a string, which it cannot walk.
 func replayMetadata(obj map[string]any, entries []metadataEntry) (written []metadataWrite, ok bool) {
-	if len(markerLeaves(obj, nil, nil)) != 0 {
+	if leaves, ok := markerLeaves(obj, nil, nil); !ok || len(leaves) != 0 {
 		return nil, false
 	}
 	rn, err := kyaml.FromMap(obj)
@@ -398,11 +399,21 @@ func replayMetadata(obj map[string]any, entries []metadataEntry) (written []meta
 	if err != nil {
 		return nil, false
 	}
-	for _, leaf := range markerLeaves(m, nil, nil) {
+	return markerWrites(m, keys)
+}
+
+// markerWrites returns where obj holds a marker, as the write of its entry and
+// key, keys being the keys of each entry in the order of their markers.
+func markerWrites(obj map[string]any, keys [][]string) (written []metadataWrite, ok bool) {
+	leaves, ok := markerLeaves(obj, nil, nil)
+	if !ok {
+		return nil, false
+	}
+	for _, leaf := range leaves {
 		entry, key, found := strings.Cut(strings.TrimPrefix(leaf.value, entryMarker), "/")
 		i, err1 := strconv.Atoi(entry)
 		j, err2 := strconv.Atoi(key)
-		if !found || err1 != nil || err2 != nil || i < 0 || i >= len(entries) || j < 0 || j >= len(keys[i]) {
+		if !found || err1 != nil || err2 != nil || i < 0 || i >= len(keys) || j < 0 || j >= len(keys[i]) {
 			return nil, false
 		}
 		written = append(written, metadataWrite{path: leaf.path, entry: i, key: keys[i][j]})
@@ -430,8 +441,9 @@ type markerLeaf struct {
 }
 
 // markerLeaves returns the strings of obj that hold a marker, by path in the
-// order of their steps.
-func markerLeaves(obj any, path []model.KustomizePatchStep, leaves []markerLeaf) []markerLeaf {
+// order of their steps. ok is false when obj holds a mapping with a key that
+// is not a string: its values are not walked.
+func markerLeaves(obj any, path []model.KustomizePatchStep, leaves []markerLeaf) (_ []markerLeaf, ok bool) {
 	switch v := obj.(type) {
 	case map[string]any:
 		keys := make([]string, 0, len(v))
@@ -440,18 +452,24 @@ func markerLeaves(obj any, path []model.KustomizePatchStep, leaves []markerLeaf)
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			leaves = markerLeaves(v[key], appendStep(path, model.KustomizePatchStep{Key: key}), leaves)
+			if leaves, ok = markerLeaves(v[key], appendStep(path, model.KustomizePatchStep{Key: key}), leaves); !ok {
+				return nil, false
+			}
 		}
 	case []any:
 		for i, item := range v {
-			leaves = markerLeaves(item, appendStep(path, model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}), leaves)
+			if leaves, ok = markerLeaves(item, appendStep(path, model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}), leaves); !ok {
+				return nil, false
+			}
 		}
+	case map[any]any:
+		return nil, false
 	case string:
 		if strings.HasPrefix(v, entryMarker) {
 			leaves = append(leaves, markerLeaf{path: path, value: v})
 		}
 	}
-	return leaves
+	return leaves, true
 }
 
 // namedSteps returns path, of keys and positions in the rendered object, as a

@@ -91,6 +91,18 @@ func TestMetadataFieldSpecsMatchKustomize(t *testing.T) {
 	}
 }
 
+// TestReplayMetadataRefusesKeysNotStrings checks that the replay fails on an
+// object holding a mapping with a key that is not a string, which it cannot
+// walk. Kustomize renders one only when built with a newer Go than go.mod's.
+func TestReplayMetadataRefusesKeysNotStrings(t *testing.T) {
+	rn, err := kyaml.Parse(identityDeployment + "    metadata:\n      labels: {1: a}\n")
+	require.NoError(t, err)
+	obj, err := rn.Map()
+	require.NoError(t, err)
+	_, ok := replayMetadata(obj, []metadataEntry{{pairs: map[string]string{"app": "x"}, specs: metadataSpecs.commonLabels}})
+	require.False(t, ok)
+}
+
 // objectWithPaths returns an object of kind and apiVersion holding a mapping
 // at every path of specs, a list of one where a path says so.
 func objectWithPaths(specs types.FsSlice, kind, apiVersion string) map[string]any {
