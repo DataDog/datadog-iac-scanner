@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"gopkg.in/yaml.v3"
+	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 )
 
 // allowKindChange names the patch option, and the annotation, under which a
@@ -112,21 +112,24 @@ func (r *Renderer) keepsKinds(reads []string) bool {
 	return true
 }
 
-// writesKind reports whether content is a JSON patch, as JSON or YAML, with an
-// operation that writes the kind of the object or the whole object, which
-// Kustomize applies whatever the patch options say.
+// writesKind reports whether content is a JSON patch, decoded as Kustomize
+// decodes one, with an operation on the kind of the object or the whole
+// object, which Kustomize applies whatever the patch options say.
 func writesKind(content []byte) bool {
-	var ops []struct {
-		Path string `yaml:"path"`
-	}
-	if yaml.Unmarshal(content, &ops) != nil {
+	ops, err := jsonPatchFromBytes(string(content))
+	if err != nil {
 		return false
 	}
-	return slices.ContainsFunc(ops, func(op struct {
-		Path string `yaml:"path"`
-	}) bool {
-		return op.Path == "" || op.Path == "/kind"
+	return slices.ContainsFunc(ops, func(op jsonpatch.Operation) bool {
+		path, err := op.Path()
+		return err == nil && isKindPointer(path)
 	})
+}
+
+// isKindPointer reports whether a JSON pointer path is the object or its kind.
+func isKindPointer(path string) bool {
+	tokens := pointerTokens(path)
+	return len(tokens) == 0 || len(tokens) == 1 && tokens[0] == kindField
 }
 
 // unmappedSite is where an object of file placed at no document is reported:

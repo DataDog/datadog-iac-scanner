@@ -1531,10 +1531,13 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 			cm + deploy + "---\n" + strings.Replace(deploy, "web", "api", 1), map[string]int{"ConfigMap": 1, "Deployment": 0}},
 		"a patch that may change a kind": {root + "patches:\n  - target: {kind: Deployment}\n    options: {allowKindChange: true}\n" +
 			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
-		// Each object lands in the other's kind, without any option.
+		// Each object lands in the other's kind, without any option, by
+		// pointers and members Kustomize's JSON patch library accepts: it
+		// drops a path's first segment, slash or not, and a member's last
+		// duplicate wins.
 		"inline JSON patches swapping kinds": {root + "patches:\n" +
-			"  - target: {kind: ConfigMap}\n    patch: |-\n      - op: replace\n        path: /kind\n        value: Deployment\n" +
-			"  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: /kind\n        value: ConfigMap\n",
+			"  - target: {kind: ConfigMap}\n    patch: |-\n      - op: replace\n        path: ignored/kind\n        value: Deployment\n" +
+			"  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: ignored/kind\n        value: ConfigMap\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
 		"JSON patch files swapping kinds": {root + "patches:\n  - target: {kind: ConfigMap}\n    path: to-deployment.yaml\n" +
 			"  - target: {kind: Deployment, name: web}\n    path: to-configmap.yaml\n",
@@ -1545,8 +1548,8 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
-				"o/to-configmap.yaml":  "- op: replace\n  path: /kind\n  value: ConfigMap\n",
-				"o/to-deployment.yaml": "- op: replace\n  path: /kind\n  value: Deployment\n"})
+				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
+				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
 			res, err := render(t, dir, "o")
 			require.NoError(t, err)
 			for _, d := range res.Documents {
