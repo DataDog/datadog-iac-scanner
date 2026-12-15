@@ -326,7 +326,17 @@ func TestAnnotationsReadLikeKustomize(t *testing.T) {
 	for i := 0; i < 50000; i++ {
 		fmt.Fprintf(&many, "    a%d: v\n", i)
 	}
-	for name, src := range map[string]string{"aliases": bomb.String(), "annotations": many.String()} {
+	// Many fields aliasing one large annotations map: it is read once.
+	var aliased strings.Builder
+	aliased.WriteString("big: &big\n")
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&aliased, "  a%d: v\n", i)
+	}
+	aliased.WriteString("kind: Secret\nmetadata:\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&aliased, "  annotations: *big\n")
+	}
+	for name, src := range map[string]string{"aliases": bomb.String(), "annotations": many.String(), "aliased annotations": aliased.String()} {
 		n := doc(src)
 		start := time.Now()
 		require.False(t, declaresPreviousIdentity(n), name)
