@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"maps"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -404,17 +403,9 @@ func platformsIncludeTerraform(platforms []string) bool {
 }
 
 // inScopeModuleFailures drops the failures of module calls in repository files the global
-// path filters exclude. A call in a fetched module is kept.
+// path filters exclude. A call in a fetched module, wherever its cache is, is kept.
 func (c *Client) inScopeModuleFailures(failures []modulegraph.ResolutionFailure) []modulegraph.ResolutionFailure {
 	return slices.DeleteFunc(slices.Clone(failures), func(f modulegraph.ResolutionFailure) bool {
-		return c.inRepo(f.CallerFile) && c.excluded(f.CallerFile)
+		return f.CallerPackageRoot == "" && c.excluded(f.CallerFile)
 	})
-}
-
-// inRepo reports a path within the scanned repository.
-func (c *Client) inRepo(path string) bool {
-	if !filepath.IsAbs(path) || c.ScanParams.RepoPath == "" {
-		return true
-	}
-	return isUnder(path, c.ScanParams.RepoPath)
 }

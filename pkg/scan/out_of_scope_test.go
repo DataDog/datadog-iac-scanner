@@ -6,6 +6,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,4 +54,23 @@ func TestChartOutOfScope(t *testing.T) {
 			require.Equal(t, tc.out, c.chartOutOfScope()("chart"))
 		})
 	}
+}
+
+// A failure in a fetched module is kept even when its cache lies in an excluded repository folder.
+func TestInScopeModuleFailures(t *testing.T) {
+	root := t.TempDir()
+	filter, err := provider.ExpandPathFilter(nil, []string{filepath.Join(root, "main.tf")})
+	require.NoError(t, err)
+	c := &Client{outOfScope: outOfScopeFunc(filter, nil, root)}
+	vpc := filepath.Join(root, ".terraform", "modules", "vpc")
+	failures := []modulegraph.ResolutionFailure{
+		{CallerFile: filepath.Join(root, "main.tf"), Source: "in-scope-root"},
+		{CallerFile: filepath.Join(root, "ignored", "main.tf"), Source: "excluded-root"},
+		{CallerFile: filepath.Join(vpc, "main.tf"), CallerPackageRoot: vpc, Source: "fetched"},
+	}
+	var kept []string
+	for _, f := range c.inScopeModuleFailures(failures) {
+		kept = append(kept, f.Source)
+	}
+	require.Equal(t, []string{"in-scope-root", "fetched"}, kept)
 }
