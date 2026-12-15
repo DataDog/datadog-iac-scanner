@@ -404,9 +404,10 @@ func holdsSentinel(vals ...cty.Value) bool {
 // unconfiguredMarks are the marks of r, an unknown attribute of an instance
 // of the type lookup that it does not configure: r, and open when what the
 // instance configures is (inputsOpen) or the provider may fill it from the
-// account.
+// account. An attribute that identifies the instance (schema.Identifies) is
+// that instance's whatever it configures, so inputsOpen does not open it.
 func unconfiguredMarks(r ref, lookup string, inputsOpen bool) cty.ValueMarks {
-	if inputsOpen || schema.FromAccount(lookup, r.attr) {
+	if inputsOpen && !schema.Identifies(lookup, r.attr) || schema.FromAccount(lookup, r.attr) {
 		return cty.NewValueMarks(r, openMark{})
 	}
 	return cty.NewValueMarks(r)

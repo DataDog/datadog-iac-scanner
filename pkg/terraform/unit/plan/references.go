@@ -163,7 +163,8 @@ func (b *builder) inherit(inst *unit.Instance, path []string, edges []unit.Edge)
 		referring := func(p []string) bool {
 			return slices.ContainsFunc(b.referring[from], func(r []string) bool { return under(p, r) })
 		}
-		open = open || slices.ContainsFunc(from.Open, func(o []string) bool {
+		// An attribute that identifies from is from's whatever it reads.
+		open = open || !schema.Identifies(from.Addr.TypeKey(), e.ToAttr) && slices.ContainsFunc(from.Open, func(o []string) bool {
 			n := min(len(o), len(at))
 			return slices.Equal(o[:n], at[:n]) && referring(o)
 		})
