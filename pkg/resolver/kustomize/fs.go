@@ -41,6 +41,8 @@ const (
 	ReasonTimeout     = "timeout"
 	ReasonPlanSkip    = "plan_skip"
 	ReasonRenderError = "render_error"
+	// ReasonPanic: mapping the rendered objects back to their sources panicked.
+	ReasonPanic = "panic"
 )
 
 // sourceCache keeps the original bytes of every file served, shared by all the

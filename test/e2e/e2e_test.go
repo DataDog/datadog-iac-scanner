@@ -1097,6 +1097,16 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"dev/all.yaml", "dev", 17}}, got)
 	})
 
+	t.Run("a generator that cannot hash keeps a container finding on the container", func(t *testing.T) {
+		files := map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\nconfigMapGenerator:\n  - name: cfg\n    literals: [A=b]\n" +
+				"    options: {disableNameSuffixHash: true}\n",
+			"app/deploy.yaml": privilegedDeployment,
+		}
+		got, _ := scanKustomize(t, files, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/deploy.yaml", "app", 12}}, got)
+	})
+
 	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"app/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,

@@ -63,7 +63,13 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		stats.renderNs += time.Since(renderStart)
 		if skip != "" {
 			reasons[skip]++
-			contextLogger.Debug().Msgf("Kustomize root '%s' not rendered: %s", rel, skip)
+			if skip == kustomize.ReasonPanic {
+				// A defect of the mapping, not of the repository: worth a warning.
+				contextLogger.Warn().Str("root", rel).Str("reason", skip).
+					Msg("Kustomize root not rendered; its files are scanned as written")
+			} else {
+				contextLogger.Debug().Msgf("Kustomize root '%s' not rendered: %s", rel, skip)
+			}
 			consumed.unrendered(root)
 			continue
 		}
@@ -541,7 +547,8 @@ func logKustomizeSummary(ctx context.Context, rendered, docs, mappingFailures in
 	ev.Msg("Kustomize roots rendered")
 	if safetyNetTripped {
 		contextLogger.Warn().Msg("Kustomize rendering safety net tripped; some roots are scanned as written")
-	} else if n := reasons[kustomize.ReasonRenderError] + reasons[kustomize.ReasonTimeout]; n > 0 {
+	} else if n := reasons[kustomize.ReasonRenderError] + reasons[kustomize.ReasonTimeout] +
+		reasons[kustomize.ReasonPanic]; n > 0 {
 		contextLogger.Warn().Msgf("%d Kustomize roots could not be rendered; their files are scanned as written", n)
 	}
 }

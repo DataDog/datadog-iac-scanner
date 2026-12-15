@@ -1134,6 +1134,53 @@ func TestRenderSerializationFailureFailsRoot(t *testing.T) {
 	}
 }
 
+// TestRenderMappingPanicFailsRoot: a panic while mapping one root's objects
+// fails that root alone, the renderer keeps no state of it, and the next root
+// renders as if it never happened.
+func TestRenderMappingPanicFailsRoot(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		// boom maps b's base, then panics halfway.
+		"boom/kustomization.yaml": "resources:\n  - ../base\n  - deployment.yaml\n",
+		"boom/deployment.yaml":    strings.ReplaceAll(deployment, "name: web", "name: boom"),
+		"b/kustomization.yaml":    "resources:\n  - ../base\n",
+		"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+		"base/deployment.yaml":    deployment,
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	r.mapHook = func(name string) {
+		if name == "boom" {
+			panic("mapping defect")
+		}
+	}
+	res, err := r.Render(context.Background(), filepath.Join(dir, "boom"), nil)
+	var re *RenderError
+	if res != nil || !errors.As(err, &re) || re.Reason != ReasonPanic {
+		t.Fatalf("got a result: %t, error %v", res != nil, err)
+	}
+	if r.SafetyNetTripped() {
+		t.Fatal("a mapping panic tripped the wall-clock safety net")
+	}
+	r.mu.Lock()
+	nodes, dead := len(r.nodes), r.dead
+	r.mu.Unlock()
+	if nodes != 0 || dead {
+		t.Fatalf("after the panic: %d decoded files kept, renderer dead: %t", nodes, dead)
+	}
+	// The render lock is free.
+	owner := runLock.acquire(context.Background(), time.Now().Add(time.Second))
+	if owner == nil {
+		t.Fatal("the render lock is still held")
+	}
+	runLock.release(owner)
+	// The same renderer maps the next root as a fresh one does.
+	res, err = r.Render(context.Background(), filepath.Join(dir, "b"), nil)
+	require.NoError(t, err)
+	fresh, err := render(t, dir, "b")
+	require.NoError(t, err)
+	require.Equal(t, fresh.Documents, res.Documents)
+	require.Equal(t, 0, res.MappingFailures)
+}
+
 // TestRenderLoadGraphUnprovenStaysLocal keeps a proven paths count when an
 // unrelated kustomization is unproven: the root's own generator maps under its
 // prefix though a child kustomization is linked from another directory, whose
@@ -3472,6 +3519,123 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			require.Equal(t, model.KustomizeWriters{Names: true}, w, "%s: a hash suffix rewrites the names that refer to the generated object", name)
 		}
 	})
+	t.Run("generators that cannot hash rename nothing", func(t *testing.T) {
+		cfg := "- name: cfg\n  literals: [A=b]\n"
+		off := "  options: {disableNameSuffixHash: true}\n"
+		for name, tc := range map[string]struct {
+			overlay, base string
+			renames       bool
+		}{
+			"hash off by generatorOptions": {overlay: "generatorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n" + cfg},
+			"hash off on the entry":        {overlay: "configMapGenerator:\n" + cfg + off},
+			"one entry of two hashes":      {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n", renames: true},
+			// Kustomize hashes once, after the build, as the merging entry's options say.
+			"merge without hash into a hashed base entry": {
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg, renames: true,
+			},
+		} {
+			w := writersOf(t, with(tc.overlay, map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\n" + tc.base}))
+			require.Equal(t, model.KustomizeWriters{Names: tc.renames}, w, name)
+		}
+	})
+	t.Run("a name asked to be hashed", func(t *testing.T) {
+		needsHash := "internal.config.kubernetes.io/needsHashSuffix: enabled"
+		disabled := strings.Replace(needsHash, "enabled", "disabled", 1)
+		unhashed := "configMapGenerator:\n- name: c\n  literals: [a=b]\n  options: {disableNameSuffixHash: true"
+		secret := func(annotation string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, tls.yaml]\n",
+				"base/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + annotation + "\n",
+			}
+		}
+		for name, tc := range map[string]struct {
+			files   map[string]string
+			renames bool
+		}{
+			"by commonAnnotations":          {with("commonAnnotations: {"+needsHash+"}\n", nil), true},
+			"disabled by commonAnnotations": {with("commonAnnotations: {"+disabled+"}\n", nil), false},
+			"by an entry's options":         {with(unhashed+", annotations: {"+needsHash+"}}\n", nil), true},
+			"by generatorOptions":           {with("generatorOptions: {annotations: {"+needsHash+"}}\n"+unhashed+"}\n", nil), true},
+			"disabled by an entry over generatorOptions": {
+				with("generatorOptions: {annotations: {"+needsHash+"}}\n"+unhashed+", annotations: {"+disabled+"}}\n", nil), false,
+			},
+			"by a resource":          {with("", secret(needsHash)), true},
+			"disabled by a resource": {with("", secret(disabled)), false},
+			// A patch Kustomize may rename by can add the annotation.
+			"by a patch": {with("patches:\n- target: {kind: Secret}\n  patch: |-\n    - op: add\n      path: /metadata/annotations/"+
+				"internal.config.kubernetes.io~1needsHashSuffix\n      value: enabled\n", secret("a: b")), true},
+		} {
+			require.Equal(t, tc.renames, writersOf(t, tc.files).Names, name)
+		}
+		// The entry asking for a hash is still found, and its identity has none.
+		c := objectOf(t, with(unhashed+", annotations: {"+needsHash+"}}\n", nil), "ConfigMap")
+		require.NotEqual(t, "c", c.RenderedName)
+		require.NotNil(t, c.Generator)
+		require.Equal(t, "/ConfigMap||c", c.ResourceID)
+	})
+	t.Run("a previous identity may write any field", func(t *testing.T) {
+		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  namespace: prod\n  annotations:\n" +
+			"    internal.config.kubernetes.io/previousNames: old\n    internal.config.kubernetes.io/previousNamespaces: legacy\n" +
+			"    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
+		// Kustomize resolves the subject under the previous identity and
+		// rewrites its namespace, with no transformer.
+		files := with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml, rb.yaml]\n", "base/sa.yaml": sa,
+			"base/rb.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: rb\n" +
+				"roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: r}\n" +
+				"subjects:\n- kind: ServiceAccount\n  name: old\n  namespace: legacy\n",
+		})
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		i := slices.IndexFunc(res.Documents, func(d model.ResolvedHelm) bool { return d.Kustomize.Kind == "ClusterRoleBinding" })
+		require.GreaterOrEqual(t, i, 0, "the ClusterRoleBinding renders")
+		require.Contains(t, string(res.Documents[i].Content), "namespace: prod")
+		require.True(t, res.Documents[i].Kustomize.Writers.Any, "the subject's namespace was rewritten")
+		// Kustomize flattens a list before it resolves references; an alias
+		// on the way is not read, and counts.
+		for name, list := range map[string]string{
+			"an item of a list": "apiVersion: v1\nkind: ServiceAccountList\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
+			"an aliased item":   "apiVersion: v1\nkind: List\nspare: &s {apiVersion: v1, kind: ServiceAccount, metadata: {name: s}}\nitems:\n- *s\n",
+			"aliased items":     "apiVersion: v1\nkind: List\nspare: &s [{apiVersion: v1, kind: ServiceAccount, metadata: {name: s}}]\nitems: *s\n",
+		} {
+			files := with("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": list})
+			require.True(t, writersOf(t, files).Any, name)
+		}
+		// Kustomize parses no object from a generator's data, unless an entry
+		// also lists the file as a resource.
+		data := "configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n"
+		require.False(t, writersOf(t, with(data, map[string]string{"base/sa.yaml": sa})).Any, "a generator's data")
+		require.True(t, writersOf(t, with(data, map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
+		})).Any, "a generator's data also listed as a resource")
+		// A kustomization can give one to what it loads or generates.
+		previous := "{internal.config.kubernetes.io/previousNames: old}"
+		for name, overlay := range map[string]string{
+			"commonAnnotations": "commonAnnotations: " + previous + "\n",
+			"generatorOptions": "generatorOptions: {disableNameSuffixHash: true, annotations: " + previous + "}\n" +
+				"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n",
+			"an entry's options": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n" +
+				"  options: {disableNameSuffixHash: true, annotations: " + previous + "}\n",
+		} {
+			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
+		}
+		w := writersOf(t, with("generatorOptions: {annotations: "+previous+"}\n", nil))
+		require.False(t, w.Any, "generatorOptions without a generator")
+		// An aliased value of another annotation declares none.
+		files = with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+			"base/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  labels: {team: &t web}\n" +
+				"  annotations: {example.com/team: *t}\n",
+		})
+		require.False(t, writersOf(t, files).Any, "an aliased annotation")
+		// A chart's object declares one too; the chart's own Deployment has no
+		// source to write.
+		chart := helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n", map[string]string{
+			"o/charts/web/templates/sa.yaml": sa, "o/svc.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: own\n",
+		})
+		require.True(t, objectOf(t, chart, "Service").Writers.Any, "a chart's object")
+	})
+
 	t.Run("transformers that write any field", func(t *testing.T) {
 		for name, overlay := range map[string]string{
 			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",

@@ -27,7 +27,8 @@ type KustomizeWriters struct {
 	// Images, Replicas, Names, Namespaces and Metadata are set by the images,
 	// replicas, name prefix and suffix, namespace and label or annotation
 	// transformers, which write only the fields their name suggests. Names is
-	// also set by a generator, whose hash suffix renames what refers to it.
+	// also set by a generator that may hash a name, which renames what refers
+	// to it.
 	Images, Replicas, Names, Namespaces, Metadata bool
 }
 
