@@ -391,7 +391,8 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 }
 
 // TestSearchKeySteps: a search key reads as the path patches are matched
-// against, its wrapped keys restored and a last selector naming its field.
+// against, its wrapped keys restored and a last selector naming its field, a
+// last name selector the name of the element it picks.
 func TestSearchKeySteps(t *testing.T) {
 	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
 	for searchKey, want := range map[string][]model.KustomizePatchStep{
@@ -401,6 +402,9 @@ func TestSearchKeySteps(t *testing.T) {
 			{Kind: model.PatchName, Key: "web"}, key("image")},
 		"metadata.name={{web}}.spec.ports.port={{80}}.protocol": {key("spec"), key("ports"), {Kind: model.PatchAnyElement}, key("protocol")},
 		"metadata.name={{web}}.spec.containers[1].image":        {key("spec"), key("containers"), {Kind: model.PatchIndex, Index: 1}, key("image")},
+		// A key ending in a container's selector points at that container's name.
+		"metadata.name={{web}}.spec.containers.name={{web}}": {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
+		"metadata.name={{web}}.spec.containers.name=web":     {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
 	} {
 		require.Equal(t, want, searchKeySteps(searchKey), searchKey)
 	}

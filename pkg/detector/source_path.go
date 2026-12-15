@@ -124,6 +124,9 @@ func (d *DetectLine) detectKustomizePath(
 func (d *DetectLine) kustomizeWrittenPath(ctx context.Context, file *model.FileMetadata, path model.SourcePath,
 	documents []*yaml.Node) (model.VulnerabilityLines, error) {
 	index := file.SourceDocumentIndex
+	if file.Kustomize != nil && (index < 0 || index >= len(documents)) {
+		return sourceFallback(file, unmappedStart(file, documents)), nil
+	}
 	if index < 0 || index >= len(documents) {
 		return sourceFallback(file, 1), nil
 	}

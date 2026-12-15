@@ -102,6 +102,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		res.Documents = append(res.Documents, doc)
 	}
 	rejectCollisions(res)
+	r.locateUnmapped(res, g)
 	if err := r.assignResourceIDs(res, m.Resources(), expired); err != nil {
 		return err
 	}

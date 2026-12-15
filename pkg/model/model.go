@@ -1342,6 +1342,11 @@ type KustomizeAttribution struct {
 	// Generator is set for generated objects: the generator kind and name in the
 	// kustomization file (FileName).
 	Generator *KustomizeGenerator
+	// ObjectDocument is, for an object mapped to no source document of its file
+	// (SourceDocumentIndex < 0), the position from one of the document it
+	// provably comes from all the same, for reporting at its start; zero when
+	// none is proven.
+	ObjectDocument int
 	// ResourceID is the logical object within RenderRoot, independent of source
 	// attribution: "group/kind|namespace|name", or an explicit source fallback.
 	ResourceID string

@@ -46,9 +46,9 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 		return true
 	case w.Replicas && last == "replicas":
 		return true
-	case w.Names && (isNameReference(last) || annotated):
-		// Name references are rewritten wherever they appear, under any key
-		// that holds a name, and annotations can name an object too.
+	case w.Names && (isObjectName(path) || isNameReference(path) || annotated):
+		// The object's own name, the fields that refer to an object by name,
+		// and annotations, which can name an object too.
 		return true
 	case w.Namespaces && (last == "namespace" || isObjectName(path)):
 		return true
@@ -75,21 +75,50 @@ func IsKustomizeImageField(path SourcePath) bool {
 	return false
 }
 
-// isNameReference reports whether key holds the name of an object: name, and
-// the fields Kustomize's name references rewrite, such as serviceAccountName,
-// claimName, secretName and resourceNames, and the few whose key does not say
-// so, such as a StorageClass's secretRef.
-func isNameReference(key string) bool {
-	key = strings.ToLower(key)
-	switch key {
-	case "secretref", "configmap", "service", "subjects":
-		return true
+// kustomizeNameReferences are the fields Kustomize's name reference
+// transformer rewrites by default when the object they name is renamed, as
+// the paths they end in, in its field spec notation without list markers:
+// the same field under every pod template, and every kind, is one entry.
+var kustomizeNameReferences = []string{
+	"imagePullSecrets/name", "roleRef/name", "rules/resourceNames", "subjects",
+	"azureFile/secretName", "backend/serviceName", "configSource/configMap",
+	"env/valueFrom/configMapKeyRef/name", "env/valueFrom/secretKeyRef/name",
+	"envFrom/configMapRef/name", "envFrom/secretRef/name",
+	"defaultBackend/service/name", "paths/backend/service/name", "paths/backend/serviceName",
+	"ingressClassName", "priorityClassName", "serviceAccountName", "storageClassName", "volumeName",
+	"volumes/configMap/name", "volumes/secret/secretName", "persistentVolumeClaim/claimName",
+	"projected/sources/configMap/name", "projected/sources/secret/name",
+	"policyName", "scaleTargetRef/name", "spec/service/name", "spec/serviceName", "tls/secretName",
+	"parameters/adminSecretName", "parameters/secretName", "parameters/secretRef", "parameters/userSecretName",
+	"webhooks/clientConfig/service",
+}
+
+// isNameReference reports whether path is, or lies under, a field Kustomize's
+// name references rewrite. Any field ending in one of them counts, whatever
+// comes before it or the kind of the object: a selector such as a
+// container's name, which no rename writes, does not.
+func isNameReference(path SourcePath) bool {
+	var joined string
+	for _, segment := range path {
+		if segment.IsIndex {
+			continue
+		}
+		if joined != "" {
+			joined += "/"
+		}
+		joined += segment.Key
+		for _, ref := range kustomizeNameReferences {
+			if joined == ref || strings.HasSuffix(joined, "/"+ref) {
+				return true
+			}
+		}
 	}
-	return strings.HasSuffix(key, "name") || strings.HasSuffix(key, "names")
+	return false
 }
 
 // isObjectName reports whether path is the name of the object itself, which
-// the namespace transformer rewrites on a Namespace.
+// the name prefix and suffix rewrite, and the namespace transformer on a
+// Namespace.
 func isObjectName(path SourcePath) bool {
 	return len(path) == 2 && path[0].Key == "metadata" && path[1].Key == "name"
 }

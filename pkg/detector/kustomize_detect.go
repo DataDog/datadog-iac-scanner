@@ -23,18 +23,22 @@ import (
 // reports on its parent. Otherwise, or when the source does not hold the field,
 // the finding is reported at the start of the object's document: the right
 // object, with no excerpt and no inline suppression, since that line is not the
-// field. An object not mapped to a source document is reported on its file.
+// field. An object not mapped to a source document is reported at the start
+// of the one it provably comes from, else on its file.
 func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMetadata, searchKey string) model.VulnerabilityLines {
 	d.source.mu.Lock()
 	defer d.source.mu.Unlock()
 	a := file.Kustomize
 	index := file.SourceDocumentIndex
-	if a == nil || index < 0 {
+	if a == nil {
 		return sourceFallback(file, 1)
 	}
 	documents, err := d.source.load(ctx, file)
-	if err != nil || index >= len(documents) {
+	if err != nil {
 		return sourceFallback(file, 1)
+	}
+	if index < 0 || index >= len(documents) {
+		return sourceFallback(file, unmappedStart(file, documents))
 	}
 	start := documents[index].Line
 	fallback := sourceFallback(file, start)
@@ -58,6 +62,16 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 		return fallback
 	}
 	return d.patchedOr(file, node, &fallback)
+}
+
+// unmappedStart is the line a finding on an object not mapped to its source
+// document is reported at: the start of the document the object provably
+// comes from all the same, else the file's first line.
+func unmappedStart(file *model.FileMetadata, documents []*yaml.Node) int {
+	if n := file.Kustomize.ObjectDocument; n > 0 && n <= len(documents) {
+		return documents[n-1].Line
+	}
+	return 1
 }
 
 // sourceKeyLines locates searchKey in the source document at index. found is
@@ -124,7 +138,7 @@ func (d *DetectLine) patchedOr(file *model.FileMetadata, node *model.KustomizePa
 // searchKeySteps reads a search key as a path in its object, for locating it
 // among the nodes patches write: without the name and namespace that pick the
 // object, an element selected by name picked by it, one selected otherwise
-// unknown.
+// unknown. A key ending in an element's name selector points at that name.
 func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
 	var steps []model.KustomizePatchStep
@@ -136,13 +150,22 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		key, value, selector := strings.Cut(segments[i], "=")
 		key, indexes := splitIndexes(key)
 		switch {
-		case selector && key == "name" && i < len(segments)-1:
+		case selector && key == "name":
+			last := i == len(segments)-1
 			name, ok := placeholderValue(value, values)
-			if !ok {
-				steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
-				break
+			if !ok && last && !strings.Contains(value, "{{") {
+				// A last value written without braces holds no dot.
+				name, ok = value, true
 			}
-			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchName, Key: name})
+			step := model.KustomizePatchStep{Kind: model.PatchName, Key: name}
+			if !ok {
+				step = model.KustomizePatchStep{Kind: model.PatchAnyElement}
+			}
+			steps = append(steps, step)
+			if last {
+				// A last name selector is the name of the element it picks.
+				steps = append(steps, model.KustomizePatchStep{Key: key})
+			}
 		case selector && i < len(segments)-1:
 			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
 		default:

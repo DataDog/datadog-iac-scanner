@@ -1107,6 +1107,28 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"app/deploy.yaml", "app", 12}}, got)
 	})
 
+	t.Run("a hashed generator keeps a finding on the container that the container's selector names", func(t *testing.T) {
+		files := map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\nconfigMapGenerator:\n  - name: cfg\n    literals: [A=b]\n",
+			"app/deploy.yaml":        privilegedDeployment,
+		}
+		got, _ := scanKustomize(t, files, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}},
+			"k8s_container")
+		// The rule's key ends at the container's name, which no rename writes.
+		require.Equal(t, []kustomizeFinding{{"app/deploy.yaml", "app", 9}}, got)
+	})
+
+	t.Run("an object no name match maps stays in its own document of a multi-document file", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n",
+			"app/cfg.yaml":           "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n",
+			"app/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||dev-web"}})
+		// The configurations may rename anything, so the Deployment is matched
+		// to no document by name: it is the file's only one, starting on line 6.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 6}}, got)
+	})
+
 	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"app/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,

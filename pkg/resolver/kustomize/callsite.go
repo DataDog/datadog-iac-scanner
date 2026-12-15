@@ -32,11 +32,10 @@ func (r *Renderer) callSite(g *loadGraph, file string) (loc *model.SourceLocatio
 	if file == g.rootKust {
 		return nil, false
 	}
-	name, ok := r.repositoryName(g.rootReported)
-	if !ok {
+	fallback := r.renderFallbackSite(g)
+	if fallback == nil {
 		return nil, false
 	}
-	fallback := &model.SourceLocation{Filename: name, LineStart: 1, LineEnd: 1, ColumnStart: 1, ColumnEnd: 2}
 	// Where the walk may resolve entries otherwise than Kustomize, a path it
 	// records, even one the root lists itself, does not tell how the object
 	// was loaded.
