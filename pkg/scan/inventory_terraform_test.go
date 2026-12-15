@@ -129,6 +129,11 @@ resource "aws_s3_bucket" "disabled_by_override" {
   count = 2
   bucket = "disabled"
 }
+
+resource "awscc_s3_bucket" "cloud_control" {
+  provider = awscc.production
+  bucket_name = "cloud-control"
+}
 `,
 		"infra/modules/logging/main.tf": inventoryModuleTF,
 		"infra/override.tf": `
@@ -156,6 +161,7 @@ resource "aws_s3_bucket" "disabled_by_override" {
 		"module.dyn.aws_s3_bucket.this",
 		"aws_s3_bucket.extra",
 		"google_storage_bucket.beta",
+		"awscc_s3_bucket.cloud_control",
 	}, paths, "every type is listed, not only the ones a rule targets")
 	require.Len(t, inv.Resources, len(rows), "one row per address")
 
@@ -180,6 +186,10 @@ resource "aws_s3_bucket" "disabled_by_override" {
 	require.Equal(t, "ubuntu", data.ResourceName)
 
 	require.Equal(t, "gcp", rows["google_storage_bucket.beta"].Provider)
+	cloudControl := rows["awscc_s3_bucket.cloud_control"]
+	require.Equal(t, "aws", cloudControl.Provider)
+	require.Equal(t, platforms.Terraform, cloudControl.Platform)
+	require.Equal(t, "awscc_s3_bucket", cloudControl.ResourceType)
 
 	extra := rows["aws_s3_bucket.extra"]
 	require.Equal(t, inventory.CompletenessInstanceUnresolved, extra.Completeness)

@@ -23,17 +23,20 @@ import (
 )
 
 const (
+	inventoryProviderAWS   = "aws"
 	inventoryProviderAzure = "azure"
 	inventoryProviderGCP   = "gcp"
 )
 
-// projectInventoryResource aligns the row with the rules' vocabulary. The
+// projectInventoryResource projects the row into the inventory vocabulary. The
 // occurrence retains the original values for finding links and row ordering.
 func projectInventoryResource(o *model.ResourceOccurrence, ansible ansibleInventoryModules) inventory.Resource {
 	row := inventory.ProjectResource(o)
 	switch o.Platform {
 	case platforms.Terraform:
 		row.Provider = inventoryTerraformProvider(o.ResourceType)
+	case platforms.Kubernetes:
+		row.Provider = "kubernetes"
 	case platforms.CICD:
 		switch {
 		case strings.HasPrefix(o.ResourceType, "github_actions_"):
@@ -62,6 +65,8 @@ func projectInventoryResource(o *model.ResourceOccurrence, ansible ansibleInvent
 func inventoryTerraformProvider(resourceType string) string {
 	prefix, _, _ := strings.Cut(resourceType, "_")
 	switch prefix {
+	case "awscc":
+		return inventoryProviderAWS
 	case "azurerm", "azuread", "azapi":
 		return inventoryProviderAzure
 	case "google", "google-beta":
@@ -170,7 +175,7 @@ func ansibleInventoryProvider(module string) string {
 	}
 	switch module[:lastDot] {
 	case "amazon.aws", "community.aws":
-		return "aws"
+		return inventoryProviderAWS
 	case "azure.azcollection":
 		return inventoryProviderAzure
 	case "google.cloud":

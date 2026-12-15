@@ -20,6 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	reportmodel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
 	"github.com/rs/zerolog"
@@ -1020,6 +1021,7 @@ func TestInventoryLinksDocumentFindings(t *testing.T) {
 	typ := "Service"
 	name := input.document[i].metadata.name
 	key := sprintf("metadata.name={{%s}}.spec", [name])`)
+	service.Metadata["cloudProvider"] = ""
 	queue := syntheticQuery("test-cfn-queue", "cloudFormation", "CloudFormation", `	resource := input.document[i].Resources[logical]
 	resource.Type == "AWS::SQS::Queue"
 	typ := resource.Type
@@ -1043,10 +1045,18 @@ func TestInventoryLinksDocumentFindings(t *testing.T) {
 	require.ElementsMatch(t, []string{"k8s/web.yaml|v1/Service/shop/web", "cfn/stack.yaml|Queue"}, linked,
 		"a finding links to its document's row, or to the entry its key names; the parameter after the last entry links to none")
 	for _, r := range inv.Resources {
+		if r.Platform == platforms.Kubernetes {
+			require.Equal(t, "kubernetes", r.Provider, "links do not require the rule's empty cloudProvider")
+		}
 		if r.ResourceRef == "cfn/stack.yaml|Queue" {
 			require.Equal(t, 7, r.LineEnd, "the last entry ends with its collection")
 		}
 	}
+	tagsByRule := make(map[string]interface{})
+	for _, rule := range readSARIFRun(t, params).Tool.Driver.Rules {
+		tagsByRule[rule.RuleID] = rule.RuleProperties["tags"]
+	}
+	require.Contains(t, tagsByRule[service.Query], "DATADOG_PROVIDER:", "inventory does not change rule metadata")
 
 	t.Run("merged Compose service", func(t *testing.T) {
 		root := writeRepo(t, map[string]string{
