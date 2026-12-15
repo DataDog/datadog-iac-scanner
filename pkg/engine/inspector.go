@@ -367,6 +367,8 @@ type QueryContext struct {
 	locator FindingLocator
 	// repoPath is the scanned repository root.
 	repoPath string
+	// timing is local to one query evaluation, including all of its render roots.
+	timing *RuleEvaluation
 }
 
 var (
@@ -508,6 +510,7 @@ type QueryResult struct {
 	moduleSeverity      model.Severity
 	err                 error
 	queryID             int
+	timing              RuleEvaluation
 }
 
 // evalQuery loads and evaluates a single query, returning its result. Load and
@@ -526,7 +529,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 
 	if plan != nil && plan.skip {
 		c.tracker.TrackQueryExecution(queries[queryID].Aggregation)
-		return QueryResult{queryID: queryID}
+		return QueryResult{queryID: queryID, timing: RuleEvaluation{Prefiltered: true}}
 	}
 
 	loadStart := time.Now()
@@ -558,6 +561,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 	} else {
 		payload = selectPlatformPayload(query.Metadata.Platform, payloads.byPlatform, payloads.full)
 	}
+	var timing RuleEvaluation
 	queryContext := &QueryContext{
 		Ctx:                     ctx,
 		scanID:                  scanID,
@@ -570,6 +574,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		occurrences:             occurrences,
 		locator:                 locator,
 		repoPath:                c.repoPath,
+		timing:                  &timing,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -611,15 +616,30 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		c.tracker.TrackQueryExecution(query.Metadata.Aggregation)
 	}
 	return QueryResult{
-		vulnerabilities: vuls, moduleResultsRaised: moduleRaised, moduleSeverity: moduleSeverity, err: err, queryID: queryID,
+		vulnerabilities: vuls, moduleResultsRaised: moduleRaised, moduleSeverity: moduleSeverity, err: err, queryID: queryID, timing: timing,
 	}
 }
 
 func (c *Inspector) Inspect(
-	ctx context.Context,
-	scanID string,
-	files model.FileMetadatas,
-	platforms []string) ([]model.Vulnerability, error) {
+	ctx context.Context, scanID string, files model.FileMetadatas, platforms []string,
+) ([]model.Vulnerability, error) {
+	prepared, err := c.prepareInspection(ctx, files, platforms)
+	if err != nil {
+		return nil, err
+	}
+	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, prepared.files, prepared.payloads, prepared.queries,
+		prepared.stores, prepared.hashes, prepared.shared, prepared.routing, prepared.locator, prepared.occurrences,
+		prepared.plans, prepared.batches)
+	if err != nil {
+		return nil, err
+	}
+	c.releasePostEvalFileData(prepared.files)
+	return vulnerabilities, nil
+}
+
+func (c *Inspector) prepareInspection(
+	ctx context.Context, files model.FileMetadatas, platforms []string,
+) (*preparedInspection, error) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("engine.Inspect()")
 
@@ -735,14 +755,9 @@ func (c *Inspector) Inspect(
 	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
 		len(sharedQueries)+batchedCount, len(queries))
 
-	vulnerabilities, err := c.executeQueriesWithPlans(ctx, scanID, filesMap, payloads, queries,
-		baseStores, baseDataHashes, sharedQueries, routing, locator, occurrences, rulePlans, batches)
-	if err != nil {
-		return nil, err
-	}
-
-	c.releasePostEvalFileData(filesMap)
-	return vulnerabilities, nil
+	return &preparedInspection{files: filesMap, payloads: payloads, queries: queries,
+		stores: baseStores, hashes: baseDataHashes, shared: sharedQueries, routing: routing, locator: locator,
+		occurrences: occurrences, plans: rulePlans, batches: batches}, nil
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -1097,6 +1112,10 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	evalStart := time.Now()
 	results, err := qCtx.Query.OpaQuery.Eval(qCtx.Ctx, options...)
 	evalDuration := time.Since(evalStart)
+	if qCtx.timing != nil {
+		qCtx.timing.Measured = true
+		qCtx.timing.Evaluation += evalDuration
+	}
 	qCtx.payload = nil
 	if err != nil {
 		if topdown.IsCancel(err) {
@@ -1123,6 +1142,9 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	decodeStart := time.Now()
 	vulns, moduleRaised, moduleSeverity, err = c.DecodeQueryResults(ctx, qCtx, qCtx.Ctx, results, evalDuration)
 	decodeDuration := time.Since(decodeStart)
+	if qCtx.timing != nil {
+		qCtx.timing.Decode += decodeDuration
+	}
 
 	// Flag slow rules so they can be debugged/optimized later
 	if total := evalDuration + decodeDuration; total > slowQueryWarnThreshold {
