@@ -104,16 +104,24 @@ func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
 }
 
 // annotationMatches reports whether an annotation of mapping annotations
-// matches, an alias or a merge key counting as one.
+// matches, an alias resolved; a merge key, or a key that is not text, counts
+// as one.
 func annotationMatches(annotations *yaml.Node, match func(key, value string) bool) bool {
 	for i := 0; annotations != nil && i+1 < len(annotations.Content); i += 2 {
-		key, value := annotations.Content[i], annotations.Content[i+1]
-		if key.Kind != yaml.ScalarNode || value.Kind == yaml.AliasNode || isMergeKey(key) ||
-			value.Kind == yaml.ScalarNode && match(key.Value, value.Value) {
+		key, value := unaliased(annotations.Content[i]), unaliased(annotations.Content[i+1])
+		if key.Kind != yaml.ScalarNode || isMergeKey(key) || value.Kind == yaml.ScalarNode && match(key.Value, value.Value) {
 			return true
 		}
 	}
 	return false
+}
+
+// unaliased returns the node alias n names, or n.
+func unaliased(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		return n.Alias
+	}
+	return n
 }
 
 // plainField returns the value of key in mapping m, and whether it may be

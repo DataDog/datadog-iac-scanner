@@ -3595,6 +3595,22 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			files := with("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": list})
 			require.True(t, writersOf(t, files).Any, name)
 		}
+		// A kustomization can give one to what it loads or generates.
+		previous := "{internal.config.kubernetes.io/previousNames: old}"
+		for name, overlay := range map[string]string{
+			"commonAnnotations": "commonAnnotations: " + previous + "\n",
+			"an entry's options": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n" +
+				"  options: {disableNameSuffixHash: true, annotations: " + previous + "}\n",
+		} {
+			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
+		}
+		// An aliased value of another annotation declares none.
+		files = with("", map[string]string{
+			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
+			"base/sa.yaml": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  labels: {team: &t web}\n" +
+				"  annotations: {example.com/team: *t}\n",
+		})
+		require.False(t, writersOf(t, files).Any, "an aliased annotation")
 		// A chart's object declares one too; the chart's own Deployment has no
 		// source to write.
 		chart := helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n", map[string]string{

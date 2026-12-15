@@ -87,7 +87,9 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
-	r.readSources(g, res, mode)
+	if err := r.readSources(g, res, mode, expired); err != nil {
+		return err
+	}
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -125,10 +127,14 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 // rewrite any of them, a subject's namespace as well as a name; and a hash of
 // an object's name. A kustomization that may rename beyond affixes (mode)
 // may also add that hash, by a patch or a transformer.
-func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode) {
+func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode, expired func() bool) error {
 	hashes := mode == renameAny
 	for _, p := range res.Reads {
-		if _, kust := r.Kustomization(p); kust {
+		if expired() {
+			return &RenderError{Reason: ReasonTimeout}
+		}
+		if k, kust := r.Kustomization(p); kust {
+			g.previousIdentity = g.previousIdentity || annotatesPreviousIdentity(k)
 			continue
 		}
 		for _, d := range r.sourceDocuments(p) {
@@ -136,6 +142,9 @@ func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode) {
 		}
 	}
 	for _, manifest := range res.inflated {
+		if expired() {
+			return &RenderError{Reason: ReasonTimeout}
+		}
 		nodes, failed := decodeSource(manifest)
 		g.previousIdentity = g.previousIdentity || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
 		hashes = hashes || failed || slices.ContainsFunc(nodes, declaresHash)
@@ -143,6 +152,27 @@ func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode) {
 	if hashes && !r.renderRenames(g).Any {
 		g.renames.Names = true
 	}
+	return nil
+}
+
+// annotatesPreviousIdentity reports whether k gives the objects it loads or
+// generates a previous identity: by commonAnnotations, generatorOptions or a
+// generator entry's options.
+func annotatesPreviousIdentity(k *types.Kustomization) bool {
+	maps := []map[string]string{k.CommonAnnotations}
+	if k.GeneratorOptions != nil {
+		maps = append(maps, k.GeneratorOptions.Annotations)
+	}
+	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
+		for _, arg := range generatorArgs(k, genKind) {
+			if arg.Options != nil {
+				maps = append(maps, arg.Options.Annotations)
+			}
+		}
+	}
+	return slices.ContainsFunc(maps, func(m map[string]string) bool {
+		return slices.ContainsFunc(previousIdentityAnnotations, func(key string) bool { _, ok := m[key]; return ok })
+	})
 }
 
 type mappingKey struct {
