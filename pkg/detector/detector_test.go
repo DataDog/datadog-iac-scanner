@@ -405,6 +405,8 @@ func TestSearchKeySteps(t *testing.T) {
 		// A key ending in a container's selector points at that container's name.
 		"metadata.name={{web}}.spec.containers.name={{web}}": {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
 		"metadata.name={{web}}.spec.containers.name=web":     {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
+		// The object's own name is a field of its metadata.
+		"metadata.name={{web}}": {key("metadata"), key("name")},
 	} {
 		require.Equal(t, want, searchKeySteps(searchKey), searchKey)
 	}

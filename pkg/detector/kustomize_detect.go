@@ -150,7 +150,8 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		key, value, selector := strings.Cut(segments[i], "=")
 		key, indexes := splitIndexes(key)
 		switch {
-		case selector && key == "name":
+		case selector && key == "name" && (i == 0 || segments[i-1] != "metadata"):
+			// Under metadata, name is a field of a mapping, not a selector.
 			last := i == len(segments)-1
 			name, ok := placeholderValue(value, values)
 			if !ok && last && !strings.Contains(value, "{{") {

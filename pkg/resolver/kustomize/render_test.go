@@ -1531,12 +1531,22 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 			cm + deploy + "---\n" + strings.Replace(deploy, "web", "api", 1), map[string]int{"ConfigMap": 1, "Deployment": 0}},
 		"a patch that may change a kind": {root + "patches:\n  - target: {kind: Deployment}\n    options: {allowKindChange: true}\n" +
 			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// Each object lands in the other's kind, without any option.
+		"inline JSON patches swapping kinds": {root + "patches:\n" +
+			"  - target: {kind: ConfigMap}\n    patch: |-\n      - op: replace\n        path: /kind\n        value: Deployment\n" +
+			"  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: /kind\n        value: ConfigMap\n",
+			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		"JSON patch files swapping kinds": {root + "patches:\n  - target: {kind: ConfigMap}\n    path: to-deployment.yaml\n" +
+			"  - target: {kind: Deployment, name: web}\n    path: to-configmap.yaml\n",
+			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
 		"replacements, which may write a kind": {root + "replacements:\n  - source: {kind: ConfigMap, fieldPath: metadata.name}\n" +
 			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.cm]\n        options: {create: true}\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all})
+			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
+				"o/to-configmap.yaml":  "- op: replace\n  path: /kind\n  value: ConfigMap\n",
+				"o/to-deployment.yaml": "- op: replace\n  path: /kind\n  value: Deployment\n"})
 			res, err := render(t, dir, "o")
 			require.NoError(t, err)
 			for _, d := range res.Documents {

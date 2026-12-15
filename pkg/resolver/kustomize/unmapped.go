@@ -3,9 +3,11 @@ package kustomize
 import (
 	"bytes"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"gopkg.in/yaml.v3"
 )
 
 // allowKindChange names the patch option, and the annotation, under which a
@@ -82,11 +84,13 @@ func (r *Renderer) onlyOfKind(file, kind string) int {
 
 // keepsKinds reports whether nothing the render read can change the kind of
 // an object: no kustomization sets transformers, replacements or variables,
-// which can write any field, a kind included, and no file it read names the
-// patch option or annotation that lets a patch change one.
+// which can write any field, a kind included, no file it read names the patch
+// option or annotation that lets a strategic merge patch change one, and no
+// JSON patch, inline or read, writes a kind or a whole object.
 func (r *Renderer) keepsKinds(reads []string) bool {
 	for _, p := range reads {
-		if content, _ := r.Source(p); bytes.Contains(content, allowKindChange) {
+		content, _ := r.Source(p)
+		if bytes.Contains(content, allowKindChange) || writesKind(content) {
 			return false
 		}
 		r.cache.mu.Lock()
@@ -99,8 +103,30 @@ func (r *Renderer) keepsKinds(reads []string) bool {
 		if !ok || len(k.Transformers) > 0 || len(k.Replacements) > 0 || len(k.Vars) > 0 { //nolint:staticcheck // legacy vars still render
 			return false
 		}
+		for _, patch := range slices.Concat(k.Patches, k.PatchesJson6902) { //nolint:staticcheck // legacy JSON patches still render
+			if writesKind([]byte(patch.Patch)) {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+// writesKind reports whether content is a JSON patch, as JSON or YAML, with an
+// operation that writes the kind of the object or the whole object, which
+// Kustomize applies whatever the patch options say.
+func writesKind(content []byte) bool {
+	var ops []struct {
+		Path string `yaml:"path"`
+	}
+	if yaml.Unmarshal(content, &ops) != nil {
+		return false
+	}
+	return slices.ContainsFunc(ops, func(op struct {
+		Path string `yaml:"path"`
+	}) bool {
+		return op.Path == "" || op.Path == "/kind"
+	})
 }
 
 // unmappedSite is where an object of file placed at no document is reported:
