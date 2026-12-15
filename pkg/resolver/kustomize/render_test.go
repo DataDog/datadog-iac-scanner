@@ -3599,11 +3599,15 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		previous := "{internal.config.kubernetes.io/previousNames: old}"
 		for name, overlay := range map[string]string{
 			"commonAnnotations": "commonAnnotations: " + previous + "\n",
+			"generatorOptions": "generatorOptions: {disableNameSuffixHash: true, annotations: " + previous + "}\n" +
+				"configMapGenerator:\n- name: cfg\n  literals: [A=b]\n",
 			"an entry's options": "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n" +
 				"  options: {disableNameSuffixHash: true, annotations: " + previous + "}\n",
 		} {
 			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
 		}
+		w := writersOf(t, with("generatorOptions: {annotations: "+previous+"}\n", nil))
+		require.False(t, w.Any, "generatorOptions without a generator")
 		// An aliased value of another annotation declares none.
 		files = with("", map[string]string{
 			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",

@@ -168,20 +168,23 @@ func readInflated(res *Result, expired func() bool) (previous, hashes bool, err 
 }
 
 // annotatesPreviousIdentity reports whether k gives the objects it loads or
-// generates a previous identity: by commonAnnotations, generatorOptions or a
-// generator entry's options.
+// generates a previous identity: by commonAnnotations, or the options of its
+// generators.
 func annotatesPreviousIdentity(k *types.Kustomization) bool {
 	maps := []map[string]string{k.CommonAnnotations}
-	if k.GeneratorOptions != nil {
-		maps = append(maps, k.GeneratorOptions.Annotations)
-	}
+	generates := false
 	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, genKind)
+		generates = generates || len(args) > 0
 		for i := range args {
 			if args[i].Options != nil {
 				maps = append(maps, args[i].Options.Annotations)
 			}
 		}
+	}
+	// generatorOptions apply only to the generators of k.
+	if k.GeneratorOptions != nil && generates {
+		maps = append(maps, k.GeneratorOptions.Annotations)
 	}
 	return slices.ContainsFunc(maps, func(m map[string]string) bool {
 		return slices.ContainsFunc(previousIdentityAnnotations, func(key string) bool { _, ok := m[key]; return ok })
