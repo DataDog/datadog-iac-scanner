@@ -2750,9 +2750,9 @@ func suppressByIgnoreLines(ctx context.Context, vulnerability *model.Vulnerabili
 // Its fix, which edits the source, is kept only when the detected line holds
 // the value: a document start or a generator's name line does not.
 func applyKustomizeCallSite(v *model.Vulnerability, a *model.KustomizeAttribution) {
-	// A patch of the root kustomization is written where the root is: its
-	// findings are reported on its lines.
-	if a == nil || a.CallSite == nil || v.KustomizeRootPatch {
+	// A patch of an overlay, the root kustomization or one between it and the
+	// source's own, is what a fix edits: its findings are reported on its lines.
+	if a == nil || a.CallSite == nil || v.KustomizeOverlayPatch {
 		return
 	}
 	location := *a.CallSite

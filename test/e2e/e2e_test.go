@@ -1290,6 +1290,99 @@ func Test_E2EKustomize(t *testing.T) {
 			findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n  - name: nginx\n    newTag: latest\n", nil)))
 	})
 
+	t.Run("an intermediate overlay's patches, images and replicas are reported on their lines", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		fix := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+			"      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+		// prod loads common, an overlay of the base: common's own fields are
+		// written there, and so is what a fix edits.
+		chain := func(common string, extra map[string]string) map[string]string {
+			files := map[string]string{
+				"base/kustomization.yaml":            "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":               unprivileged,
+				"overlays/common/kustomization.yaml": "resources:\n  - ../../base\n" + common,
+				"overlays/prod/kustomization.yaml":   "resources:\n  - ../common\n",
+			}
+			maps.Copy(files, extra)
+			return files
+		}
+		patched := chain("patches:\n  - path: fix.yaml\n", map[string]string{"overlays/common/fix.yaml": fix})
+		prod := []model.KustomizeIdentity{{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment||web"}}
+
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/common/fix.yaml", line: 11}, "overlays/common/fix.yaml:11"}},
+			scanKustomizeDetected(t, patched, prod))
+
+		// Its images and replicas entries, on the lines that set the tag and
+		// the count.
+		noFlag := strings.Replace(unprivileged, "          securityContext:\n            privileged: false\n", "", 1)
+		got, _ := scanKustomize(t, chain("images:\n  - name: nginx\n    newTag: latest\nreplicas:\n  - name: web\n    count: 9\n",
+			map[string]string{"base/deployment.yaml": noFlag}), true, prod, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{
+			{"overlays/common/kustomization.yaml", "overlays/prod", 5}, {"overlays/common/kustomization.yaml", "overlays/prod", 8},
+		}, got)
+		// The base's own entry is where the tag is detected; the finding is
+		// reported at the root's entry, as the base's fields are.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/prod/kustomization.yaml", line: 2}, "base/kustomization.yaml:5"}},
+			scanKustomizeDetectedTweaked(t, chain("", map[string]string{
+				"base/deployment.yaml":    noFlag,
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\nimages:\n  - name: nginx\n    newTag: latest\n",
+			}), prod, func(p *scan.Parameters) {
+				p.QueriesPath = []string{mustAbs(t, filepath.Join("testdata", "rules", "k8s_transformed"))}
+			}))
+
+		// Two roots that load the overlay each report its patch, under their
+		// own identity.
+		shared := maps.Clone(patched)
+		shared["overlays/stage/kustomization.yaml"] = "namespace: stage\nresources:\n  - ../common\n"
+		got, _ = scanKustomize(t, shared, true, append(prod,
+			model.KustomizeIdentity{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment|stage|web"}))
+		require.Equal(t, []kustomizeFinding{{"overlays/common/fix.yaml", "overlays/prod", 11}, {"overlays/common/fix.yaml", "overlays/stage", 11}}, got)
+
+		// An ignore comment in the patch suppresses it; one on the root's entry
+		// no longer does, as for a patch of the root itself.
+		ignored := maps.Clone(patched)
+		ignored["overlays/common/fix.yaml"] = strings.Replace(fix, "            privileged", "            # dd-iac-scan ignore-line\n            privileged", 1)
+		got, raw := scanKustomize(t, ignored, true, prod)
+		require.Equal(t, []kustomizeFinding{{"overlays/common/fix.yaml", "overlays/prod", 12}}, got)
+		require.Equal(t, map[string]bool{"overlays/common/fix.yaml": true}, suppressedByURI(t, raw))
+		atEntry := maps.Clone(patched)
+		atEntry["overlays/prod/kustomization.yaml"] = "resources:\n  - ../common # dd-iac-scan ignore-line\n"
+		_, raw = scanKustomize(t, atEntry, true, prod)
+		require.Equal(t, map[string]bool{"overlays/common/fix.yaml": false}, suppressedByURI(t, raw))
+
+		// A patch out of the scan's scope gives no location: the finding is
+		// the base's, at the root's entry.
+		scoped, _, _ := scanKustomizeTweaked(t, patched, true, prod, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "common", "fix.yaml")}
+		})
+		require.Equal(t, []kustomizeFinding{{"overlays/prod/kustomization.yaml", "overlays/prod", 2}}, scoped)
+
+		// An unrendered root that loads the patch too leaves it in the raw
+		// scan: the render reports the same place, and stands for both.
+		unrendered := maps.Clone(patched)
+		unrendered["legacy/kustomization.yaml"] = "resources:\n  - ../base\n  - https://example.invalid/extra.yaml\n" +
+			"patches:\n  - path: ../overlays/common/fix.yaml\n"
+		got, _ = scanKustomize(t, unrendered, true, prod)
+		require.Equal(t, []kustomizeFinding{{"overlays/common/fix.yaml", "overlays/prod", 11}}, got)
+
+		// An overlay's kustomization linked to a file of its directory is
+		// reported in the file, and judged by the scope as the link it is
+		// declared by: excluded, its findings fall back to the root's entry.
+		linked := chain("", map[string]string{
+			"base/deployment.yaml":               noFlag,
+			"overlays/common/kustomization.yaml": "symlink:settings",
+			"overlays/common/settings": "resources:\n  - ../../base\nimages:\n  - name: nginx\n    newTag: latest\n" +
+				"patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/replicas\n        value: 9\n",
+		})
+		got, _ = scanKustomize(t, linked, true, prod, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"overlays/common/settings", "overlays/prod", 5}, {"overlays/common/settings", "overlays/prod", 11}}, got)
+		got, _, _ = scanKustomizeTweaked(t, linked, true, prod, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "common", "kustomization.yaml")}
+		}, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"overlays/prod/kustomization.yaml", "overlays/prod", 2}, {"overlays/prod/kustomization.yaml", "overlays/prod", 2}}, got)
+	})
+
 	t.Run("an ignore comment in a patch suppresses the finding it writes", func(t *testing.T) {
 		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
 		got, raw := scanKustomize(t, map[string]string{

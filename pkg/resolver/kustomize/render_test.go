@@ -3414,11 +3414,11 @@ func patchedNodes(a *model.KustomizeAttribution) []string {
 	out := []string{}
 	for _, n := range a.Patches.Nodes {
 		where := filepath.Base(filepath.Dir(n.File)) + "/" + filepath.Base(n.File)
-		root := ""
-		if n.Root {
-			root = " root"
+		overlay := ""
+		if n.Overlay {
+			overlay = " overlay"
 		}
-		out = append(out, fmt.Sprintf("%s %s %s:%d%s", describeSteps(n.Path), kinds[n.Kind], where, n.Line, root))
+		out = append(out, fmt.Sprintf("%s %s %s:%d%s", describeSteps(n.Path), kinds[n.Kind], where, n.Line, overlay))
 	}
 	return out
 }
@@ -3481,8 +3481,8 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		a := deploymentOf(t, with("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/securityContext\n      value: {privileged: true}\n", nil))
 		require.Equal(t, model.KustomizeWriters{}, a.Writers)
 		require.Equal(t, []string{
-			"spec.template.spec.containers.[0=c].securityContext set o/kustomization.yaml:7 root",
-			"spec.template.spec.containers.[0=c].securityContext.privileged set o/kustomization.yaml:7 root",
+			"spec.template.spec.containers.[0=c].securityContext set o/kustomization.yaml:7 overlay",
+			"spec.template.spec.containers.[0=c].securityContext.privileged set o/kustomization.yaml:7 overlay",
 		}, patchedNodes(a))
 	})
 	t.Run("strategic merge patch file", func(t *testing.T) {
@@ -3490,7 +3490,7 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			"o/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        securityContext:\n          privileged: true\n",
 		}))
 		require.Equal(t, model.KustomizeWriters{}, a.Writers)
-		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 root")
+		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 overlay")
 	})
 	t.Run("replacements", func(t *testing.T) {
 		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
@@ -3626,7 +3626,15 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.False(t, a.Writers.Any)
 		require.Equal(t, []string{
 			"metadata.labels set base/kustomization.yaml:7", "metadata.labels.x set base/kustomization.yaml:7",
-		}, patchedNodes(a), "a base's patch is not the root's")
+		}, patchedNodes(a), "a base's patch is not an overlay's")
+		// An overlay between the root and the base is one: its patch is
+		// reported where it is written.
+		files["o/kustomization.yaml"] = "resources: [../mid]\n"
+		files["mid/kustomization.yaml"] = strings.Replace(files["base/kustomization.yaml"], "deploy.yaml", "../base", 1)
+		files["base/kustomization.yaml"] = "resources: [deploy.yaml]\n"
+		require.Equal(t, []string{
+			"metadata.labels set mid/kustomization.yaml:7 overlay", "metadata.labels.x set mid/kustomization.yaml:7 overlay",
+		}, patchedNodes(deploymentOf(t, files)))
 	})
 	t.Run("a sibling's generator or renames reach the references to it", func(t *testing.T) {
 		for name, tc := range map[string]struct {
@@ -4376,7 +4384,7 @@ func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
 		"o/two.yaml": strings.Replace(merge, "CONTAINERS", " # {\"$openapi\":\"containers\"}", 1) +
 			"      volumes:\n      - name: v\n        emptyDir: {}\n",
 	})
-	require.Contains(t, patchedNodes(a), "spec.template.spec.containers opaque o/one.yaml:0 root")
+	require.Contains(t, patchedNodes(a), "spec.template.spec.containers opaque o/one.yaml:0 overlay")
 
 	a = deploymentOf(t, map[string]string{
 		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n",
@@ -4394,7 +4402,7 @@ func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
 		"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1) +
 			"      # {\"x-kubernetes-patch-merge-key\": \"image\"}\n      initContainers:\n      - name: i\n        image: x\n",
 	})
-	require.Contains(t, patchedNodes(a), "spec.template.spec.initContainers opaque o/one.yaml:0 root")
+	require.Contains(t, patchedNodes(a), "spec.template.spec.initContainers opaque o/one.yaml:0 overlay")
 
 	// Only a comment of the object's own document counts, and only for a
 	// strategic merge, which merges by a schema.
@@ -4436,8 +4444,8 @@ func TestRenderPatchWritesReplaceSchemalessLists(t *testing.T) {
 		"o/fix.yaml":              "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: w\nspec:\n  items:\n  - name: b\n",
 	}, "Widget")
 	require.Equal(t, []string{
-		"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.items set o/fix.yaml:7 root",
-		"spec.items.[0=b] set o/fix.yaml:7 root", "spec.items.[0=b].name set o/fix.yaml:7 root",
+		"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.items set o/fix.yaml:7 overlay",
+		"spec.items.[0=b] set o/fix.yaml:7 overlay", "spec.items.[0=b].name set o/fix.yaml:7 overlay",
 	}, patchedNodes(a))
 }
 
@@ -4507,7 +4515,7 @@ func TestRenderPatchWrites(t *testing.T) {
 		"a label selector on labels no transformer changes": {
 			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
 				map[string]string{"base/deploy.yaml": labeled}),
-			want: []string{"spec.replicas set o/kustomization.yaml:7 root"},
+			want: []string{"spec.replicas set o/kustomization.yaml:7 overlay"},
 		},
 		"a label selector once a transformer changes labels": {
 			files: tree("commonLabels: {tier: web}\npatches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
@@ -4523,62 +4531,62 @@ func TestRenderPatchWrites(t *testing.T) {
 				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        $patch: replace\n        image: x\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c] opaque o/fix.yaml:0 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", "spec.template.spec.containers.[0=c] opaque o/fix.yaml:0 overlay",
 			},
 		},
 		"a null deletes": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: null\n")}),
-			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas opaque o/fix.yaml:0 root"},
+			want:  []string{"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.replicas opaque o/fix.yaml:0 overlay"},
 		},
 		"a quoted inline patch has no line": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: '[{\"op\": \"replace\", \"path\": \"/spec/replicas\", \"value\": 2}]'\n", nil),
-			want:  []string{"spec.replicas set o/kustomization.yaml:0 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:0 overlay"},
 		},
 		"an appended element moves the list": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/-\n      value: {name: side, image: x}\n", nil),
 			want: []string{
-				"spec.template.spec.containers.[*] set o/kustomization.yaml:7 root",
-				"spec.template.spec.containers.[*].name set o/kustomization.yaml:7 root",
-				"spec.template.spec.containers.[*].image set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[*] set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[*].name set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[*].image set o/kustomization.yaml:7 overlay",
 			},
 		},
 		"a removal": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/image\n", nil),
-			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 root"},
+			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 overlay"},
 		},
 		"legacy fields": {
 			files: tree("patchesStrategicMerge:\n- |-\n  "+strings.ReplaceAll(smp("  replicas: 2"), "\n", "\n  ")+"\n"+
 				"patchesJson6902:\n- target: {group: apps, version: v1, kind: Deployment, name: web}\n  path: ops.yaml\n",
 				map[string]string{"o/ops.yaml": "- op: replace\n  path: /spec/template/spec/containers/0/image\n  value: x\n"}),
 			want: []string{
-				"metadata merge o/kustomization.yaml:6 root", "spec merge o/kustomization.yaml:8 root", "spec.replicas set o/kustomization.yaml:9 root",
-				"spec.template.spec.containers.[0=c].image set o/ops.yaml:3 root",
+				"metadata merge o/kustomization.yaml:6 overlay", "spec merge o/kustomization.yaml:8 overlay", "spec.replicas set o/kustomization.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].image set o/ops.yaml:3 overlay",
 			},
 		},
 		"a position in a list of scalars": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/args/1\n      value: x\n",
 				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a, b]\n"}),
-			want: []string{"spec.template.spec.containers.[0=c].args.#1 set o/kustomization.yaml:7 root"},
+			want: []string{"spec.template.spec.containers.[0=c].args.#1 set o/kustomization.yaml:7 overlay"},
 		},
 		"a YAML merge key": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  <<: {replicas: 5}\n")}),
-			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec opaque o/fix.yaml:0 root"},
+			want:  []string{"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec opaque o/fix.yaml:0 overlay"},
 		},
 		"an empty mapping merges nothing in": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  template: {}\n")}),
-			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root"},
+			want:  []string{"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay"},
 		},
 		"a list the schema replaces": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
 				"o/fix.yaml": smp("  template:\n    spec:\n      tolerations:\n      - key: a\n        operator: Exists\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.tolerations set o/fix.yaml:9 root",
-				"spec.template.spec.tolerations.[0] set o/fix.yaml:9 root", "spec.template.spec.tolerations.[0].key set o/fix.yaml:9 root",
-				"spec.template.spec.tolerations.[0].operator set o/fix.yaml:10 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.tolerations set o/fix.yaml:9 overlay",
+				"spec.template.spec.tolerations.[0] set o/fix.yaml:9 overlay", "spec.template.spec.tolerations.[0].key set o/fix.yaml:9 overlay",
+				"spec.template.spec.tolerations.[0].operator set o/fix.yaml:10 overlay",
 			},
 		},
 		"a list merged by another key than the name": {
@@ -4588,42 +4596,42 @@ func TestRenderPatchWrites(t *testing.T) {
 					"        - mountPath: /d\n          readOnly: true\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
-				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 overlay",
 				// kyaml moves the merged mount first: the rendered position counts.
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=data] merge o/fix.yaml:11 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].mountPath set o/fix.yaml:11 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].readOnly set o/fix.yaml:12 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data] merge o/fix.yaml:11 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].mountPath set o/fix.yaml:11 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].readOnly set o/fix.yaml:12 overlay",
 			},
 			reordered: []string{"spec.template.spec.containers", "spec.template.spec.containers.[0=c].volumeMounts"},
 		},
 		"an alias": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: &n 2\n  minReadySeconds: *n\n")}),
-			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas set o/fix.yaml:6 root", "spec.minReadySeconds opaque o/fix.yaml:0 root"},
+			want:  []string{"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.replicas set o/fix.yaml:6 overlay", "spec.minReadySeconds opaque o/fix.yaml:0 overlay"},
 		},
 		"a comment giving a field its schema": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: 2 # {\"$openapi\":\"replicas\"}\n")}),
-			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas opaque o/fix.yaml:0 root"},
+			want:  []string{"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.replicas opaque o/fix.yaml:0 overlay"},
 		},
 		"a comment giving the patch its schema": {
 			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": "{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}, " +
 				"spec: {template: {spec: {containers: [{name: c, image: x}]}}}} # {\"$openapi\":\"containers\"}\n"}),
-			want: []string{" opaque o/fix.yaml:0 root"},
+			want: []string{" opaque o/fix.yaml:0 overlay"},
 		},
 		"a test of a name before a write of the element": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n      path: /spec/template/spec/containers/0/name\n      value: c\n"+
 				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
-			want: []string{"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:10 root"},
+			want: []string{"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:10 overlay"},
 		},
 		"a replacement of a name": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: d\n"+
 				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
 			want: []string{
-				"spec.template.spec.containers.[0=d] opaque o/kustomization.yaml:0 root",
-				"spec.template.spec.containers.[0=d].name set o/kustomization.yaml:7 root",
-				"spec.template.spec.containers.[0=d].image set o/kustomization.yaml:10 root",
+				"spec.template.spec.containers.[0=d] opaque o/kustomization.yaml:0 overlay",
+				"spec.template.spec.containers.[0=d].name set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=d].image set o/kustomization.yaml:10 overlay",
 			},
 		},
 		"an annotation selector naming the transformations annotation": {
@@ -4636,7 +4644,7 @@ func TestRenderPatchWrites(t *testing.T) {
 		"an origin selector of a target of another kind": {
 			files: tree("patches:\n- target: {kind: Service, annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/x\n      value: 1\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
-			want: []string{"spec.replicas set o/kustomization.yaml:12 root"},
+			want: []string{"spec.replicas set o/kustomization.yaml:12 overlay"},
 		},
 		"an annotation selector naming the origin annotation": {
 			files: tree("patches:\n- target: {annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
@@ -4644,23 +4652,23 @@ func TestRenderPatchWrites(t *testing.T) {
 		"a position whose name another element has": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/env/0/value\n      value: x\n",
 				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),
-			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 root"},
+			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 overlay"},
 		},
 		"a position another patch moves": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, image: x}\n", nil),
 			want: []string{
-				"spec.template.spec.containers.#0.image set o/kustomization.yaml:7 root",
-				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 root",
-				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 root",
-				"spec.template.spec.containers.[0=side].image set o/kustomization.yaml:12 root",
+				"spec.template.spec.containers.#0.image set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].image set o/kustomization.yaml:12 overlay",
 			},
 		},
 		"a JSON patch renaming an element": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: b\n", nil),
 			want: []string{
-				"spec.template.spec.containers.[0=b] opaque o/kustomization.yaml:0 root",
-				"spec.template.spec.containers.[0=b].name set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[0=b] opaque o/kustomization.yaml:0 overlay",
+				"spec.template.spec.containers.[0=b].name set o/kustomization.yaml:7 overlay",
 			},
 		},
 		"an element matched by another key than the name it gives": {
@@ -4670,11 +4678,11 @@ func TestRenderPatchWrites(t *testing.T) {
 					"        - mountPath: /d\n          name: other\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
-				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=other] opaque o/fix.yaml:0 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=other] opaque o/fix.yaml:0 overlay",
 			},
 		},
 		"a label selector on labels its own patch changes": {
@@ -4697,15 +4705,15 @@ func TestRenderPatchWrites(t *testing.T) {
 					"        - mountPath: /a\n          readOnly: true\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
-				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=b] merge o/fix.yaml:11 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].mountPath set o/fix.yaml:11 root",
-				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].readOnly set o/fix.yaml:12 root",
-				"spec.template.spec.containers.#0.volumeMounts.#1.mountPath set o/kustomization.yaml:8 root",
-				"spec.template.spec.containers.[0=c].volumeMounts opaque o/fix.yaml:0 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b] merge o/fix.yaml:11 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].mountPath set o/fix.yaml:11 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].readOnly set o/fix.yaml:12 overlay",
+				"spec.template.spec.containers.#0.volumeMounts.#1.mountPath set o/kustomization.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c].volumeMounts opaque o/fix.yaml:0 overlay",
 			},
 		},
 		"a merge key of another list": {
@@ -4715,17 +4723,17 @@ func TestRenderPatchWrites(t *testing.T) {
 				"o/fix.yaml":       smp("  template:\n    spec:\n      containers:\n      - name: c\n        image: x\n"),
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
-				"spec.template.spec.containers.[0=c].image set o/fix.yaml:10 root",
-				"spec.template.spec.volumes.[0=w] opaque o/kustomization.yaml:0 root",
-				"spec.template.spec.volumes.[0=w].name set o/kustomization.yaml:8 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].image set o/fix.yaml:10 overlay",
+				"spec.template.spec.volumes.[0=w] opaque o/kustomization.yaml:0 overlay",
+				"spec.template.spec.volumes.[0=w].name set o/kustomization.yaml:8 overlay",
 			},
 		},
 		"a renaming kustomization": {
 			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
-			want:  []string{"spec.replicas set o/kustomization.yaml:8 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:8 overlay"},
 		},
 		"a renaming kustomization over a source a list holds": {
 			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
@@ -4754,6 +4762,16 @@ func TestRenderPatchWrites(t *testing.T) {
 func TestRenderTransformerWrites(t *testing.T) {
 	twoContainers := identityDeployment + "      - name: d\n        image: nginx\n"
 	const image = "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:"
+	// chain is o loading mid loading base, each kustomization with its own
+	// fields after its entry.
+	chain := func(root, mid, base string) map[string]string {
+		return map[string]string{
+			"o/kustomization.yaml":    "resources: [../mid]\n" + root,
+			"mid/kustomization.yaml":  "resources: [../base]\n" + mid,
+			"base/kustomization.yaml": "resources: [deploy.yaml]\n" + base,
+			"base/deploy.yaml":        identityDeployment,
+		}
+	}
 	tree := func(overlay string, extra map[string]string) map[string]string {
 		files := map[string]string{
 			"o/kustomization.yaml":    "resources: [../base]\n" + overlay,
@@ -4774,19 +4792,19 @@ func TestRenderTransformerWrites(t *testing.T) {
 	}{
 		"a new tag": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
-			want:  []string{image + "4 root"},
+			want:  []string{image + "4 overlay"},
 		},
 		"a digest": {
 			files: tree("images:\n- name: nginx\n  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", nil),
-			want:  []string{image + "4 root"},
+			want:  []string{image + "4 overlay"},
 		},
 		"a new name": {
 			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n", nil),
-			want:  []string{image + "4 root"},
+			want:  []string{image + "4 overlay"},
 		},
 		"a new name and tag are the entry": {
 			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n  newTag: \"1.2\"\n", nil),
-			want:  []string{image + "3 root"},
+			want:  []string{image + "3 overlay"},
 		},
 		"an entry of another image": {
 			files: tree("images:\n- name: redis\n  newTag: \"1.2\"\n", nil),
@@ -4794,19 +4812,19 @@ func TestRenderTransformerWrites(t *testing.T) {
 		},
 		"the last entry to change an image": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n- name: nginx\n  newTag: \"1.3\"\n", nil),
-			want:  []string{image + "6 root"},
+			want:  []string{image + "6 overlay"},
 		},
 		"an entry matching what an earlier one wrote": {
 			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n- name: mirror/nginx\n  newTag: \"2\"\n", nil),
-			want:  []string{image + "6 root"},
+			want:  []string{image + "6 overlay"},
 		},
 		"an entry that changes nothing after one that did": {
 			files: tree("images:\n- name: nginx\n  newTag: latest\n- name: nginx\n  newTag: latest\n", nil),
-			want:  []string{image + "4 root"},
+			want:  []string{image + "4 overlay"},
 		},
 		"replicas": {
 			files: tree("replicas:\n- name: web\n  count: 3\n", nil),
-			want:  []string{"spec.replicas set o/kustomization.yaml:4 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:4 overlay"},
 		},
 		"replicas of another object": {
 			files: tree("replicas:\n- name: other\n  count: 3\n", map[string]string{
@@ -4816,18 +4834,74 @@ func TestRenderTransformerWrites(t *testing.T) {
 		},
 		"the last replicas entry of an object": {
 			files: tree("replicas:\n- name: web\n  count: 3\n- name: web\n  count: 4\n", nil),
-			want:  []string{"spec.replicas set o/kustomization.yaml:6 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:6 overlay"},
 		},
 		"images and replicas": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\n", nil),
-			want:  []string{"spec.replicas set o/kustomization.yaml:7 root", image + "4 root"},
+			want:  []string{"spec.replicas set o/kustomization.yaml:7 overlay", image + "4 overlay"},
 		},
+		// The source's own kustomization is no overlay: its entry is where the
+		// image is detected, and the finding is reported at the root's entry.
 		"images of a base": {
 			files: map[string]string{
 				"o/kustomization.yaml":    "resources: [../base]\n",
 				"base/kustomization.yaml": "resources: [deploy.yaml]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
 				"base/deploy.yaml":        identityDeployment,
 			},
+			want: []string{"spec.template.spec.containers.[0=c].image set base/kustomization.yaml:4"},
+		},
+		"images of an overlay between the root and the base": {
+			files: chain("", "images:\n- name: nginx\n  newTag: \"1.2\"\n", ""),
+			want:  []string{"spec.template.spec.containers.[0=c].image set mid/kustomization.yaml:4 overlay"},
+		},
+		"the root's entry after a lower overlay's": {
+			files: chain("images:\n- name: nginx\n  newTag: latest\n", "images:\n- name: nginx\n  newTag: \"1.2\"\n", ""),
+			want:  []string{image + "4 overlay"},
+		},
+		"a root entry that changes nothing after a lower overlay's": {
+			files: chain("images:\n- name: nginx\n  newTag: \"1.2\"\n", "images:\n- name: nginx\n  newTag: \"1.2\"\n", ""),
+			want:  []string{"spec.template.spec.containers.[0=c].image set mid/kustomization.yaml:4 overlay"},
+		},
+		"each level's entry in turn": {
+			files: chain("images:\n- name: redis\n  newTag: latest\n", "images:\n- name: nginx\n  newName: redis\n",
+				"images:\n- name: nginx\n  newTag: \"1.2\"\n"),
+			// Deepest first: the base tags nginx, the overlay renames it, and
+			// the root's entry of the new name sets the tag last.
+			want: []string{image + "4 overlay"},
+		},
+		"a root entry of the name a lower overlay replaced": {
+			files: chain("images:\n- name: nginx\n  newTag: latest\n", "images:\n- name: nginx\n  newName: redis\n", ""),
+			want:  []string{"spec.template.spec.containers.[0=c].image set mid/kustomization.yaml:4 overlay"},
+		},
+		"a root patch of the image between two levels' entries": {
+			files: chain("images:\n- name: nginx\n  newTag: latest\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /spec/template/spec/containers/0/image\n      value: nginx:1.2\n", "images:\n- name: nginx\n  newTag: \"1.3\"\n", ""),
+		},
+		"replicas of an overlay between the root and the base": {
+			files: chain("", "replicas:\n- name: web\n  count: 3\n", ""),
+			want:  []string{"spec.replicas set mid/kustomization.yaml:4 overlay"},
+		},
+		"replicas of a base": {
+			files: chain("", "", "replicas:\n- name: web\n  count: 3\n"),
+			want:  []string{"spec.replicas set base/kustomization.yaml:4"},
+		},
+		"the root's replicas after a lower overlay's": {
+			files: chain("replicas:\n- name: web\n  count: 4\n", "replicas:\n- name: web\n  count: 3\n", ""),
+			want:  []string{"spec.replicas set o/kustomization.yaml:4 overlay"},
+		},
+		// Kustomize applies a kustomization's replicas after its own renames,
+		// before the ones above it.
+		"replicas of an overlay below the root's rename": {
+			files: chain("namePrefix: dev-\n", "replicas:\n- name: web\n  count: 3\n", ""),
+			want:  []string{"spec.replicas set mid/kustomization.yaml:4 overlay"},
+		},
+		"replicas of an overlay naming the object as it renames it": {
+			files: chain("", "namePrefix: mid-\nreplicas:\n- name: mid-web\n  count: 3\n", ""),
+			want:  []string{"spec.replicas set mid/kustomization.yaml:5 overlay"},
+		},
+		"replicas of an overlay a root patch sets again": {
+			files: chain("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 5\n",
+				"replicas:\n- name: web\n  count: 3\n", ""),
 		},
 		"a legacy image tag": {
 			files: tree("imageTags:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
@@ -4846,17 +4920,17 @@ func TestRenderTransformerWrites(t *testing.T) {
 				"o/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        securityContext: {privileged: true}\n",
 			}),
 			want: []string{
-				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
-				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
-				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", image + "4 root",
-				"spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
-				"spec.template.spec.containers.[0=c].securityContext merge o/fix.yaml:10 root",
-				"spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:10 root",
+				"metadata merge o/fix.yaml:3 overlay", "spec merge o/fix.yaml:5 overlay", "spec.template merge o/fix.yaml:6 overlay",
+				"spec.template.spec merge o/fix.yaml:7 overlay", "spec.template.spec.containers merge o/fix.yaml:8 overlay",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 overlay", image + "4 overlay",
+				"spec.template.spec.containers.[0=c].name set o/fix.yaml:9 overlay",
+				"spec.template.spec.containers.[0=c].securityContext merge o/fix.yaml:10 overlay",
+				"spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:10 overlay",
 			},
 		},
 		"an entry of a name Kustomize cannot match, once a patch removed the image": {
 			files: tree("images:\n- name: nginx(\n  newTag: latest\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/image\n", nil),
-			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 root"},
+			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 overlay"},
 		},
 		"an image a patch renames": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n", nil),
@@ -4864,8 +4938,8 @@ func TestRenderTransformerWrites(t *testing.T) {
 		"two images the entry changes": {
 			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", map[string]string{"base/deploy.yaml": twoContainers}),
 			want: []string{
-				"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root",
-				"spec.template.spec.containers.[1=d].image set o/kustomization.yaml:4 root",
+				"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 overlay",
+				"spec.template.spec.containers.[1=d].image set o/kustomization.yaml:4 overlay",
 			},
 		},
 		"an element a patch removed": {
@@ -4909,9 +4983,9 @@ func TestRenderTransformerWritesLeaveThePatchesFollowed(t *testing.T) {
 	require.True(t, a.Writers.Images)
 	require.False(t, a.Writers.Replicas)
 	require.NotNil(t, a.Patches)
-	require.Contains(t, patchedNodes(a), "spec.replicas set o/kustomization.yaml:13 root")
+	require.Contains(t, patchedNodes(a), "spec.replicas set o/kustomization.yaml:13 overlay")
 	// Nothing of the entries is recorded.
-	require.NotContains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root")
+	require.NotContains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 overlay")
 }
 
 func TestRenderTransformerWritesOfSeveralObjectsInOneFile(t *testing.T) {
@@ -4921,9 +4995,9 @@ func TestRenderTransformerWritesOfSeveralObjectsInOneFile(t *testing.T) {
 		"base/kustomization.yaml": "resources: [objects.yaml]\n",
 		"base/objects.yaml":       identityDeployment + "---\n" + statefulSet,
 	}
-	const image = ".template.spec.containers.[0=c].image set o/kustomization.yaml:4 root"
+	const image = ".template.spec.containers.[0=c].image set o/kustomization.yaml:4 overlay"
 	require.Equal(t, []string{"spec" + image}, patchedNodes(deploymentOf(t, files)))
-	require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:7 root", "spec" + image},
+	require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:7 overlay", "spec" + image},
 		sortedCopy(patchedNodes(objectOf(t, files, "StatefulSet"))))
 }
 
@@ -5028,6 +5102,48 @@ func TestApplyImageRecovers(t *testing.T) {
 	require.Equal(t, "nginx:latest", got)
 }
 
+func TestRenderTransformerWritesMatchReplicasPerLevel(t *testing.T) {
+	// The overlay's entry names dev-web, the base's second Deployment. Only
+	// the root's prefix gives web that name, after the overlay's replicas
+	// ran: the entry is not web's, though web holds the same count.
+	sibling := strings.Replace(identityDeployment, "name: web", "name: dev-web", 1)
+	res, err := render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../mid]\nnamePrefix: dev-\n",
+		"mid/kustomization.yaml":  "resources: [../base]\nreplicas:\n- name: dev-web\n  count: 3\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        strings.Replace(identityDeployment, "spec:\n", "spec:\n  replicas: 3\n", 1) + "---\n" + sibling,
+	}), "o")
+	require.NoError(t, err)
+	got := map[string][]string{}
+	for _, d := range res.Documents {
+		require.False(t, d.Kustomize.Writers.Any)
+		require.False(t, d.Kustomize.Writers.Replicas)
+		got[d.Kustomize.RenderedName] = patchedNodes(d.Kustomize)
+	}
+	require.Equal(t, map[string][]string{
+		"dev-web":     {},
+		"dev-dev-web": {"spec.replicas set mid/kustomization.yaml:4 overlay"},
+	}, got)
+}
+
+func TestRenderPatchesDecodeEntriesOncePerRender(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	kust := filepath.Join(dir, "o", "kustomization.yaml")
+	r.cache.files[kust] = []byte("resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n")
+	shared := newRenderPatches()
+	first := (&patchWriter{r: r, renderPatches: shared}).entriesOf(kust)
+	require.True(t, first.served)
+	require.Equal(t, 1, first.nodes.length("images"))
+	// The next object of the render reads the same decoded entries.
+	require.Same(t, first, (&patchWriter{r: r, renderPatches: shared}).entriesOf(kust))
+	require.NotSame(t, first, (&patchWriter{r: r, renderPatches: newRenderPatches()}).entriesOf(kust), "a render decodes its own")
+	// Its lines are copied once too: the next object's lookup copies nothing.
+	w := &patchWriter{r: r, renderPatches: shared}
+	require.Len(t, w.kustomizationSource(kust).Lines, 5)
+	require.Zero(t, testing.AllocsPerRun(10, func() { w.kustomizationSource(kust) }))
+}
+
 func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
 	dir := t.TempDir()
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
@@ -5046,14 +5162,16 @@ func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
 				Path: []model.KustomizePatchStep{{Key: "metadata"}, {Key: "labels"}, {Key: fmt.Sprint(i)}}, Kind: model.PatchSet, Group: 1,
 			})
 		}
-		return &patchWriter{r: r, sources: out.Sources, lines: map[string][]string{}, out: out, rendered: rendered,
-			object: sourceRef{r: r, file: source, index: 0}}
+		shared := newRenderPatches()
+		shared.sources = out.Sources
+		return &patchWriter{r: r, renderPatches: shared, out: out, rendered: rendered,
+			object: sourceRef{r: r, file: source, index: 0}, levels: []chainLevel{{path: kust, k: k, overlay: true}}}
 	}
 	w := writer(1)
-	require.True(t, w.transformers(kust, k).images, "the image's node fits")
+	require.True(t, w.transformers().images, "the image's node fits")
 	require.Len(t, w.out.Nodes, maxPatchNodes)
 	w = writer(0)
-	require.False(t, w.transformers(kust, k).images, "past the bound, the images are not followed")
+	require.False(t, w.transformers().images, "past the bound, the images are not followed")
 	require.Len(t, w.out.Nodes, maxPatchNodes, "and the patches keep theirs")
 }
 

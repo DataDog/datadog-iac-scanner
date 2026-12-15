@@ -61,11 +61,13 @@ type loadGraph struct {
 	// names it, which differs from rootKust when it is linked.
 	entrySites   map[string]entrySite
 	rootReported string
-	// patchSources are the files holding the patches of the render, shared
-	// by its objects; see patchWrites.
-	patchSources map[string]*model.KustomizePatchSource
-	// patchLines are the lines of those files, by canonical file.
-	patchLines map[string][]string
+	// declared are the kustomization files the walk reached under another
+	// name than their own, by canonical path: a link to a file of the
+	// directory that loads it, which is the declaration a scan's scope judges.
+	declared map[string]string
+	// patches is what the objects of the render share while their patches
+	// are recorded, once one needs it; see patchWrites.
+	patches *renderPatches
 }
 
 // rootAsNamed returns the kustomization file of the render root dir that
@@ -145,7 +147,10 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
 		kusts: map[string]bool{}, past: map[string]bool{}, listed: map[string][]string{}, entryOf: map[string]entryRef{},
-		rootReported: r.rootAsNamed(root, rootKust)}
+		rootReported: r.rootAsNamed(root, rootKust), declared: map[string]string{}}
+	if g.rootReported != rootKust {
+		g.declared[rootKust] = g.rootReported
+	}
 	children := g.children
 	const visiting, visited = 1, 2
 	state := map[string]int{}
@@ -190,9 +195,7 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 				}
 				children[kust] = append(children[kust], child)
 				g.reachedFromRoot(kust, child, e)
-				if _, ok := g.chains[child]; !ok {
-					g.chains[child] = append(slices.Clone(g.chains[kust]), child)
-				}
+				g.reachedKustomization(kust, child, filepath.Join(p, name))
 				switch state[child] {
 				case visiting:
 					g.unproven[kust] = true
@@ -207,6 +210,19 @@ func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure
 	g.markPast(order)
 	g.propagateEntries(order)
 	return g
+}
+
+// reachedKustomization records that kust loads the kustomization child,
+// declared as named: its chain is the first one found, and its declared name
+// the one it was first reached by.
+func (g *loadGraph) reachedKustomization(kust, child, named string) {
+	if _, ok := g.chains[child]; ok {
+		return
+	}
+	g.chains[child] = append(slices.Clone(g.chains[kust]), child)
+	if named != child {
+		g.declared[child] = named
+	}
 }
 
 // propagateEntries records, in topological order, the root entry every
