@@ -422,9 +422,9 @@ func TestKustomizePatchedLocation(t *testing.T) {
 		return append([]model.KustomizePatchStep{key("spec"), key("template"), key("spec"), key("containers")}, steps...)
 	}
 	comments := &model.FileComments{IgnoreLines: []int{11}}
-	patched := func(path string, root bool) *model.KustomizePatches {
+	patched := func(path string, overlay bool) *model.KustomizePatches {
 		node := func(p []model.KustomizePatchStep, kind model.KustomizePatchNodeKind, line int) model.KustomizePatchNode {
-			return model.KustomizePatchNode{Path: p, Kind: kind, Group: 1, File: "/abs/fix.yaml", Line: line, Root: root}
+			return model.KustomizePatchNode{Path: p, Kind: kind, Group: 1, File: "/abs/fix.yaml", Line: line, Overlay: overlay}
 		}
 		return &model.KustomizePatches{
 			Nodes: []model.KustomizePatchNode{
@@ -455,7 +455,7 @@ func TestKustomizePatchedLocation(t *testing.T) {
 		path    model.SourcePath
 		file    string
 		line    int
-		root    bool
+		overlay bool
 	}{
 		"a field the root's patch sets":      {patched("overlays/dev/fix.yaml", true), "securityContext.privileged", indexed("securityContext", "privileged"), "overlays/dev/fix.yaml", 11, true},
 		"a field a base's patch sets":        {patched("base/fix.yaml", false), "securityContext.privileged", indexed("securityContext", "privileged"), "base/fix.yaml", 11, false},
@@ -470,7 +470,7 @@ func TestKustomizePatchedLocation(t *testing.T) {
 				t.Helper()
 				require.Equal(t, tc.file, got.ResolvedFile)
 				require.Equal(t, tc.line, got.Line)
-				require.Equal(t, tc.root, got.KustomizeRootPatch)
+				require.Equal(t, tc.overlay, got.KustomizeOverlayPatch)
 				if tc.file == "base/deploy.yaml" {
 					require.Nil(t, got.ReportedComments)
 					return
