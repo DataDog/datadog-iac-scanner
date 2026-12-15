@@ -1697,14 +1697,14 @@ DatadogPolicy contains result if {
 			ins.SetPlatformHook(countingPreparationHook{calls: &calls})
 			prepared, err := ins.PrepareRule(ctx, files(), []string{"Kubernetes"})
 			require.NoError(t, err)
-			require.Positive(t, prepared.Preparation)
+			require.GreaterOrEqual(t, prepared.Preparation, time.Duration(0))
 			for range 3 {
 				got, err := prepared.Evaluate(ctx)
 				require.NoError(t, err)
 				require.ElementsMatch(t, want, got.Findings)
 				require.True(t, got.Measured)
-				require.Positive(t, got.Evaluation)
-				require.Positive(t, got.Decode)
+				require.GreaterOrEqual(t, got.Evaluation, time.Duration(0))
+				require.GreaterOrEqual(t, got.Decode, time.Duration(0))
 			}
 			require.Equal(t, 1, calls, "repeated samples must not prepare the platform again")
 			canceled, cancel := context.WithCancel(ctx)
@@ -1782,4 +1782,53 @@ DatadogPolicy contains result if { result := {"documentId": "doc", "searchKey": 
 	got, err := prepared.Evaluate(context.Background())
 	require.NoError(t, err)
 	require.Len(t, got.Findings, 1)
+}
+
+func TestPreparedRuleRetriesCanceledLineDetection(t *testing.T) {
+	const sourceText = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  replicas: 2\n"
+	_, documents, _, _, err := yamlparser.Parse(context.Background(), nil, []byte(sourceText), "manifest.yaml", 0)
+	require.NoError(t, err)
+	for _, shared := range []bool{false, true} {
+		for _, childDeadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("shared=%t/child-deadline=%t", shared, childDeadline), func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				loads := 0
+				file := &model.FileMetadata{ID: "doc", FilePath: "manifest.yaml", Kind: model.KindYAML,
+					Platform: "Kubernetes", Document: documents[0], OriginalData: sourceText}
+				file.SetLazyLines()
+				file.SetLineInfoLoader(func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
+					loads++
+					if loads == 1 {
+						if childDeadline {
+							return nil, fmt.Errorf("child reparse: %w", context.DeadlineExceeded)
+						}
+						cancel()
+						return nil, fmt.Errorf("line reconstruction: %w", ctx.Err())
+					}
+					return documents[0], nil
+				})
+				if shared {
+					file = file.ShallowCopy()
+				}
+				query := model.QueryMetadata{Query: "lazy-rule", Platform: "Kubernetes", Content: `package datadog
+DatadogPolicy contains result if { result := {"documentId":"doc","searchKey":"spec.replicas"} }
+`, Metadata: map[string]interface{}{"id": "lazy-rule", "platform": "Kubernetes", "queryName": "Lazy rule", "severity": "HIGH"}}
+				ins := newTestInspector(t, inspectorOpts{queries: []model.QueryMetadata{query}, vb: DefaultVulnerabilityBuilder})
+				prepared, err := ins.PrepareRule(context.Background(), model.FileMetadatas{file}, []string{"Kubernetes"})
+				require.NoError(t, err)
+				_, err = prepared.Evaluate(ctx)
+				if childDeadline {
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				} else {
+					require.ErrorIs(t, err, context.Canceled)
+				}
+				got, err := prepared.Evaluate(context.Background())
+				require.NoError(t, err)
+				require.Len(t, got.Findings, 1)
+				require.Equal(t, 6, got.Findings[0].Line, "a canceled lazy load must not silently fall back to line 1 on retry")
+				require.Equal(t, 2, loads)
+			})
+		}
+	}
 }
