@@ -48,14 +48,14 @@ func redactErrorForLog(err error) string {
 	return model.RedactURLCredentials(err.Error())
 }
 
-// outOfScope reports a file the configuration's path filters exclude.
-func (s *Service) outOfScope(filename string) bool {
-	return s.OutOfScope != nil && s.OutOfScope(filename)
+// outOfScope reports a file, known by paths, the configuration's path filters exclude.
+func (s *Service) outOfScope(paths ...string) bool {
+	return s.OutOfScope != nil && s.OutOfScope(paths...)
 }
 
-// tracker returns the statistics tracker of a file: none for an out-of-scope one.
-func (s *Service) tracker(filename string) Tracker {
-	if s.outOfScope(filename) {
+// tracker returns the statistics tracker of a file known by paths: none for an out-of-scope one.
+func (s *Service) tracker(paths ...string) Tracker {
+	if s.outOfScope(paths...) {
 		return noTracker{}
 	}
 	return s.Tracker

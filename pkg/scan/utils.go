@@ -287,7 +287,7 @@ func defaultQueryPath(queriesPath string) string {
 }
 
 // inScope returns the entries of files whose path outOfScope keeps; files when it is nil.
-func inScope(files map[string]string, outOfScope func(string) bool) map[string]string {
+func inScope(files map[string]string, outOfScope func(...string) bool) map[string]string {
 	if outOfScope == nil {
 		return files
 	}

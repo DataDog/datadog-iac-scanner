@@ -229,9 +229,10 @@ func (d *PlanDir) Contains(path string) bool {
 }
 
 // HoldsPlan reports whether the absolute path lies in the plan directory with the
-// extension of a Terraform plan: .json, not .tf.json.
+// extension of a Terraform plan: .json, not .tf.json or .tofu.json.
 func (d *PlanDir) HoldsPlan(path string) bool {
-	return d.Contains(path) && strings.HasSuffix(path, ".json") && !strings.HasSuffix(path, ".tf.json")
+	return d.Contains(path) && strings.HasSuffix(path, ".json") &&
+		!strings.HasSuffix(path, ".tf.json") && !strings.HasSuffix(path, ".tofu.json")
 }
 
 // ReportedPath strips the plan directory, or the target it is walked at, from a

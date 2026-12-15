@@ -95,7 +95,7 @@ type Service struct {
 	RenderedFileFilter provider.FileFilter
 	// OutOfScope reports a file the configuration's path filters exclude: it is parsed for
 	// context, but not counted and its parse failures are not reported. nil keeps them all.
-	OutOfScope  func(path string) bool
+	OutOfScope  func(paths ...string) bool
 	files       model.FileMetadatas
 	filesMu     sync.Mutex
 	ScanRoot    string

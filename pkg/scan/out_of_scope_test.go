@@ -23,4 +23,13 @@ func TestOutOfScopeFunc(t *testing.T) {
 	require.False(t, out(filepath.Join(root, "plans", "tfplan.json")), "plans under the plan dir are in scope")
 	require.True(t, out(filepath.Join(root, "plans", "extra.tf")), "other files there keep the filters")
 	require.False(t, out("infra/main.tf"), "the cached decision")
+	require.True(t, out(filepath.Join(root, "plans", "main.tofu.json")), "an OpenTofu configuration is not a plan")
+
+	// A rendered file of a packaged chart is known by its virtual path and its archive.
+	ignore, err := provider.ExpandPathFilter([]string{filepath.Join(root, "charts", "dep.tgz")}, nil)
+	require.NoError(t, err)
+	outIgnored := outOfScopeFunc(ignore, nil, root)
+	rendered := filepath.Join(root, "charts", "dep", "templates", "deployment.yaml")
+	require.False(t, outIgnored(rendered))
+	require.True(t, outIgnored(rendered, filepath.Join(root, "charts", "dep.tgz")), "an ignored archive excludes its rendered files")
 }

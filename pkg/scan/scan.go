@@ -451,25 +451,37 @@ func (c *Client) createService(
 	return services, nil
 }
 
-// outOfScopeFunc reports the files the configuration's path filters exclude. Terraform
-// plans under the plan directory are always in scope. A relative path is resolved against
-// root when set, as the inventory names call sites.
-func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root string) func(string) bool {
+// outOfScopeFunc reports the files the configuration's path filters exclude, known by
+// paths, as findings are. Terraform plans under the plan directory are always in scope.
+// A relative path is resolved against root when set, as the inventory names call sites.
+func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root string) func(...string) bool {
 	if filter == nil {
 		return nil
 	}
+	decide := func(paths []string) bool {
+		abs := make([]string, len(paths))
+		for i, p := range paths {
+			abs[i] = p
+			if root != "" && p != "" && !filepath.IsAbs(p) {
+				abs[i] = filepath.Join(root, filepath.FromSlash(p))
+			}
+			if planDir.HoldsPlan(abs[i]) {
+				return false
+			}
+		}
+		return filter.ExcludesAny(abs...)
+	}
 	// Each file is asked about once per counter update: decide it once.
 	var decided sync.Map
-	return func(path string) bool {
-		if out, ok := decided.Load(path); ok {
+	return func(paths ...string) bool {
+		if len(paths) != 1 {
+			return decide(paths)
+		}
+		if out, ok := decided.Load(paths[0]); ok {
 			return out.(bool)
 		}
-		abs := path
-		if root != "" && abs != "" && !filepath.IsAbs(abs) {
-			abs = filepath.Join(root, filepath.FromSlash(abs))
-		}
-		out := !planDir.HoldsPlan(abs) && filter.ExcludesAny(abs)
-		decided.Store(path, out)
+		out := decide(paths)
+		decided.Store(paths[0], out)
 		return out
 	}
 }

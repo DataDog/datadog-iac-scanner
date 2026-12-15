@@ -150,7 +150,7 @@ type Client struct {
 	// pathFilter holds the configuration's path filters.
 	pathFilter provider.FileFilter
 	// outOfScope reports the files pathFilter excludes; nil when unset.
-	outOfScope func(path string) bool
+	outOfScope func(paths ...string) bool
 	// reportFilter holds the configuration's path filters plus the files discovery
 	// skipped by .gitignore; it drops findings reported on such files.
 	reportFilter *provider.PathFilter
