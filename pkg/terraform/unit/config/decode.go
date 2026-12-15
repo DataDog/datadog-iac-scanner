@@ -121,11 +121,18 @@ func (d *decoder) decode(block *hclsyntax.Block, ctx *hcl.EvalContext) any {
 	// set keep their own marks, which the tracer reads, and with the sets of
 	// the schema (withSets), it is what hcldec gives for the spec of the schema.
 	tspec := withBlockAttributes(s, res.Block, body)
+	json := d.sentinels != nil && tfpath.IsJSONConfig(file)
+	if json {
+		tspec = withJSONBlocks(tspec, res.Block, block.Body)
+	}
 	tv, more := hcldec.Decode(body, tspec, ctx)
 	if d.sentinels != nil {
 		// certify reads the traced value of the second evaluation alone.
 		var out decoded
 		out.traced, _ = tv.UnmarkDeepWithPaths()
+		if json {
+			out.traced = jsonBlocks(out.traced, res.Block)
+		}
 		return out
 	}
 	diags = append(diags, more...)
@@ -847,6 +854,71 @@ func withBlockAttributes(s hcldec.ObjectSpec, b *schema.Block, body hcl.Body) hc
 		s[blk.Type] = &hcldec.BlockListSpec{TypeName: blk.Type, Nested: attrsSpec(elem)}
 	}
 	return s
+}
+
+// withJSONBlocks is s with each block of b that body, the body tfeval gives
+// for a block of a JSON file, holds as an attribute read as that attribute:
+// tfeval reads the arguments of a JSON body alone, and a block is one there.
+// Its value is as JSON writes it, an object or a list of objects, which
+// jsonBlocks shapes as the blocks are.
+func withJSONBlocks(s hcldec.ObjectSpec, b *schema.Block, body *hclsyntax.Body) hcldec.ObjectSpec {
+	var out hcldec.ObjectSpec
+	for name := range body.Attributes {
+		if b.Blocks[name] == nil {
+			continue
+		}
+		if out == nil {
+			out = maps.Clone(s)
+		}
+		out[name] = &hcldec.AttrSpec{Name: name, Type: cty.DynamicPseudoType}
+	}
+	if out == nil {
+		return s
+	}
+	return out
+}
+
+// jsonBlocks is v, an object of the type of b decoded by withJSONBlocks, with
+// each block of b a list of blocks, as the traced value of an HCL body has
+// it: a list or set block written as one JSON object is a list of it, and a
+// single block written as a list of one object is that object.
+func jsonBlocks(v cty.Value, b *schema.Block) cty.Value {
+	if v.IsNull() || !v.IsKnown() || !v.Type().IsObjectType() {
+		return v
+	}
+	attrs := v.AsValueMap()
+	changed := false
+	for name, nb := range b.Blocks {
+		bv, ok := attrs[name]
+		if !ok || bv.IsNull() || !bv.IsKnown() {
+			continue
+		}
+		var elems []cty.Value
+		switch {
+		case bv.Type().IsObjectType():
+			elems = []cty.Value{bv}
+		case bv.Type().IsTupleType() || bv.Type().IsListType():
+			elems = bv.AsValueSlice()
+		default:
+			continue
+		}
+		for i := range elems {
+			elems[i] = jsonBlocks(elems[i], nb.Block)
+		}
+		switch {
+		case nb.Nesting == nestingList || nb.Nesting == nestingSet:
+			attrs[name] = cty.TupleVal(elems)
+		case len(elems) == 1:
+			attrs[name] = elems[0]
+		default:
+			continue
+		}
+		changed = true
+	}
+	if !changed {
+		return v
+	}
+	return cty.ObjectVal(attrs)
 }
 
 // attrsSpec is the spec of a block that writes an object of type t, one
