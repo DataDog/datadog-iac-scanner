@@ -22,6 +22,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -253,6 +254,11 @@ metadata:
 	inv := scanInventory(t, params)
 
 	rows := rowsByPath(inv)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		require.Equal(t, platforms.Kubernetes, row.Platform)
+		require.Equal(t, "kubernetes", row.Provider)
+	}
 	for _, want := range []struct {
 		name  string
 		start int

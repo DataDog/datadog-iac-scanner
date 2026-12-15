@@ -104,6 +104,7 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 		Platform:     "kubernetes",
 		ResourceType: "Deployment",
 		ResourceName: "web",
+		Provider:     "kubernetes",
 		File:         "k8s/web.yaml",
 		LineStart:    1,
 		LineEnd:      7,
@@ -122,6 +123,7 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 		Platform:           "kubernetes",
 		ResourceType:       "Deployment",
 		ResourceName:       "api-api",
+		Provider:           "kubernetes",
 		File:               "charts/api/templates/deployment.yaml",
 		LineStart:          1,
 		Completeness:       inventory.CompletenessComplete,
@@ -173,6 +175,11 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 	require.True(t, ok, "a list member with a templated name: %v", rows)
 	require.Equal(t, "k8s/templated-list.yaml", templatedMember.File)
 	require.Len(t, inv.Resources, 14)
+	for _, row := range inv.Resources {
+		if row.Platform == platforms.Kubernetes {
+			require.Equal(t, "kubernetes", row.Provider, row.ResourceRef)
+		}
+	}
 }
 
 func TestInventoryKeepsAFailedChartRender(t *testing.T) {

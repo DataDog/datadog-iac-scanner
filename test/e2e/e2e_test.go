@@ -1584,13 +1584,20 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, "complete", inv.Status)
 		refs := map[string]bool{}
 		fromBase := 0
+		generatedSecret := false
 		for _, r := range inv.Resources {
+			require.Equal(t, "kubernetes", r.Platform)
+			require.Equal(t, "kubernetes", r.Provider)
 			require.False(t, refs[r.ResourceRef], "resource %s listed twice", r.ResourceRef)
 			refs[r.ResourceRef] = true
+			if r.ResourceType == "Secret" {
+				generatedSecret = true
+			}
 			if r.File == "base/deployment.yaml" {
 				fromBase++
 			}
 		}
+		require.True(t, generatedSecret, "Kustomize-generated resources have a provider too")
 		require.Equal(t, 2, fromBase, "the shared source is one resource per render root, not one or three")
 		require.NotEmpty(t, inv.FindingLinks)
 		for _, link := range inv.FindingLinks {
