@@ -627,6 +627,10 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 		"only-paths selecting a failed chart's templates": {
 			onlyPaths: []string{"legacy/chart/templates"}, status: "partial", unresolved: 1,
 		},
+		"failed chart's Chart.yaml ignored, its templates kept": {
+			ignorePaths: []string{"legacy/big.tf", "legacy/chart/Chart.yaml"}, status: "partial", unresolved: 1,
+		},
+		"only-paths globbing no file of the failed chart": {onlyPaths: []string{"**/main.tf"}, status: "complete"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")

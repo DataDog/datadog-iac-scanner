@@ -492,13 +492,30 @@ func (c *Client) excluded(paths ...string) bool {
 	return c.outOfScope != nil && c.outOfScope(paths...)
 }
 
-// chartOutOfScope reports a chart none of whose files the global path filters keep,
-// so that only-paths naming a template keeps its chart's render failures.
+// chartOutOfScope reports a chart none of whose files the global path filters keep, so that
+// a render failure counts when any file of the chart is reported.
 func (c *Client) chartOutOfScope() func(root string) bool {
-	if f, ok := c.pathFilter.(*provider.PathFilter); ok && f != nil {
-		return func(root string) bool { return !f.ChartInScope(root) }
+	if c.outOfScope == nil {
+		return nil
 	}
-	return nil
+	files := c.walkInventory
+	if c.inMemory {
+		files = c.inMemoryPaths
+	}
+	return func(root string) bool {
+		found := false
+		for _, f := range files {
+			if !isUnder(f, root) {
+				continue
+			}
+			if !c.outOfScope(f) {
+				return false
+			}
+			found = true
+		}
+		// A chart with no listed file, such as a gitignored one, is judged by its root.
+		return found || c.outOfScope(root)
+	}
 }
 
 // outputPaths are the files the scan writes itself, which it never scans.
