@@ -38,10 +38,7 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	}
 	start := documents[index].Line
 	fallback := sourceFallback(file, start)
-	path, selector := searchKeyFields(searchKey)
-	// A selected field holds its parent's path: the parent is checked through it.
-	if selector == nil && a.Writers.MayWrite(path) ||
-		selector != nil && a.Writers.MayWriteValue(selector.field, selector.value, a.Objects) {
+	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
 	verdict, node := a.Patches.Locate(searchKeySteps(searchKey))
@@ -240,37 +237,23 @@ func SourceSearchKey(a *model.KustomizeAttribution, searchKey string) string {
 	return strings.TrimPrefix(searchKey, rendered+".")
 }
 
-// keySelector is the last segment of a search key that picks what it points
-// at by a field's value (name={{web}}): the field, and the value.
-type keySelector struct {
-	field model.SourcePath
-	value string
-}
-
 // searchKeyFields reads the field a search key points at as a path in its
 // object's document, for asking whether a transformer could have written it:
 // the name and namespace that pick the object, which the document is already,
 // and the element selectors in the middle of the key (name={{web}}) are not
-// fields. A key that ends in a selector points at the element or field it
-// picks, found by the selector's value: path ends before the selector, which
-// is returned apart, since whether its field was written depends on the value.
-func searchKeyFields(searchKey string) (path model.SourcePath, selector *keySelector) {
-	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
+// fields.
+func searchKeyFields(searchKey string) model.SourcePath {
+	segments, _ := splitLegacySearchKey(searchKey, splitLiteralDots)
+	var path model.SourcePath
 	for i := 0; i < len(segments); i++ {
 		if picksObject(segments, i) {
 			i++
 			continue
 		}
 		segment := segments[i]
-		key, value, selects := strings.Cut(segment, "=")
-		if selects && i < len(segments)-1 {
+		key, _, selector := strings.Cut(segment, "=")
+		if selector && i < len(segments)-1 {
 			continue
-		}
-		if selects {
-			if v, ok := placeholderValue(value, values); ok && !strings.ContainsAny(key, "[]") {
-				field := append(slices.Clone(path), model.PathSegment{Key: key})
-				return path, &keySelector{field: field, value: v}
-			}
 		}
 		key, indexes := splitIndexes(key)
 		if n, err := strconv.Atoi(key); err == nil {
@@ -282,7 +265,7 @@ func searchKeyFields(searchKey string) (path model.SourcePath, selector *keySele
 			path = append(path, model.PathSegment{Index: n, IsIndex: true})
 		}
 	}
-	return path, nil
+	return path
 }
 
 // searchKeyStructure reads a search key as a path in its object's document:

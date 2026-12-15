@@ -2,17 +2,14 @@ package kustomize
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 )
 
 // TestRenderPatchWritesUnderRenames checks that a patch is recorded as applying
@@ -160,14 +157,6 @@ func TestRenderPatchWritesUnderRenames(t *testing.T) {
 			},
 			kind: "Ingress",
 		},
-		"an annotation selector beside a generator that cannot hash": {
-			files: map[string]string{
-				"o/ing.yaml": ingress,
-				"o/kustomization.yaml": "resources: [ing.yaml]\nsecretGenerator:\n- name: s\n  literals: [a=b]\n" +
-					"  options: {disableNameSuffixHash: true}\n" + authSecret("s"),
-			},
-			kind: "Ingress", want: []string{"spec.ingressClassName set o/kustomization.yaml:11 root"},
-		},
 		"a label selector under a prefix and a generator": {
 			files: tree(map[string]string{
 				"base/deploy.yaml": strings.Replace(deploy, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1),
@@ -262,86 +251,5 @@ func TestRenderPatchWritesBesideAChartsObjects(t *testing.T) {
 		require.Equal(t, "dev-own", a.RenderedName)
 		require.False(t, a.Writers.Any)
 		require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:11 root"}, patchedNodes(a))
-	}
-}
-
-// TestAnnotationsReadLikeKustomize reads annotations through aliases and merge
-// keys, in time linear in the document.
-func TestAnnotationsReadLikeKustomize(t *testing.T) {
-	doc := func(src string) *yaml.Node {
-		var n yaml.Node
-		require.NoError(t, yaml.Unmarshal([]byte(src), &n))
-		return &n
-	}
-	previous := "internal.config.kubernetes.io/previousNames"
-	for name, tc := range map[string]struct {
-		src      string
-		previous bool
-	}{
-		"plain":       {"kind: Secret\nmetadata:\n  annotations: {" + previous + ": old}\n", true},
-		"a merge key": {"kind: Secret\nx: &p {" + previous + ": old}\nmetadata:\n  annotations:\n    <<: *p\n", true},
-		"an aliased metadata": {
-			"kind: Secret\nx: &m {annotations: {" + previous + ": old}}\nmetadata: *m\n", true,
-		},
-		"another annotation":  {"kind: Secret\nmetadata:\n  annotations: {a: " + previous + "}\n", false},
-		"a JSON patch":        {"- op: add\n  path: /metadata/annotations\n  value: {" + previous + ": old}\n", false},
-		"items of a non-list": {"kind: Bundle\nitems:\n- metadata: {annotations: {" + previous + ": old}}\n", false},
-		"items of a list":     {"kind: SecretList\nitems:\n- metadata: {annotations: {" + previous + ": old}}\n", true},
-	} {
-		require.Equal(t, tc.previous, declaresPreviousIdentity(doc(tc.src)), name)
-	}
-	hash := "internal.config.kubernetes.io/needsHashSuffix"
-	anchors := "on: &on {" + hash + ": enabled}\noff: &off {" + hash + ": disabled}\n"
-	// Any enabled occurrence counts: Kustomize's precedence is not reproduced.
-	for name, tc := range map[string]struct {
-		annotations string
-		hashes      bool
-	}{
-		"enabled":                    {"{" + hash + ": enabled}", true},
-		"disabled":                   {"{" + hash + ": disabled}", false},
-		"merged":                     {"{<<: *on}", true},
-		"merged, then its own":       {"{<<: *on, " + hash + ": disabled}", true},
-		"merged in either order":     {"{<<: [*off, *on]}", true},
-		"repeated":                   {"{" + hash + ": disabled, " + hash + ": enabled}", true},
-		"through a nested merge":     {"{<<: [{<<: *off}, *on]}", true},
-		"only disabled, merged":      {"{<<: [*off, {<<: *off}]}", false},
-		"a merge that merges itself": {"&self {<<: *self}", false},
-	} {
-		require.Equal(t, tc.hashes, declaresHash(doc(anchors+"metadata:\n  annotations: "+tc.annotations+"\n")), name)
-	}
-	// One mapping read as metadata, through a merge, then as annotations.
-	require.True(t, declaresHash(doc("m: &m {"+hash+": enabled}\nkind: Secret\n<<: {metadata: *m}\nmetadata: {annotations: *m}\n")))
-	// A list that holds itself through an alias ends.
-	require.False(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {name: a}}]}\n")))
-	require.True(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {annotations: {"+previous+": old}}}]}\n")))
-
-	// Nested aliases that would expand exponentially: each mapping is walked once.
-	var bomb strings.Builder
-	bomb.WriteString("a0: &a0 {k: v}\n")
-	for i := 1; i < 40; i++ {
-		fmt.Fprintf(&bomb, "a%d: &a%d {<<: [*a%d, *a%d]}\n", i, i, i-1, i-1)
-	}
-	bomb.WriteString("kind: Secret\nmetadata:\n  annotations: *a39\n")
-	// Many annotations: decoding them would compare every pair of keys.
-	var many strings.Builder
-	many.WriteString("kind: Secret\nmetadata:\n  annotations:\n")
-	for i := 0; i < 50000; i++ {
-		fmt.Fprintf(&many, "    a%d: v\n", i)
-	}
-	// Many fields aliasing one large annotations map: it is read once.
-	var aliased strings.Builder
-	aliased.WriteString("big: &big\n")
-	for i := 0; i < 20000; i++ {
-		fmt.Fprintf(&aliased, "  a%d: v\n", i)
-	}
-	aliased.WriteString("kind: Secret\nmetadata:\n")
-	for i := 0; i < 2000; i++ {
-		fmt.Fprintf(&aliased, "  annotations: *big\n")
-	}
-	for name, src := range map[string]string{"aliases": bomb.String(), "annotations": many.String(), "aliased annotations": aliased.String()} {
-		n := doc(src)
-		start := time.Now()
-		require.False(t, declaresPreviousIdentity(n), name)
-		require.Less(t, time.Since(start), 2*time.Second, name)
 	}
 }

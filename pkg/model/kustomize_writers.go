@@ -56,29 +56,6 @@ func (w KustomizeWriters) MayWrite(path SourcePath) bool {
 	return w.Metadata && metadata
 }
 
-// MayWriteValue reports whether a transformer could have written value at
-// path: as MayWrite, except that a name reference holding a name no object of
-// the render may have been renamed to was not rewritten by a rename.
-func (w KustomizeWriters) MayWriteValue(path SourcePath, value string, objects *KustomizeObjects) bool {
-	if w.Any || !w.Names {
-		return w.MayWrite(path)
-	}
-	rest := w
-	rest.Names = false
-	if rest.MayWrite(path) {
-		return true
-	}
-	last, _, annotated := pathFlags(path)
-	switch {
-	case annotated:
-		// An annotation may name an object among other text.
-		return true
-	case !isNameReference(last):
-		return false
-	}
-	return objects.MayBeRenamedTo(value)
-}
-
 // IsKustomizeImageField reports whether path, in its document, is one of
 // KustomizeImageFieldSpecs. The positions in lists are not compared: a search
 // key picks an element by what it holds.

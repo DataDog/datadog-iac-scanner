@@ -1144,11 +1144,13 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 		"b/kustomization.yaml":    "resources:\n  - deployment.yaml\n",
 		"b/deployment.yaml":       deployment,
 	})
-	defer SetMapObjectHookForTest(func(name string) {
+	hook := func(name string) {
 		if name == "boom" {
 			panic("mapping defect")
 		}
-	})()
+	}
+	mapObjectHook.Store(&hook)
+	defer mapObjectHook.Store(nil)
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err := r.Render(context.Background(), filepath.Join(dir, "boom"), nil)
 	var re *RenderError
@@ -1917,7 +1919,7 @@ func TestRenderIdentityMixedGeneratorSettings(t *testing.T) {
 			require.Equal(t, "/ConfigMap|b|"+names.literal, first["b"])
 			require.Equal(t, first["b"], second["b"])
 			for _, id := range []string{first["a"], second["a"]} {
-				require.NotRegexp(t, model.KustomizeHashSuffix, id, "the content hash must not reach the identity")
+				require.NotRegexp(t, hashSuffix, id, "the content hash must not reach the identity")
 			}
 			if names.hashed == "app-config" {
 				require.Equal(t, "/ConfigMap|a|app-config", first["a"])
@@ -3144,7 +3146,7 @@ func namedGeneratedIDs(t *testing.T, files map[string]string, literal ...string)
 		}
 		name := d.Kustomize.RenderedName
 		if !slices.Contains(literal, name) {
-			name = model.KustomizeHashSuffix.ReplaceAllString(name, "")
+			name = hashSuffix.ReplaceAllString(name, "")
 		}
 		ids[d.Kustomize.Kind+":"+d.Kustomize.RenderedNamespace+"/"+name] = d.Kustomize.ResourceID
 	}
@@ -3519,189 +3521,56 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		off := "  options: {disableNameSuffixHash: true}\n"
 		for name, tc := range map[string]struct {
 			overlay, base string
-			// names are the ConfigMaps Kustomize renders; renames whether a name may have been hashed.
-			names   []string
-			renames bool
+			renames       bool
 		}{
-			"generatorOptions": {overlay: "generatorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n" + cfg +
-				"secretGenerator:\n- name: sec\n  literals: [A=b]\n", names: []string{"cfg"}},
-			"every entry":             {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n" + off, names: []string{"cfg", "two"}},
-			"one entry of two hashes": {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n", renames: true},
-			"an entry hashes under options that do not disable it": {
-				overlay: "generatorOptions: {disableNameSuffixHash: false, labels: {a: b}}\nconfigMapGenerator:\n" + cfg, renames: true,
-			},
+			"hash off by generatorOptions": {overlay: "generatorOptions: {disableNameSuffixHash: true}\nconfigMapGenerator:\n" + cfg},
+			"hash off on the entry":        {overlay: "configMapGenerator:\n" + cfg + off},
+			"one entry of two hashes":      {overlay: "configMapGenerator:\n" + cfg + off + "- name: two\n  literals: [A=b]\n", renames: true},
 			// Kustomize hashes once, after the build, as the merging entry's options say.
 			"merge without hash into a hashed base entry": {
-				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg,
-				names: []string{"cfg"}, renames: true,
-			},
-			"merge with hash into an unhashed base entry": {
-				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n", base: "configMapGenerator:\n" + cfg + off, renames: true,
-			},
-			"merge without hash into an unhashed base entry": {
-				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg + off,
-				names: []string{"cfg"},
-			},
-			"replace without hash into an unhashed base entry": {
-				overlay: "configMapGenerator:\n" + cfg + "  behavior: replace\n" + off, base: "configMapGenerator:\n" + cfg + off,
-				names: []string{"cfg"},
+				overlay: "configMapGenerator:\n" + cfg + "  behavior: merge\n" + off, base: "configMapGenerator:\n" + cfg, renames: true,
 			},
 		} {
-			files := with(tc.overlay, map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\n" + tc.base})
-			res, err := render(t, writeTree(t, files), "o")
-			require.NoError(t, err, name)
-			var names []string
-			var w model.KustomizeWriters
-			for _, d := range res.Documents {
-				switch d.Kustomize.Kind {
-				case "ConfigMap":
-					names = append(names, d.Kustomize.RenderedName)
-				case "Deployment":
-					w = d.Kustomize.Writers
-				}
-			}
-			require.Equal(t, tc.renames, w.Names, name)
-			if !tc.renames {
-				require.ElementsMatch(t, tc.names, names, "%s: Kustomize keeps the entry names", name)
-				require.Equal(t, model.KustomizeWriters{}, w, name)
-			} else if tc.names != nil {
-				require.ElementsMatch(t, tc.names, names, "%s: a render that does not hash, flagged since the base may", name)
-			}
+			w := writersOf(t, with(tc.overlay, map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\n" + tc.base}))
+			require.Equal(t, model.KustomizeWriters{Names: tc.renames}, w, name)
 		}
 	})
-	t.Run("how names may have been renamed", func(t *testing.T) {
-		formsOf := func(files map[string]string) (*Result, *model.KustomizeRenames) {
-			res, err := render(t, writeTree(t, files), "o")
-			require.NoError(t, err)
-			return res, res.Documents[0].Kustomize.Objects.Renames
-		}
-		_, forms := formsOf(with("namePrefix: dev-\nnameSuffix: -x\nconfigMapGenerator:\n- name: plain\n  literals: [A=b]\n"+
-			"  options: {disableNameSuffixHash: true}\n", nil))
-		require.Equal(t, &model.KustomizeRenames{Prefixes: []string{"dev-"}, Suffixes: []string{"-x"}}, forms)
-		_, forms = formsOf(with("configMapGenerator:\n- name: cfg\n  literals: [A=b]\n", nil))
-		require.Equal(t, &model.KustomizeRenames{Hashes: true}, forms)
-
-		// Kustomize rewrites the reference to a hashed Secret, then drops the
-		// Secret as local configuration: the new name is still a renamed one.
-		res, forms := formsOf(map[string]string{
-			"o/kustomization.yaml": "resources: [ing.yaml]\nsecretGenerator:\n- name: tls\n  literals: [a=b]\n" +
-				"  options:\n    annotations: {config.kubernetes.io/local-config: \"true\"}\n",
-			"o/ing.yaml": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: i\nspec:\n  tls:\n  - secretName: tls\n",
-		})
-		require.Len(t, res.Documents, 1, "the Secret is dropped")
-		var ing struct {
-			Spec struct {
-				TLS []struct {
-					SecretName string `yaml:"secretName"`
-				} `yaml:"tls"`
-			} `yaml:"spec"`
-		}
-		require.NoError(t, yaml.Unmarshal(res.Documents[0].Content, &ing))
-		rewritten := ing.Spec.TLS[0].SecretName
-		require.NotEqual(t, "tls", rewritten)
-		require.True(t, forms.Hashes)
-		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
-		require.False(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo("tls"))
-
-		// A resource, a kustomization or a generator's options may ask for a
-		// hash, which Kustomize appends after the suffixes.
+	t.Run("a name asked to be hashed", func(t *testing.T) {
 		needsHash := "internal.config.kubernetes.io/needsHashSuffix: enabled"
-		ingress := "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: i\nspec:\n  tls:\n  - secretName: tls\n"
-		res, forms = formsOf(map[string]string{
-			"o/kustomization.yaml": "nameSuffix: -prod\nresources: [ing.yaml, tls.yaml]\n",
-			"o/ing.yaml":           ingress,
-			"o/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + needsHash + "\n",
-		})
-		for _, d := range res.Documents {
-			if d.Kustomize.Kind == "Ingress" {
-				require.NoError(t, yaml.Unmarshal(d.Content, &ing))
-			}
-		}
-		rewritten = ing.Spec.TLS[0].SecretName
-		require.True(t, strings.HasPrefix(rewritten, "tls-prod-") && rewritten != "tls-prod", rewritten)
-		require.Equal(t, &model.KustomizeRenames{Suffixes: []string{"-prod"}, Hashes: true}, forms)
-		require.True(t, res.Documents[0].Kustomize.Objects.MayBeRenamedTo(rewritten), rewritten)
 		disabled := strings.Replace(needsHash, "enabled", "disabled", 1)
 		unhashed := "configMapGenerator:\n- name: c\n  literals: [a=b]\n  options: {disableNameSuffixHash: true"
-		for name, tc := range map[string]struct {
-			kustomization string
-			hashes        bool
-		}{
-			"commonAnnotations":          {"resources: [ing.yaml]\ncommonAnnotations: {" + needsHash + "}\n", true},
-			"commonAnnotations disabled": {"resources: [ing.yaml]\ncommonAnnotations: {" + disabled + "}\n", false},
-			"a generator's options":      {"resources: [ing.yaml]\n" + unhashed + ", annotations: {" + needsHash + "}}\n", true},
-			"generatorOptions": {
-				"resources: [ing.yaml]\ngeneratorOptions: {annotations: {" + needsHash + "}}\n" + unhashed + "}\n", true,
-			},
-			"an entry's options over generatorOptions": {
-				"resources: [ing.yaml]\ngeneratorOptions: {annotations: {" + needsHash + "}}\n" + unhashed +
-					", annotations: {" + disabled + "}}\n", false,
-			},
-		} {
-			_, forms = formsOf(map[string]string{"o/kustomization.yaml": tc.kustomization, "o/ing.yaml": ingress})
-			require.Equal(t, tc.hashes, forms.Hashes, name)
+		secret := func(annotation string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml, tls.yaml]\n",
+				"base/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + annotation + "\n",
+			}
 		}
-		_, forms = formsOf(map[string]string{
-			"o/kustomization.yaml": "resources: [ing.yaml, tls.yaml]\n",
-			"o/ing.yaml":           ingress,
-			"o/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + disabled + "\n",
-		})
-		require.False(t, forms.Hashes, "Kustomize hashes only when the annotation is enabled")
-		w := writersOf(t, with("", map[string]string{
-			"base/kustomization.yaml": "resources: [deploy.yaml, tls.yaml]\n",
-			"base/tls.yaml":           "apiVersion: v1\nkind: Secret\nmetadata:\n  name: tls\n  annotations:\n    " + needsHash + "\n",
-		}))
-		require.Equal(t, model.KustomizeWriters{Names: true}, w, "a resource asking for a hash renames what refers to it")
+		for name, tc := range map[string]struct {
+			files   map[string]string
+			renames bool
+		}{
+			"by commonAnnotations":          {with("commonAnnotations: {"+needsHash+"}\n", nil), true},
+			"disabled by commonAnnotations": {with("commonAnnotations: {"+disabled+"}\n", nil), false},
+			"by an entry's options":         {with(unhashed+", annotations: {"+needsHash+"}}\n", nil), true},
+			"by generatorOptions":           {with("generatorOptions: {annotations: {"+needsHash+"}}\n"+unhashed+"}\n", nil), true},
+			"disabled by an entry over generatorOptions": {
+				with("generatorOptions: {annotations: {"+needsHash+"}}\n"+unhashed+", annotations: {"+disabled+"}}\n", nil), false,
+			},
+			"by a resource":          {with("", secret(needsHash)), true},
+			"disabled by a resource": {with("", secret(disabled)), false},
+			// A patch Kustomize may rename by can add the annotation.
+			"by a patch": {with("patches:\n- target: {kind: Secret}\n  patch: |-\n    - op: add\n      path: /metadata/annotations/"+
+				"internal.config.kubernetes.io~1needsHashSuffix\n      value: enabled\n", secret("a: b")), true},
+		} {
+			require.Equal(t, tc.renames, writersOf(t, tc.files).Names, name)
+		}
 	})
 	t.Run("a previous identity may write any field", func(t *testing.T) {
-		previous := "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n" +
-			"    internal.config.kubernetes.io/previousNamespaces: legacy\n    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
-		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  namespace: prod\n" + previous
-		hash := "configMapGenerator:\n- name: cfg\n  literals: [A=b]\n"
-		svc := map[string]string{"o/svc.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: own\n"}
-		for name, tc := range map[string]struct {
-			files map[string]string
-			any   bool
-		}{
-			"a source": {files: with(hash, map[string]string{
-				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
-			}), any: true},
-			// Kustomize flattens the list before it resolves references.
-			"an item of a list": {files: with(hash, map[string]string{
-				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
-				"base/sa.yaml":            "apiVersion: v1\nkind: ServiceAccountList\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
-			}), any: true},
-			"a chart's object": {files: helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n"+hash, map[string]string{
-				"o/charts/web/templates/sa.yaml": sa, "o/svc.yaml": svc["o/svc.yaml"],
-			}), any: true},
-			"a generator's data only": {files: with("configMapGenerator:\n- name: cfg\n  files: [sa.yaml]\n", map[string]string{
-				"o/sa.yaml": sa,
-			})},
-			"a generator's data also listed as a resource": {files: with("configMapGenerator:\n- name: cfg\n  files: [../base/sa.yaml]\n", map[string]string{
-				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": sa,
-			}), any: true},
-			// Kustomize reads the kind as decoded, an alias resolved.
-			"an item of a list whose kind is an alias": {files: with(hash, map[string]string{
-				"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n",
-				"base/sa.yaml": "apiVersion: v1\nmetadata:\n  name: l\n  annotations: {note: &k ServiceAccountList}\nkind: *k\nitems:\n- " +
-					strings.ReplaceAll(sa, "\n", "\n  "),
-			}), any: true},
-			// Kustomize flattens only a kind ending in List.
-			"items of a custom resource": {files: with(hash, map[string]string{
-				"base/kustomization.yaml": "resources: [deploy.yaml, bundle.yaml]\n",
-				"base/bundle.yaml":        "apiVersion: example.com/v1\nkind: Bundle\nmetadata:\n  name: b\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
-			})},
-			// Helm's generated marker is in Kustomize's domain, and declares no previous identity.
-			"a chart without one": {files: helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n"+hash, svc)},
-		} {
-			kind := "Deployment"
-			if _, chart := tc.files["o/charts/web/Chart.yaml"]; chart {
-				kind = "Service" // the chart's Deployment has no source to write
-			}
-			require.Equal(t, tc.any, objectOf(t, tc.files, kind).Writers.Any, name)
-		}
-		// Kustomize resolves the subject under the previous namespace and
-		// rewrites it, with no namespace transformer.
+		sa := "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: sa\n  namespace: prod\n  annotations:\n" +
+			"    internal.config.kubernetes.io/previousNames: old\n    internal.config.kubernetes.io/previousNamespaces: legacy\n" +
+			"    internal.config.kubernetes.io/previousKinds: ServiceAccount\n"
+		// Kustomize resolves the subject under the previous identity and
+		// rewrites its namespace, with no transformer.
 		files := with("", map[string]string{
 			"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml, rb.yaml]\n", "base/sa.yaml": sa,
 			"base/rb.yaml": "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: rb\n" +
@@ -3716,6 +3585,21 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 				require.True(t, d.Kustomize.Writers.Any, "the subject's namespace was rewritten")
 			}
 		}
+		// Kustomize flattens a list before it resolves references; an alias
+		// on the way is not read, and counts.
+		for name, list := range map[string]string{
+			"an item of a list": "apiVersion: v1\nkind: ServiceAccountList\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
+			"an aliased item":   "apiVersion: v1\nkind: List\nspare: &s {apiVersion: v1, kind: ServiceAccount, metadata: {name: s}}\nitems:\n- *s\n",
+		} {
+			files := with("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": list})
+			require.True(t, writersOf(t, files).Any, name)
+		}
+		// A chart's object declares one too; the chart's own Deployment has no
+		// source to write.
+		chart := helmTree("resources: [svc.yaml]\nhelmCharts:\n  - name: web\n    releaseName: r\n", map[string]string{
+			"o/charts/web/templates/sa.yaml": sa, "o/svc.yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: own\n",
+		})
+		require.True(t, objectOf(t, chart, "Service").Writers.Any, "a chart's object")
 	})
 
 	t.Run("transformers that write any field", func(t *testing.T) {

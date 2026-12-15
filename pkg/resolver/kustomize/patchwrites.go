@@ -940,7 +940,7 @@ func writtenField(m *yaml.Node, key string) string {
 // another mapping's fields in.
 func unfollowed(m *yaml.Node) bool {
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if key := m.Content[i]; strings.HasPrefix(key.Value, "$") || key.Tag == mergeTag || key.Value == mergeKey {
+		if key := m.Content[i]; strings.HasPrefix(key.Value, "$") || key.Tag == mergeTag || key.Value == "<<" {
 			return true
 		}
 	}

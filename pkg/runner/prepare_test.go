@@ -1261,31 +1261,6 @@ func TestKustomizeBadKustomizationDoesNotStopOtherRoots(t *testing.T) {
 		"the bad root's files are scanned as written")
 }
 
-// TestKustomizeMappingPanicDoesNotStopOtherRoots: a panic while mapping one
-// root's objects fails that root like a render error, and the scan goes on.
-func TestKustomizeMappingPanicDoesNotStopOtherRoots(t *testing.T) {
-	defer kustomize.SetMapObjectHookForTest(func(name string) {
-		if name == "boom" {
-			panic("mapping defect")
-		}
-	})()
-	run := runKustomize(t, map[string]string{
-		"a/kustomization.yaml":    "resources: [deploy.yaml]\n",
-		"a/deploy.yaml":           kustomizeDeployment,
-		"boom/kustomization.yaml": "resources: [deploy.yaml]\n",
-		"boom/deploy.yaml":        strings.Replace(kustomizeDeployment, "name: web", "name: boom", 1),
-		"z/kustomization.yaml":    "resources: [deploy.yaml]\n",
-		"z/deploy.yaml":           kustomizeDeployment,
-	}, []string{"a", "boom", "z"}, kustomizeOptions{})
-	var roots []string
-	for _, f := range run.storedRendered() {
-		roots = append(roots, f.RenderRoot)
-	}
-	require.ElementsMatch(t, []string{"a", "z"}, roots, "the roots around the panicking one render")
-	require.Equal(t, []string{"boom/deploy.yaml", "boom/kustomization.yaml"}, run.keptPaths(),
-		"the panicking root's files are scanned as written")
-}
-
 // TestKustomizeConsumesOnlyWhatTheRenderDelivered: a file is dropped from the raw
 // scan only when a successful render delivered what it holds. A file shared with
 // a root that did not render is scanned as written, and a manifest the render

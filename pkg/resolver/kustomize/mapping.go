@@ -87,7 +87,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
-	r.readSources(g, res)
+	r.readSources(g, res, mode)
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -102,9 +102,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if err := r.assignResourceIDs(res, m.Resources(), expired); err != nil {
 		return err
 	}
-	objects := &model.KustomizeObjects{
-		Objects: make([]model.KustomizeObject, 0, len(res.Documents)), Renames: r.renameForms(g),
-	}
+	objects := &model.KustomizeObjects{Objects: make([]model.KustomizeObject, 0, len(res.Documents))}
 	for i := range res.Documents {
 		attribution := res.Documents[i].Kustomize
 		objects.Objects = append(objects.Objects, model.KustomizeObject{
@@ -121,59 +119,30 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	return nil
 }
 
-// renameForms returns how the render may have renamed objects, nil when
-// unknown.
-func (r *Renderer) renameForms(g *loadGraph) *model.KustomizeRenames {
-	if r.renderRenames(g).Any {
-		return nil
-	}
-	forms := *g.renameForms
-	return &forms
-}
-
 // readSources records what the resources the render loads, and the objects
 // of the charts it inflated, declare beyond what renderRenames reads: a
 // previous identity, under which Kustomize resolves references and may
-// rewrite any of them, a subject's namespace as well as a name, even for an
-// object it then drops; and a hash of an object's name.
-func (r *Renderer) readSources(g *loadGraph, res *Result) {
-	var previous, hashes bool
-	for _, p := range r.resourceFiles(g, res) {
+// rewrite any of them, a subject's namespace as well as a name; and a hash of
+// an object's name. A kustomization that may rename beyond affixes (mode)
+// may also add that hash, by a patch or a transformer.
+func (r *Renderer) readSources(g *loadGraph, res *Result, mode renameMode) {
+	hashes := mode == renameAny
+	for _, p := range res.Reads {
+		if _, kust := r.Kustomization(p); kust {
+			continue
+		}
 		for _, d := range r.sourceDocuments(p) {
-			previous, hashes = previous || d.previous, hashes || d.hashes
+			g.previousIdentity, hashes = g.previousIdentity || d.previous, hashes || d.hashes
 		}
 	}
 	for _, manifest := range res.inflated {
 		nodes, failed := decodeSource(manifest)
-		previous = previous || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
+		g.previousIdentity = g.previousIdentity || failed || slices.ContainsFunc(nodes, declaresPreviousIdentity)
 		hashes = hashes || failed || slices.ContainsFunc(nodes, declaresHash)
 	}
-	g.previousIdentity = previous
 	if hashes && !r.renderRenames(g).Any {
-		g.renames.Names, g.renameForms.Hashes = true, true
+		g.renames.Names = true
 	}
-}
-
-// resourceFiles returns the files the render read that are not
-// kustomizations, leaving out one read only as a generator's data unless an
-// entry also lists it or a load is unproven.
-func (r *Renderer) resourceFiles(g *loadGraph, res *Result) []string {
-	listed := map[string]bool{}
-	for _, files := range g.listed {
-		for _, f := range files {
-			listed[f] = true
-		}
-	}
-	data := r.GeneratorInputs(res.Reads, res.LoadedDirs)
-	var out []string
-	for _, p := range res.Reads {
-		_, kust := r.Kustomization(p)
-		_, generated := data[p]
-		if !kust && (!generated || listed[p] || len(g.unproven) > 0) {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 type mappingKey struct {
@@ -354,15 +323,9 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 }
 
 // mapObjectHook, set only by tests, runs before each rendered object is
-// mapped: it stands in for a panic in mapping that no known input causes.
+// mapped, with its rendered name: it stands in for a panic in mapping that no
+// known input causes.
 var mapObjectHook atomic.Pointer[func(name string)]
-
-// SetMapObjectHookForTest makes f run before each rendered object is mapped,
-// with the object's rendered name, until restore is called. Tests only.
-func SetMapObjectHookForTest(f func(name string)) (restore func()) {
-	mapObjectHook.Store(&f)
-	return func() { mapObjectHook.Store(nil) }
-}
 
 func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph, mode renameMode) (model.ResolvedHelm, bool) {
 	if hook := mapObjectHook.Load(); hook != nil {
@@ -511,32 +474,22 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 
 // renderRenames returns what the kustomizations of the whole render may rename,
 // computed once per render: Names and Namespaces from any of them, and Any when
-// one cannot be read. It also records how names may change (g.renameForms):
-// by the affixes of a kustomization, which every name it renames begins or
-// ends with, or by a generator's hash.
+// one cannot be read.
 func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 	if g.renamesKnown {
 		return g.renames
 	}
 	g.renamesKnown = true
-	forms := &model.KustomizeRenames{}
 	for p := range g.kusts {
 		k, ok := r.Kustomization(p)
 		if !ok {
 			g.renames = model.KustomizeWriters{Any: true}
 			return g.renames
 		}
-		if k.NamePrefix != "" {
-			forms.Prefixes = append(forms.Prefixes, k.NamePrefix)
-		}
-		if k.NameSuffix != "" {
-			forms.Suffixes = append(forms.Suffixes, k.NameSuffix)
-		}
-		forms.Hashes = forms.Hashes || generatorsHash(k) || k.CommonAnnotations[needsHashAnnotation] == hashEnabled
-		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
+		kw := kustomizationWriters(k, false)
+		g.renames.Names = g.renames.Names || kw.Names
+		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
 	}
-	g.renames.Names = len(forms.Prefixes) > 0 || len(forms.Suffixes) > 0 || forms.Hashes
-	g.renameForms = forms
 	return g.renames
 }
 
@@ -551,6 +504,11 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	w := model.KustomizeWriters{
 		Images:   len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas: len(k.Replicas) > 0,
+		// A hash of a generated name, or of the names commonAnnotations ask
+		// to hash, renames what refers to them.
+		Names: k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
+			k.CommonAnnotations[needsHashAnnotation] == hashEnabled,
+		Namespaces: k.Namespace != "",
 		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
 			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
 	}
@@ -837,7 +795,7 @@ func generatedAs(name, n string, hashOff bool) bool {
 	if hashOff {
 		return name == n
 	}
-	return name != n && model.KustomizeHashSuffix.ReplaceAllString(name, "") == n
+	return name != n && hashSuffix.ReplaceAllString(name, "") == n
 }
 
 // generatorArgs returns the ConfigMap and Secret generators of genKind

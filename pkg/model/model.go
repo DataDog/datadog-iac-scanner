@@ -1365,35 +1365,6 @@ type KustomizeAttribution struct {
 // KustomizeObjects indexes the objects emitted by one render.
 type KustomizeObjects struct {
 	Objects []KustomizeObject
-	// Renames is how the render may have renamed objects, emitted or not.
-	Renames *KustomizeRenames
-}
-
-// KustomizeRenames is how a render may have renamed objects when nothing
-// writes any field: by the name prefixes and suffixes of its kustomizations,
-// or by a generator's hash. (A previous identity a source declares may write
-// any field.) Kustomize rewrites a name reference only to the new name of a
-// renamed object, including one it then drops as local configuration, so the
-// forms are read from the render's inputs, not from the objects it emits.
-type KustomizeRenames struct {
-	Prefixes, Suffixes []string
-	Hashes             bool
-}
-
-// KustomizeHashSuffix is the content hash Kustomize appends to the name of a
-// generated object.
-var KustomizeHashSuffix = regexp.MustCompile(`-[2456789bcdfghkmt]{10}$`)
-
-// MayBeRenamedTo reports whether a name reference holding name may have been
-// rewritten to it; an unknown render may have rewritten any.
-func (o *KustomizeObjects) MayBeRenamedTo(name string) bool {
-	if o == nil || o.Renames == nil {
-		return true
-	}
-	r := o.Renames
-	return r.Hashes && KustomizeHashSuffix.MatchString(name) ||
-		slices.ContainsFunc(r.Prefixes, func(p string) bool { return strings.HasPrefix(name, p) }) ||
-		slices.ContainsFunc(r.Suffixes, func(s string) bool { return strings.HasSuffix(name, s) })
 }
 
 // KustomizeObject is an object in a rendered Kustomize result.
