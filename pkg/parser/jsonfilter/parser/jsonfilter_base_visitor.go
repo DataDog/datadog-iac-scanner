@@ -36,6 +36,10 @@ func (v *BaseJSONFilterVisitor) VisitExp(ctx *ExpContext) interface{} {
 	return v.VisitChildren(ctx)
 }
 
+func (v *BaseJSONFilterVisitor) VisitRegex(ctx *RegexContext) interface{} {
+	return v.VisitChildren(ctx)
+}
+
 func (v *BaseJSONFilterVisitor) VisitSelector(ctx *SelectorContext) interface{} {
 	return v.VisitChildren(ctx)
 }
