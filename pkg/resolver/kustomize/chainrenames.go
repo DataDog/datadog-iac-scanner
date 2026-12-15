@@ -144,7 +144,7 @@ func eachField(m *yaml.Node, seen map[*yaml.Node]bool, visit func(key, value *ya
 		if key == nil || value == nil {
 			continue
 		}
-		if key.Tag != mergeTag && key.Value != "<<" {
+		if key.Tag != mergeTag && key.Value != mergeKey {
 			visit(key, value)
 			continue
 		}

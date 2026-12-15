@@ -31,6 +31,7 @@ const (
 	nullTag       = "!!null"
 	strTag        = "!!str"
 	mergeTag      = "!!merge"
+	mergeKey      = "<<"
 	opAdd         = "add"
 	opTest        = "test"
 	opMove        = "move"
