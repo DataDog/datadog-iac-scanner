@@ -453,7 +453,7 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
 // above a source, may write: their patches aside when patchesApart, and their
-// images and replicas aside when followed. An unproven chain, or
+// images, replicas, labels and annotations aside when followed. An unproven chain, or
 // a source loaded through several, may be written by anything. Names and
 // namespaces are also written from outside the chain: a generator's hash or a
 // rename in a sibling base rewrites the references to it from every object the
@@ -470,6 +470,7 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 		}
 		kw := kustomizationWriters(k, patchesApart)
 		kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
+		kw.Metadata = kw.Metadata && !followed.metadata
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas

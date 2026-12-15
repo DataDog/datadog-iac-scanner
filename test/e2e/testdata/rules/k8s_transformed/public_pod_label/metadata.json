@@ -1,0 +1,14 @@
+{
+  "id": "kubernetes-public-pod-label",
+  "legacyId": "4d8e2a61-3c9b-4f7a-b1e5-8a2c6f0d9e13",
+  "queryName": "Pod template labeled public",
+  "severity": "LOW",
+  "category": "Insecure Configurations",
+  "descriptionText": "A Deployment's pods should not carry the exposure label set to public.",
+  "descriptionUrl": "https://docs.datadoghq.com/security/code_security/iac_security/iac_rules/k8s/kubernetes-public-pod-label",
+  "platform": "Kubernetes",
+  "descriptionID": "4d8e2a61",
+  "cwe": "269",
+  "providerUrl": "https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/",
+  "cloudProvider": ""
+}
