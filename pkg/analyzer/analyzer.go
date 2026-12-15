@@ -160,6 +160,8 @@ type Analyzer struct {
 	GitIgnoreFileName string
 	ExcludeGitIgnore  bool
 	MaxFileSize       int
+	// Skip, when set, leaves out of the analysis the files it reports, without excluding them.
+	Skip func(path string) bool
 	// PlanDir holds the files MaxFileSize does not apply to.
 	PlanDir    *model.PlanDir
 	NumWorkers int
@@ -501,6 +503,9 @@ func Analyze(ctx context.Context, a *Analyzer) (model.AnalyzedPaths, error) {
 			}
 
 			if !a.CollectKustomizeRoots && skipByScope(path, trimmedPath) {
+				return nil
+			}
+			if a.Skip != nil && a.Skip(path) {
 				return nil
 			}
 

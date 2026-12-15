@@ -54,7 +54,7 @@ func TestValidatePatchesStrategicMerge(t *testing.T) {
 		"github.com/org/repo/p.yaml":    false,
 	} {
 		k := &types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{types.PatchStrategicMerge(entry)}} //nolint:staticcheck // legacy field under test
-		if got := validatePaths(k) == nil; got != want {
+		if got := validatePaths(k, refsOf(k)) == nil; got != want {
 			t.Errorf("%q: accepted %v", entry, got)
 		}
 	}
@@ -70,7 +70,7 @@ func TestSingleLineInlinePatchRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded, err := decodeKustomization([]byte(k))
-	if err != nil || validateKustomization(decoded) != nil {
+	if err != nil || validateKustomization(decoded, refsOf(decoded)) != nil {
 		t.Fatalf("refused: %v", err)
 	}
 	m, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fs, "/app")

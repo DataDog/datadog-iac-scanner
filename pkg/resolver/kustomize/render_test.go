@@ -29,6 +29,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
@@ -1939,7 +1940,8 @@ func TestPlan(t *testing.T) {
 	files := baseTree()
 	files["overlays/staging/kustomization.yaml"] = "namePrefix: stg-\nresources:\n  - ../dev\n"
 	files["lone/kustomization.yaml"] = "resources: []\n"
-	files["chart/kustomization.yaml"] = "resources: []\n"
+	files["chart/kustomization.yaml"] = "resources:\n  - ../chart-base\n"
+	files["chart-base/kustomization.yaml"] = "resources: []\n"
 	files["remote/kustomization.yaml"] = "resources:\n  - ../nested\n"
 	files["nested/kustomization.yaml"] = "resources:\n  - https://example.invalid/x\n"
 	files["cycle-a/kustomization.yaml"] = "resources:\n  - ../cycle-b\n"
@@ -1954,6 +1956,11 @@ func TestPlan(t *testing.T) {
 	}
 	want := map[string]string{
 		"overlays/staging": "", "overlays/prod": "", "lone": "", "remote": ReasonPlanSkip, "selfcycle": ReasonPlanSkip,
+		// A cycle nothing else references is planned once, from its first
+		// member, so that it is left to the raw scan.
+		"cycle-a": ReasonPlanSkip,
+		// Only a chart references it, and no render reaches it.
+		"chart-base": ReasonPlanSkip,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
@@ -1965,6 +1972,91 @@ func TestPlan(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPlanFragmentsOfUnrenderedRoots(t *testing.T) {
+	files := map[string]string{
+		// Kustomize's file loader reads a patch named with an @, which the
+		// render refuses, and a patch named by its absolute path.
+		"refused/kustomization.yaml": "resources: [deployment.yaml]\npatches:\n  - path: patch@v1.yaml\n" +
+			"  - path: ABS/abs.yaml\n  - path: https://example.invalid/remote.yaml\n",
+		"refused/deployment.yaml": "kind: Deployment\n",
+		"refused/patch@v1.yaml":   "kind: Deployment\n",
+		"refused/abs.yaml":        "kind: Deployment\n",
+		// No root reaches a cycle nothing else references.
+		"cycle-a/kustomization.yaml": "resources: [../cycle-b]\npatches:\n  - path: a.yaml\n",
+		"cycle-a/a.yaml":             "kind: Deployment\n",
+		"cycle-b/kustomization.yaml": "resources: [../cycle-a]\npatches:\n  - path: b.yaml\n",
+		"cycle-b/b.yaml":             "kind: Deployment\n",
+	}
+	dir := writeTree(t, files)
+	// The absolute path is only known once the tree is written.
+	k := strings.ReplaceAll(files["refused/kustomization.yaml"], "ABS", filepath.ToSlash(filepath.Join(dir, "refused")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "refused", "kustomization.yaml"), []byte(k), 0o600))
+	r := NewRenderer(nil, dir, 5<<20)
+	dirs := []string{filepath.Join(dir, "refused"), filepath.Join(dir, "cycle-a"), filepath.Join(dir, "cycle-b")}
+	roots := mustPlan(t, dirs, nil, r.BoundedRead(), r.Canonical)
+	got := map[string][]string{}
+	for _, r := range roots {
+		rel, _ := filepath.Rel(dir, r.Dir)
+		require.Equal(t, ReasonPlanSkip, r.Skip, rel)
+		var fragments []string
+		for f := range r.Fragments {
+			frel, _ := filepath.Rel(dir, f)
+			fragments = append(fragments, filepath.ToSlash(frel))
+		}
+		sort.Strings(fragments)
+		got[filepath.ToSlash(rel)] = fragments
+	}
+	require.Equal(t, map[string][]string{
+		"refused": {"refused/abs.yaml", "refused/patch@v1.yaml"},
+		"cycle-a": {"cycle-a/a.yaml", "cycle-b/b.yaml"},
+	}, got)
+}
+
+func TestPlanRecordsUndecodableDirectoriesOfAnUnrenderedRoot(t *testing.T) {
+	dir, roots := planTree(t, map[string]string{
+		"head/kustomization.yaml":  "resources: [../child, https://example.invalid/x.yaml]\n",
+		"child/kustomization.yaml": "resorces: [x.yaml]\n",
+	})
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	// Closure has no node for a kustomization Kustomize cannot decode.
+	require.NotContains(t, roots[0].Closure, filepath.Join(dir, "child"))
+	require.Contains(t, roots[0].Undecoded, filepath.Join(dir, "child"))
+}
+
+func TestPlanRecordsUnreadableDirectoriesOfSkippedRoots(t *testing.T) {
+	// "broken" is not valid YAML: it has no node in a closure, whether a chart
+	// chain or a refused root walks to it.
+	dir, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../top]\n",
+		"top/kustomization.yaml":    "resources: [../broken]\n",
+		"broken/kustomization.yaml": "resources: [unclosed\n",
+		"root/kustomization.yaml":   "resources: [../broken, https://example.invalid/x.yaml]\n",
+	}, "chart")
+	require.Len(t, roots, 2)
+	for _, r := range roots {
+		require.Equal(t, ReasonPlanSkip, r.Skip, r.Dir)
+		require.NotContains(t, r.Closure, filepath.Join(dir, "broken"), r.Dir)
+		require.Contains(t, r.Undecoded, filepath.Join(dir, "broken"), r.Dir)
+	}
+}
+
+func TestPlanChainOnlyAChartEntersIsPlannedOnce(t *testing.T) {
+	// The names sort leaf first, so planning in name order would plan every
+	// node of the chain and keep the nodes below each once more.
+	_, roots := planTree(t, map[string]string{
+		"chart/kustomization.yaml":  "resources: [../c-top]\n",
+		"c-top/kustomization.yaml":  "resources: [../b-mid]\n",
+		"b-mid/kustomization.yaml":  "resources: [../a-leaf]\n",
+		"a-leaf/kustomization.yaml": "resources: [deployment.yaml]\n",
+		"a-leaf/deployment.yaml":    "kind: Deployment\n",
+	}, "chart")
+	require.Len(t, roots, 1)
+	require.Equal(t, ReasonPlanSkip, roots[0].Skip)
+	require.True(t, strings.HasSuffix(roots[0].Dir, "c-top"), roots[0].Dir)
+	require.Len(t, roots[0].Closure, 3)
 }
 
 func TestPlanRefusedClosureContinuesThroughLocalChildren(t *testing.T) {
@@ -3245,15 +3337,79 @@ func TestPlanRefusedKustomizationEdgesUseKustomizeDecoding(t *testing.T) {
 // source attribution.
 func writersOf(t *testing.T, files map[string]string) model.KustomizeWriters {
 	t.Helper()
+	return deploymentOf(t, files).Writers
+}
+
+// deploymentOf renders files from o and returns the Deployment's attribution.
+func deploymentOf(t *testing.T, files map[string]string) *model.KustomizeAttribution {
+	t.Helper()
+	return objectOf(t, files, "Deployment")
+}
+
+// objectOf renders files from o and returns the attribution of the object of
+// kind.
+func objectOf(t *testing.T, files map[string]string, kind string) *model.KustomizeAttribution {
+	t.Helper()
 	res, err := render(t, writeTree(t, files), "o")
 	require.NoError(t, err)
 	for _, d := range res.Documents {
-		if d.Kustomize.Kind == "Deployment" {
-			return d.Kustomize.Writers
+		if d.Kustomize.Kind == kind {
+			return d.Kustomize
 		}
 	}
-	t.Fatal("no Deployment rendered")
-	return model.KustomizeWriters{}
+	t.Fatalf("no %s rendered", kind)
+	return nil
+}
+
+// patchedNodes describes the nodes the patches of a write, as
+// "path kind file:line", the file relative to its directory's parent.
+func patchedNodes(a *model.KustomizeAttribution) []string {
+	if a.Patches == nil {
+		return nil
+	}
+	kinds := map[model.KustomizePatchNodeKind]string{model.PatchMerge: "merge", model.PatchSet: "set", model.PatchOpaque: "opaque"}
+	out := []string{}
+	for _, n := range a.Patches.Nodes {
+		where := filepath.Base(filepath.Dir(n.File)) + "/" + filepath.Base(n.File)
+		root := ""
+		if n.Root {
+			root = " root"
+		}
+		out = append(out, fmt.Sprintf("%s %s %s:%d%s", describeSteps(n.Path), kinds[n.Kind], where, n.Line, root))
+	}
+	return out
+}
+
+// reorderedLists describes the lists the patches of a may have reordered.
+func reorderedLists(a *model.KustomizeAttribution) []string {
+	out := []string{}
+	for _, list := range a.Patches.Reordered {
+		out = append(out, describeSteps(list.Path))
+	}
+	return out
+}
+
+func describeSteps(steps []model.KustomizePatchStep) string {
+	var path []string
+	{
+		for _, step := range steps {
+			switch step.Kind {
+			case model.PatchKey:
+				path = append(path, step.Key)
+			case model.PatchIndex:
+				path = append(path, fmt.Sprintf("[%d]", step.Index))
+			case model.PatchName:
+				path = append(path, "[name="+step.Key+"]")
+			case model.PatchAnyElement:
+				path = append(path, "[*]")
+			case model.PatchNumber:
+				path = append(path, "#"+step.Key)
+			case model.PatchElement:
+				path = append(path, fmt.Sprintf("[%d=%s]", step.Index, step.Key))
+			}
+		}
+	}
+	return strings.Join(path, ".")
 }
 
 // TestRenderWritersFollowTheChain: the transformers of the kustomizations
@@ -3277,15 +3433,21 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 
 	require.Equal(t, model.KustomizeWriters{}, writersOf(t, with("", nil)))
 
+	// Patches write only the nodes they hold, followed apart.
 	t.Run("json6902 patch", func(t *testing.T) {
-		w := writersOf(t, with("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/securityContext\n      value: {privileged: true}\n", nil))
-		require.True(t, w.Any)
+		a := deploymentOf(t, with("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/securityContext\n      value: {privileged: true}\n", nil))
+		require.Equal(t, model.KustomizeWriters{}, a.Writers)
+		require.Equal(t, []string{
+			"spec.template.spec.containers.[0=c].securityContext set o/kustomization.yaml:7 root",
+			"spec.template.spec.containers.[0=c].securityContext.privileged set o/kustomization.yaml:7 root",
+		}, patchedNodes(a))
 	})
 	t.Run("strategic merge patch file", func(t *testing.T) {
-		w := writersOf(t, with("patches:\n- path: fix.yaml\n", map[string]string{
+		a := deploymentOf(t, with("patches:\n- path: fix.yaml\n", map[string]string{
 			"o/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        securityContext:\n          privileged: true\n",
 		}))
-		require.True(t, w.Any)
+		require.Equal(t, model.KustomizeWriters{}, a.Writers)
+		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 root")
 	})
 	t.Run("replacements", func(t *testing.T) {
 		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
@@ -3299,7 +3461,8 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	})
 	t.Run("field transformers", func(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
-		require.Equal(t, model.KustomizeWriters{Images: true, Replicas: true, Names: true, Namespaces: true, Metadata: true}, w)
+		// The root's images and replicas entries are followed under its renames.
+		require.Equal(t, model.KustomizeWriters{Names: true, Namespaces: true, Metadata: true}, w)
 	})
 	t.Run("generators rename what refers to them", func(t *testing.T) {
 		for name, overlay := range map[string]string{
@@ -3329,7 +3492,11 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 			"base/kustomization.yaml": "resources: [deploy.yaml]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels\n      value: {x: y}\n",
 			"base/deploy.yaml":        identityDeployment,
 		}
-		require.True(t, writersOf(t, files).Any)
+		a := deploymentOf(t, files)
+		require.False(t, a.Writers.Any)
+		require.Equal(t, []string{
+			"metadata.labels set base/kustomization.yaml:7", "metadata.labels.x set base/kustomization.yaml:7",
+		}, patchedNodes(a), "a base's patch is not the root's")
 	})
 	t.Run("a sibling's generator or renames reach the references to it", func(t *testing.T) {
 		for name, tc := range map[string]struct {
@@ -4008,4 +4175,1188 @@ func indent(text, prefix string) string {
 		lines[i] = prefix + lines[i]
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// TestRenderPatchWritesKeepWhatOthersCannotChange: patches that cannot have
+// changed what another patch relies on leave it followed.
+func TestRenderPatchWritesKeepWhatOthersCannotChange(t *testing.T) {
+	smp := func(name, spec string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+	}
+	container := func(name string) string {
+		return "  template:\n    spec:\n      containers:\n      - name: " + name + "\n        image: x\n"
+	}
+	two := strings.Replace(identityDeployment, "        image: nginx\n", "        image: nginx\n      - name: d\n        image: nginx\n", 1)
+	labeled := strings.Replace(identityDeployment, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1)
+	for name, files := range map[string]map[string]string{
+		"strategic merges of two elements": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: c.yaml\n- path: d.yaml\n",
+			"base/deploy.yaml":     two, "o/c.yaml": smp("web", container("c")), "o/d.yaml": smp("web", container("d")),
+		},
+		"another object's strategic merge": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: other.yaml\n- target: {name: web}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/template/spec/containers/0\n      value: {name: c, image: y}\n",
+			"base/deploy.yaml": identityDeployment + "---\n" + strings.Replace(identityDeployment, "name: web", "name: other", 1),
+			"o/other.yaml":     smp("other", container("c")),
+		},
+		"labels of another kind": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Service}\n  patch: |-\n    - op: add\n" +
+				"      path: /metadata/labels\n      value: {x: y}\n- target: {labelSelector: app=web}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+			"base/deploy.yaml": labeled + "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: svc\n",
+		},
+		"a strategic merge above the list": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: c.yaml\n- path: replicas.yaml\n",
+			"o/c.yaml":             smp("web", container("c")), "o/replicas.yaml": smp("web", "  replicas: 2\n"),
+		},
+		"an apiVersion only read": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
+				"    - op: test\n      path: /apiVersion\n      value: apps/v1\n    - op: copy\n      from: /apiVersion\n" +
+				"      path: /spec/note\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, ok := files["base/deploy.yaml"]; !ok {
+				files["base/deploy.yaml"] = identityDeployment
+			}
+			files["base/kustomization.yaml"] = "resources: [deploy.yaml]\n"
+			a := deploymentOf(t, files)
+			require.False(t, a.Writers.Any)
+			require.NotNil(t, a.Patches)
+			require.NotEmpty(t, a.Patches.Nodes)
+			for _, n := range patchedNodes(a) {
+				require.NotContains(t, n, "containers opaque", n)
+			}
+		})
+	}
+}
+
+// TestRenderPatchWritesDistrustOtherMergeRules: a later strategic merge of a
+// list by other rules than the built-in schema's may move what an earlier
+// patch merged by keys, and a source giving a field its schema in a comment
+// merges by rules not followed.
+func TestRenderPatchWritesDistrustOtherMergeRules(t *testing.T) {
+	merge := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:CONTAINERS\n      - name: c\n        image: x\n"
+	a := deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n- path: two.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n", "base/deploy.yaml": identityDeployment,
+		"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1),
+		// It merges another list by keys too: that keeps only that list's.
+		"o/two.yaml": strings.Replace(merge, "CONTAINERS", " # {\"$openapi\":\"containers\"}", 1) +
+			"      volumes:\n      - name: v\n        emptyDir: {}\n",
+	})
+	require.Contains(t, patchedNodes(a), "spec.template.spec.containers opaque o/one.yaml:0 root")
+
+	a = deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        strings.Replace(identityDeployment, "      containers:\n", "      containers: # {\"$ref\": \"#/definitions/x\"}\n", 1),
+		"o/one.yaml":              strings.Replace(merge, "CONTAINERS", "", 1),
+	})
+	require.Nil(t, a.Patches)
+	require.True(t, a.Writers.Any)
+
+	// A schema comment may state an extension directly.
+	a = deploymentOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: one.yaml\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n", "base/deploy.yaml": identityDeployment,
+		"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1) +
+			"      # {\"x-kubernetes-patch-merge-key\": \"image\"}\n      initContainers:\n      - name: i\n        image: x\n",
+	})
+	require.Contains(t, patchedNodes(a), "spec.template.spec.initContainers opaque o/one.yaml:0 root")
+
+	// Only a comment of the object's own document counts, and only for a
+	// strategic merge, which merges by a schema.
+	commented := strings.Replace(identityDeployment, "      containers:\n", "      containers: # {\"$ref\": \"#/definitions/x\"}\n", 1)
+	for name, files := range map[string]map[string]string{
+		"a sibling holding a schema as data, and as a comment": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: one.yaml\n",
+			"base/deploy.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: schema\ndata: # {\"$ref\": \"#/definitions/x\"}\n" +
+				"  openapi: '{\"$ref\": \"#/definitions/x\"}'\n---\n" + identityDeployment,
+			"o/one.yaml": strings.Replace(merge, "CONTAINERS", "", 1),
+		},
+		"a comment giving no schema": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- path: one.yaml\n",
+			"base/deploy.yaml":     strings.Replace(identityDeployment, "      containers:\n", "      containers: # {}\n", 1),
+			"o/one.yaml":           strings.Replace(merge, "CONTAINERS", "", 1),
+		},
+		"a JSON patch": {
+			"o/kustomization.yaml": "resources: [../base]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n" +
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n",
+			"base/deploy.yaml": commented,
+		},
+	} {
+		files["base/kustomization.yaml"] = "resources: [deploy.yaml]\n"
+		a = deploymentOf(t, files)
+		require.NotNil(t, a.Patches, name)
+		require.NotEmpty(t, a.Patches.Nodes, name)
+	}
+}
+
+// TestRenderPatchWritesReplaceSchemalessLists: Kustomize merges no list of a
+// kind it has no schema of, as a custom resource: the patch's list replaces
+// the object's.
+func TestRenderPatchWritesReplaceSchemalessLists(t *testing.T) {
+	widget := "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: w\nspec:\n  items:\n  - name: a\n    size: 1\n"
+	a := objectOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- path: fix.yaml\n",
+		"base/kustomization.yaml": "resources: [widget.yaml]\n",
+		"base/widget.yaml":        widget,
+		"o/fix.yaml":              "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: w\nspec:\n  items:\n  - name: b\n",
+	}, "Widget")
+	require.Equal(t, []string{
+		"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.items set o/fix.yaml:7 root",
+		"spec.items.[0=b] set o/fix.yaml:7 root", "spec.items.[0=b].name set o/fix.yaml:7 root",
+	}, patchedNodes(a))
+}
+
+// TestRenderPatchWrites: the nodes recorded for an object are those of the
+// patches Kustomize applies to it, at the lines that hold them, and nothing
+// is followed where a patch's target or nodes cannot be told.
+// TestRenderPatchDeclarationsShareLines: a patch declared directly and through
+// a link is two sources of one file, which share its lines.
+func TestRenderPatchDeclarationsShareLines(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\npatches:\n- {path: ../shared/fix.yaml, target: {kind: Deployment}}\n- {path: link.yaml, target: {kind: Deployment}}\n",
+		"shared/fix.yaml":         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	if err := os.Symlink(filepath.FromSlash("../shared/fix.yaml"), filepath.Join(dir, "o", "link.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	sources := res.Documents[0].Kustomize.Patches.Sources
+	require.Len(t, sources, 2)
+	var lines [][]string
+	for _, src := range sources {
+		lines = append(lines, src.Lines)
+	}
+	require.NotEmpty(t, lines[0])
+	require.Same(t, &lines[0][0], &lines[1][0], "the declarations hold one copy of the lines")
+}
+
+func TestRenderPatchWrites(t *testing.T) {
+	labeled := strings.Replace(identityDeployment, "  name: web\n", "  name: web\n  labels: {app: web}\n", 1)
+	other := strings.Replace(identityDeployment, "name: web", "name: other", 1)
+	tree := func(overlay string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"o/kustomization.yaml":    "resources: [../base]\n" + overlay,
+			"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+			"base/deploy.yaml":        identityDeployment,
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	smp := func(spec string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n" + spec
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		// want are the nodes, or nil when patches are not followed: then
+		// any field may be written. reordered, when set, are the lists
+		// patches may have reordered.
+		want, reordered []string
+	}{
+		"a target selecting another kind": {
+			files: tree("patches:\n- target: {kind: Service}\n  patch: |-\n    - op: add\n      path: /spec/x\n      value: 1\n", nil),
+			want:  []string{},
+		},
+		"a strategic merge patch of another object": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "---\n" + other,
+				"o/fix.yaml":       strings.Replace(smp("  replicas: 2\n"), "name: web", "name: other", 1),
+			}),
+			want: []string{},
+		},
+		"a label selector on labels no transformer changes": {
+			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": labeled}),
+			want: []string{"spec.replicas set o/kustomization.yaml:7 root"},
+		},
+		"a label selector once a transformer changes labels": {
+			files: tree("commonLabels: {tier: web}\npatches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": labeled}),
+		},
+		"a label selector once a patch writes labels": {
+			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels/tier\n      value: web\n",
+				map[string]string{"base/deploy.yaml": labeled}),
+		},
+		"a directive": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
+				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        $patch: replace\n        image: x\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c] opaque o/fix.yaml:0 root",
+			},
+		},
+		"a null deletes": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: null\n")}),
+			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas opaque o/fix.yaml:0 root"},
+		},
+		"a quoted inline patch has no line": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: '[{\"op\": \"replace\", \"path\": \"/spec/replicas\", \"value\": 2}]'\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:0 root"},
+		},
+		"an appended element moves the list": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/-\n      value: {name: side, image: x}\n", nil),
+			want: []string{
+				"spec.template.spec.containers.[*] set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[*].name set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[*].image set o/kustomization.yaml:7 root",
+			},
+		},
+		"a removal": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/image\n", nil),
+			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 root"},
+		},
+		"legacy fields": {
+			files: tree("patchesStrategicMerge:\n- |-\n  "+strings.ReplaceAll(smp("  replicas: 2"), "\n", "\n  ")+"\n"+
+				"patchesJson6902:\n- target: {group: apps, version: v1, kind: Deployment, name: web}\n  path: ops.yaml\n",
+				map[string]string{"o/ops.yaml": "- op: replace\n  path: /spec/template/spec/containers/0/image\n  value: x\n"}),
+			want: []string{
+				"metadata merge o/kustomization.yaml:6 root", "spec merge o/kustomization.yaml:8 root", "spec.replicas set o/kustomization.yaml:9 root",
+				"spec.template.spec.containers.[0=c].image set o/ops.yaml:3 root",
+			},
+		},
+		"a position in a list of scalars": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/args/1\n      value: x\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a, b]\n"}),
+			want: []string{"spec.template.spec.containers.[0=c].args.#1 set o/kustomization.yaml:7 root"},
+		},
+		"a YAML merge key": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  <<: {replicas: 5}\n")}),
+			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec opaque o/fix.yaml:0 root"},
+		},
+		"an empty mapping merges nothing in": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  template: {}\n")}),
+			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root"},
+		},
+		"a list the schema replaces": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
+				"o/fix.yaml": smp("  template:\n    spec:\n      tolerations:\n      - key: a\n        operator: Exists\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.tolerations set o/fix.yaml:9 root",
+				"spec.template.spec.tolerations.[0] set o/fix.yaml:9 root", "spec.template.spec.tolerations.[0].key set o/fix.yaml:9 root",
+				"spec.template.spec.tolerations.[0].operator set o/fix.yaml:10 root",
+			},
+		},
+		"a list merged by another key than the name": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "        volumeMounts:\n        - {name: logs, mountPath: /l}\n        - {name: data, mountPath: /d}\n",
+				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        volumeMounts:\n" +
+					"        - mountPath: /d\n          readOnly: true\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
+				// kyaml moves the merged mount first: the rendered position counts.
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data] merge o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].mountPath set o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=data].readOnly set o/fix.yaml:12 root",
+			},
+			reordered: []string{"spec.template.spec.containers", "spec.template.spec.containers.[0=c].volumeMounts"},
+		},
+		"an alias": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: &n 2\n  minReadySeconds: *n\n")}),
+			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas set o/fix.yaml:6 root", "spec.minReadySeconds opaque o/fix.yaml:0 root"},
+		},
+		"a comment giving a field its schema": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": smp("  replicas: 2 # {\"$openapi\":\"replicas\"}\n")}),
+			want:  []string{"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.replicas opaque o/fix.yaml:0 root"},
+		},
+		"a comment giving the patch its schema": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{"o/fix.yaml": "{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}, " +
+				"spec: {template: {spec: {containers: [{name: c, image: x}]}}}} # {\"$openapi\":\"containers\"}\n"}),
+			want: []string{" opaque o/fix.yaml:0 root"},
+		},
+		"a test of a name before a write of the element": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n      path: /spec/template/spec/containers/0/name\n      value: c\n"+
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
+			want: []string{"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:10 root"},
+		},
+		"a replacement of a name": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: d\n"+
+				"    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: x\n", nil),
+			want: []string{
+				"spec.template.spec.containers.[0=d] opaque o/kustomization.yaml:0 root",
+				"spec.template.spec.containers.[0=d].name set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[0=d].image set o/kustomization.yaml:10 root",
+			},
+		},
+		"an annotation selector naming the transformations annotation": {
+			files: tree("patches:\n- target: {annotationSelector: '!alpha.config.kubernetes.io/transformations'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+		},
+		"an annotation selector on an annotation an author wrote": {
+			files: tree("patches:\n- target: {annotationSelector: 'config.kubernetes.io/local-config=false'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want:  []string{},
+		},
+		"an origin selector of a target of another kind": {
+			files: tree("patches:\n- target: {kind: Service, annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/x\n      value: 1\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want: []string{"spec.replicas set o/kustomization.yaml:12 root"},
+		},
+		"an annotation selector naming the origin annotation": {
+			files: tree("patches:\n- target: {annotationSelector: '!config.kubernetes.io/origin'}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+		},
+		"a position whose name another element has": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/env/0/value\n      value: x\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),
+			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 root"},
+		},
+		"a position another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, image: x}\n", nil),
+			want: []string{
+				"spec.template.spec.containers.#0.image set o/kustomization.yaml:7 root",
+				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 root",
+				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 root",
+				"spec.template.spec.containers.[0=side].image set o/kustomization.yaml:12 root",
+			},
+		},
+		"a JSON patch renaming an element": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: b\n", nil),
+			want: []string{
+				"spec.template.spec.containers.[0=b] opaque o/kustomization.yaml:0 root",
+				"spec.template.spec.containers.[0=b].name set o/kustomization.yaml:7 root",
+			},
+		},
+		"an element matched by another key than the name it gives": {
+			files: tree("patches:\n- path: fix.yaml\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "        volumeMounts:\n        - {name: data, mountPath: /d}\n",
+				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        volumeMounts:\n" +
+					"        - mountPath: /d\n          name: other\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=other] opaque o/fix.yaml:0 root",
+			},
+		},
+		"a label selector on labels its own patch changes": {
+			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /metadata/labels/app\n      value: new\n"+
+				"    - op: replace\n      path: /spec/replicas\n      value: 2\n", map[string]string{"base/deploy.yaml": labeled}),
+		},
+		"a JSON patch writing the apiVersion": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /apiVersion\n      value: apps/v1beta2\n", nil),
+		},
+		"a base's inline patch after a blank line": {
+			files: tree("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml]\npatches:\n- patch: |\n\n    apiVersion: apps/v1\n" +
+				"    kind: Deployment\n    metadata:\n      name: web\n    spec:\n      replicas: 2\n"}),
+			want: []string{"metadata merge base/kustomization.yaml:7", "spec merge base/kustomization.yaml:9", "spec.replicas set base/kustomization.yaml:10"},
+		},
+		"merge keys another patch changes": {
+			files: tree("patches:\n- path: fix.yaml\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /spec/template/spec/containers/0/volumeMounts/1/mountPath\n      value: /b\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "        volumeMounts:\n        - {name: a, mountPath: /b}\n        - {name: b, mountPath: /a}\n",
+				"o/fix.yaml": smp("  template:\n    spec:\n      containers:\n      - name: c\n        volumeMounts:\n" +
+					"        - mountPath: /a\n          readOnly: true\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].volumeMounts merge o/fix.yaml:10 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b] merge o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].mountPath set o/fix.yaml:11 root",
+				"spec.template.spec.containers.[0=c].volumeMounts.[0=b].readOnly set o/fix.yaml:12 root",
+				"spec.template.spec.containers.#0.volumeMounts.#1.mountPath set o/kustomization.yaml:8 root",
+				"spec.template.spec.containers.[0=c].volumeMounts opaque o/fix.yaml:0 root",
+			},
+		},
+		"a merge key of another list": {
+			files: tree("patches:\n- path: fix.yaml\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /spec/template/spec/volumes/0/name\n      value: w\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "      volumes:\n      - {name: v, emptyDir: {}}\n",
+				"o/fix.yaml":       smp("  template:\n    spec:\n      containers:\n      - name: c\n        image: x\n"),
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", "spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].image set o/fix.yaml:10 root",
+				"spec.template.spec.volumes.[0=w] opaque o/kustomization.yaml:0 root",
+				"spec.template.spec.volumes.[0=w].name set o/kustomization.yaml:8 root",
+			},
+		},
+		"a renaming kustomization": {
+			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:8 root"},
+		},
+		"a renaming kustomization over a source a list holds": {
+			files: tree("namePrefix: dev-\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": "apiVersion: v1\nkind: List\nitems:\n- " + strings.ReplaceAll(strings.TrimSuffix(identityDeployment, "\n"), "\n", "\n  ") + "\n"}),
+		},
+		"a targeted strategic merge patch of another apiVersion": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    apiVersion: apps/v2\n    kind: Deployment\n    metadata:\n      name: web\n    spec:\n      replicas: 2\n", nil),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := deploymentOf(t, tc.files)
+			if tc.want == nil {
+				require.Nil(t, a.Patches)
+				require.True(t, a.Writers.Any)
+				return
+			}
+			require.False(t, a.Writers.Any)
+			require.Equal(t, tc.want, patchedNodes(a))
+			if tc.reordered != nil {
+				require.Equal(t, tc.reordered, reorderedLists(a))
+			}
+		})
+	}
+}
+
+func TestRenderTransformerWrites(t *testing.T) {
+	twoContainers := identityDeployment + "      - name: d\n        image: nginx\n"
+	const image = "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:"
+	tree := func(overlay string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"o/kustomization.yaml":    "resources: [../base]\n" + overlay,
+			"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+			"base/deploy.yaml":        identityDeployment,
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		// want are the nodes, or nil when the transformers are not followed:
+		// the object's images and replicas may then have been written
+		// anywhere.
+		want []string
+	}{
+		"a new tag": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a digest": {
+			files: tree("images:\n- name: nginx\n  digest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a new name": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"a new name and tag are the entry": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n  newTag: \"1.2\"\n", nil),
+			want:  []string{image + "3 root"},
+		},
+		"an entry of another image": {
+			files: tree("images:\n- name: redis\n  newTag: \"1.2\"\n", nil),
+			want:  []string{},
+		},
+		"the last entry to change an image": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n- name: nginx\n  newTag: \"1.3\"\n", nil),
+			want:  []string{image + "6 root"},
+		},
+		"an entry matching what an earlier one wrote": {
+			files: tree("images:\n- name: nginx\n  newName: mirror/nginx\n- name: mirror/nginx\n  newTag: \"2\"\n", nil),
+			want:  []string{image + "6 root"},
+		},
+		"an entry that changes nothing after one that did": {
+			files: tree("images:\n- name: nginx\n  newTag: latest\n- name: nginx\n  newTag: latest\n", nil),
+			want:  []string{image + "4 root"},
+		},
+		"replicas": {
+			files: tree("replicas:\n- name: web\n  count: 3\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:4 root"},
+		},
+		"replicas of another object": {
+			files: tree("replicas:\n- name: other\n  count: 3\n", map[string]string{
+				"base/deploy.yaml": identityDeployment + "---\n" + strings.Replace(identityDeployment, "name: web", "name: other", 1),
+			}),
+			want: []string{},
+		},
+		"the last replicas entry of an object": {
+			files: tree("replicas:\n- name: web\n  count: 3\n- name: web\n  count: 4\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:6 root"},
+		},
+		"images and replicas": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\n", nil),
+			want:  []string{"spec.replicas set o/kustomization.yaml:7 root", image + "4 root"},
+		},
+		"images of a base": {
+			files: map[string]string{
+				"o/kustomization.yaml":    "resources: [../base]\n",
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+				"base/deploy.yaml":        identityDeployment,
+			},
+		},
+		"a legacy image tag": {
+			files: tree("imageTags:\n- name: nginx\n  newTag: \"1.2\"\n", nil),
+		},
+		"an image another patch writes too": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: nginx:2\n", nil),
+		},
+		"an image a patch writes and an entry sets back to the source's": {
+			// The entry is the last to write the image, without changing what
+			// the source holds: nothing tells it from the patch's write.
+			files: tree("images:\n- name: nginx\n  newTag: latest\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: nginx:1.2\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(identityDeployment, "image: nginx", "image: nginx:latest", 1)}),
+		},
+		"a patch of another field of the container": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- path: fix.yaml\n", map[string]string{
+				"o/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        securityContext: {privileged: true}\n",
+			}),
+			want: []string{
+				"metadata merge o/fix.yaml:3 root", "spec merge o/fix.yaml:5 root", "spec.template merge o/fix.yaml:6 root",
+				"spec.template.spec merge o/fix.yaml:7 root", "spec.template.spec.containers merge o/fix.yaml:8 root",
+				"spec.template.spec.containers.[0=c] merge o/fix.yaml:9 root", image + "4 root",
+				"spec.template.spec.containers.[0=c].name set o/fix.yaml:9 root",
+				"spec.template.spec.containers.[0=c].securityContext merge o/fix.yaml:10 root",
+				"spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:10 root",
+			},
+		},
+		"an entry of a name Kustomize cannot match, once a patch removed the image": {
+			files: tree("images:\n- name: nginx(\n  newTag: latest\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0/image\n", nil),
+			want:  []string{"spec.template.spec.containers.[0=c].image opaque o/kustomization.yaml:0 root"},
+		},
+		"an image a patch renames": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n", nil),
+		},
+		"two images the entry changes": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", map[string]string{"base/deploy.yaml": twoContainers}),
+			want: []string{
+				"spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root",
+				"spec.template.spec.containers.[1=d].image set o/kustomization.yaml:4 root",
+			},
+		},
+		"an element a patch removed": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: remove\n      path: /spec/template/spec/containers/0\n",
+				map[string]string{"base/deploy.yaml": twoContainers}),
+		},
+		"a source with an alias": {
+			files: tree("images:\n- name: nginx\n  newTag: \"1.2\"\n", map[string]string{
+				"base/deploy.yaml": strings.Replace(identityDeployment, "image: nginx", "image: &i nginx\n      - name: d\n        image: *i", 1),
+			}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := deploymentOf(t, tc.files)
+			if tc.want == nil {
+				require.True(t, a.Writers.Images || a.Writers.Replicas, "the images or replicas are among the writers")
+				return
+			}
+			require.False(t, a.Writers.Any)
+			require.False(t, a.Writers.Images)
+			require.False(t, a.Writers.Replicas)
+			got := patchedNodes(a)
+			slices.Sort(got)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRenderTransformerWritesLeaveThePatchesFollowed(t *testing.T) {
+	// A patch renames the image the entry would write: the entry's write is not
+	// told, so the images stay among the writers. The patch of another field
+	// keeps its line.
+	a := deploymentOf(t, map[string]string{
+		"o/kustomization.yaml": "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\npatches:\n" +
+			"- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: redis\n" +
+			"    - op: add\n      path: /spec/replicas\n      value: 2\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	require.False(t, a.Writers.Any)
+	require.True(t, a.Writers.Images)
+	require.False(t, a.Writers.Replicas)
+	require.NotNil(t, a.Patches)
+	require.Contains(t, patchedNodes(a), "spec.replicas set o/kustomization.yaml:13 root")
+	// Nothing of the entries is recorded.
+	require.NotContains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 root")
+}
+
+func TestRenderTransformerWritesOfSeveralObjectsInOneFile(t *testing.T) {
+	statefulSet := strings.NewReplacer("kind: Deployment", "kind: StatefulSet", "name: web", "name: db").Replace(identityDeployment)
+	files := map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: db\n  count: 3\n",
+		"base/kustomization.yaml": "resources: [objects.yaml]\n",
+		"base/objects.yaml":       identityDeployment + "---\n" + statefulSet,
+	}
+	const image = ".template.spec.containers.[0=c].image set o/kustomization.yaml:4 root"
+	require.Equal(t, []string{"spec" + image}, patchedNodes(deploymentOf(t, files)))
+	require.Equal(t, []string{"spec.replicas set o/kustomization.yaml:7 root", "spec" + image},
+		sortedCopy(patchedNodes(objectOf(t, files, "StatefulSet"))))
+}
+
+func sortedCopy(in []string) []string {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return out
+}
+
+func TestImageEntryLine(t *testing.T) {
+	entry := func(text string) *yaml.Node {
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(text), &doc))
+		return doc.Content[0]
+	}
+	const digest = "@sha256:0123456789abcdef"
+	for name, tc := range map[string]struct {
+		yaml          string
+		image         types.Image
+		before, after string
+		line          int
+	}{
+		"a tag":                       {"name: nginx\nnewTag: a\n", types.Image{NewTag: "a"}, "nginx", "nginx:a", 2},
+		"a tag of a name with a port": {"name: r:5000/nginx\nnewTag: a\n", types.Image{NewTag: "a"}, "r:5000/nginx", "r:5000/nginx:a", 2},
+		"a tag, the digest kept":      {"name: nginx\nnewTag: latest\n", types.Image{NewTag: "latest"}, "nginx:stable" + digest, "nginx:latest" + digest, 2},
+		"a digest":                    {"name: nginx\ndigest: sha256:1\n", types.Image{Digest: "sha256:1"}, "nginx:a", "nginx@sha256:1", 2},
+		"a new name":                  {"name: nginx\nnewName: m/nginx\n", types.Image{NewName: "m/nginx"}, "nginx:a", "m/nginx:a", 2},
+		"a new name, the digest kept": {"name: nginx\nnewName: m/nginx\n", types.Image{NewName: "m/nginx"}, "nginx" + digest, "m/nginx" + digest, 2},
+		"a name and a tag":            {"name: nginx\nnewName: m/nginx\nnewTag: a\n", types.Image{NewName: "m/nginx", NewTag: "a"}, "nginx", "m/nginx:a", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := imageEntryLine(entry(tc.yaml), &tc.image, tc.before, tc.after)
+			require.NotNil(t, got)
+			require.Equal(t, tc.line, got.Line)
+		})
+	}
+}
+
+func TestUniqueNames(t *testing.T) {
+	list := []any{
+		map[string]any{"name": "a"}, map[string]any{"name": "b"}, map[string]any{"name": "a"}, map[string]any{}, "x",
+		map[string]any{"name": ""}, map[string]any{"name": ""},
+	}
+	require.Equal(t, []string{"", "b", "", "", "", "", ""}, uniqueNames(list))
+}
+
+func TestRenderDropsTheDecodedDocumentsOfARender(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+		"base/deploy.yaml":        identityDeployment,
+	})
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Documents)
+	require.Empty(t, r.nodes, "the documents decoded for one render are not kept for the next")
+}
+
+func TestRenderTransformerWritesOfObjectsWithoutImages(t *testing.T) {
+	crd := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: things.example.com\n" +
+		"spec:\n  containers:\n  - name: c\n    image: nginx\n"
+	config := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  image: nginx\n"
+	files := map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+		"base/kustomization.yaml": "resources: [objects.yaml]\n",
+		"base/objects.yaml":       crd + "---\n" + config,
+	}
+	// The images transformer leaves a custom resource definition alone, and
+	// an object without an image is not written: both are followed, with no
+	// node.
+	for _, kind := range []string{"CustomResourceDefinition", "ConfigMap"} {
+		a := objectOf(t, files, kind)
+		require.False(t, a.Writers.Any, kind)
+		require.False(t, a.Writers.Images, kind)
+		require.Empty(t, patchedNodes(a), kind)
+	}
+}
+
+func TestRenderTransformerWritesKeepImagesApart(t *testing.T) {
+	// Two images whose paths print alike are two writes.
+	resource := "apiVersion: example.com/v1\nkind: Thing\nmetadata:\n  name: web\nspec:\n" +
+		"  \"x 0} {0 y\":\n    containers:\n    - name: a\n      image: nginx\n" +
+		"  x:\n    y:\n      containers:\n      - name: b\n        image: nginx\n"
+	a := objectOf(t, map[string]string{
+		"o/kustomization.yaml":    "resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n",
+		"base/kustomization.yaml": "resources: [thing.yaml]\n",
+		"base/thing.yaml":         resource,
+	}, "Thing")
+	require.False(t, a.Writers.Images)
+	require.Len(t, patchedNodes(a), 2)
+}
+
+func TestApplyImageRecovers(t *testing.T) {
+	obj := map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "p"}}
+	leaf := []model.KustomizePatchStep{{Key: "spec"}, {Key: "containers"}, {Kind: model.PatchIndex}, {Key: "image"}}
+	// Kustomize builds a pattern of the name and panics when it is not one.
+	_, ok := applyImage(obj, leaf, "nginx", &types.Image{Name: "nginx(", NewTag: "latest"})
+	require.False(t, ok)
+	got, ok := applyImage(obj, leaf, "nginx", &types.Image{Name: "nginx", NewTag: "latest"})
+	require.True(t, ok)
+	require.Equal(t, "nginx:latest", got)
+}
+
+func TestRenderTransformerWritesKeepToTheNodeBound(t *testing.T) {
+	dir := t.TempDir()
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	kust, source := filepath.Join(dir, "o", "kustomization.yaml"), filepath.Join(dir, "base", "deploy.yaml")
+	// The files as a render serves them.
+	r.cache.files[kust] = []byte("resources: [../base]\nimages:\n- name: nginx\n  newTag: \"1.2\"\n")
+	r.cache.files[source] = []byte(identityDeployment)
+	k := &types.Kustomization{Images: []types.Image{{Name: "nginx", NewTag: "1.2"}}}
+	var rendered map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(strings.Replace(identityDeployment, "image: nginx", "image: nginx:1.2", 1)), &rendered))
+	// The patches' nodes, short of the bound by room, on another field.
+	writer := func(room int) *patchWriter {
+		out := &model.KustomizePatches{Sources: map[string]*model.KustomizePatchSource{}}
+		for i := 0; i < maxPatchNodes-room; i++ {
+			out.Nodes = append(out.Nodes, model.KustomizePatchNode{
+				Path: []model.KustomizePatchStep{{Key: "metadata"}, {Key: "labels"}, {Key: fmt.Sprint(i)}}, Kind: model.PatchSet, Group: 1,
+			})
+		}
+		return &patchWriter{r: r, sources: out.Sources, lines: map[string][]string{}, out: out, rendered: rendered,
+			object: sourceRef{r: r, file: source, index: 0}}
+	}
+	w := writer(1)
+	require.True(t, w.transformers(kust, k).images, "the image's node fits")
+	require.Len(t, w.out.Nodes, maxPatchNodes)
+	w = writer(0)
+	require.False(t, w.transformers(kust, k).images, "past the bound, the images are not followed")
+	require.Len(t, w.out.Nodes, maxPatchNodes, "and the patches keep theirs")
+}
+
+func TestSourceImageKeepsRenderedListsApart(t *testing.T) {
+	// The rendered element b is found by its name, the unnamed one after it
+	// by its position: both lead to the second source element, whose list is
+	// shorter than the second rendered one.
+	var rendered map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte("spec:\n  pods:\n  - name: b\n    containers:\n    - {name: c, image: nginx}\n"+
+		"  - containers:\n    - {name: c, image: nginx}\n    - {name: d, image: redis}\n"), &rendered))
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("spec:\n  pods:\n  - containers:\n    - {name: e, image: x}\n"+
+		"  - name: b\n    containers:\n    - {name: c, image: nginx}\n"), &doc))
+	w := &patchWriter{rendered: rendered}
+	lists := map[listKey]*listNames{}
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	index := func(i int) model.KustomizePatchStep {
+		return model.KustomizePatchStep{Kind: model.PatchIndex, Index: i}
+	}
+	steps, value, ok := w.sourceImage(&doc, []model.KustomizePatchStep{key("spec"), key("pods"), index(0), key("containers"), index(0), key("image")},
+		&model.KustomizePatches{}, lists)
+	require.True(t, ok)
+	require.Equal(t, "nginx", value)
+	require.Equal(t, "spec.pods.[0=b].containers.[0=c].image", describeSteps(steps))
+	_, _, ok = w.sourceImage(&doc, []model.KustomizePatchStep{key("spec"), key("pods"), index(1), key("containers"), index(1), key("image")},
+		&model.KustomizePatches{}, lists)
+	require.False(t, ok, "the source holds no element d there")
+}
+
+const (
+	helmTestChart    = "apiVersion: v2\nname: web\nversion: 0.1.0\n"
+	helmTestTemplate = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}-web\n" +
+		"  namespace: {{ .Release.Namespace }}\nspec:\n  replicas: {{ .Values.replicas }}\n  template:\n    spec:\n" +
+		"      containers:\n        - name: web\n          image: {{ .Values.image }}\n"
+)
+
+// helmTree is a kustomization at o/ whose chart is vendored at its chart home.
+func helmTree(kustomization string, extra map[string]string) map[string]string {
+	files := map[string]string{
+		"o/kustomization.yaml":               kustomization,
+		"o/charts/web/Chart.yaml":            helmTestChart,
+		"o/charts/web/values.yaml":           "replicas: 1\nimage: nginx\n",
+		"o/charts/web/templates/deploy.yaml": helmTestTemplate,
+	}
+	for p, c := range extra {
+		files[p] = c
+	}
+	return files
+}
+
+// inflatedDeployment renders files and returns the only Deployment of o.
+func inflatedDeployment(t *testing.T, files map[string]string) (*Result, model.ResolvedHelm) {
+	t.Helper()
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	return res, res.Documents[0]
+}
+
+// TestRenderHelmChartsVendored inflates a vendored chart in process, as
+// `helm template` would for the entry, and runs the kustomization's
+// transformers on what it makes. Its objects are generated: they answer at the
+// helmCharts entry, and the chart's own files are not consumed by the render.
+func TestRenderHelmChartsVendored(t *testing.T) {
+	res, doc := inflatedDeployment(t, helmTree("namePrefix: dev-\nnamespace: prod\nimages:\n  - name: nginx\n    newTag: \"1.27\"\n"+
+		"helmCharts:\n  - name: web\n    releaseName: rel\n    namespace: staging\n    valuesInline:\n      replicas: 3\n", nil))
+	require.Equal(t, "dev-rel-web", doc.Kustomize.RenderedName)
+	require.Equal(t, "staging", doc.Kustomize.RenderedNamespace, "the namespace Helm rendered stays: the transformer leaves Helm objects alone")
+	require.NotContains(t, string(doc.Content), "helm-generated")
+	require.Contains(t, string(doc.Content), "replicas: 3")
+	require.Contains(t, string(doc.Content), "image: nginx:1.27", "the images transformer applies to the chart's objects")
+	require.Equal(t, &model.KustomizeGenerator{Kind: "HelmChart", Name: "web"}, doc.Kustomize.Generator)
+	require.Equal(t, filepath.Join(res.Root, "kustomization.yaml"), doc.FileName)
+	require.Negative(t, doc.SourceDocumentIndex)
+	require.Zero(t, res.MappingFailures)
+	for _, read := range res.Reads {
+		require.NotContains(t, read, "charts", "the chart stays with the raw scan of its own")
+		require.NotContains(t, read, inflatedFilePrefix)
+	}
+}
+
+// TestRenderHelmChartsValues builds the values as Kustomize does: the chart's
+// values.yaml under valuesFile, valuesInline over (or under) them as
+// valuesMerge says, additionalValuesFiles last.
+func TestRenderHelmChartsValues(t *testing.T) {
+	files := map[string]string{
+		"o/vals.yaml": "replicas: 5\nimage: file\n",
+		"o/more.yaml": "image: more\n",
+	}
+	for name, c := range map[string]struct{ entry, replicas, image string }{
+		"chart defaults":          {"", "replicas: 1", "image: nginx"},
+		"inline over defaults":    {"    valuesInline: {replicas: 3}\n", "replicas: 3", "image: nginx"},
+		"values file instead":     {"    valuesFile: vals.yaml\n", "replicas: 5", "image: file"},
+		"inline over file":        {"    valuesFile: vals.yaml\n    valuesInline: {replicas: 3}\n", "replicas: 3", "image: file"},
+		"merge: file over inline": {"    valuesFile: vals.yaml\n    valuesMerge: merge\n    valuesInline: {replicas: 3}\n", "replicas: 5", "image: file"},
+		"replace: inline only":    {"    valuesFile: vals.yaml\n    valuesMerge: replace\n    valuesInline: {replicas: 3}\n", "replicas: 3", "image: nginx"},
+		"additional files last":   {"    valuesFile: vals.yaml\n    additionalValuesFiles: [more.yaml]\n", "replicas: 5", "image: more"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, doc := inflatedDeployment(t, helmTree("helmCharts:\n  - name: web\n"+c.entry, files))
+			require.Contains(t, string(doc.Content), c.replicas)
+			require.Contains(t, string(doc.Content), c.image)
+		})
+	}
+}
+
+// TestRenderHelmChartsLocations finds a chart where Kustomize does: at the
+// chart home of helmGlobals, and below name-version when it has a repo and a
+// version, and from a base the root loads, whose objects answer at the base.
+func TestRenderHelmChartsLocations(t *testing.T) {
+	moved := func(files map[string]string, from, to string) map[string]string {
+		out := map[string]string{}
+		for p, c := range files {
+			out[strings.Replace(p, from, to, 1)] = c
+		}
+		return out
+	}
+	t.Run("chart home", func(t *testing.T) {
+		_, doc := inflatedDeployment(t, moved(helmTree("helmGlobals:\n  chartHome: vendor\nhelmCharts:\n  - name: web\n", nil), "o/charts", "o/vendor"))
+		require.Equal(t, "web-web", doc.Kustomize.RenderedName)
+	})
+	t.Run("versioned chart pulled from a repo", func(t *testing.T) {
+		_, doc := inflatedDeployment(t, moved(helmTree("helmCharts:\n  - name: web\n    version: 1.2.3\n    repo: https://example.invalid/charts\n", nil),
+			"o/charts/web", "o/charts/web-1.2.3/web"))
+		require.Equal(t, "web-web", doc.Kustomize.RenderedName)
+	})
+	t.Run("base loaded by the root", func(t *testing.T) {
+		files := moved(helmTree("helmCharts:\n  - name: web\n", nil), "o/", "base/")
+		files["o/kustomization.yaml"] = "namePrefix: dev-\nresources:\n  - ../base\n"
+		res, doc := inflatedDeployment(t, files)
+		require.Equal(t, "dev-web-web", doc.Kustomize.RenderedName)
+		require.Equal(t, filepath.Join(filepath.Dir(res.Root), "base", "kustomization.yaml"), doc.FileName)
+	})
+}
+
+// TestRenderHelmChartsFailClosed fails the root, as it was before charts were
+// inflated, whenever Kustomize would need helm or a network to render, or the
+// entry cannot be rendered as written.
+func TestRenderHelmChartsFailClosed(t *testing.T) {
+	noChart := func(kustomization string) map[string]string {
+		return map[string]string{"o/kustomization.yaml": kustomization}
+	}
+	for name, c := range map[string]struct {
+		files  map[string]string
+		reason string
+	}{
+		"chart not vendored": {noChart("helmCharts:\n  - name: web\n    repo: https://example.invalid/charts\n    version: 1.0.0\n"), ReasonValidation},
+		"chart only at its home, not where a versioned pull goes": {helmTree("helmCharts:\n  - name: web\n    version: 1.0.0\n    repo: https://example.invalid/charts\n", nil), ReasonValidation},
+		"name template":                   {helmTree("helmCharts:\n  - name: web\n    nameTemplate: \"{{ randAlphaNum 5 }}\"\n", nil), ReasonValidation},
+		"name is a path":                  {helmTree("helmCharts:\n  - name: ../web\n", nil), ReasonValidation},
+		"unknown merge":                   {helmTree("helmCharts:\n  - name: web\n    valuesMerge: sideways\n", nil), ReasonValidation},
+		"chart home url":                  {helmTree("helmGlobals:\n  chartHome: https://example.invalid/c\nhelmCharts:\n  - name: web\n", nil), ReasonValidation},
+		"values file escapes":             {helmTree("helmCharts:\n  - name: web\n    valuesFile: ../../../../../../../../etc/hosts\n", nil), ReasonValidation},
+		"values file missing":             {helmTree("helmCharts:\n  - name: web\n    valuesFile: nope.yaml\n", nil), ReasonRenderError},
+		"values file invalid":             {helmTree("helmCharts:\n  - name: web\n    valuesFile: bad.yaml\n", map[string]string{"o/bad.yaml": "a: [\n"}), ReasonRenderError},
+		"template fails":                  {helmTree("helmCharts:\n  - name: web\n", map[string]string{"o/charts/web/templates/deploy.yaml": "{{ fail \"no\" }}\n"}), ReasonRenderError},
+		"a real file has the served name": {helmTree("helmCharts:\n  - name: web\n", map[string]string{"o/" + inflatedFileName(0): deployment}), ReasonValidation},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, writeTree(t, c.files), "o")
+			var re *RenderError
+			require.ErrorAs(t, err, &re)
+			require.Equal(t, c.reason, re.Reason)
+		})
+	}
+}
+
+// TestRenderHelmChartsNamespace hands helm the namespace Kustomize does: the
+// entry's, else the kustomization's, else the one a kustomization above it
+// sets; and Helm's objects keep what the chart gave them, as the namespace
+// transformer skips them.
+func TestRenderHelmChartsNamespace(t *testing.T) {
+	configMap := map[string]string{"o/charts/web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: bare\n"}
+	namespacesOf := func(t *testing.T, dir string) map[string]string {
+		t.Helper()
+		res, err := render(t, dir, "o")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, d := range res.Documents {
+			got[d.Kustomize.Kind] = d.Kustomize.RenderedNamespace
+		}
+		return got
+	}
+	namespaces := func(t *testing.T, files map[string]string) map[string]string {
+		t.Helper()
+		return namespacesOf(t, writeTree(t, files))
+	}
+	t.Run("the kustomization's namespace", func(t *testing.T) {
+		require.Equal(t, map[string]string{"Deployment": "prod", "ConfigMap": ""},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n", configMap)))
+	})
+	t.Run("the entry's own wins", func(t *testing.T) {
+		require.Equal(t, map[string]string{"Deployment": "own", "ConfigMap": ""},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n    namespace: own\n", configMap)))
+	})
+	t.Run("inherited from the overlay that loads a base", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "namespace: prod\nresources:\n  - ../base\n"
+		require.Equal(t, "prod", namespaces(t, files)["Deployment"])
+	})
+	t.Run("below a base two overlays share, under two namespaces, fails closed", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "resources:\n  - ../a\n  - ../b\n"
+		files["mid/kustomization.yaml"] = "resources:\n  - ../base\n"
+		files["a/kustomization.yaml"] = "namespace: one\nnameSuffix: -a\nresources:\n  - ../mid\n"
+		files["b/kustomization.yaml"] = "namespace: two\nnameSuffix: -b\nresources:\n  - ../mid\n"
+		_, err := render(t, writeTree(t, files), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonValidation, re.Reason)
+	})
+	t.Run("a kustomization linked from two directories is walked from each", func(t *testing.T) {
+		files := map[string]string{"o/kustomization.yaml": "namespace: prod\nresources:\n  - ../a\n  - ../b\n", "a/kustomization.yaml": "resources:\n  - sub\n"}
+		for _, side := range []string{"a", "b"} {
+			files[side+"/sub/kustomization.yaml"] = "namePrefix: " + side + "-\nhelmCharts:\n  - name: web\n"
+			for p, c := range helmTree("", nil) {
+				if !strings.HasSuffix(p, "kustomization.yaml") {
+					files[strings.Replace(p, "o/", side+"/sub/", 1)] = c
+				}
+			}
+		}
+		dir := writeTree(t, files)
+		// b/'s kustomization is a link to a/'s: its "sub" is b/sub, not a/sub.
+		if err := os.Symlink(filepath.Join(dir, "a", "kustomization.yaml"), filepath.Join(dir, "b", "kustomization.yaml")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		res, err := render(t, dir, "o")
+		require.NoError(t, err)
+		got := map[string]string{}
+		for _, d := range res.Documents {
+			got[d.Kustomize.RenderedName] = d.Kustomize.RenderedNamespace
+		}
+		require.Equal(t, map[string]string{"a-web-web": "prod", "b-web-web": "prod"}, got)
+	})
+	t.Run("a link to a directory is followed from where it points", func(t *testing.T) {
+		files := map[string]string{
+			"o/kustomization.yaml":       "namespace: prod\nresources:\n  - ../x/link\n",
+			"y/real/kustomization.yaml":  "resources:\n  - ../base\n",
+			"y/base/kustomization.yaml":  "helmCharts:\n  - name: web\n",
+			"x/other/kustomization.yaml": "resources: []\n",
+		}
+		for p, c := range helmTree("", nil) {
+			if !strings.HasSuffix(p, "kustomization.yaml") {
+				files[strings.Replace(p, "o/", "y/base/", 1)] = c
+			}
+		}
+		dir := writeTree(t, files)
+		if err := os.Symlink(filepath.Join(dir, "y", "real"), filepath.Join(dir, "x", "link")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		require.Equal(t, "prod", namespacesOf(t, dir)["Deployment"])
+	})
+	t.Run("the items of a typed list keep their namespace", func(t *testing.T) {
+		list := map[string]string{"o/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: DeploymentList\nitems:\n" +
+			"  - apiVersion: apps/v1\n    kind: Deployment\n    metadata:\n      name: item\n      namespace: kept\n"}
+		require.Equal(t, map[string]string{"Deployment": "kept"},
+			namespaces(t, helmTree("namespace: prod\nhelmCharts:\n  - name: web\n", list)))
+	})
+	t.Run("reached under two namespaces fails closed", func(t *testing.T) {
+		files := map[string]string{}
+		for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+			files[strings.Replace(p, "o/", "base/", 1)] = c
+		}
+		files["o/kustomization.yaml"] = "resources:\n  - ../a\n  - ../b\n"
+		files["a/kustomization.yaml"] = "namespace: one\nnameSuffix: -a\nresources:\n  - ../base\n"
+		files["b/kustomization.yaml"] = "namespace: two\nnameSuffix: -b\nresources:\n  - ../base\n"
+		_, err := render(t, writeTree(t, files), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonValidation, re.Reason)
+	})
+}
+
+// TestRenderHelmChartsSharedBase renders a base with a chart that two overlays
+// load, as Kustomize does, and keeps each overlay's objects apart.
+func TestRenderHelmChartsSharedBase(t *testing.T) {
+	files := map[string]string{
+		"o/kustomization.yaml": "resources:\n  - ../a\n  - ../b\n",
+		"a/kustomization.yaml": "nameSuffix: -a\nresources:\n  - ../base\n",
+		"b/kustomization.yaml": "nameSuffix: -b\nresources:\n  - ../base\n",
+	}
+	for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+		files[strings.Replace(p, "o/", "base/", 1)] = c
+	}
+	res, err := render(t, writeTree(t, files), "o")
+	require.NoError(t, err)
+	var names []string
+	for _, d := range res.Documents {
+		names = append(names, d.Kustomize.RenderedName)
+	}
+	require.ElementsMatch(t, []string{"web-web-a", "web-web-b"}, names)
+}
+
+// TestRenderHelmChartsAsKustomize follows what Kustomize and helm do with an
+// entry's settings, so that the scanner never builds what they refuse.
+func TestRenderHelmChartsAsKustomize(t *testing.T) {
+	t.Run("a values file replaced by inline values is not read", func(t *testing.T) {
+		_, doc := inflatedDeployment(t, helmTree("helmCharts:\n  - name: web\n    valuesFile: bad.yaml\n    valuesMerge: replace\n"+
+			"    valuesInline: {replicas: 4}\n", map[string]string{"o/bad.yaml": "a: [\n"}))
+		require.Contains(t, string(doc.Content), "replicas: 4")
+	})
+	fails := map[string]map[string]string{
+		"an unparsable kubeVersion": helmTree("helmCharts:\n  - name: web\n    kubeVersion: not-a-version\n", nil),
+		"a kubeVersion the chart excludes": helmTree("helmCharts:\n  - name: web\n    kubeVersion: v1.20.0\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "kubeVersion: '>=1.25.0'\n"}),
+		"a declared dependency that is missing": helmTree("helmCharts:\n  - name: web\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "dependencies:\n  - name: db\n    version: 1.0.0\n    repository: https://example.invalid\n"}),
+	}
+	for name, files := range fails {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, writeTree(t, files), "o")
+			var re *RenderError
+			require.ErrorAs(t, err, &re)
+			require.Equal(t, ReasonRenderError, re.Reason)
+		})
+	}
+}
+
+// TestRenderHelmChartsConfined reads a chart through the confined filesystem: a
+// link inside it that leaves the repository is not followed.
+func TestRenderHelmChartsConfined(t *testing.T) {
+	outside := writeTree(t, map[string]string{"leak.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: leaked\n"})
+	dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", nil))
+	if err := os.Symlink(filepath.Join(outside, "leak.yaml"), filepath.Join(dir, "o", "charts", "web", "templates", "leak.yaml")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	require.NotContains(t, string(res.Documents[0].Content), "leaked")
+}
+
+// TestRenderHelmChartsAsKustomizeBuilds refuses what Kustomize and helm build
+// differently: a chart whose own kubeVersion constraint the default version
+// does not satisfy, a generator merging into an object only a chart makes, and
+// an abandoned render that would go on inflating.
+func TestRenderHelmChartsAsKustomizeBuilds(t *testing.T) {
+	t.Run("the default version is checked against the chart's constraint", func(t *testing.T) {
+		_, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\n",
+			map[string]string{"o/charts/web/Chart.yaml": helmTestChart + "kubeVersion: '<1.20.0'\n"})), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonRenderError, re.Reason)
+	})
+	cm := map[string]string{"o/charts/web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: made\n"}
+	t.Run("a generator merging into a chart's object", func(t *testing.T) {
+		_, err := render(t, writeTree(t, helmTree("helmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: made\n    behavior: merge\n    literals:\n      - A=b\n", cm)), "o")
+		var re *RenderError
+		require.ErrorAs(t, err, &re)
+		require.Equal(t, ReasonRenderError, re.Reason)
+	})
+	t.Run("a generator merging into the same name in another namespace renders", func(t *testing.T) {
+		files := helmTree("resources:\n  - base.yaml\nhelmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: made\n    namespace: blue\n    behavior: merge\n    literals:\n      - A=b\n", cm)
+		files["o/base.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: made\n  namespace: blue\n"
+		_, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+	})
+	t.Run("a generator merging into another object renders", func(t *testing.T) {
+		files := helmTree("resources:\n  - base.yaml\nhelmCharts:\n  - name: web\nconfigMapGenerator:\n  - name: base\n    behavior: merge\n    literals:\n      - A=b\n", cm)
+		files["o/base.yaml"] = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: base\n"
+		_, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+	})
+	t.Run("an ended context starts no chart", func(t *testing.T) {
+		dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", nil))
+		k, err := decodeKustomization([]byte("helmCharts:\n  - name: web\n"))
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r := NewRenderer(vfs.Default(), dir, 5<<20)
+		a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: ctx}
+		_, err = a.inflateCharts(k, filepath.Join(dir, "o"), "")
+		require.ErrorIs(t, err, errRefused)
+		require.Equal(t, ReasonTimeout, a.reason)
+	})
+	t.Run("siblings of a chart keep their source document", func(t *testing.T) {
+		files := helmTree("resources:\n  - own.yaml\nhelmCharts:\n  - name: web\n", nil)
+		files["o/own.yaml"] = strings.Replace(deployment, "name: web", "name: own", 1)
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		for _, d := range res.Documents {
+			if d.Kustomize.RenderedName == "own" {
+				require.GreaterOrEqual(t, d.SourceDocumentIndex, 0)
+			}
+		}
+	})
+}
+
+// TestRenderHelmChartsLinkLoop fails a chart whose directory links back to
+// itself at once, and leaves the renderer able to render the next root: the walk
+// of such a chart never ends, and an abandoned render keeps the render lock.
+func TestRenderHelmChartsLinkLoop(t *testing.T) {
+	files := helmTree("helmCharts:\n  - name: web\n", nil)
+	for p, c := range helmTree("helmCharts:\n  - name: web\n", nil) {
+		files[strings.Replace(p, "o/", "q/", 1)] = c
+	}
+	dir := writeTree(t, files)
+	templates := filepath.Join(dir, "o", "charts", "web", "templates")
+	for _, name := range []string{"l1", "l2"} {
+		if err := os.Symlink(".", filepath.Join(templates, name)); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+	}
+	// A link above the chart is cut one level later, where it comes back to it.
+	if err := os.Symlink(filepath.Join("..", "..", ".."), filepath.Join(templates, "up")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	r := NewRenderer(vfs.Default(), dir, 5<<20)
+	start := time.Now()
+	_, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil)
+	var re *RenderError
+	require.ErrorAs(t, err, &re)
+	require.Equal(t, ReasonRenderError, re.Reason)
+	require.Less(t, time.Since(start), 10*time.Second)
+	res, err := r.Render(context.Background(), filepath.Join(dir, "q"), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+}
+
+// TestRenderHelmChartsIgnoredLink renders a chart that links to a directory
+// above it which its .helmignore leaves out, as Helm does.
+func TestRenderHelmChartsIgnoredLink(t *testing.T) {
+	dir := writeTree(t, helmTree("helmCharts:\n  - name: web\n", map[string]string{"o/charts/web/.helmignore": "overlay\n"}))
+	if err := os.Symlink(filepath.Join("..", ".."), filepath.Join(dir, "o", "charts", "web", "overlay")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
 }

@@ -202,10 +202,11 @@ func steersIdentity(annotation string) bool {
 
 // identityPointers are the JSON pointer paths, as token lists, whose writing
 // can change an object's kind, name, namespace or origin annotation: those
-// fields and every object holding one. Writing an annotation that
+// fields and every object holding one, and its apiVersion, by which later
+// patches select it. Writing an annotation that
 // steersIdentity can too.
 var identityPointers = [][]string{
-	{}, {"kind"}, {"metadata"}, {"metadata", "name"}, {"metadata", "namespace"}, annotationsPointer,
+	{}, {"apiVersion"}, {kindField}, {metadataField}, {metadataField, "name"}, {metadataField, "namespace"}, annotationsPointer,
 }
 
 // annotationsPointer is the JSON pointer path, as a token list, of an
@@ -213,13 +214,14 @@ var identityPointers = [][]string{
 var annotationsPointer = []string{"metadata", "annotations"}
 
 // opsKeepIdentity reports whether no operation of a JSON 6902 patch writes,
-// or moves away, one of identityPointers.
+// or moves away, one of identityPointers: a test or a copy only reads it.
 func opsKeepIdentity(ops jsonpatch.Patch) bool {
 	for _, op := range ops {
-		for _, pointer := range []func() (string, error){op.Path, op.From} {
-			if path, err := pointer(); err == nil && writesIdentity(path) {
-				return false
-			}
+		if path, err := op.Path(); err == nil && op.Kind() != opTest && writesIdentity(path) {
+			return false
+		}
+		if from, err := op.From(); err == nil && op.Kind() == opMove && writesIdentity(from) {
+			return false
 		}
 	}
 	return true
@@ -305,9 +307,9 @@ func fieldPathWritesIdentity(fieldPath string) bool {
 		return true
 	}
 	switch parts[0] {
-	case "kind", "*":
+	case kindField, "*":
 		return true
-	case "metadata":
+	case metadataField:
 		return len(parts) == 1 || parts[1] == "name" || parts[1] == "namespace" || parts[1] == "annotations" || parts[1] == "*"
 	}
 	return false

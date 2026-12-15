@@ -124,7 +124,7 @@ func entryPositions(src []byte) map[string]entrySite {
 	for i := 0; i+1 < len(m); i += 2 {
 		key, value := m[i], m[i+1]
 		entryKey := isEntryKey(key.Value)
-		if key.Kind != yaml.ScalarNode || key.Tag == "!!merge" || entryKey && value.Kind == yaml.AliasNode {
+		if key.Kind != yaml.ScalarNode || key.Tag == mergeTag || entryKey && value.Kind == yaml.AliasNode {
 			return out
 		}
 		if entryKey {

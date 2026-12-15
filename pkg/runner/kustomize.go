@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +69,8 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
+		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth,
+			func(file string) (string, bool) { return scanPath(settings.RepoPath, repo, file) })
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
@@ -88,7 +91,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 			s.storeResolvedFiles(ctx, resFiles, model.KindKUSTOMIZE, scanID, maxResolverDepth)
 		}
 		stats.storeNs += time.Since(storeStart)
-		consumed.rendered(services, listed, renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
+		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)
 	}
 	safetyNetTripped := renderer.SafetyNetTripped()
 	for _, s := range k8s {
@@ -98,7 +101,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	logKustomizeSummary(ctx, stats.rendered, stats.docs, stats.mappingFailures,
 		reasons, safetyNetTripped, time.Since(start), stats.runNs, stats.mapNs, stats.storeNs, planDone.Sub(start))
 
-	return consumed.without(files)
+	return consumed.without(files, services)
 }
 
 // kustomizeStats aggregates the per-root counters of a render phase.
@@ -164,6 +167,121 @@ func setCallSiteCommands(ctx context.Context, s *Service, renderer *kustomize.Re
 		}
 		a.CallSiteCommands = commands
 	}
+}
+
+// setPatchSources names the files holding the patches of a render as the scan
+// lists them, a kustomization holding inline patches by its path, with their
+// dd-iac-scan comments, which then govern the findings reported on their
+// lines. A file out of the scan's scope is left unnamed: its lines are not
+// reported, as the raw scan would not report them either.
+func setPatchSources(ctx context.Context, s *Service, docs []model.ResolvedHelm, listed map[string]string,
+	scope *provider.PathFilter, maxResolverDepth int, scanName func(string) (string, bool)) {
+	seen := map[*model.KustomizePatchSource]bool{}
+	// The comments of a file are read once, whichever declarations name it.
+	type fileComments struct {
+		commands model.CommentsCommands
+		ignore   []int
+	}
+	read := map[string]*fileComments{}
+	for i := range docs {
+		a := docs[i].Kustomize
+		if a == nil || a.Patches == nil {
+			continue
+		}
+		for file, src := range a.Patches.Sources {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			// file is the path the patches were declared by, a link perhaps.
+			canonical := absPath(file)
+			name, ok := listed[canonical]
+			if !ok {
+				// A file the render read that is not listed: a kustomization, or
+				// a file the inventory skips for its name, as it does for a
+				// document of a render. The scan's scope still judges it.
+				name, ok = scanName(canonical)
+			}
+			paths := []string{name, file, canonical}
+			if linked, found := scanName(file); found {
+				paths = append(paths, linked)
+			}
+			if !ok || scope != nil && scope.ExcludesAny(paths...) {
+				continue
+			}
+			comments, done := read[canonical]
+			if !done {
+				content := []byte(strings.Join(src.Lines, "\n"))
+				if ignore, err := s.patchIgnoreLines(ctx, name, content, maxResolverDepth); err == nil {
+					comments = &fileComments{
+						commands: s.Parser.CommentsCommandsFromContent(ctx, strings.TrimPrefix(string(content), "\uFEFF")),
+						ignore:   ignore,
+					}
+				}
+				read[canonical] = comments
+			}
+			if comments == nil {
+				continue
+			}
+			src.Path = name
+			src.Comments = &model.FileComments{
+				Commands:    comments.commands,
+				IgnoreLines: append(slices.Clone(comments.ignore), s.embeddedIgnoreLines(ctx, name, src.Embedded, maxResolverDepth)...),
+			}
+		}
+	}
+}
+
+// scanPath names a file the render read, which is canonical, as the scan names
+// its files: below the path it was pointed at (repoPath), where the reports
+// resolve a name against it. A scan reached through a symlink would otherwise
+// report the file outside the repository. It reports false for a file outside
+// the repository (repo, canonical).
+func scanPath(repoPath, repo, file string) (string, bool) {
+	rel, err := filepath.Rel(repo, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.Join(repoPath, rel), true
+}
+
+// embeddedIgnoreLines returns the ignore lines of the patches a file holds as
+// text, which are not the holder's own comments: each is read from its patch,
+// as it is, or put under a key so that a list of JSON patch operations is a
+// document too, one line down. A patch read neither way is marked unread: its
+// lines then give no location.
+func (s *Service) embeddedIgnoreLines(ctx context.Context, name string, embedded []model.KustomizePatchText,
+	maxResolverDepth int) []int {
+	var ignore []int
+	for i := range embedded {
+		patch := &embedded[i]
+		shift := 0
+		lines, err := s.patchIgnoreLines(ctx, name, []byte(patch.Text), maxResolverDepth)
+		if err != nil {
+			wrapped := "patch:\n  " + strings.ReplaceAll(patch.Text, "\n", "\n  ")
+			lines, err = s.patchIgnoreLines(ctx, name, []byte(wrapped), maxResolverDepth)
+			shift = 1
+		}
+		if err != nil {
+			patch.Unread = true
+			continue
+		}
+		for _, line := range lines {
+			ignore = append(ignore, patch.Offset+line-shift)
+		}
+	}
+	return ignore
+}
+
+// patchIgnoreLines returns the ignore lines of a file holding patches, read as
+// written: a patch is no Helm template, and the Helm preprocessing of rendered
+// sources would blank what follows a stray "{{" in it, ignore comments too.
+func (s *Service) patchIgnoreLines(ctx context.Context, name string, content []byte, maxResolverDepth int) ([]int, error) {
+	parsed, err := s.parseResolvedFile(ctx, name, blankPlainComments(content), model.KindKUSTOMIZE, false, maxResolverDepth)
+	if err != nil {
+		return nil, err
+	}
+	return parsed.IgnoreLines, nil
 }
 
 // rootPaths lists the render root with its kustomization, as the scan scope
@@ -245,12 +363,16 @@ func droppedSources(produced, stored []model.ResolvedHelm) map[string]struct{} {
 }
 
 // consumption tracks which inventory files the renders replace in the raw scan.
+// It records canonical files; whether an inventory entry naming one leaves the
+// raw scan depends on that entry's own platform, so a link classified as
+// another platform keeps its own scan.
 type consumption struct {
 	// read holds the files a successful render read and that stand for
 	// themselves in it; delivered those of them a stored document came from.
 	read, delivered map[string]struct{}
 	// shared holds the directories of the roots that were not rendered, and
-	// sharedFiles the manifests they list directly.
+	// sharedFiles the manifests they list directly and the files they load as
+	// patches, replacements or transformer configurations.
 	shared, sharedFiles map[string]struct{}
 }
 
@@ -264,22 +386,28 @@ func newConsumption() *consumption {
 }
 
 // unrendered records a root that was not rendered: what it reads stays in the
-// raw scan unless a render delivered it.
+// raw scan unless a render delivered it. That includes its patches: a render
+// of another root that read one reports only what it set there.
 func (c *consumption) unrendered(root kustomize.PlannedRoot) {
 	c.shared[absPath(root.Dir)] = struct{}{}
 	for dir := range root.Closure {
 		c.shared[absPath(dir)] = struct{}{}
 	}
+	for dir := range root.Undecoded {
+		c.shared[absPath(dir)] = struct{}{}
+	}
 	for file := range root.Files {
+		c.sharedFiles[absPath(file)] = struct{}{}
+	}
+	for file := range root.Fragments {
 		c.sharedFiles[absPath(file)] = struct{}{}
 	}
 }
 
-// rendered records the files a successful render replaces: the kustomizations
-// and the Kubernetes files it read, except those it drops by scope and those a
-// generator embeds without any document of the render standing for them.
-func (c *consumption) rendered(services []*Service, listed map[string]string, generated map[string]struct{},
-	reads []string, produced, stored []model.ResolvedHelm) {
+// rendered records the files a successful render replaces: the files it read,
+// except those it drops by scope and those a generator embeds without any
+// document of the render standing for them.
+func (c *consumption) rendered(generated map[string]struct{}, reads []string, produced, stored []model.ResolvedHelm) {
 	dropped := droppedSources(produced, stored)
 	embedded := sourceFiles(produced)
 	delivered := sourceFiles(stored)
@@ -292,38 +420,62 @@ func (c *consumption) rendered(services []*Service, listed map[string]string, ge
 				continue
 			}
 		}
-		if kustomize.IsKustomizationFile(filepath.Base(p)) || isKubernetesPlatform(sharedFilePlatform(services, listed[p])) {
-			c.read[p] = struct{}{}
-			if _, ok := delivered[p]; ok {
-				c.delivered[p] = struct{}{}
-			}
+		c.read[p] = struct{}{}
+		if _, ok := delivered[p]; ok {
+			c.delivered[p] = struct{}{}
 		}
 	}
 }
 
-// without drops the files the renders replace. A file in a directory an
-// unrendered root reaches is dropped only when a document of a render stands for
-// it: otherwise that root has no render to fall back on, and a render that
-// removed its objects or fields would hide what the scan without rendering
-// reports.
-func (c *consumption) without(files []provider.InventoryFile) []provider.InventoryFile {
+// reachedUnrendered reports whether an unrendered root reaches the directory of
+// p or lists p itself.
+func (c *consumption) reachedUnrendered(p string) bool {
+	return has(c.shared, filepath.Dir(p)) || has(c.sharedFiles, p)
+}
+
+// A file that stays in the raw scan while a render reports on it (a patch the
+// render sets fields of, which an unrendered root also loads) can have a place
+// reported by both: the scan reports it once, by the render
+// (model.DropShadowedRawFindings).
+//
+// drops reports whether the raw scan leaves f, which is a Kubernetes file when
+// kubernetes is set. A kustomization is dropped once a render read it. Another
+// file is a manifest, so the raw scan reads it only when no render stands for
+// it: a file a render read is dropped when a document of the render came from
+// it, or when no unrendered root reaches it, since that root has no render to
+// fall back on and a render that removed its objects or fields would hide what
+// the scan without rendering reports.
+func (c *consumption) drops(f provider.InventoryFile, kubernetes bool) bool {
+	p := absPath(f.Path)
+	if kustomize.IsKustomizationFile(filepath.Base(f.Path)) {
+		return has(c.read, p)
+	}
+	if !kubernetes {
+		return false
+	}
+	return has(c.read, p) && (has(c.delivered, p) || !c.reachedUnrendered(p))
+}
+
+// without drops the entries the renders replace (see drops). Each entry is
+// judged by its own name and platform, given services, not by those of the
+// file it links to: a link classified as another platform keeps its own scan.
+func (c *consumption) without(files []provider.InventoryFile, services []*Service) []provider.InventoryFile {
 	if len(c.read) == 0 {
 		return files
 	}
 	kept := files[:0]
 	for _, f := range files {
-		p := absPath(f.Path)
-		_, read := c.read[p]
-		_, delivered := c.delivered[p]
-		_, shared := c.shared[filepath.Dir(p)]
-		if _, listed := c.sharedFiles[p]; listed {
-			shared = true
-		}
-		if !read || shared && !delivered && !kustomize.IsKustomizationFile(filepath.Base(p)) {
+		if !c.drops(f, isKubernetesPlatform(sharedFilePlatform(services, f.Path))) {
 			kept = append(kept, f)
 		}
 	}
 	return kept
+}
+
+// has reports whether p is in set.
+func has(set map[string]struct{}, p string) bool {
+	_, ok := set[p]
+	return ok
 }
 
 // sourceFiles returns the canonical source files of the rendered documents.

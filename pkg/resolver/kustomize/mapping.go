@@ -23,6 +23,16 @@ const (
 	originAnnotation = "config.kubernetes.io/origin"
 	namespaceKind    = "Namespace"
 	generatorCreate  = "create"
+	// The fields of an object that pick it, and the YAML tags of a null, a
+	// string and a merge key.
+	kindField     = "kind"
+	metadataField = "metadata"
+	nullTag       = "!!null"
+	strTag        = "!!str"
+	mergeTag      = "!!merge"
+	opAdd         = "add"
+	opTest        = "test"
+	opMove        = "move"
 )
 
 type sourceDoc struct {
@@ -32,6 +42,12 @@ type sourceDoc struct {
 	// document stays an ordinary object, as does any custom resource named
 	// like a list.
 	list bool
+	// schema is set when a comment of the document may give a field its
+	// schema, as kyaml reads one: see hasSchemaComment.
+	schema bool
+	// identity is set when the document writes an annotation that steers
+	// Kustomize's identity of it: see declaresIdentity.
+	identity bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -113,6 +129,9 @@ func rejectCollisions(res *Result) {
 		a := d.Kustomize
 		k := mappingKey{file: d.FileName, namespace: a.RenderedNamespace, index: d.SourceDocumentIndex}
 		switch {
+		case a.Generator != nil && a.Generator.Kind == helmGeneratorKind:
+			// An entry makes any number of objects: they share what they answer at.
+			continue
 		case a.Generator != nil && a.Generator.Name != "":
 			k.generator = a.Generator.Kind + "/" + a.Generator.Name
 		case d.SourceDocumentIndex < 0:
@@ -220,7 +239,7 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
-// replicas, inputs, generators with their options (the hash is matched apart),
+// replicas, inputs, generators and inflated charts with their options (the hash is matched apart),
 // and metadata of the build itself. Any other field, including one added to
 // the schema later, may rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
@@ -228,6 +247,8 @@ var identitySafe = map[string]bool{
 	"Labels": true, "Images": true, "ImageTags": true, "Replicas": true, "Resources": true, "Components": true,
 	"Bases": true, "ConfigMapGenerator": true, "SecretGenerator": true, "GeneratorOptions": true,
 	"SortOptions": true, "BuildMetadata": true,
+	// Inflated charts add objects of their own and rename none.
+	"HelmCharts": true, "HelmGlobals": true, "HelmChartInflationGenerator": true,
 }
 
 // kustomizationDirs returns the directories the kustomization file at path
@@ -296,7 +317,9 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.MappingFailures++
 	}
-	r.attributeWriters(attr, g, g.record(attr, doc.FileName), g.count(doc.FileName) == 1)
+	file, index := doc.FileName, doc.SourceDocumentIndex
+	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
+		sourceRef{r: r, file: file, index: index})
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -325,6 +348,18 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 	case origin != nil && origin.Path != "" && origin.Repo == "":
 		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
 		doc.FileName = r.canonical(originPath)
+		if chart, ok := r.cache.inflatedFileAt(doc.FileName); ok {
+			// An object of an inflated chart is generated: it has no source file,
+			// and answers at the helmCharts entry that makes it.
+			doc.FileName = chart.kustomization
+			attr.SourcePaths = []string{chart.kustomization}
+			attr.Generator = &model.KustomizeGenerator{Kind: helmGeneratorKind, Name: chart.chart}
+			if !chart.unique {
+				attr.Generator.Name = ""
+			}
+			attr.SourceName, attr.SourceNamespace = attr.RenderedName, attr.RenderedNamespace
+			return
+		}
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
 		doc.SourceDocumentIndex = idx
@@ -339,29 +374,52 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
-// may have written. A generated object has no source file to write.
-func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, g *loadGraph, chain []string, proven bool) {
-	if attr.Generator == nil {
-		attr.Writers = r.fieldWriters(g, chain, proven)
+// may have written, and what the patches among them write in rs. Patches are
+// followed only where nothing renames but namespaces and name affixes: each
+// then selects the object under the identities those leave (see
+// chainTargets). A generated object has no source file to write.
+func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
+	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, object sourceRef) {
+	if attr.Generator != nil {
+		return
 	}
+	if mode != renameAny {
+		w := r.fieldWriters(g, chain, proven, true, rootFollowed{})
+		if !w.Any {
+			if g.patchSources == nil {
+				g.patchSources = map[string]*model.KustomizePatchSource{}
+				g.patchLines = map[string][]string{}
+			}
+			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patchSources, g.patchLines, w, object); ok {
+				attr.Writers, attr.Patches = r.fieldWriters(g, chain, proven, true, followed), patches
+				return
+			}
+		}
+	}
+	attr.Writers = r.fieldWriters(g, chain, proven, false, rootFollowed{})
 }
 
 // fieldWriters summarizes which fields the kustomizations of chain, the ones
-// above a source, may write. An unproven chain, or a source loaded through
-// several, may be written by anything. Names and namespaces are also written
-// from outside the chain: a generator's hash or a rename in a sibling base
-// rewrites the references to it from every object the render root loads.
-func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven bool) model.KustomizeWriters {
+// above a source, may write: their patches aside when patchesApart, and the
+// render root's images and replicas aside when followed. An unproven chain, or
+// a source loaded through several, may be written by anything. Names and
+// namespaces are also written from outside the chain: a generator's hash or a
+// rename in a sibling base rewrites the references to it from every object the
+// render root loads.
+func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed rootFollowed) model.KustomizeWriters {
 	if chain == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
-	for _, p := range chain {
+	for i, p := range chain {
 		k, ok := r.Kustomization(p)
 		if !ok {
 			return model.KustomizeWriters{Any: true}
 		}
-		kw := kustomizationWriters(k)
+		kw := kustomizationWriters(k, patchesApart)
+		if i == 0 {
+			kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
+		}
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -387,7 +445,7 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 			g.renames = model.KustomizeWriters{Any: true}
 			return g.renames
 		}
-		kw := kustomizationWriters(k)
+		kw := kustomizationWriters(k, false)
 		g.renames.Names = g.renames.Names || kw.Names
 		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
 	}
@@ -399,8 +457,9 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 // configure patches write none; the field transformers write what their name
 // suggests. Any other field that is set may write any field, including one
 // added to the schema later, so a transformer this does not know of fails
-// toward the object's start.
-func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
+// toward the object's start. Patches write any field too, unless
+// patchesApart: then what they write is followed apart.
+func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.KustomizeWriters {
 	w := model.KustomizeWriters{
 		Images:     len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas:   len(k.Replicas) > 0,
@@ -420,6 +479,9 @@ func kustomizationWriters(k *types.Kustomization) model.KustomizeWriters {
 	rest.NamePrefix, rest.NameSuffix, rest.Namespace = "", "", ""
 	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
 	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
+	if patchesApart {
+		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields
+	}
 	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
 	return w
 }
@@ -573,22 +635,9 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		return docs
 	}
 	content, _ := r.Source(path)
-	var docs []sourceDoc
-	dec := yaml.NewDecoder(bytes.NewReader(content))
-	for {
-		var node yaml.Node
-		err := dec.Decode(&node)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			docs = append(docs, sourceDoc{})
-			break
-		}
-		// Index documents as the runtime YAML parser does.
-		if yamlparser.IsSkippedDocument(&node, true) {
-			continue
-		}
+	nodes, failed := decodeSource(content)
+	docs := make([]sourceDoc, 0, len(nodes)+1)
+	for _, node := range nodes {
 		var d struct {
 			Kind     string `yaml:"kind"`
 			Metadata struct {
@@ -598,10 +647,82 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		}
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
-			list: isCollection(&node, d.Kind)})
+			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node)})
+	}
+	if failed {
+		docs = append(docs, sourceDoc{schema: true})
 	}
 	r.docs[path] = docs
 	return docs
+}
+
+// sourceRef is an object's source document: the document at index of file,
+// as sourceDocuments indexes them.
+type sourceRef struct {
+	r     *Renderer
+	file  string
+	index int
+}
+
+// schemaCommented reports whether the document may give a field its schema in
+// a comment; an unknown document may.
+func (s sourceRef) schemaCommented() bool {
+	return s.r.sourceSchemaCommented(s.file, s.index)
+}
+
+// declaresIdentity reports whether the document writes an annotation that
+// steers Kustomize's identity of it; an unknown document is reported on its
+// file, whatever its patches write.
+func (s sourceRef) declaresIdentity() bool {
+	docs := s.r.sourceDocuments(s.file)
+	return s.index >= 0 && s.index < len(docs) && docs[s.index].identity
+}
+
+// node returns the document, decoded once for all the objects of its file in a
+// render. It is only read.
+func (s sourceRef) node() (*yaml.Node, bool) {
+	nodes := s.r.sourceNodes(s.file)
+	if s.index < 0 || s.index >= len(nodes) || nodes[s.index] == nil {
+		return nil, false
+	}
+	return nodes[s.index], true
+}
+
+// sourceNodes returns the documents of the source file, indexed as
+// sourceDocuments indexes them: nil for the one that does not decode.
+func (r *Renderer) sourceNodes(path string) []*yaml.Node {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if nodes, ok := r.nodes[path]; ok {
+		return nodes
+	}
+	content, _ := r.Source(path)
+	nodes, failed := decodeSource(content)
+	if failed {
+		nodes = append(nodes, nil)
+	}
+	r.nodes[path] = nodes
+	return nodes
+}
+
+// decodeSource decodes the documents of a source file the runtime YAML parser
+// indexes. failed is set when one does not decode: it and the documents after
+// it are unknown.
+func decodeSource(content []byte) (nodes []*yaml.Node, failed bool) {
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	for {
+		var node yaml.Node
+		err := dec.Decode(&node)
+		if errors.Is(err, io.EOF) {
+			return nodes, false
+		}
+		if err != nil {
+			return nodes, true
+		}
+		if !yamlparser.IsSkippedDocument(&node, true) {
+			nodes = append(nodes, &node)
+		}
+	}
 }
 
 // generatedAs reports whether name is the output of generator entry name n:

@@ -243,7 +243,6 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	ctx = model.WithPlanDir(ctx, planDir)
 	c.ScanParams.SCIInfo.PlanDir = planDir
-	c.ScanParams.Config.OnlyPaths = planDir.Scope(c.ScanParams.Config.OnlyPaths)
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
 
@@ -282,6 +281,10 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 		contextLogger.Err(err).Msgf("failed to get vulns %v", err)
 		return nil, err
 	}
+
+	// The renders and the raw scan can both report a place: it is reported
+	// once, by the render when there is one.
+	results = model.DropShadowedRawFindings(results, executeScanParameters.extractedPaths.ExtractionMap, c.ScanParams.RepoPath)
 
 	files, err := c.Storage.GetFiles(ctx, c.ScanParams.ScanID)
 	if err != nil {
@@ -380,6 +383,7 @@ func (c *Client) createService(
 		}
 
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
+		fsSource.SetUnfilteredFiles(c.planDirFiles)
 		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
 		if c.reportFilter != nil {
 			reportFilter = c.reportFilter
@@ -442,19 +446,24 @@ func (c *Client) createService(
 	return services, nil
 }
 
-func (c *Client) getFileSystemSourceProvider(
-	ctx context.Context, paths []string,
-) (*provider.FileSystemSourceProvider, error) {
-	var excludePaths []string
+// outputPaths are the files the scan writes itself, which it never scans.
+func (c *Client) outputPaths() []string {
+	var out []string
 	if c.ScanParams.PayloadPath != "" {
-		excludePaths = append(excludePaths, c.ScanParams.PayloadPath)
+		out = append(out, c.ScanParams.PayloadPath)
 	}
 	// The inventory's own file is not scanned. A path the inventory refused,
 	// such as a source file, stays a scanned file.
 	if c.ScanParams.InventoryPath != "" && c.inventory.writes() {
-		excludePaths = append(excludePaths, c.ScanParams.InventoryPath)
+		out = append(out, c.ScanParams.InventoryPath)
 	}
+	return out
+}
 
+func (c *Client) getFileSystemSourceProvider(
+	ctx context.Context, paths []string,
+) (*provider.FileSystemSourceProvider, error) {
+	excludePaths := c.outputPaths()
 	if len(c.ScanParams.Config.IgnorePaths) > 0 {
 		excludePaths = append(excludePaths, c.ScanParams.Config.IgnorePaths...)
 	}

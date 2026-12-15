@@ -85,7 +85,7 @@ iac:
   use-rules:
     - A
   global-config:
-    # Only analyze the following paths/files. Files under --plan-dir are always analyzed.
+    # Only analyze the following paths/files.
     only-paths:
       - "infra/"
     # Do not analyze the following paths/files.
@@ -99,6 +99,8 @@ iac:
     ignore-categories:
       - "Best Practices"
 ```
+
+Terraform plans under the directory given to `--plan-dir` are always analyzed: `only-paths`, `ignore-paths` and `.gitignore` do not apply to them. Other files there keep these filters.
 
 Replace placeholders such as `A` and `B` with Code Security rule IDs. For the full schema, see the [IaC Security configuration documentation](https://docs.datadoghq.com/security/code_security/iac_security/configuration/).
 

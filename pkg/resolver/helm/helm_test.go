@@ -89,3 +89,52 @@ func TestLoadChart_DropsNonTemplateFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, kept, templateNames(ch), "loadChart drops the same files")
 }
+
+// TestInflate renders a chart as `helm template` does for a Kustomize
+// helmCharts entry: the release and namespace of the entry, its values over the
+// chart's own, hooks and CRDs as asked, and no scanner marker in the output.
+func TestInflate(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"Chart.yaml":          "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"values.yaml":         "replicas: 1\nlabels: {a: b, c: d}\n",
+		"crds/crd.yaml":       "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.example.com\n",
+		"templates/a.yaml":    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\n  namespace: {{ .Release.Namespace }}\n  labels: {{ toJson .Values.labels }}\ndata:\n  replicas: {{ .Values.replicas | quote }}\n",
+		"templates/hook.yaml": "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: migrate\n  annotations:\n    helm.sh/hook: pre-install\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	inflate := func(in *Inflation) string {
+		manifest, err := NewResolver(vfs.Default()).Inflate(context.Background(), dir, in)
+		require.NoError(t, err)
+		for _, line := range strings.Split(string(manifest), "\n") {
+			if strings.HasPrefix(line, "#") {
+				require.True(t, strings.HasPrefix(line, "# Source: "), "scanner marker %q", line)
+			}
+		}
+		return string(manifest)
+	}
+
+	got := inflate(&Inflation{})
+	require.Contains(t, got, "name: web\n", "the release is named after the chart")
+	require.Contains(t, got, "namespace: default")
+	require.Contains(t, got, `replicas: "1"`)
+	require.Contains(t, got, "kind: Job", "hooks are rendered")
+	require.NotContains(t, got, "CustomResourceDefinition", "CRDs only with includeCRDs")
+
+	got = inflate(&Inflation{
+		ReleaseName: "rel", Namespace: "prod", IncludeCRDs: true, SkipHooks: true,
+		Values: map[string]interface{}{"replicas": 7, "labels": map[string]interface{}{"c": "e"}},
+	})
+	require.Contains(t, got, "name: rel\n")
+	require.Contains(t, got, "namespace: prod")
+	require.Contains(t, got, `replicas: "7"`)
+	require.Contains(t, got, `{"a":"b","c":"e"}`, "values merge over the chart's own")
+	require.Contains(t, got, "CustomResourceDefinition")
+	require.NotContains(t, got, "kind: Job", "skipHooks")
+
+	_, err := NewResolver(vfs.Default()).Inflate(context.Background(), filepath.Join(dir, "missing"), &Inflation{})
+	require.Error(t, err)
+}

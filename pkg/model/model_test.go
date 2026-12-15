@@ -8,6 +8,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -235,6 +236,106 @@ func keys(parts ...string) SourcePath {
 	return path
 }
 
+// TestKustomizePatchesLocate: a path is reported on a patch's line only when
+// one patch alone sets it; a path no patch touches keeps the source's line;
+// one several patches, a deletion or a moved position touch has none.
+func TestKustomizePatchesLocate(t *testing.T) {
+	key := func(k string) KustomizePatchStep { return KustomizePatchStep{Key: k} }
+	name := func(n string) KustomizePatchStep { return KustomizePatchStep{Kind: PatchName, Key: n} }
+	index := func(i int) KustomizePatchStep { return KustomizePatchStep{Kind: PatchIndex, Index: i} }
+	element := func(i int, n string) KustomizePatchStep {
+		return KustomizePatchStep{Kind: PatchElement, Index: i, Key: n}
+	}
+	number := func(i int) KustomizePatchStep {
+		return KustomizePatchStep{Kind: PatchNumber, Key: strconv.Itoa(i), Index: i}
+	}
+	any := KustomizePatchStep{Kind: PatchAnyElement}
+	path := func(steps ...KustomizePatchStep) []KustomizePatchStep { return steps }
+	containers := path(key("spec"), key("containers"))
+	under := func(steps ...KustomizePatchStep) []KustomizePatchStep {
+		return append(append([]KustomizePatchStep(nil), containers...), steps...)
+	}
+	sc := under(element(0, "web"), key("securityContext"))
+	privileged := append(append([]KustomizePatchStep(nil), sc...), key("privileged"))
+	merge := func(p []KustomizePatchStep, group, line int) KustomizePatchNode {
+		return KustomizePatchNode{Path: p, Kind: PatchMerge, Group: group, Line: line}
+	}
+	set := func(p []KustomizePatchStep, group, line int) KustomizePatchNode {
+		return KustomizePatchNode{Path: p, Kind: PatchSet, Group: group, Line: line}
+	}
+	oneSet := []KustomizePatchNode{merge(containers, 1, 3), merge(under(element(0, "web")), 1, 4), merge(sc, 1, 5), set(privileged, 1, 6)}
+
+	for label, tc := range map[string]struct {
+		nodes     []KustomizePatchNode
+		reordered []KustomizePatchList
+		q         []KustomizePatchStep
+		verdict   KustomizePatchVerdict
+		line      int
+	}{
+		"a field one patch sets, picked by name":     {nodes: oneSet, q: under(name("web"), key("securityContext"), key("privileged")), verdict: PatchWritten, line: 6},
+		"a field one patch sets, picked by position": {nodes: oneSet, q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchWritten, line: 6},
+		"another element by name":                    {nodes: oneSet, q: under(name("side"), key("image")), verdict: PatchUntouched},
+		"another element by position":                {nodes: oneSet, q: under(index(1), key("image")), verdict: PatchUntouched},
+		"a sibling field":                            {nodes: oneSet, q: under(name("web"), key("image")), verdict: PatchUntouched},
+		"a field missing under what a patch merges":  {nodes: oneSet, q: under(name("web"), key("securityContext"), key("runAsNonRoot")), verdict: PatchUntouched},
+		"a mapping a patch merges into":              {nodes: oneSet, q: sc, verdict: PatchBelow, line: 5},
+		"a field an element by position may be":      {nodes: []KustomizePatchNode{set(under(index(0), key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
+		"a field two patches set": {
+			nodes: append(oneSet[:len(oneSet):len(oneSet)], set(privileged, 2, 9)), q: privileged, verdict: PatchUnknown,
+		},
+		"a field two patches merge into": {
+			nodes: []KustomizePatchNode{merge(sc, 1, 5), merge(sc, 2, 8), set(append(sc[:len(sc):len(sc)], key("runAsUser")), 2, 9)}, q: sc, verdict: PatchBelow,
+		},
+		"a mapping another patch also writes under": {
+			nodes: []KustomizePatchNode{merge(sc, 1, 5), set(append(sc[:len(sc):len(sc)], key("runAsUser")), 2, 9)}, q: sc, verdict: PatchBelow,
+		},
+		"a field a deletion may reach": {
+			nodes: []KustomizePatchNode{{Path: under(element(0, "web")), Kind: PatchOpaque, Group: 1}}, q: privileged, verdict: PatchUnknown,
+		},
+		"a field set without a known line": {nodes: []KustomizePatchNode{set(privileged, 1, 0)}, q: privileged, verdict: PatchUnknown},
+		"a field missing from a value a patch sets": {
+			nodes: []KustomizePatchNode{set(sc, 1, 5)}, q: privileged, verdict: PatchUnknown,
+		},
+		"a JSON patch token for a position": {nodes: []KustomizePatchNode{set(under(number(0), key("image")), 1, 2)}, q: under(index(0), key("image")), verdict: PatchWritten, line: 2},
+		"a JSON patch position written with a leading zero": {
+			nodes: []KustomizePatchNode{set(under(KustomizePatchStep{Kind: PatchNumber, Key: "01", Index: 1}, key("image")), 1, 2)},
+			q:     under(index(1), key("image")), verdict: PatchWritten, line: 2,
+		},
+		"a JSON patch token for a key":      {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
+		"an element a patch cannot tell":    {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
+		"a key against an element":          {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},
+		"a position another patch may move": {
+			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 2}},
+			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchUnknown,
+		},
+		"a position the patch writing it moves": {
+			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 1}},
+			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchWritten, line: 6,
+		},
+		"a source position in a moved list": {
+			reordered: []KustomizePatchList{{Path: containers, Group: 1}}, q: under(index(1), key("image")), verdict: PatchUnknown,
+		},
+		"a name in a moved list": {
+			reordered: []KustomizePatchList{{Path: containers, Group: 1}}, q: under(name("side"), key("image")), verdict: PatchUntouched,
+		},
+	} {
+		t.Run(label, func(t *testing.T) {
+			p := &KustomizePatches{Nodes: tc.nodes, Reordered: tc.reordered}
+			verdict, node := p.Locate(tc.q)
+			require.Equal(t, tc.verdict, verdict)
+			if tc.line == 0 {
+				require.Nil(t, node)
+				return
+			}
+			require.NotNil(t, node)
+			require.Equal(t, tc.line, node.Line)
+		})
+	}
+	verdict, node := (*KustomizePatches)(nil).Locate(privileged)
+	require.Equal(t, PatchUntouched, verdict, "an object without followed patches")
+	require.Nil(t, node)
+}
+
 func TestKustomizeWritersMayWrite(t *testing.T) {
 	privileged := append(keys("spec", "template", "spec", "containers"),
 		PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "securityContext"}, PathSegment{Key: "privileged"})
@@ -246,6 +347,26 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.True(t, KustomizeWriters{Any: true}.MayWrite(nil))
 
 	require.True(t, KustomizeWriters{Images: true}.MayWrite(image))
+	ref := func(prefix ...string) SourcePath {
+		path := keys(prefix...)
+		path = append(path, PathSegment{Index: 0, IsIndex: true})
+		return append(path, keys("image", "reference")...)
+	}
+	for name, path := range map[string]SourcePath{
+		"a pod's image volume":           ref("spec", "volumes"),
+		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
+		"as a search key picks the volume": append(keys("spec", "volumes"), keys("image", "reference")...),
+	} {
+		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)
+	}
+	for name, path := range map[string]SourcePath{
+		"a custom resource's image reference": keys("spec", "image", "reference"),
+		"a volume of another place":           ref("spec", "other", "volumes"),
+		"a reference of another field":        append(ref("spec", "volumes")[:3:3], keys("reference")...),
+		"below the object's metadata":         append(keys("metadata"), ref("spec", "volumes")...),
+	} {
+		require.False(t, KustomizeWriters{Images: true}.MayWrite(path), name)
+	}
 	require.False(t, KustomizeWriters{Images: true}.MayWrite(privileged))
 	require.True(t, KustomizeWriters{Replicas: true}.MayWrite(keys("spec", "replicas")))
 	require.False(t, KustomizeWriters{Replicas: true}.MayWrite(privileged))

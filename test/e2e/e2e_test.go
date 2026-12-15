@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
@@ -38,6 +40,8 @@ func mustAbs(t *testing.T, p string) string {
 
 var fingerprintRuleIDByQueryID = map[string]string{
 	"kubernetes-container-is-privileged":                "dd29336b-fe57-445b-a26e-e6aa867ae609",
+	"kubernetes-image-uses-latest-tag":                  "7b0f3f6e-1f1b-4a3c-8c0e-0a9d3b8f1a21",
+	"kubernetes-too-many-replicas":                      "2c6e9d14-5a77-4e0b-9f43-6d1c8b7e5a02",
 	"test-kubernetes-secret-with-data":                  "00000000-0000-4000-8000-00000000c1de",
 	"test-kubernetes-deployment-without-network-policy": "00000000-0000-4000-8000-00000000c0de",
 }
@@ -334,8 +338,9 @@ func Test_E2EPlanDir(t *testing.T) {
 	}
 }
 
-// Test_E2EPlanDirOnlyPaths checks that global only-paths keep the PlanDir in scope, and ignore-paths still apply to it.
-func Test_E2EPlanDirOnlyPaths(t *testing.T) {
+// Test_E2EPlanDirFilters checks that the files under PlanDir are scanned whatever only-paths, ignore-paths
+// and .gitignore say, and that the filters still apply elsewhere.
+func Test_E2EPlanDirFilters(t *testing.T) {
 	rules := planDirRules(t)
 	plan, err := os.ReadFile(filepath.Join("..", "fixtures", "tfplan_flag_test", "tfplan.json"))
 	require.NoError(t, err)
@@ -348,6 +353,8 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 		filepath.Join("plans", "dev", "tfplan.json"):  plan,
 		filepath.Join("other", "tfplan.json"):         plan,
 		filepath.Join("generated", "tfplan.json"):     plan,
+		// Only Terraform plans are exempt: other files under the plan dir keep the filters.
+		filepath.Join("plans", "extra.tf"): []byte("resource \"aws_s3_bucket\" \"e\" {\n  bucket = \"e\"\n}\n"),
 	}
 	for p, content := range files {
 		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
@@ -355,20 +362,67 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 	}
 	// The walk does not follow links: it finds the plans of linked at generated/.
 	require.NoError(t, os.Symlink("generated", filepath.Join(repo, "linked")))
+	require.NoError(t, os.Symlink(".", filepath.Join(repo, "self")))
 
+	infra := []string{"infra"}
 	for name, tc := range map[string]struct {
-		planDir     string
-		ignorePaths []string
-		files       int
+		scanPath, planDir, gitignore string
+		fileLink                     bool
+		// infraLink links infra/generated to generated/.
+		infraLink bool
+		// extraDir gets a copy of the plan for this case only.
+		extraDir               string
+		onlyPaths, ignorePaths []string
+		files                  int
 	}{
-		"no plan dir":                 {files: 1},
-		"plan dir":                    {planDir: "plans", files: 3},
-		"plan dir with ignored plans": {planDir: "plans", ignorePaths: []string{filepath.Join("plans", "dev")}, files: 2},
-		"symlinked plan dir":          {planDir: "linked", files: 2},
+		"only-paths without plan dir":        {onlyPaths: infra, files: 1},
+		"only-paths":                         {onlyPaths: infra, planDir: "plans", files: 3},
+		"only-paths and ignored plan":        {onlyPaths: infra, ignorePaths: []string{"plans/dev"}, planDir: "plans", files: 3},
+		"only-paths and symlinked plans":     {onlyPaths: infra, planDir: "linked", files: 2},
+		"ignore-paths without plan dir":      {ignorePaths: []string{"**/*.json"}, files: 3},
+		"ignore-paths":                       {ignorePaths: []string{"**/*.json"}, planDir: "plans", files: 5},
+		"gitignore without plan dir":         {gitignore: "plans/\nother/\ngenerated/\n", files: 2},
+		"gitignore":                          {gitignore: "plans/\nother/\ngenerated/\n", planDir: "plans", files: 4},
+		"plan dir outside scanned path":      {scanPath: "infra", planDir: "plans", files: 1},
+		"repository as plan dir":             {onlyPaths: infra, planDir: ".", files: 5},
+		"ignore through the plan dir link":   {ignorePaths: []string{"linked/tfplan.json"}, planDir: "linked", files: 7},
+		"repository link as plan dir":        {onlyPaths: infra, planDir: "self", files: 1},
+		"scan starting at the plan dir link": {scanPath: "linked", ignorePaths: []string{"**/*.json"}, planDir: "linked", files: 0},
+		"scan beneath the link to the plan dir": {
+			scanPath: "linked/workspace", extraDir: "generated/workspace/plans", onlyPaths: infra, planDir: "linked/workspace/plans", files: 1,
+		},
+		"ignored file link as scanned path": {
+			scanPath: "plans/latest.json", fileLink: true, ignorePaths: []string{"plans/latest.json"}, planDir: "plans", files: 1,
+		},
+		"plan dir linked out of the scanned path": {
+			scanPath: "infra", infraLink: true, extraDir: "generated/workspace/plans", onlyPaths: infra,
+			planDir: "infra/generated/workspace/plans", files: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.gitignore != "" {
+				gitignore := filepath.Join(repo, ".gitignore")
+				require.NoError(t, os.WriteFile(gitignore, []byte(tc.gitignore), 0o600))
+				t.Cleanup(func() { require.NoError(t, os.Remove(gitignore)) })
+			}
+			if tc.extraDir != "" {
+				dir := filepath.Join(repo, filepath.FromSlash(tc.extraDir))
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "tfplan.json"), plan, 0o600))
+				t.Cleanup(func() { require.NoError(t, os.RemoveAll(filepath.Join(repo, "generated", "workspace"))) })
+			}
+			if tc.infraLink {
+				link := filepath.Join(repo, "infra", "generated")
+				require.NoError(t, os.Symlink(filepath.Join("..", "generated"), link))
+				t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
+			}
+			if tc.fileLink {
+				link := filepath.Join(repo, "plans", "latest.json")
+				require.NoError(t, os.Symlink(filepath.Join("prod", "tfplan.json"), link))
+				t.Cleanup(func() { require.NoError(t, os.Remove(link)) })
+			}
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
-			params.Path = []string{repo}
+			params.Path = []string{filepath.Join(repo, tc.scanPath)}
 			params.RepoPath = repo
 			params.OutputPath = t.TempDir()
 			params.ShouldScanTfPlans = true
@@ -376,9 +430,11 @@ func Test_E2EPlanDirOnlyPaths(t *testing.T) {
 				params.PlanDir = filepath.Join(repo, tc.planDir)
 			}
 			// The CLI resolves path filters against the repository root.
-			params.Config.OnlyPaths = []string{filepath.Join(repo, "infra")}
+			for _, p := range tc.onlyPaths {
+				params.Config.OnlyPaths = append(params.Config.OnlyPaths, filepath.Join(repo, filepath.FromSlash(p)))
+			}
 			for _, p := range tc.ignorePaths {
-				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, p))
+				params.Config.IgnorePaths = append(params.Config.IgnorePaths, filepath.Join(repo, filepath.FromSlash(p)))
 			}
 			params.Platform = []string{"terraform"}
 			params.FlagEvaluator = featureflags.NewLocalEvaluator()
@@ -562,6 +618,28 @@ type kustomizeFinding struct {
 	line       int
 }
 
+// kustomizePlace is what a report holds at one file, line and rule.
+type kustomizePlace struct {
+	raw, rendered                     bool
+	rawUnsuppressed, rendUnsuppressed bool
+}
+
+func (p *kustomizePlace) add(rendered, unsuppressed bool) {
+	if rendered {
+		p.rendered, p.rendUnsuppressed = true, p.rendUnsuppressed || unsuppressed
+		return
+	}
+	p.raw, p.rawUnsuppressed = true, p.rawUnsuppressed || unsuppressed
+}
+
+// consistent is the report's rule for a place: renders report it, or the raw
+// scan does (several renders may: each root's finding is its own). Both only
+// when a directive suppresses what the renders report and not what the raw scan
+// does, as the raw scan is not concerned by it.
+func (p *kustomizePlace) consistent() bool {
+	return !p.raw || !p.rendered || p.rawUnsuppressed && !p.rendUnsuppressed
+}
+
 // scanKustomize scans files written to a temporary tree (a value starting with
 // "symlink:" is written as a symlink to the rest of it) and returns the
 // privileged-container findings and the raw SARIF.
@@ -594,7 +672,15 @@ type detectedFinding struct {
 // finding's reported and detected locations.
 func scanKustomizeDetected(t *testing.T, files map[string]string, expected []model.KustomizeIdentity) []detectedFinding {
 	t.Helper()
-	_, raw, _, simple := scanKustomizeReports(t, files, true, expected, nil)
+	return scanKustomizeDetectedTweaked(t, files, expected, nil)
+}
+
+// scanKustomizeDetectedTweaked is scanKustomizeDetected with tweak applied to
+// the scan parameters.
+func scanKustomizeDetectedTweaked(t *testing.T, files map[string]string, expected []model.KustomizeIdentity,
+	tweak func(*scan.Parameters)) []detectedFinding {
+	t.Helper()
+	_, raw, _, simple := scanKustomizeReports(t, files, true, expected, tweak)
 	var sarif struct {
 		Runs []struct {
 			Results []struct {
@@ -718,7 +804,7 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 	}
 	require.NoError(t, json.Unmarshal(raw, &sarif))
 	var out []kustomizeFinding
-	seenLocations := map[string]bool{}
+	seenPlaces := map[string]*kustomizePlace{}
 	seenFingerprints := map[string]string{}
 	expectedFingerprints := map[string]bool{}
 	suppressedFingerprints := map[string]bool{}
@@ -751,12 +837,13 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 			require.True(t, known, "finding fingerprint must resolve to raw or an expected render root: %+v", finding)
 			expectedFingerprints[finding.Fingerprint] = true
 			category := root != ""
-			locationKey := fmt.Sprintf("%s:%d:%s", finding.URI, location.Region.StartLine, finding.RuleID)
-			if previous, ok := seenLocations[locationKey]; ok {
-				require.Equal(t, previous, category, "one (file,line,rule) finding cannot be both raw and rendered")
-			} else {
-				seenLocations[locationKey] = category
+			placeKey := fmt.Sprintf("%s:%d:%s", finding.URI, location.Region.StartLine, finding.RuleID)
+			place := seenPlaces[placeKey]
+			if place == nil {
+				place = &kustomizePlace{}
+				seenPlaces[placeKey] = place
 			}
+			place.add(category, len(result.Suppressions) == 0)
 			if category {
 				if previousRoot, ok := seenFingerprints[finding.Fingerprint]; ok {
 					require.Equal(t, previousRoot, root, "distinct render roots must have distinct fingerprints")
@@ -766,6 +853,9 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 			}
 			out = append(out, kustomizeFinding{finding.URI, root, location.Region.StartLine})
 		}
+	}
+	for key, place := range seenPlaces {
+		require.True(t, place.consistent(), "place %s is reported by the raw scan and by a render: %+v", key, *place)
 	}
 	var simple []byte
 	for _, name := range []string{"kics-result.sarif", "kics-result.simple.json"} {
@@ -784,6 +874,35 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 		return out[i].line < out[j].line
 	})
 	return out, string(raw), metadata, simple
+}
+
+// suppressionsAt returns whether each SARIF result reported in file is
+// suppressed, unsuppressed first.
+func suppressionsAt(t *testing.T, raw, file string) []bool {
+	t.Helper()
+	var report struct {
+		Runs []struct {
+			Results []struct {
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string } `json:"artifactLocation"`
+					} `json:"physicalLocation"`
+				} `json:"locations"`
+				Suppressions []json.RawMessage `json:"suppressions"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &report))
+	var out []bool
+	for _, run := range report.Runs {
+		for _, result := range run.Results {
+			if result.Locations[0].PhysicalLocation.ArtifactLocation.URI == file {
+				out = append(out, len(result.Suppressions) > 0)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return !out[i] && out[j] })
+	return out
 }
 
 // suppressedByURI returns, for each file a SARIF result is reported in,
@@ -984,9 +1103,294 @@ func Test_E2EKustomize(t *testing.T) {
 			"app/kustomization.yaml": "resources:\n  - all.yaml\npatches:\n  - patch: |-\n" +
 				"      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n      spec:\n        replicas: 3\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
-		// A patch may write any field, so the finding is at the start of the
-		// Deployment's document, line 6, no longer at the file's first line.
-		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 6}}, got)
+		// The patch writes only the replica count: the privileged flag keeps its
+		// line, 17, in the Deployment's document.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 17}}, got)
+	})
+
+	t.Run("a field a patch writes is reported on the patch's line", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		fix := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+			"      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+		base := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+		}
+		with := func(extra map[string]string) map[string]string {
+			files := map[string]string{}
+			for k, v := range base {
+				files[k] = v
+			}
+			for k, v := range extra {
+				files[k] = v
+			}
+			return files
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+
+		// The overlay's own patch file is where the overlay is: the finding is
+		// reported and detected there.
+		got := scanKustomizeDetected(t, with(map[string]string{
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix.yaml\n",
+			"overlays/dev/fix.yaml":           fix,
+		}), identity)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}}, got)
+
+		// So is an inline patch written as a literal block.
+		got = scanKustomizeDetected(t, with(map[string]string{
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
+		}), identity)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 8},
+			"overlays/dev/kustomization.yaml:8"}}, got)
+
+		// A base's patch is detected in its file and reported at the overlay's
+		// entry, as the base's own fields are.
+		got = scanKustomizeDetected(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\npatches:\n  - path: fix.yaml\n",
+			"base/deployment.yaml":            unprivileged,
+			"base/fix.yaml":                   fix,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+		}, identity)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/fix.yaml:11"}}, got)
+
+		// Two patches writing the flag: which one applies last is not followed,
+		// so the finding is at the start of the object's document.
+		got = scanKustomizeDetected(t, with(map[string]string{
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix.yaml\n  - path: again.yaml\n",
+			"overlays/dev/fix.yaml":           fix,
+			"overlays/dev/again.yaml":         fix,
+		}), identity)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+
+		// A patch that renames elements: the source's element of a name is no
+		// longer the rendered one.
+		got = scanKustomizeDetected(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml": privilegedDeployment + "        - name: other\n          image: nginx\n" +
+				"          securityContext:\n            privileged: false\n",
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/name\n        value: other\n" +
+				"      - op: replace\n        path: /spec/template/spec/containers/1/name\n        value: third\n",
+		}, identity)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+
+		// A patch file out of the scan's scope gives no location either.
+		scoped, _, _ := scanKustomizeTweaked(t, with(map[string]string{
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix.yaml\n",
+			"overlays/dev/fix.yaml":           fix,
+		}), true, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "dev", "fix.yaml")}
+		})
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, scoped)
+
+		// So does a kustomization holding an inline patch.
+		got = scanKustomizeDetectedTweaked(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
+			"base/deployment.yaml":            unprivileged,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+		}, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "base", "kustomization.yaml")}
+		})
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+	})
+
+	t.Run("an overlay's namespace and name affixes keep its patches located", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		fix := func(name, field string) string {
+			return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            " + field + ": true\n"
+		}
+		files := func(deployment, overlay, patch string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":            deployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + overlay + "patches:\n  - path: fix.yaml\n",
+				"overlays/dev/fix.yaml":           patch,
+			}
+		}
+		namespaced := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment|prod|web"}}
+		prefixed := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||prod-web"}}
+
+		// The patch writes the flag: it is reported on the patch's line, under
+		// a namespace as under a prefix.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+			scanKustomizeDetected(t, files(unprivileged, "namespace: prod\n", fix("web", "privileged")), namespaced))
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+			scanKustomizeDetected(t, files(unprivileged, "namePrefix: prod-\n", fix("web", "privileged")), prefixed))
+		// A field the patch leaves keeps the source's line.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+			scanKustomizeDetected(t, files(privilegedDeployment, "namespace: prod\n", fix("web", "readOnlyRootFilesystem")), namespaced))
+		// A patch naming the object by the name the overlay's own prefix gives
+		// it selects nothing: Kustomize applies patches before the prefix.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+			scanKustomizeDetected(t, map[string]string{
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":    privilegedDeployment,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\nnamePrefix: prod-\npatches:\n" +
+					"  - target: {kind: Deployment, name: prod-web}\n    patch: |-\n      - op: replace\n" +
+					"        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n",
+			}, prefixed))
+		// An ignore comment in the patch suppresses what it writes.
+		got, raw := scanKustomize(t, files(unprivileged, "namespace: prod\n",
+			strings.Replace(fix("web", "privileged"), "            privileged", "            # dd-iac-scan ignore-line\n            privileged", 1)), true, namespaced)
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/fix.yaml", "overlays/dev", 12}}, got)
+		require.Equal(t, map[string]bool{"overlays/dev/fix.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("a field an images or replicas entry writes is reported on the entry's line", func(t *testing.T) {
+		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
+		base := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+		}
+		with := func(overlay string, extra map[string]string) map[string]string {
+			files := map[string]string{"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + overlay}
+			for k, v := range base {
+				files[k] = v
+			}
+			for k, v := range extra {
+				files[k] = v
+			}
+			return files
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+		findings := func(files map[string]string) []kustomizeFinding {
+			got, _ := scanKustomize(t, files, true, identity, "k8s_transformed")
+			return got
+		}
+		dev := "overlays/dev/kustomization.yaml"
+
+		// The overlay's entry sets the tag: that is where the image is wrong.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 5}},
+			findings(with("images:\n  - name: nginx\n    newTag: latest\n", nil)))
+		// An entry that fixes the tag leaves nothing to report.
+		require.Empty(t, findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n",
+			map[string]string{"base/deployment.yaml": strings.Replace(deployment, "image: nginx", "image: nginx:latest", 1)})))
+		// An entry of another image leaves the base's own line.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 2}},
+			findings(with("images:\n  - name: redis\n    newTag: \"1.2\"\n",
+				map[string]string{"base/deployment.yaml": strings.Replace(deployment, "image: nginx", "image: nginx:latest", 1)})))
+		// The count the overlay sets is where the replicas are wrong.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 5}},
+			findings(with("replicas:\n  - name: web\n    count: 9\n", nil)))
+		// The last entry that sets an image is the one reported.
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 7}},
+			findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n  - name: nginx\n    newTag: latest\n", nil)))
+	})
+
+	t.Run("an ignore comment in a patch suppresses the finding it writes", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"app/kustomization.yaml":  "resources:\n  - ../base\npatches:\n  - path: fix.yaml\n",
+			"app/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            # dd-iac-scan ignore-line\n            privileged: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/fix.yaml", "app", 12}}, got)
+		require.Equal(t, map[string]bool{"app/fix.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an ignore comment on an images entry suppresses the finding it writes", func(t *testing.T) {
+		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\nimages:\n  - name: nginx\n" +
+				"    # dd-iac-scan ignore-line\n    newTag: latest\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 6}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an images entry that sets back what a patch changed is not reported on the patch", func(t *testing.T) {
+		deployment := strings.NewReplacer("          securityContext:\n            privileged: true\n", "",
+			"image: nginx", "image: nginx:latest").Replace(privilegedDeployment)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    deployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\nimages:\n  - name: nginx\n    newTag: latest\n" +
+				"patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+				"        path: /spec/template/spec/containers/0/image\n        # dd-iac-scan ignore-line\n        value: nginx:1.2\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, "k8s_transformed")
+		// The entry wrote the rendered tag, not the patch: neither the patch's
+		// line nor its comment stands for the finding.
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 2}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": false}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an ignore comment in an inline patch suppresses the finding it writes", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"app/kustomization.yaml": "resources:\n  - ../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n" +
+				"        # dd-iac-scan ignore-line\n        value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 9}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("an ignore comment after templating braces in an inline patch", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n  - settings.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"base/settings.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n",
+			"app/kustomization.yaml": "resources:\n  - ../base\npatches:\n  - patch: |-\n" +
+				"      apiVersion: v1\n      kind: ConfigMap\n      metadata:\n        name: settings\n" +
+				"      data:\n        greeting: hello\n      ---\n" +
+				"      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n" +
+				"        annotations:\n          greeting: \"{{\"\n      spec:\n" +
+				"        template:\n          spec:\n            containers:\n              - name: web\n" +
+				"                securityContext:\n                  # dd-iac-scan ignore-line\n                  privileged: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 25}}, got)
+		require.Equal(t, map[string]bool{"app/kustomization.yaml": true}, suppressedByURI(t, raw))
+	})
+
+	t.Run("a rule's path filters see the patch a finding is reported in", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		files := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    unprivileged,
+			"app/kustomization.yaml":  "resources:\n  - ../base\npatches:\n  - path: fix.yaml\n",
+			"app/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            privileged: true\n",
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}
+		reported := []kustomizeFinding{{"app/fix.yaml", "app", 11}}
+		for name, tc := range map[string]struct {
+			rule func(patch string) config.IacRuleConfig
+			want []kustomizeFinding
+		}{
+			"unfiltered":  {func(string) config.IacRuleConfig { return config.IacRuleConfig{} }, reported},
+			"ignored":     {func(patch string) config.IacRuleConfig { return config.IacRuleConfig{IgnorePaths: []string{patch}} }, nil},
+			"only listed": {func(patch string) config.IacRuleConfig { return config.IacRuleConfig{OnlyPaths: []string{patch}} }, reported},
+		} {
+			got, _, _ := scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+				p.Config.RuleConfigs = map[string]config.IacRuleConfig{
+					"kubernetes-container-is-privileged": tc.rule(filepath.Join(p.RepoPath, "app", "fix.yaml")),
+				}
+			})
+			require.Equal(t, tc.want, got, name)
+		}
+	})
+
+	t.Run("a source's directive still suppresses the finding a patch writes", func(t *testing.T) {
+		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    "# dd-iac-scan disable=kubernetes-container-is-privileged\n" + unprivileged,
+			"app/kustomization.yaml":  "resources:\n  - ../base\npatches:\n  - path: fix.yaml\n",
+			"app/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+				"      containers:\n        - name: web\n          securityContext:\n            privileged: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/fix.yaml", "app", 11}}, got)
+		require.Equal(t, map[string]bool{"app/fix.yaml": true}, suppressedByURI(t, raw))
 	})
 
 	t.Run("a patched render reports the file that holds the finding, not a document", func(t *testing.T) {
@@ -1135,6 +1539,259 @@ func Test_E2EKustomize(t *testing.T) {
 			require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 4}}, got)
 		})
 	}
+
+	// The base is not privileged, so a finding can only come from the patch.
+	plainDeployment := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
+	privilegedPatch := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n" +
+		"    spec:\n      containers:\n        - name: web\n          securityContext:\n            privileged: true\n"
+	for name, extra := range map[string]string{
+		"refused by the planner":   "  - https://example.invalid/extra.yaml\n",
+		"refused as a remote base": "  - github.com/example/repo//base?ref=v1\n",
+		"failing to render":        "  - missing.yaml\n",
+	} {
+		t.Run("a patch of a root "+name+" is scanned as written", func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":              plainDeployment,
+				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\n" + extra + "patches:\n  - path: privileged.yaml\n",
+				"overlays/stage/privileged.yaml":    privilegedPatch,
+			}, true, nil)
+			require.Equal(t, []kustomizeFinding{{"overlays/stage/privileged.yaml", "", 11}}, got)
+		})
+	}
+
+	t.Run("a full patch over a remote base is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"overlays/stage/kustomization.yaml": "resources:\n  - github.com/example/repo//base?ref=v1\npatchesStrategicMerge:\n  - deploy.yaml\n",
+			"overlays/stage/deploy.yaml":        privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"overlays/stage/deploy.yaml", "", 12}}, got)
+	})
+
+	t.Run("a patch of a stale kustomization that Kustomize refuses is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"legacy/kustomization.yaml": "resorces:\n  - x.yaml\npatches:\n  - path: ../apps/web/deployment.yaml\n",
+			"apps/web/deployment.yaml":  privilegedDeployment,
+		}, true, nil)
+		require.Equal(t, []kustomizeFinding{{"apps/web/deployment.yaml", "", 12}}, got)
+	})
+
+	t.Run("a patch of a base an unrendered root also reaches is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\npatches:\n  - path: privileged.yaml\n",
+			"base/deployment.yaml":            plainDeployment,
+			"base/privileged.yaml":            privilegedPatch,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
+			"legacy/kustomization.yaml":       "resources:\n  - ../base\n" + "  - https://example.invalid/extra.yaml\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}})
+		// The render of dev applies the patch too: its finding is the overlay's.
+		require.Equal(t, []kustomizeFinding{{"base/privileged.yaml", "", 11}, {"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
+	})
+
+	for name, edge := range map[string]map[string]string{
+		"that does not render": {"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n" +
+			"  - https://example.invalid/extra.yaml\npatches:\n  - path: ../../shared/privileged.yaml\n"},
+		"that Kustomize cannot decode": {"overlays/edge/kustomization.yaml": "resorces:\n  - ../../base\n" +
+			"patches:\n  - path: ../../shared/privileged.yaml\n"},
+		// The render refuses a path with an @; Kustomize's file loader reads it.
+		"that names it with an @": {
+			"overlays/edge/kustomization.yaml": "resources:\n  - ../../base\n  - https://example.invalid/extra.yaml\n" +
+				"patches:\n  - path: ../../shared/privileged@v1.yaml\n",
+			"shared/privileged@v1.yaml": "symlink:privileged.yaml",
+		},
+		"in a cycle no root reaches": {
+			"overlays/edge/kustomization.yaml":      "resources:\n  - ../../base\n  - ../edge-loop\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"overlays/edge-loop/kustomization.yaml": "resources:\n  - ../edge\n",
+		},
+	} {
+		t.Run("a patch a rendered root shares with one "+name+" is scanned as written", func(t *testing.T) {
+			// Two patches write the field: the render reports it at the object's
+			// start, so only the patch scanned as written holds its line.
+			tree := map[string]string{
+				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":    plainDeployment,
+				"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n" +
+					"  - path: ../../shared/privileged.yaml\n  - path: second.yaml\n",
+				"overlays/stage/second.yaml": privilegedPatch,
+				"shared/privileged.yaml":     privilegedPatch,
+			}
+			maps.Copy(tree, edge)
+			got, _ := scanKustomize(t, tree, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+			// The edge overlay has no render: only the patch scanned as written
+			// reports what it sets there.
+			require.Contains(t, got, kustomizeFinding{"shared/privileged.yaml", "", 11})
+		})
+	}
+
+	t.Run("a patch in a directory only an unrendered root reaches through an undecodable kustomization is scanned as written", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../child/privileged.yaml\n  - path: second.yaml\n",
+			"overlays/stage/second.yaml":        privilegedPatch,
+			"overlays/edge/kustomization.yaml":  "resources:\n  - ../../child\n  - https://example.invalid/extra.yaml\n",
+			// Kustomize refuses it, so no render builds this directory.
+			"child/kustomization.yaml": "resorces:\n  - x.yaml\n",
+			"child/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"child/privileged.yaml", "", 11})
+	})
+
+	t.Run("a patch of a kustomization linked to an ordinary file name is not scanned as a manifest", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "symlink:settings.yaml",
+			"overlays/stage/settings.yaml":      "resources:\n  - ../../base\npatches:\n  - path: privileged.yaml\n",
+			"overlays/stage/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		// The render covers the patch: its line is reported once, by the render.
+		require.Equal(t, []kustomizeFinding{{"overlays/stage/privileged.yaml", "overlays/stage", 11}}, got)
+	})
+
+	t.Run("a component's own patch stays when only a link to it renders", func(t *testing.T) {
+		component := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: patch.yaml\n"
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml":  "resources:\n  - ../base\ncomponents:\n  - ../linked\n",
+			// Kustomize reads the linked component's patch beside the link.
+			"linked/kustomization.yaml":    "symlink:../component/kustomization.yaml",
+			"linked/patch.yaml":            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n",
+			"component/kustomization.yaml": component,
+			"component/patch.yaml":         privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Contains(t, got, kustomizeFinding{"component/patch.yaml", "", 11})
+	})
+
+	t.Run("a patch of a rendered root beside an unrendered one is reported once, by the render", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"shared/kustomization.yaml":         "resources:\n  - https://example.invalid/extra.yaml\n",
+			"shared/privileged.yaml":            privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		// The patch stays in the raw scan, where the unrendered root has no
+		// render to fall back on, and the render reports the same line: the
+		// render's finding stands for both.
+		require.Equal(t, []kustomizeFinding{{"shared/privileged.yaml", "overlays/stage", 11}}, got)
+	})
+
+	t.Run("a directive that suppresses the render's finding leaves the raw scan of a shared patch reporting", func(t *testing.T) {
+		got, raw := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			// The object's source suppresses what the render reports. A root
+			// that was not rendered is not concerned by it.
+			"base/deployment.yaml":              "# dd-iac-scan disable=kubernetes-container-is-privileged\n" + plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: ../../shared/privileged.yaml\n",
+			"shared/kustomization.yaml":         "resources:\n  - https://example.invalid/extra.yaml\n",
+			"shared/privileged.yaml":            privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{
+			{"shared/privileged.yaml", "", 11}, {"shared/privileged.yaml", "overlays/stage", 11},
+		}, got)
+		require.Equal(t, []bool{false, true}, suppressionsAt(t, raw, "shared/privileged.yaml"))
+	})
+
+	t.Run("two rendered roots that share a patch each report it, under their own identity", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"a/kustomization.yaml":    "resources:\n  - ../base\npatches:\n  - path: ../shared/privileged.yaml\n",
+			"b/kustomization.yaml":    "resources:\n  - ../base\npatches:\n  - path: ../shared/privileged.yaml\n",
+			"shared/privileged.yaml":  privilegedPatch,
+		}, true, []model.KustomizeIdentity{
+			{RenderRoot: "a", ResourceID: "apps/Deployment||web"}, {RenderRoot: "b", ResourceID: "apps/Deployment||web"},
+		})
+		// Each root deploys the patch: its finding is the root's own, as the
+		// findings of a base reached by two overlays are.
+		require.Equal(t, []kustomizeFinding{{"shared/privileged.yaml", "a", 11}, {"shared/privileged.yaml", "b", 11}}, got)
+	})
+
+	t.Run("an inline patch of a kustomization linked to a file the scan does not list is reported there", func(t *testing.T) {
+		// A file without an extension is not an inventory file, and its name
+		// is not a kustomization's: the render loaded it as one.
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml":  "symlink:settings",
+			"app/settings": "resources:\n  - ../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"app/settings", "app", 8}}, got)
+	})
+
+	t.Run("a patch declared by an excluded link to a file the scan does not list gives no location", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":            plainDeployment,
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix\n",
+			"overlays/dev/fix":                "symlink:../../shared/real",
+			"shared/real":                     privilegedPatch,
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+		got, _ := scanKustomize(t, files, true, identity)
+		require.Equal(t, []kustomizeFinding{{"shared/real", "overlays/dev", 11}}, got)
+		// The link is out of scope, whatever its target is.
+		got, _, _ = scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "dev", "fix")}
+		})
+		require.Equal(t, []kustomizeFinding{{"overlays/dev/kustomization.yaml", "overlays/dev", 2}}, got)
+	})
+
+	t.Run("a patch declared directly and through an excluded link is judged per declaration", func(t *testing.T) {
+		files := map[string]string{
+			"base/kustomization.yaml": "resources:\n  - web.yaml\n  - api.yaml\n",
+			"base/web.yaml":           plainDeployment,
+			"base/api.yaml":           strings.Replace(plainDeployment, "name: web", "name: api", 1),
+			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n" +
+				"  - path: ../../shared/privileged.yaml\n    target: {kind: Deployment, name: web}\n" +
+				"  - path: fix.yaml\n    target: {kind: Deployment, name: api}\n",
+			"overlays/dev/fix.yaml":  "symlink:../../shared/privileged.yaml",
+			"shared/privileged.yaml": privilegedPatch,
+		}
+		identity := []model.KustomizeIdentity{
+			{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}, {RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||api"},
+		}
+		got, _, _ := scanKustomizeTweaked(t, files, true, identity, func(p *scan.Parameters) {
+			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "overlays", "dev", "fix.yaml")}
+		})
+		// The declaration through the excluded link gives no location; the
+		// direct one keeps its line.
+		require.Equal(t, []kustomizeFinding{
+			{"overlays/dev/kustomization.yaml", "overlays/dev", 2}, {"shared/privileged.yaml", "overlays/dev", 11},
+		}, got)
+	})
+
+	t.Run("an inline patch is reported when the scan path goes through a symlink", func(t *testing.T) {
+		// The scan is pointed at a link to the repository, as on a system whose
+		// temporary directory is one: every path the render reads is canonical,
+		// and every path the report names is not.
+		viaLink := func(p *scan.Parameters) {
+			up := filepath.Join(t.TempDir(), "up")
+			require.NoError(t, os.Symlink(filepath.Dir(p.RepoPath), up))
+			repo := filepath.Join(up, filepath.Base(p.RepoPath))
+			p.Path, p.RepoPath = []string{repo}, repo
+		}
+		got, _, _ := scanKustomizeTweaked(t, map[string]string{
+			"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":    plainDeployment,
+			"app/kustomization.yaml": "resources:\n  - ../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
+				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}}, viaLink)
+		require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 8}}, got)
+	})
+
+	t.Run("a patch of a rendered root is not scanned as a manifest", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml":           "resources:\n  - deployment.yaml\n",
+			"base/deployment.yaml":              plainDeployment,
+			"overlays/stage/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: privileged.yaml\n",
+			"overlays/stage/privileged.yaml":    privilegedPatch,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "overlays/stage", ResourceID: "apps/Deployment||web"}})
+		require.Equal(t, []kustomizeFinding{{"overlays/stage/privileged.yaml", "overlays/stage", 11}}, got)
+	})
 
 	t.Run("a failed root does not duplicate manifests it lists outside its directories", func(t *testing.T) {
 		got, _ := scanKustomize(t, tree(map[string]string{
@@ -1424,5 +2081,92 @@ func Test_E2EKustomize(t *testing.T) {
 			"raw/deployment.yaml":    safeBase,
 		}, true, nil, "k8s_scoped")
 		require.Equal(t, []kustomizeFinding{{"raw/deployment.yaml", "", 4}}, got)
+	})
+
+	t.Run("helmCharts", func(t *testing.T) {
+		chart := map[string]string{
+			"app/charts/web/Chart.yaml":  "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+			"app/charts/web/values.yaml": "privileged: false\n",
+			"app/charts/web/templates/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {{ .Release.Name }}-web\n" +
+				"spec:\n  template:\n    spec:\n      containers:\n        - name: web\n          image: nginx\n" +
+				"          securityContext:\n            privileged: {{ .Values.privileged }}\n",
+		}
+		with := func(extra map[string]string) map[string]string {
+			files := map[string]string{}
+			for k, v := range chart {
+				files[k] = v
+			}
+			for k, v := range extra {
+				files[k] = v
+			}
+			return files
+		}
+		unpatch := "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n" +
+			"        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: false\n"
+
+		t.Run("a vendored chart renders with the entry's values and is reported at the entry", func(t *testing.T) {
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "namespace: prod\nresources:\n  - own.yaml\nhelmCharts:\n  - name: web\n    releaseName: rel\n" +
+					"    valuesInline:\n      privileged: true\n" + unpatch,
+				"app/own.yaml": privilegedDeployment,
+			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}})
+			// The chart, whose own values are safe, is privileged as the entry
+			// sets it: its object answers at the entry. The patch fixes the
+			// source object next to it, which the chart's object is not.
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 5}}, got)
+		})
+
+		t.Run("the values of the entry can make the chart safe", func(t *testing.T) {
+			// The raw scan of the chart reports its own values: the chart is
+			// a chart of its own, whatever a kustomization makes of it.
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/charts/web/values.yaml": "privileged: true\n",
+				"app/kustomization.yaml":     "helmCharts:\n  - name: web\n    valuesInline:\n      privileged: false\n",
+			}), true, nil)
+			require.Equal(t, []kustomizeFinding{{"app/charts/web/templates/deploy.yaml", "", 12}}, got)
+		})
+
+		t.Run("an ignore comment on the entry suppresses what the chart makes", func(t *testing.T) {
+			got, raw := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "helmCharts:\n  # dd-iac-scan ignore-line\n  - name: web\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web-web"}})
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}}, got)
+			require.Equal(t, []bool{true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
+		})
+
+		t.Run("every object of one entry answers at it, whatever their number", func(t *testing.T) {
+			second := "---\n" + strings.Replace(chart["app/charts/web/templates/deploy.yaml"], "-web", "-worker", 1)
+			got, raw := scanKustomize(t, with(map[string]string{
+				"app/charts/web/templates/second.yaml": second,
+				"app/kustomization.yaml":               "helmCharts:\n  # dd-iac-scan ignore-line\n  - name: web\n    releaseName: rel\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{
+				{RenderRoot: "app", ResourceID: "apps/Deployment||rel-web"}, {RenderRoot: "app", ResourceID: "apps/Deployment||rel-worker"},
+			})
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 3}, {"app/kustomization.yaml", "app", 3}}, got)
+			require.Equal(t, []bool{true, true}, suppressionsAt(t, raw, "app/kustomization.yaml"))
+		})
+
+		t.Run("two releases of one chart are told apart by the release, the entry staying coarse", func(t *testing.T) {
+			got, _ := scanKustomize(t, with(map[string]string{
+				"app/kustomization.yaml": "helmCharts:\n  - name: web\n    releaseName: one\n    valuesInline:\n      privileged: true\n" +
+					"  - name: web\n    releaseName: two\n    valuesInline:\n      privileged: true\n",
+			}), true, []model.KustomizeIdentity{
+				{RenderRoot: "app", ResourceID: "apps/Deployment||one-web"}, {RenderRoot: "app", ResourceID: "apps/Deployment||two-web"},
+			})
+			// Which of the entries made an object cannot be told from the chart's
+			// name alone, so both answer at the kustomization's first line.
+			require.Equal(t, []kustomizeFinding{{"app/kustomization.yaml", "app", 1}, {"app/kustomization.yaml", "app", 1}}, got)
+		})
+
+		t.Run("a chart that is not vendored leaves the root to the raw scan", func(t *testing.T) {
+			got, _ := scanKustomize(t, map[string]string{
+				"app/kustomization.yaml": "resources:\n  - own.yaml\nhelmCharts:\n  - name: remote\n    repo: https://example.invalid/charts\n" +
+					"    version: 1.0.0\n" + unpatch,
+				"app/own.yaml": privilegedDeployment,
+			}, true, []model.KustomizeIdentity{})
+			// Kustomize would pull the chart with helm: the scanner never does,
+			// and the files stay as written.
+			require.Equal(t, []kustomizeFinding{{"app/own.yaml", "", 12}}, got)
+		})
 	})
 }

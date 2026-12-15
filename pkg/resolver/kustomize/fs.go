@@ -2,6 +2,7 @@ package kustomize
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"gopkg.in/yaml.v3"
@@ -52,6 +54,11 @@ type sourceCache struct {
 	// resolved caches symlink evaluation: paths do not grow symlinks during
 	// a read-only scan, and EvalSymlinks' syscalls dominate small renders.
 	resolved map[string]string
+	// inflated holds the helmCharts of a kustomization once rendered, by its
+	// canonical path; inflatedFiles says which kustomization and chart each
+	// virtual manifest comes from.
+	inflated      map[string]*inflatedKustomization
+	inflatedFiles map[string]inflatedFile
 	// spelled maps a canonical path first reached through a symlinked
 	// spelling to that spelling, so reads keep seeing what the view serves there.
 	spelled map[string]string
@@ -70,6 +77,15 @@ type adapter struct {
 	// the entries it lists are relative to those, whatever its real location.
 	loaded map[string][]string
 	reason string
+	// virtual holds the manifests of the helm charts the render inflated, by
+	// the canonical path they are served at.
+	virtual map[string][]byte
+	ctx     context.Context
+	// rootDir is the render root; inherited and ambiguous hold, by kustomization,
+	// the namespace the root hands down to it (see walkNamespaces).
+	rootDir   string
+	inherited map[string]string
+	ambiguous map[string]bool
 }
 
 func (a *adapter) refuse(reason string) {
@@ -157,6 +173,9 @@ func (a *adapter) statAt(p string) (lookup, abs string, info fs.FileInfo, ok boo
 	if !ok {
 		return "", "", nil, false
 	}
+	if manifest, ok := a.virtual[abs]; ok {
+		return lookup, abs, virtualInfo{name: filepath.Base(abs), size: int64(len(manifest))}, true
+	}
 	info, err := a.fsys.Stat(lookup)
 	if err != nil {
 		// MemFS knows only files; its directories are synthesized from them.
@@ -185,11 +204,17 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 		a.reads[abs] = struct{}{}
 		return a.rootCopy, nil
 	}
+	if manifest, ok := a.virtual[abs]; ok {
+		return manifest, nil
+	}
 	content, err := a.load(abs, lookup, kust)
 	if err != nil {
 		return nil, err
 	}
 	a.reads[abs] = struct{}{}
+	if kust {
+		return a.inflate(abs, content)
+	}
 	return content, nil
 }
 
@@ -290,10 +315,9 @@ func (a *adapter) Open(p string) (filesys.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	lookup, _, _ := a.resolveBoth(p)
-	info, err := a.fsys.Stat(lookup)
-	if err != nil {
-		return nil, err
+	_, _, info, ok := a.statAt(p)
+	if !ok {
+		return nil, fs.ErrNotExist
 	}
 	return &file{Reader: bytes.NewReader(content), info: info}, nil
 }
@@ -432,4 +456,60 @@ func withOriginAnnotations(content []byte) []byte {
 		return nil
 	}
 	return out
+}
+
+// virtualFileMode is the read-only mode of a manifest served from memory.
+const virtualFileMode fs.FileMode = 0o444
+
+// virtualInfo is the file information of a manifest served from memory.
+type virtualInfo struct {
+	name string
+	size int64
+}
+
+func (i virtualInfo) Name() string       { return i.name }
+func (i virtualInfo) Size() int64        { return i.size }
+func (i virtualInfo) Mode() fs.FileMode  { return virtualFileMode }
+func (i virtualInfo) ModTime() time.Time { return time.Time{} }
+func (i virtualInfo) IsDir() bool        { return false }
+func (i virtualInfo) Sys() any           { return nil }
+
+func (c *sourceCache) kustomization(abs string) (*types.Kustomization, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	k := c.kusts[abs]
+	return k, k != nil
+}
+
+func (c *sourceCache) inflatedKustomization(abs string) (*inflatedKustomization, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i, ok := c.inflated[abs]
+	return i, ok
+}
+
+func (c *sourceCache) setInflated(abs string, i *inflatedKustomization) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflated == nil {
+		c.inflated = map[string]*inflatedKustomization{}
+	}
+	c.inflated[abs] = i
+}
+
+func (c *sourceCache) setInflatedFile(abs string, f inflatedFile) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inflatedFiles == nil {
+		c.inflatedFiles = map[string]inflatedFile{}
+	}
+	c.inflatedFiles[abs] = f
+}
+
+// inflatedFileAt returns where the virtual manifest served at abs comes from.
+func (c *sourceCache) inflatedFileAt(abs string) (inflatedFile, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	f, ok := c.inflatedFiles[abs]
+	return f, ok
 }
