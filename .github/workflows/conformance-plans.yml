@@ -1,0 +1,103 @@
+name: conformance-plans
+
+# Plans the conformance cases and the seed fixtures of test/e2e with Terraform
+# (make conformance-plans) and caches what it writes, which is not committed.
+# A job that runs the tests restores it with .github/actions/conformance-plans
+# and the cache-key output. The key hashes every input of a plan, so the
+# plans are generated again only when one changes.
+
+on:
+  workflow_call:
+    outputs:
+      cache-key:
+        description: The key of the cache that holds the plans
+        value: ${{ jobs.conformance-plans.outputs.cache-key }}
+
+permissions:
+  contents: read
+
+jobs:
+  conformance-plans:
+    name: conformance-plans
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      cache-key: ${{ steps.key.outputs.key }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # generate.sh stops on any other version than the required_version of
+      # versions.tf, which it reads the same way.
+      - name: Read the pinned Terraform version
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *required_version *= *"\([0-9.]*\)" *$/\1/p' pkg/terraform/schema/versions.tf)
+          test -n "$version"
+          echo "TERRAFORM_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Compute the cache key
+        id: key
+        env:
+          INPUTS: ${{ hashFiles('testdata/conformance/generate.sh', 'cmd/cloudstub/**', 'testdata/conformance/**/*.tf', 'testdata/conformance/**/*.tf.json', 'testdata/conformance/**/*.tfvars', 'testdata/conformance/**/*.tfvars.json', 'testdata/conformance/**/sigma.json', 'testdata/conformance/**/*.tftest.hcl', 'testdata/conformance/**/prior.tfstate', 'testdata/conformance/**/.terraform.lock.hcl', 'test/e2e/testdata/scoped_rules/*/test/**') }}
+        run: echo "key=conformance-plans-terraform-$TERRAFORM_VERSION-$INPUTS" >> "$GITHUB_OUTPUT"
+      - name: Look up the plans
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: conformance-plans.tar
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: Set up Go
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install Terraform
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://releases.hashicorp.com/terraform/$TERRAFORM_VERSION"
+          curl -fsSLO "$base/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          curl -fsSLO "$base/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
+          sha256sum --check --ignore-missing "terraform_${TERRAFORM_VERSION}_SHA256SUMS"
+          unzip -q "terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -d terraform
+          echo "TERRAFORM=$RUNNER_TEMP/terraform/terraform" >> "$GITHUB_ENV"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/plugin-cache" >> "$GITHUB_ENV"
+      # The providers are keyed on their pins and lock files only, not on the
+      # cases: an edit of a case downloads and saves the same providers again
+      # otherwise, about 1.4 GB per cache entry.
+      - name: Compute the providers key
+        id: providers
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LOCKS: ${{ hashFiles('testdata/conformance/**/.terraform.lock.hcl') }}
+        run: |
+          set -euo pipefail
+          pins=$(git grep -hE 'source *= *"[^".][^"]*".*version *= *"' -- testdata/conformance test/e2e/testdata/scoped_rules | tr -d ' ' | sort -u | sha256sum | cut -c1-16)
+          echo "key=terraform-providers-$TERRAFORM_VERSION-$pins-$LOCKS" >> "$GITHUB_OUTPUT"
+      - name: Cache the providers
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/plugin-cache
+          key: ${{ steps.providers.outputs.key }}
+          restore-keys: terraform-providers-${{ env.TERRAFORM_VERSION }}-
+      - name: Generate the plans
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          make conformance-plans
+          git ls-files --others --ignored --exclude-standard -- testdata/conformance test/e2e/testdata/scoped_rules > "$RUNNER_TEMP/plans.txt"
+          test -s "$RUNNER_TEMP/plans.txt"
+          tar -cf conformance-plans.tar -T "$RUNNER_TEMP/plans.txt"
+      - name: Save the plans
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: conformance-plans.tar
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true

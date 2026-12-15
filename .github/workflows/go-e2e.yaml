@@ -35,7 +35,11 @@ jobs:
       - name: Run E2E Tests
         run: |
           export CGO_ENABLED=1
-          go test -tags dev -timeout 1500s -json ./e2e > results.json || cat results.json
+          # Print the JSON results whether or not the tests pass, then fail the step on a test failure.
+          status=0
+          go test -tags dev -timeout 1500s -json ./e2e > results.json || status=$?
+          cat results.json
+          exit "$status"
       - name: Generate E2E Report
         if: always()
         run: |

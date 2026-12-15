@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 jobs:
+  conformance-plans:
+    uses: ./.github/workflows/conformance-plans.yml
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -41,6 +43,7 @@ jobs:
         run: make generate
   unit-tests:
     name: unit-tests
+    needs: conformance-plans
     strategy:
       matrix:
         go-version: [1.26.x]
@@ -55,6 +58,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+      - name: Restore the conformance plans
+        uses: ./.github/actions/conformance-plans
+        with:
+          key: ${{ needs.conformance-plans.outputs.cache-key }}
       - name: Set Windows Page size
         if: matrix.os == 'windows-2022'
         uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc # v1.5
@@ -101,3 +108,86 @@ jobs:
 #        uses: github/codeql-action/upload-sarif@4c3e5362829f0b0bb62ff5f6c938d7f95574c306
 #        with:
 #          sarif_file: results.sarif
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint workflows
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+        with:
+          version: 1.7.12
+          shellcheck: false
+          pyflakes: false
+  deadcode:
+    name: deadcode
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Check dead functions against the baseline
+        # The baseline lists the functions that are dead on main. A new dead
+        # function fails the job, and so does a baseline entry that is no longer dead.
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          go install golang.org/x/tools/cmd/deadcode@v0.52.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          # The schema generator is a program too (make provider-schemas).
+          deadcode ./cmd/... ./pkg/terraform/schema/gen > "$RUNNER_TEMP/deadcode.txt"
+          sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$RUNNER_TEMP/deadcode.txt" | sort -u > "$RUNNER_TEMP/dead.txt"
+          sort -u .github/deadcode-baseline.txt > "$RUNNER_TEMP/baseline.txt"
+          new=$(comm -23 "$RUNNER_TEMP/dead.txt" "$RUNNER_TEMP/baseline.txt")
+          stale=$(comm -13 "$RUNNER_TEMP/dead.txt" "$RUNNER_TEMP/baseline.txt")
+          if [ -n "$new" ]; then
+            echo "::error::Dead functions not in .github/deadcode-baseline.txt. Remove them or wire them up:"
+            echo "$new"
+          fi
+          if [ -n "$stale" ]; then
+            echo "::error::Baseline entries that are no longer dead. Remove them from .github/deadcode-baseline.txt:"
+            echo "$stale"
+          fi
+          if [ -n "$new$stale" ]; then
+            exit 1
+          fi
+          # The baseline only shrinks. A pull request may remove lines but must not
+          # add any, even a line that names a function that is dead.
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_REF"
+            # Before the baseline reaches the base branch there is nothing to compare with.
+            if git cat-file -e "FETCH_HEAD:.github/deadcode-baseline.txt" 2>/dev/null; then
+              grown=$(git diff FETCH_HEAD -- .github/deadcode-baseline.txt | grep -E '^\+[^+]' || true)
+            else
+              grown=""
+            fi
+            if [ -n "$grown" ]; then
+              echo "::error::.github/deadcode-baseline.txt gained lines. Wire up the dead function instead of listing it:"
+              echo "$grown"
+              exit 1
+            fi
+          fi
+  # The only check to require in branch protection. It fails unless every job above succeeded.
+  # Branch protection must require "ci-required" (a repository setting, not set here).
+  ci-required:
+    name: ci-required
+    if: always()
+    needs: [lint, go-generate, conformance-plans, unit-tests, security-scan, actionlint, deadcode]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every required job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null

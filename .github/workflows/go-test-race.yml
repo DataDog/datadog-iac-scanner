@@ -8,8 +8,11 @@ permissions:
   contents: read
 
 jobs:
+  conformance-plans:
+    uses: ./.github/workflows/conformance-plans.yml
   go-test-race:
     name: unit-tests-race
+    needs: conformance-plans
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Source
@@ -24,11 +27,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore the conformance plans
+        uses: ./.github/actions/conformance-plans
+        with:
+          key: ${{ needs.conformance-plans.outputs.cache-key }}
       - name: Get cache paths
         id: go-cache-paths
         run: |
-          echo "::set-output name=go-build::$(go env GOCACHE)"
-          echo "::set-output name=go-mod::$(go env GOMODCACHE)"
+          echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "go-mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
       - name: Cache dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
