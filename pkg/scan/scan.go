@@ -10,6 +10,7 @@ package scan
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
@@ -512,9 +513,10 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 		repo = paths[0]
 	}
 	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
-	// Built after the walk's excludes are known: Config.IgnorePaths
-	// carries the gitignore paths by now.
-	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, nil)
+	// The walk's excludes, plus the configuration's path filters: a source they exclude
+	// gives no location, as on findings.
+	excludes := append(slices.Clone(c.walkScopeExcludes), c.ScanParams.PreAnalysisExcludePaths...)
+	scope, scopeErr := provider.ExpandPathFilter(excludes, c.ScanParams.Config.OnlyPaths)
 	if scopeErr != nil {
 		return scopeErr
 	}
