@@ -95,18 +95,18 @@ func annotatesNode(doc *yaml.Node, match func(key, value string) bool, seen map[
 	}
 	seen[doc] = true
 	fields := allFields(doc)
-	// Fields that alias one mapping are read once.
-	read := map[*yaml.Node]bool{}
+	// A mapping several fields alias is read once in each role.
+	seenMetadata, seenAnnotations := map[*yaml.Node]bool{}, map[*yaml.Node]bool{}
 	for _, metadata := range fields[metadataField] {
-		if read[metadata] {
+		if seenMetadata[metadata] {
 			continue
 		}
-		read[metadata] = true
+		seenMetadata[metadata] = true
 		for _, annotations := range allFields(metadata)["annotations"] {
-			if read[annotations] {
+			if seenAnnotations[annotations] {
 				continue
 			}
-			read[annotations] = true
+			seenAnnotations[annotations] = true
 			for key, values := range allFields(annotations) {
 				if slices.ContainsFunc(values, func(v *yaml.Node) bool { return v.Kind == yaml.ScalarNode && match(key, v.Value) }) {
 					return true

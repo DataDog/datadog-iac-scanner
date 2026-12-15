@@ -309,6 +309,8 @@ func TestAnnotationsReadLikeKustomize(t *testing.T) {
 	} {
 		require.Equal(t, tc.hashes, declaresHash(doc(anchors+"metadata:\n  annotations: "+tc.annotations+"\n")), name)
 	}
+	// One mapping read as metadata, through a merge, then as annotations.
+	require.True(t, declaresHash(doc("m: &m {"+hash+": enabled}\nkind: Secret\n<<: {metadata: *m}\nmetadata: {annotations: *m}\n")))
 	// A list that holds itself through an alias ends.
 	require.False(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {name: a}}]}\n")))
 	require.True(t, declaresPreviousIdentity(doc("&l {kind: List, items: [*l, {metadata: {annotations: {"+previous+": old}}}]}\n")))
