@@ -493,6 +493,9 @@ func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, exp
 	if w.Any {
 		return w, nil
 	}
+	if expired() {
+		return w, &RenderError{Reason: ReasonTimeout}
+	}
 	w.Names = w.Names || mode == renameAny
 	for _, p := range r.resourceFiles(g, res) {
 		if expired() {
