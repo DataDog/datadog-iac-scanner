@@ -15,7 +15,6 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
-	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/localdata"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
@@ -63,7 +62,7 @@ func fromExpressions(body hcl.Body, v cty.Value, marks []cty.PathValueMarks, b *
 			}
 			encoded[a.Name] = arg
 		}
-		p := unit.Partial{Name: a.Name, Suffix: suffix(expr, ctx)}
+		p := unit.Partial{Name: a.Name, Suffix: suffix(expr, ctx, root)}
 		if rng := v.GetAttr(a.Name).Range(); !rng.CouldBeNull() {
 			p.Prefix = rng.StringPrefix()
 		}
@@ -194,39 +193,19 @@ func jsonencoded(expr hcl.Expression, ctx *hcl.EvalContext) (cty.Value, bool) {
 	return arg, true
 }
 
-// suffix is the text the last parts of expr, a template, evaluate to in ctx,
-// up to the last part that is not known, or "". A string of the JSON syntax
-// is its template: hcl/json gives it unparsed without a context.
-func suffix(expr hcl.Expression, ctx *hcl.EvalContext) string {
-	tmpl, ok := expr.(*hclsyntax.TemplateExpr)
-	if !ok && expr != nil {
-		raw, diags := expr.Value(nil)
-		if diags.HasErrors() || raw.Type() != cty.String || !raw.IsKnown() || raw.IsNull() {
-			return ""
-		}
-		parsed, diags := hclsyntax.ParseTemplate([]byte(raw.AsString()), expr.Range().Filename, expr.Range().Start)
-		tmpl, ok = parsed.(*hclsyntax.TemplateExpr)
-		if diags.HasErrors() || !ok {
-			return ""
-		}
-	}
+// suffix is the text that ends expr, a template of either syntax evaluated
+// in ctx (templateOf), after its last part that is not known, or "".
+func suffix(expr hcl.Expression, ctx *hcl.EvalContext, root string) string {
+	t, ok := templateOf(expr, ctx, root, nil)
 	if !ok {
 		return ""
 	}
-	out := ""
-	for i := len(tmpl.Parts) - 1; i >= 0; i-- {
-		v, diags := tmpl.Parts[i].Value(ctx)
-		if diags.HasErrors() || !v.IsWhollyKnown() {
-			break
-		}
-		v, marks := v.UnmarkDeep()
-		s, err := convert.Convert(v, cty.String)
-		if err != nil || s.IsNull() || marks.Has(tfeval.SensitiveMark) {
-			break
-		}
-		out = s.AsString() + out
+	text := string(t.text)
+	i := strings.LastIndex(text, hole)
+	if i < 0 {
+		return ""
 	}
-	return out
+	return text[i+len(hole):]
 }
 
 // The meta-argument blocks of an instance that carry what its provisioners
