@@ -63,10 +63,14 @@ type KustomizePatchNode struct {
 	// unknown.
 	File string
 	Line int
-	// Root is set when the render root's kustomization declares the patch:
-	// its findings are reported where they are written, not at the entry
-	// loading the object's source.
-	Root bool
+	// Overlay is set when an overlay of the object declares the patch: the
+	// render root's kustomization, or one between it and the kustomization
+	// that lists the object's source. Its findings are reported where they
+	// are written, not at the root's entry loading the source: the overlay is
+	// what a fix edits. The source's own kustomization is part of what the
+	// root loads, as a module body is, and its patches are reported at the
+	// entry, as the source's fields are.
+	Overlay bool
 }
 
 // KustomizePatchSource is a file holding patches, as a kustomization declares

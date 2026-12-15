@@ -117,7 +117,7 @@ func (d *DetectLine) patchedOr(file *model.FileMetadata, node *model.KustomizePa
 	if err != nil {
 		return *fallback
 	}
-	got.ReportedComments, got.KustomizeRootPatch = src.Comments, node.Root
+	got.ReportedComments, got.KustomizeOverlayPatch = src.Comments, node.Overlay
 	return got
 }
 
