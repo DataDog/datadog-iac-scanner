@@ -489,17 +489,9 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 // Names. A kustomization that may rename beyond affixes (mode) may add that
 // hash too, by a patch or a transformer.
 func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, expired func() bool) (model.KustomizeWriters, error) {
-	var w model.KustomizeWriters
-	for p := range g.kusts {
-		k, ok := r.Kustomization(p)
-		if !ok || annotatesPreviousIdentity(k) {
-			return model.KustomizeWriters{Any: true}, nil
-		}
-		// A hash of a generated name, or of the names commonAnnotations ask
-		// to hash, renames what refers to them.
-		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
-			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
-		w.Namespaces = w.Namespaces || k.Namespace != ""
+	w := r.kustomizationRenames(g)
+	if w.Any {
+		return w, nil
 	}
 	w.Names = w.Names || mode == renameAny
 	for _, p := range r.resourceFiles(g, res) {
@@ -516,6 +508,23 @@ func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, exp
 	previous, hashes, err := readInflated(res, expired)
 	w.Any, w.Names = previous, w.Names || hashes
 	return w, err
+}
+
+// kustomizationRenames is what the kustomizations of the render may rename.
+func (r *Renderer) kustomizationRenames(g *loadGraph) model.KustomizeWriters {
+	var w model.KustomizeWriters
+	for p := range g.kusts {
+		k, ok := r.Kustomization(p)
+		if !ok || annotatesPreviousIdentity(k) {
+			return model.KustomizeWriters{Any: true}
+		}
+		// A hash of a generated name, or of the names commonAnnotations ask
+		// to hash, renames what refers to them.
+		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
+			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
+		w.Namespaces = w.Namespaces || k.Namespace != ""
+	}
+	return w
 }
 
 // resourceFiles returns the files the render read that are neither
