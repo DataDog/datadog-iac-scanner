@@ -403,31 +403,68 @@ func TestInputsKeyNumericExponentEncoding(t *testing.T) {
 func TestInputsKeyUncacheableValues(t *testing.T) {
 	opaque := "opaque"
 	capsule := cty.CapsuleVal(cty.Capsule("test capsule", reflect.TypeOf(opaque)), &opaque)
-	for _, value := range []cty.Value{capsule, cty.NullVal(capsule.Type()), cty.UnknownVal(capsule.Type()), cty.UnknownVal(cty.List(capsule.Type())), cty.ListValEmpty(capsule.Type()), cty.NumberIntVal(2).Mark("sensitive"), cty.TupleVal([]cty.Value{cty.NumberIntVal(2).Mark("sensitive")}), cty.ObjectVal(map[string]cty.Value{"n": cty.NumberIntVal(2)}).Mark("sensitive")} {
+	type otherMark struct{}
+	for _, value := range []cty.Value{capsule, cty.NullVal(capsule.Type()), cty.UnknownVal(capsule.Type()), cty.UnknownVal(cty.List(capsule.Type())), cty.ListValEmpty(capsule.Type()), cty.NumberIntVal(2).Mark(otherMark{}), cty.TupleVal([]cty.Value{cty.NumberIntVal(2).Mark(otherMark{})})} {
 		var memo keyMemo
 		_, ok := memo.inputsKey(context.Background(), map[string]cty.Value{"v": value})
 		require.False(t, ok)
-		require.Empty(t, memo.entries)
+		if !value.ContainsMarked() {
+			// A value with a mark no key encodes may have its unmarked
+			// collections memoized before its marks are read.
+			require.Empty(t, memo.entries)
+		}
 	}
+}
+
+// keyedMark is a mark a cache key encodes.
+type keyedMark string
+
+func (m keyedMark) MarkKey() string { return string(m) }
+
+// TestInputsKeyMarkedValues checks that a marked value is keyed with its
+// marks at their paths: the same value marked alike has the same key, and
+// differs from the value unmarked, marked otherwise or at another path, and
+// that the evaluations of a module with inputs marked otherwise are cached
+// apart, each with its marks.
+func TestInputsKeyMarkedValues(t *testing.T) {
+	two := cty.NumberIntVal(2)
+	key := func(v cty.Value) inputsDigest {
+		var memo keyMemo
+		k, ok := memo.inputsKey(context.Background(), map[string]cty.Value{"v": v, "w": cty.StringVal("w")})
+		require.True(t, ok, "%#v", v)
+		return k
+	}
+	marked := key(two.Mark("sensitive"))
+	require.Equal(t, marked, key(two.Mark("sensitive")))
+	for _, other := range []cty.Value{
+		two, two.Mark("other"), two.Mark(keyedMark("sensitive")), two.Mark("sensitive").Mark(keyedMark("x")),
+		cty.TupleVal([]cty.Value{two.Mark("sensitive")}), cty.TupleVal([]cty.Value{two}).Mark("sensitive"),
+	} {
+		require.NotEqual(t, marked, key(other), "%#v", other)
+	}
+	require.Equal(t, key(cty.ObjectVal(map[string]cty.Value{"a": two.Mark(keyedMark("x")), "b": two.Mark("y")})),
+		key(cty.ObjectVal(map[string]cty.Value{"b": two.Mark("y"), "a": two.Mark(keyedMark("x"))})))
+	require.NotEqual(t, key(cty.ObjectVal(map[string]cty.Value{"a": two.Mark("x"), "b": two})),
+		key(cty.ObjectVal(map[string]cty.Value{"a": two, "b": two.Mark("x")})))
+
 	module := writeModule(t, t.TempDir(), "module", map[string]string{"main.tf": `variable "value" {}
 locals { result = var.value + 1 }
 resource "test_resource" "example" { value = local.result }
 `})
 	e := New()
-	for _, mark := range []string{"sensitive", "other"} {
-		resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": cty.NumberIntVal(2).Mark(mark)})
+	for i, mark := range []string{"sensitive", "other"} {
+		resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": two.Mark(mark)})
 		require.NoError(t, err)
 		require.Len(t, resources, 1)
 		value, marks := resources[0].Attributes["value"].Unmark()
 		require.True(t, value.RawEquals(cty.NumberIntVal(3)))
 		require.Contains(t, marks, mark)
-		require.Zero(t, e.EvalCacheSize())
+		require.Equal(t, i+1, e.EvalCacheSize())
 	}
-	resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": cty.NumberIntVal(2)})
+	resources, _, _, err := e.EvaluateModule(context.Background(), module, map[string]cty.Value{"value": two})
 	require.NoError(t, err)
 	require.False(t, resources[0].Attributes["value"].IsMarked())
-	require.Equal(t, 1, e.EvalCacheSize())
-
+	require.Equal(t, 3, e.EvalCacheSize())
 }
 
 func TestEvalCacheNumericContext(t *testing.T) {

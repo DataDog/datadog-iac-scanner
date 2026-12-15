@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/DataDog/datadog-iac-scanner/test"
 )
 
 func gitCombinedOutput(cmd *exec.Cmd) ([]byte, error) {
@@ -37,12 +39,12 @@ func writeKnownHosts(t *testing.T, content string) string {
 func knownHostsLineFor(t *testing.T, host string) string {
 	t.Helper()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen is not available")
+		test.SkipOrFailInCIf(t, "ssh-keygen is not available")
 	}
 	keyPath := filepath.Join(t.TempDir(), "id_ed25519")
 	cmd := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", keyPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("ssh-keygen could not generate a key: %v\n%s", err, out)
+		test.SkipOrFailInCIf(t, "ssh-keygen could not generate a key: %v\n%s", err, out)
 	}
 	pub, err := os.ReadFile(keyPath + ".pub")
 	if err != nil {

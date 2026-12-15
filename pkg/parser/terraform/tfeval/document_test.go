@@ -156,7 +156,7 @@ resource "aws_s3_bucket_versioning" "b" {
 	}
 }
 
-func TestCalledLocalDirs(t *testing.T) {
+func TestCalledModuleDirs(t *testing.T) {
 	root := t.TempDir()
 
 	writeModule(t, root, "child", map[string]string{
@@ -171,24 +171,46 @@ module "child" {
 module "remote" {
   source = "terraform-aws-modules/s3-bucket/aws"
 }
+
+module "relative" {
+  source = "${path.module}/../child"
+}
+
+module "root" {
+  source = "${path.root}/../child"
+}
 `,
 	})
 
-	got := CalledLocalDirs(rootDir, nil)
-	want := []string{filepath.Join(root, "child")}
+	got := CalledModuleDirs(rootDir, nil, nil)
+	want := []string{filepath.Join(root, "child"), filepath.Join(root, "child")}
 	sort.Strings(got)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("CalledLocalDirs = %#v, want %#v", got, want)
+		t.Fatalf("CalledModuleDirs = %#v, want %#v", got, want)
 	}
 }
 
-func TestCalledLocalDirs_NoModules(t *testing.T) {
+// A JSON file may escape the name of its module key, and its call is found.
+func TestCalledModuleDirsEscapedJSONKey(t *testing.T) {
+	root := t.TempDir()
+	writeModule(t, root, "child", map[string]string{"main.tf": `resource "aws_s3_bucket" "this" {}`})
+	rootDir := writeModule(t, root, "root", map[string]string{
+		"main.tf":       `resource "aws_s3_bucket" "this" {}`,
+		"calls.tf.json": `{"\u006dodule": {"child": {"source": "../child"}}}`,
+	})
+	got := CalledModuleDirs(rootDir, nil, nil)
+	if want := []string{filepath.Join(root, "child")}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("CalledModuleDirs = %#v, want %#v", got, want)
+	}
+}
+
+func TestCalledModuleDirs_NoModules(t *testing.T) {
 	root := t.TempDir()
 	dir := writeModule(t, root, "mod", map[string]string{
 		"main.tf": `resource "aws_s3_bucket" "this" { bucket = "x" }`,
 	})
-	if got := CalledLocalDirs(dir, nil); got != nil {
-		t.Fatalf("CalledLocalDirs = %#v, want nil", got)
+	if got := CalledModuleDirs(dir, nil, nil); got != nil {
+		t.Fatalf("CalledModuleDirs = %#v, want nil", got)
 	}
 }
 

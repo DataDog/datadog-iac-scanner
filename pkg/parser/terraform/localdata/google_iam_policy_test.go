@@ -197,3 +197,64 @@ dynamic "statement" {
 		})
 	}
 }
+
+func TestGoogleIAMPolicyDocuments(t *testing.T) {
+	tests := []struct {
+		name, src, want string
+	}{
+		{
+			name: "the bindings are sorted by role and condition, and their members without duplicates",
+			src: `
+binding {
+  role    = "roles/viewer"
+  members = ["user:b@example.com", "user:a@example.com", "user:b@example.com"]
+}
+binding {
+  role    = "roles/editor"
+  members = ["user:c@example.com"]
+  condition {
+    title      = "a"
+    expression = "true"
+  }
+}
+binding {
+  role    = "roles/editor"
+  members = ["user:d@example.com"]
+  condition {
+    title      = "b"
+    expression = "false"
+  }
+}
+binding {
+  role    = "roles/editor"
+  members = ["user:e@example.com"]
+}
+audit_config {
+  service = "allServices"
+  audit_log_configs {
+    log_type         = "DATA_READ"
+    exempted_members = ["user:y@example.com", "user:x@example.com"]
+  }
+}`,
+			want: `{"auditConfigs":[{"auditLogConfigs":[{"exemptedMembers":"?","logType":"DATA_READ"}],` +
+				`"service":"allServices"}],"bindings":[{"members":["user:e@example.com"],"role":"roles/editor"},` +
+				`{"condition":{"expression":"false","title":"b"},"members":["user:d@example.com"],"role":"roles/editor"},` +
+				`{"condition":{"expression":"true","title":"a"},"members":["user:c@example.com"],"role":"roles/editor"},` +
+				`{"members":["user:a@example.com","user:b@example.com"],"role":"roles/viewer"}]}`,
+		},
+		{
+			name: "a policy that reads an unknown value is unknown",
+			src: `
+binding {
+  role    = "roles/viewer"
+  members = [var.unknown]
+}`,
+			want: `"?"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, documentOf(t, googleIAMPolicyType, tt.src, unknownVar))
+		})
+	}
+}

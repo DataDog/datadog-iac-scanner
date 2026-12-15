@@ -29,6 +29,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/function"
 )
 
 // writeModule lays down a module directory containing the given files (name ->
@@ -3747,4 +3748,104 @@ resource "aws_s3_bucket" "missing" {
 	if v := missing.Attributes["acl"]; !v.RawEquals(cty.StringVal("public-read")) {
 		t.Fatalf("acl = %#v, want the fallback", v)
 	}
+}
+
+// shiftTracer is a tracer whose operations add shift to what the operation
+// gives, and whose unchosen branches carry the mark unchosen; a zero shift is
+// the identity.
+type shiftTracer struct{ shift int64 }
+
+func (t *shiftTracer) Attributes(_ *ResolvedResource, attrs map[string]cty.Value) map[string]cty.Value {
+	return attrs
+}
+func (t *shiftTracer) Instances(*ResolvedResource) cty.Value { return cty.DynamicVal }
+func (t *shiftTracer) Variable(v cty.Value) cty.Value        { return v }
+func (t *shiftTracer) Functions(funcs map[string]function.Function) map[string]function.Function {
+	return funcs
+}
+
+func (t *shiftTracer) Operation(op *hclsyntax.Operation) *hclsyntax.Operation {
+	if t.shift == 0 {
+		return op
+	}
+	params := op.Impl.Params()
+	return &hclsyntax.Operation{Type: op.Type, ShortCircuit: op.ShortCircuit, Impl: function.New(&function.Spec{
+		Params: params,
+		Type:   function.StaticReturnType(op.Type),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			v, err := op.Impl.Call(args)
+			if err != nil || v.Type() != cty.Number {
+				return v, err
+			}
+			return v.Add(cty.NumberIntVal(t.shift)), nil
+		},
+	})}
+}
+
+func (t *shiftTracer) Unchosen(v cty.Value) cty.Value {
+	if t.shift == 0 {
+		return v
+	}
+	return v.Mark("unchosen")
+}
+
+// TestEvaluateModule_ForkRetracesParsedFiles evaluates one root with an
+// evaluator and its forks, one after another, each with its own tracer or
+// none: each reads the files the first parsed with the operations and the
+// branches of its own tracer alone, whatever tracer read them before.
+func TestEvaluateModule_ForkRetracesParsedFiles(t *testing.T) {
+	dir := writeModule(t, t.TempDir(), "root", map[string]string{"main.tf": `
+output "sum" { value = 1 + 1 }
+output "neg" { value = -(1) }
+output "pick" { value = true ? 1 : 2 }
+`})
+	identity := &shiftTracer{}
+	e := New()
+	e.SetTracer(identity)
+	for _, step := range []struct {
+		name   string
+		fork   bool
+		tracer Tracer
+		sum    int64
+		neg    int64
+	}{
+		{"evaluator", false, identity, 2, -1},
+		{"fork shifting by 100", true, &shiftTracer{shift: 100}, 102, 99},
+		{"fork with no tracer", true, nil, 2, -1},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			current := e
+			if step.fork {
+				current = e.Fork()
+				current.SetTracer(step.tracer)
+			}
+			_, outputs, _, err := current.EvaluateModule(context.Background(), dir, nil)
+			require.NoError(t, err)
+			require.True(t, outputs["sum"].RawEquals(cty.NumberIntVal(step.sum)), "sum: %#v", outputs["sum"])
+			require.True(t, outputs["neg"].RawEquals(cty.NumberIntVal(step.neg)), "neg: %#v", outputs["neg"])
+			unchosen := step.tracer != nil && step.tracer.(*shiftTracer).shift != 0
+			require.Equal(t, unchosen, outputs["pick"].HasMark("unchosen"), "pick: %#v", outputs["pick"])
+		})
+	}
+}
+
+// TestForkRootReadsItsOwnDirectories evaluates two roots with forks of one
+// evaluator (ForkRoot), one of them with a file that does not parse: each
+// fork, and a fork of it, reports the files of the directories it reached
+// alone, though they share the parse cache.
+func TestForkRootReadsItsOwnDirectories(t *testing.T) {
+	root := t.TempDir()
+	good := writeModule(t, root, "good", map[string]string{"main.tf": `resource "terraform_data" "x" {}`})
+	bad := writeModule(t, root, "bad", map[string]string{"main.tf": `resource "terraform_data" "x" {}`, "broken.tf": `resource {`})
+	base := New()
+	b := base.ForkRoot()
+	_, _, _, err := b.EvaluateModule(context.Background(), bad, nil)
+	require.NoError(t, err)
+	require.Len(t, b.UnparsedFiles(), 1)
+	g := base.ForkRoot()
+	_, _, _, err = g.EvaluateModule(context.Background(), good, nil)
+	require.NoError(t, err)
+	require.Empty(t, g.UnparsedFiles(), "the other root's file")
+	require.Empty(t, g.Fork().UnparsedFiles(), "a fork of the root reads its own directories")
+	require.Len(t, base.Fork().UnparsedFiles(), 1, "a fork of the base reads every directory")
 }

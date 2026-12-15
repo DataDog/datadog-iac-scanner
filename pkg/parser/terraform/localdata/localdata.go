@@ -12,12 +12,14 @@ package localdata
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
+	ctyjson "github.com/zclconf/go-cty/cty/json"
 )
 
 // EvalFunc evaluates an expression of a data source body, reporting false when
@@ -31,11 +33,18 @@ type Source func(ctx context.Context, body hcl.Body, eval EvalFunc) map[string]s
 type sourceDefinition struct {
 	render     Source
 	attributes []string
+	// document is the value the JSON of the attributes encodes, as the
+	// provider plans it (Documents), cty.NilVal when it is not rendered.
+	document func(ctx context.Context, body hcl.Body, eval EvalFunc) cty.Value
 }
 
 var sources = map[string]sourceDefinition{
-	awsIAMPolicyDocumentType: {render: policyDocumentAttributes, attributes: []string{"json", "minified_json"}},
-	googleIAMPolicyType:      {render: googleIAMPolicyAttributes, attributes: []string{"policy_data"}},
+	awsIAMPolicyDocumentType: {
+		render: policyDocumentAttributes, attributes: []string{"json", "minified_json"}, document: policyDocumentValue,
+	},
+	googleIAMPolicyType: {
+		render: googleIAMPolicyAttributes, attributes: []string{"policy_data"}, document: googlePolicyValue,
+	},
 }
 
 // Lookup returns the Source for a data source type.
@@ -98,6 +107,48 @@ func Evaluate(ctx context.Context, typ string, body hcl.Body, eval EvalFunc) map
 	return out
 }
 
+// Documents computes the attributes of a data source of type typ, each as the
+// value its JSON document encodes, in the provider's order, rather than as
+// text as Evaluate does. A part of the document is unknown where it reads a
+// value eval misses or that is not wholly known, and where the provider takes
+// its order from a set of blocks, which the configuration does not have; the
+// whole document is unknown where that part decides the rest, as a dynamic
+// block whose for_each is unknown or a source document. It returns nil for a
+// type it does not render.
+func Documents(ctx context.Context, typ string, body hcl.Body, eval EvalFunc) map[string]cty.Value {
+	source, ok := sources[typ]
+	if !ok || source.document == nil {
+		return nil
+	}
+	doc := source.document(ctx, body, eval)
+	if doc == cty.NilVal {
+		doc = cty.DynamicVal
+	}
+	out := make(map[string]cty.Value, len(source.attributes))
+	for _, name := range source.attributes {
+		out[name] = doc
+	}
+	return out
+}
+
+// jsonValue is the value of the JSON v encodes to, as ctyjson reads it: an
+// array is a tuple. It is cty.NilVal when v does not encode.
+func jsonValue(v any) cty.Value {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return cty.NilVal
+	}
+	ty, err := ctyjson.ImpliedType(raw)
+	if err != nil {
+		return cty.NilVal
+	}
+	out, err := ctyjson.Unmarshal(raw, ty)
+	if err != nil {
+		return cty.NilVal
+	}
+	return out
+}
+
 // Types returns the data source types Lookup knows, sorted.
 func Types() []string {
 	out := make([]string, 0, len(sources))
@@ -114,10 +165,50 @@ type decoder struct {
 	// skipped is set when a dynamic block could not be expanded, so the
 	// document read may lack blocks it declares.
 	skipped *bool
+	// missed, when not nil, is set by eval when it misses a value (misses).
+	missed *bool
+}
+
+// misses calls read and reports whether eval missed a value it read, false
+// for a decoder that does not track them.
+func (d decoder) misses(read func()) bool {
+	if d.missed == nil {
+		read()
+		return false
+	}
+	before := *d.missed
+	*d.missed = false
+	read()
+	missed := *d.missed
+	*d.missed = before || missed
+	return missed
 }
 
 func newDecoder(ctx context.Context, eval EvalFunc) decoder {
 	return decoder{ctx: ctx, eval: eval, skipped: new(bool)}
+}
+
+// newPlanDecoder is the decoder of Documents, which tracks what its eval
+// misses, a value eval misses or one that is not wholly known, and reads a
+// document as the provider plans it (planned).
+func newPlanDecoder(ctx context.Context, eval EvalFunc) decoder {
+	missed := new(bool)
+	d := newDecoder(ctx, func(expr hcl.Expression) (cty.Value, bool) {
+		v, ok := eval(expr)
+		if !ok || !v.IsWhollyKnown() {
+			*missed = true
+			return cty.DynamicVal, false
+		}
+		return v, true
+	})
+	d.missed = missed
+	return d
+}
+
+// planned reports whether d is the decoder of Documents (newPlanDecoder),
+// which reads a document as the provider plans it.
+func (d decoder) planned() bool {
+	return d.missed != nil
 }
 
 func (d decoder) value(attr *hcl.Attribute) (cty.Value, bool) {

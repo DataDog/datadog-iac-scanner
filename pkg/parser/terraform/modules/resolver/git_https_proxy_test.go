@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DataDog/datadog-iac-scanner/test"
 )
 
 func TestGitHTTPSProxyRejectsPrivateDestination(t *testing.T) {
@@ -190,7 +192,7 @@ func TestGitEnvIgnoresGlobalInsteadOfRewrite(t *testing.T) {
 	// Control: with the rule visible, git really does rewrite the destination.
 	hijackedEnv := append(os.Environ(), "GIT_CONFIG_GLOBAL="+configPath, "GIT_CONFIG_NOSYSTEM=1")
 	if got := resolveURL(hijackedEnv); !strings.HasPrefix(got, hijacked) {
-		t.Skipf("git did not apply the insteadOf rule (%q); nothing to protect against here", got)
+		test.SkipOrFailInCIf(t, "git did not apply the insteadOf rule (%q); nothing to protect against here", got)
 	}
 
 	t.Setenv("GIT_CONFIG_GLOBAL", configPath)

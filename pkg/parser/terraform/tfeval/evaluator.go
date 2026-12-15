@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/gocty"
 )
@@ -83,7 +85,23 @@ type ResolvedResource struct {
 
 	// Data marks an instance of a data block rather than a resource.
 	Data bool
+	// Decoded is the instance as the evaluator's ResourceDecoder decoded it,
+	// nil when the evaluator has none.
+	Decoded any
+	// Invalid means Terraform refuses the block's count or for_each, so this
+	// one instance, with an unknown key, stands for none it would plan: the
+	// expression does not evaluate, or its value is not one Terraform expands.
+	Invalid bool
+	// OverBudget means the block's instances are past the instance limit, so
+	// this one instance, with an unknown key, stands for all of them (see
+	// SetMaxInstances).
+	OverBudget bool
 }
+
+// ResourceDecoder decodes one instance of a resource or data block in the
+// context the evaluator evaluates its body in: each and count bound, and the
+// module's variables, locals and references set.
+type ResourceDecoder func(block *hclsyntax.Block, ctx *hcl.EvalContext) any
 
 // CallSite records one hop in a module call chain.
 type CallSite struct {
@@ -103,6 +121,12 @@ type CallSite struct {
 	Body *hclsyntax.Body
 	// Caller is the module declaring the call as it was evaluated.
 	Caller *ModuleScope
+	// Invalid means Terraform refuses the call's count or for_each, as
+	// ResolvedResource.Invalid.
+	Invalid bool
+	// OverBudget means the call's instances are past the instance limit, as
+	// ResolvedResource.OverBudget.
+	OverBudget bool
 }
 
 // ModuleScope is a module's local value expressions with the var and local
@@ -181,6 +205,9 @@ type Evaluator struct {
 	// Both follow the evaluation cache's lifetime.
 	localMemo  map[localMemoKey]cty.Value
 	localReads map[hclsyntax.Expression]localReads
+	// static holds what the parsed expressions read, which forks share with
+	// the parse cache.
+	static *staticReads
 	// When set, non-local module sources resolve here and recurse with caller inputs.
 	remoteResolver RemoteResolver
 
@@ -211,6 +238,14 @@ type Evaluator struct {
 	// parseMu guards dirCache, which evaluators forked from one another share.
 	parseMu  *sync.Mutex
 	dirCache map[string]dirParse
+	// parsing holds, under parseMu, a channel for each directory a fork is
+	// parsing, closed once it is in dirCache: forks that need it meanwhile
+	// wait for that parse rather than parse it too.
+	parsing map[string]chan struct{}
+	// used, for an evaluator of ForkRoot, holds the keys of the directories
+	// its evaluations parsed or read from the shared cache, which
+	// UnparsedFiles and RedeclaresVariable read alone.
+	used map[string]bool
 	// funcFS serves the Terraform filesystem functions of every module this
 	// evaluator reaches, so paths confined once stay resolved for the scan.
 	funcFS *tffunctions.ScanFS
@@ -219,6 +254,31 @@ type Evaluator struct {
 
 	// mergeAllow, when set, limits OpenTofu twin-shadowing to inventory paths.
 	mergeAllow map[string]struct{}
+
+	// decoder, when set, decodes each resource and data instance into
+	// ResolvedResource.Decoded. The evaluation reads only whether it is set:
+	// it then marks the sensitive variables and counts the unresolved calls.
+	decoder ResourceDecoder
+	// speculative counts the evaluations running whose instances are not
+	// kept: the evaluation of the resources module calls read before they
+	// run (preinjectResourceRefs), which keeps the values references read.
+	// They decode nothing, and an evaluation with a decoder caches none of
+	// what they evaluate, whose instances are not decoded. The sibling
+	// pre-pass decodes what it evaluates, which the main pass reuses
+	// (reuseCachedEvaluation).
+	speculative int
+	// maxInstances, when positive, is the most instances an evaluation
+	// expands (see SetMaxInstances); expanded counts them, and overLimit is
+	// the error of the first expansion past the limit.
+	maxInstances int
+	expanded     int
+	overLimit    error
+	// unresolvedCalls counts the module calls with instances whose source
+	// resolved to no directory, or to one that does not exist (see
+	// UnresolvedCalls).
+	unresolvedCalls int
+	// tracer, when set, gives the values references read (see SetTracer).
+	tracer Tracer
 
 	// skipRootResources avoids evaluating root-level resources and outputs when
 	// the caller only consumes child-module resources (non-inventory scans).
@@ -271,9 +331,20 @@ type dirParse struct {
 	locals        *localGraph
 	static        *dirStatic
 	err           error
-	// configOverrides are the module and variable overrides, merged into
-	// bodies like the resource and data ones in overrides.
+	// configOverrides are the module, variable and output overrides, merged
+	// into bodies like the resource and data ones in overrides.
 	configOverrides []BlockOverride
+	// unparsed are the configuration files of the directory that could not
+	// be read or parsed, and so are not in bodies.
+	unparsed []string
+	// tracer is the tracer whose operations bodies hold (trace), and
+	// parsedOps the operation hclsyntax parses of each operation a tracer
+	// gave them.
+	tracer    Tracer
+	parsedOps map[*hclsyntax.Operation]*hclsyntax.Operation
+	// traced are the operators and conditionals of bodies, in the order the
+	// first trace that walked bodies found them, nil before it.
+	traced []hclsyntax.Node
 }
 
 func New() *Evaluator {
@@ -296,10 +367,12 @@ func NewWithFS(fsys vfs.FS) *Evaluator {
 		cache:            make(map[evalCacheKey]*evalCacheEntry),
 		parseMu:          &sync.Mutex{},
 		dirCache:         make(map[string]dirParse),
+		parsing:          make(map[string]chan struct{}),
 		funcFS:           tffunctions.NewScanFS(fsys),
 		viewFuncFS:       make(map[string]*tffunctions.ScanFS),
 		notEvaluatedDirs: make(map[string]bool),
 		fsys:             fsys,
+		static:           newStaticReads(),
 	}
 }
 
@@ -324,10 +397,7 @@ func (e *Evaluator) NotEvaluatedDirs() []string {
 func (e *Evaluator) parseDirForChain(ctx context.Context, dir, packageRoot, addr string, fsys vfs.FS) dirParse {
 	if addr == "" && e.skipRootResources {
 		key := filepath.Clean(dir) + "\x00" + filepath.Clean(packageRoot)
-		e.parseMu.Lock()
-		cached, ok := e.dirCache[key]
-		e.parseMu.Unlock()
-		if ok {
+		if cached, ok := e.cachedDir(key); ok {
 			return cached
 		}
 		return e.parseRootDirForModules(ctx, dir, packageRoot)
@@ -352,15 +422,20 @@ func dirKey(dir, packageRoot string, fsys vfs.FS) string {
 func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsys vfs.FS) dirParse {
 	key := dirKey(dir, packageRoot, fsys)
 
-	e.parseMu.Lock()
-	if dp, ok := e.dirCache[key]; ok {
-		e.parseMu.Unlock()
+	if e.used != nil {
+		e.used[key] = true
+	}
+	if dp, ok := e.cachedDir(key); ok {
 		return dp
 	}
-	e.parseMu.Unlock()
+	if done := e.startParse(key); done != nil {
+		defer done()
+	} else if dp, ok := e.cachedDir(key); ok {
+		return dp
+	}
 
-	bodies, sources, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys)
-	dp := dirParse{bodies: bodies, sources: sources, err: err}
+	bodies, sources, unparsed, err := parseDir(ctx, dir, packageRoot, e.mergeAllow, fsys, nil)
+	dp := dirParse{bodies: bodies, sources: sources, unparsed: unparsed, err: err}
 	if err == nil {
 		dp.bodies, dp.overrides, dp.configOverrides = resolveOverrides(ctx, bodies, sources)
 		if len(dp.overrides) > 0 {
@@ -370,6 +445,7 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 			}
 		}
 		bodies = dp.bodies
+		dp.trace(e.tracer)
 		dp.varDecls, dp.localExprs, dp.modules, dp.resources, dp.outputs = collectBlocks(bodies)
 		dp.resourceTypes = declaredResourceTypes(dp.resources)
 		dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, collectDataBlocks(bodies))
@@ -382,10 +458,84 @@ func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsy
 	return dp
 }
 
+// startParse registers that e parses the directory of key and returns what
+// ends it, or waits for the fork that parses it and returns nil.
+func (e *Evaluator) startParse(key string) (done func()) {
+	e.parseMu.Lock()
+	if e.parsing == nil {
+		e.parsing = make(map[string]chan struct{})
+	}
+	if wait, ok := e.parsing[key]; ok {
+		e.parseMu.Unlock()
+		<-wait
+		return nil
+	}
+	ch := make(chan struct{})
+	e.parsing[key] = ch
+	e.parseMu.Unlock()
+	return func() {
+		e.parseMu.Lock()
+		delete(e.parsing, key)
+		e.parseMu.Unlock()
+		close(ch)
+	}
+}
+
+// cachedDir returns the parsed directory of key, if any, with the operations
+// of e's tracer, or none: a fork given another tracer reads the files e
+// parsed, which it must not evaluate concurrently with e or another fork.
+func (e *Evaluator) cachedDir(key string) (dirParse, bool) {
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	dp, ok := e.dirCache[key]
+	if ok && dp.err == nil && !sameSyntax(dp.tracer, e.tracer) {
+		dp.trace(e.tracer)
+		e.dirCache[key] = dp
+	}
+	return dp, ok
+}
+
+// SyntaxKeyer is a tracer whose operations and unchosen branches are those of
+// any tracer of the same non-empty key, whatever else it gives: the
+// evaluators of such tracers share the syntax they trace, which a tracer
+// otherwise rewrites for itself alone (see dirParse.trace).
+type SyntaxKeyer interface {
+	SyntaxKey() string
+}
+
+// sameSyntax reports whether the syntax a traced holds is the syntax t
+// would trace.
+func sameSyntax(traced, t Tracer) bool {
+	if traced == t {
+		return true
+	}
+	a, ok := traced.(SyntaxKeyer)
+	b, ok2 := t.(SyntaxKeyer)
+	return ok && ok2 && a.SyntaxKey() != "" && a.SyntaxKey() == b.SyntaxKey()
+}
+
+// ForkRoot is Fork for the evaluation of one root module among those of a
+// scan, which share e's parse cache: the roots that call a module parse it
+// once. Their tracers, which a fork sets, must share their syntax
+// (SyntaxKeyer) for them to run concurrently, and UnparsedFiles and
+// RedeclaresVariable read the directories the fork reached alone, as do
+// those of its own forks.
+func (e *Evaluator) ForkRoot() *Evaluator {
+	f := e.Fork()
+	f.used = map[string]bool{}
+	return f
+}
+
 // Fork returns an evaluator that can evaluate other roots concurrently with e.
 // It shares e's settings and its parse and path caches; its evaluation cache
 // and skipped directories are its own.
 func (e *Evaluator) Fork() *Evaluator {
+	// A fork of a root's evaluator reads the directories it reaches alone, as
+	// the root's evaluator does.
+	var used map[string]bool
+	if e.used != nil {
+		used = map[string]bool{}
+	}
 	return &Evaluator{
 		funcs:              e.funcs,
 		fsys:               e.fsys,
@@ -396,12 +546,18 @@ func (e *Evaluator) Fork() *Evaluator {
 		notEvaluatedDirs:   make(map[string]bool),
 		parseMu:            e.parseMu,
 		dirCache:           e.dirCache,
+		parsing:            e.parsing,
+		used:               used,
+		static:             e.static,
 		funcFS:             e.funcFS,
 		viewFuncFS:         e.viewFuncFS,
 		mergeAllow:         e.mergeAllow,
 		trackInstances:     e.trackInstances,
 		skipRootResources:  e.skipRootResources,
 		rootResourceFilter: e.rootResourceFilter,
+		decoder:            e.decoder,
+		maxInstances:       e.maxInstances,
+		tracer:             e.tracer,
 	}
 }
 
@@ -421,6 +577,145 @@ func (e *Evaluator) SetExplicitRootVars(inputs map[string]cty.Value) {
 // the root has no effective overrides. Resources referenced by module calls,
 // locals, or data blocks are still pre-injected before child evaluation.
 func (e *Evaluator) SetSkipRootResources(skip bool) { e.skipRootResources = skip }
+
+// UnparsedFiles returns the configuration files that the evaluations of e and
+// of its forks skipped, since they could not be read or parsed, sorted. It
+// reads the parse cache, so it is empty after ReleaseCaches.
+func (e *Evaluator) UnparsedFiles() []string {
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	var files []string
+	for key := range e.parsedKeys() {
+		files = append(files, e.dirCache[key].unparsed...)
+	}
+	sort.Strings(files)
+	return slices.Compact(files)
+}
+
+// parsedKeys yields the keys of the directories of e's parse cache that e's
+// evaluations reached: those it used, for a fork of ForkRoot, whose cache
+// holds those of every root of a scan, and all of them otherwise. The caller
+// holds parseMu.
+func (e *Evaluator) parsedKeys() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if e.used == nil {
+			for key := range e.dirCache {
+				if !yield(key) {
+					return
+				}
+			}
+			return
+		}
+		for key := range e.used {
+			if _, ok := e.dirCache[key]; ok && !yield(key) {
+				return
+			}
+		}
+	}
+}
+
+// countUnresolved counts a module call whose evaluation failed with err, or
+// whose source resolved to no directory (err nil), as unresolved, when e has
+// a decoder, unless the module was skipped, which NotEvaluatedDirs records,
+// or the evaluation was canceled.
+func (e *Evaluator) countUnresolved(ctx context.Context, err error) {
+	if e.decoder != nil && !errors.Is(err, ErrModuleNotEvaluated) && ctx.Err() == nil {
+		e.unresolvedCalls++
+	}
+}
+
+// UnresolvedCalls is the number of module calls the evaluations of e, with a
+// decoder, dropped since their source resolved to no directory it could read:
+// a remote module the resolver has no copy of, or a local directory that is
+// missing, unreadable or a symbolic link loop. A call whose count or for_each
+// is known to give no instance is not one.
+func (e *Evaluator) UnresolvedCalls() int { return e.unresolvedCalls }
+
+// RedeclaresVariable reports whether a configuration file, of the evaluations
+// of e and of its forks, declares a variable a file of its directory read
+// before it already declares, which Terraform refuses. The override files are
+// merged into the bodies it reads, so an override file is not one. It reads
+// the parse cache, so it is false after ReleaseCaches.
+func (e *Evaluator) RedeclaresVariable() bool {
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	for key := range e.parsedKeys() {
+		seen := map[string]bool{}
+		for _, body := range e.dirCache[key].bodies {
+			for _, block := range body.Blocks {
+				if block.Type != blockTypeVariable || len(block.Labels) != 1 {
+					continue
+				}
+				if seen[block.Labels[0]] {
+					return true
+				}
+				seen[block.Labels[0]] = true
+			}
+		}
+	}
+	return false
+}
+
+// SensitiveMark is the mark of a value read from a variable declared
+// sensitive, as Terraform marks it. An evaluator with a decoder marks the value
+// of each root and module variable declared sensitive with it, which cty
+// carries into every value computed from it.
+const SensitiveMark = "sensitive"
+
+// SetMaxInstances bounds the instances of resource, data and module blocks an
+// evaluation expands to n, over all the instances of the modules that declare
+// them, a block whose count or for_each is unknown being one. The check comes
+// before the instances are built, so a hostile count costs nothing; below the
+// limit, every instance is evaluated. A block or module call whose instances
+// are more than the limit has left is one instance with an unknown key,
+// marked OverBudget, which counts one. Once not even one fits, the evaluation
+// fails with a *resolver.BudgetExceededError. An instance evaluated again, by
+// a data block read again or a pre-pass, counts once. n <= 0, the default,
+// sets no limit. Forks inherit it. The evaluation cache is not reused under a
+// limit, since a reused evaluation would not count its instances.
+func (e *Evaluator) SetMaxInstances(n int) { e.maxInstances = n }
+
+// admission is what the instance limit admits of the instances of a block.
+type admission int
+
+const (
+	// admitAll admits every instance.
+	admitAll admission = iota
+	// admitOne admits one instance with an unknown key, marked OverBudget, in
+	// place of instances past the limit.
+	admitOne
+	// admitNone admits nothing: the evaluation is past the limit.
+	admitNone
+)
+
+// admit counts n more instances against the instance limit, or one in their
+// place when n is more than the limit has left. Once not even one fits, it
+// records the error EvaluateModule returns and admits nothing more.
+func (e *Evaluator) admit(n int) admission {
+	if e.maxInstances <= 0 {
+		return admitAll
+	}
+	if e.overLimit == nil {
+		left := e.maxInstances - e.expanded
+		switch {
+		case n <= left:
+			e.expanded += n
+			return admitAll
+		case left > 0:
+			e.expanded++
+			return admitOne
+		}
+		e.overLimit = &resolver.BudgetExceededError{
+			Gate: "evaluate", Limit: "instances", Maximum: int64(e.maxInstances), Measured: int64(e.expanded) + int64(n),
+		}
+	}
+	return admitNone
+}
+
+// SetResourceDecoder makes evaluations decode each resource and data instance
+// with d, into ResolvedResource.Decoded, and mark the sensitive variables
+// (SensitiveMark). Forks inherit it.
+func (e *Evaluator) SetResourceDecoder(d ResourceDecoder) { e.decoder = d }
 
 // SetTrackModuleInstances makes evaluations record the module calls they
 // evaluate, for TakeModuleInstances. Forks inherit the setting.
@@ -706,6 +1001,44 @@ func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hcl
 	return append(slices.Clone(parsed.resources), collectDataBlocks(parsed.bodies)...)
 }
 
+// Declarations returns the variable, output and module blocks of dir, its
+// override files merged into those they override.
+func (e *Evaluator) Declarations(ctx context.Context, dir string) []*hclsyntax.Block {
+	parsed := e.parseDir(ctx, dir, "")
+	var out []*hclsyntax.Block
+	for _, body := range parsed.bodies {
+		for _, block := range body.Blocks {
+			if (block.Type == blockTypeVariable || block.Type == blockTypeOutput) && len(block.Labels) == 1 {
+				out = append(out, block)
+			}
+		}
+	}
+	return append(out, parsed.modules...)
+}
+
+// CallDir returns the directory of the module the module call block of the
+// module in dir calls, as an evaluation resolves it, whatever its count or
+// for_each, and false when it does not resolve.
+func (e *Evaluator) CallDir(ctx context.Context, dir string, block *hclsyntax.Block) (string, bool) {
+	call, ok := e.resolveModuleCall(ctx, e.fsys, block, &hcl.EvalContext{Functions: e.funcs}, dir, "")
+	return call.dir, ok
+}
+
+// VariableDefault returns the default of the variable block body as Terraform
+// reads it, converted to the variable's type with the defaults of its optional
+// attributes, unknown when it does not evaluate, and false when it has none.
+func (e *Evaluator) VariableDefault(body *hclsyntax.Body) (cty.Value, bool) {
+	decl := newVariableDecl(body)
+	if decl.def == nil {
+		return cty.NilVal, false
+	}
+	def, diags := decl.def.Value(&hcl.EvalContext{Functions: e.funcs})
+	if diags.HasErrors() {
+		return cty.DynamicVal, true
+	}
+	return decl.conform(def), true
+}
+
 // DataBlockEvaluations reports how many data block expansions ran, counting
 // only evaluations the eval cache could not avoid.
 func (e *Evaluator) DataBlockEvaluations() int { return e.dataBlockEvals }
@@ -820,6 +1153,7 @@ func (e *Evaluator) ReleaseCaches() {
 	e.parseMu.Lock()
 	e.dirCache = make(map[string]dirParse)
 	e.parseMu.Unlock()
+	e.static = newStaticReads()
 	e.funcFS = tffunctions.NewScanFS(e.fsys)
 	e.viewFuncFS = make(map[string]*tffunctions.ScanFS)
 }
@@ -875,6 +1209,7 @@ func (e *Evaluator) EvaluateModule(
 	e.instanceWatermark = 0
 	e.rootModuleCalls = nil
 	e.rootFileProviders = nil
+	e.expanded, e.overLimit = 0, nil
 	tree, outputs, err := e.evaluateChain(ctx, abs, abs, "", inputs, "", nil, visiting, allVisited)
 	resources = materializeResources(tree.flatten(ctx))
 	visitedChildDirs = map[string]bool{}
@@ -883,6 +1218,9 @@ func (e *Evaluator) EvaluateModule(
 		// A canceled or timed-out scan may have stopped mid-expansion. Do not
 		// return that partial tree as a completed evaluation.
 		err = ctx.Err()
+	}
+	if err == nil {
+		err = e.overLimit
 	}
 	if err != nil {
 		e.instances = nil
@@ -911,6 +1249,7 @@ func (e *Evaluator) evaluateChain(
 	}
 	run := e.evaluation
 	effects := run.beginEffects()
+	effects.expandedAt = e.expanded
 	defer run.finishEffects(effects, e.notEvaluatedDirs, true)
 
 	fsys := e.moduleFS(rootDir, addr, dir)
@@ -929,15 +1268,7 @@ func (e *Evaluator) evaluateChain(
 	// not worth finishing when the evaluation is about to stop.
 	inputsKey, inputsKeyOK := e.keyMemo.inputsKey(ctx, inputs)
 	canSkipRoot := addr == "" && e.skipRootResources
-	cacheKey := evalCacheKey{
-		dir:         dir,
-		rootDir:     rootDir,
-		packageRoot: packageRoot,
-		view:        vfs.ViewID(fsys),
-		inputs:      inputsKey,
-		canSkipRoot: canSkipRoot,
-		filtered:    addr == "" && e.rootResourceFilter != nil,
-	}
+	cacheKey := e.evaluationKey(dir, rootDir, packageRoot, fsys, inputsKey, addr)
 	if resources, outputs, hit := e.reuseCachedEvaluation(ctx, &cacheKey, inputsKeyOK, addr, chain, visiting, allVisited); hit {
 		return resources, outputs, nil
 	}
@@ -945,7 +1276,7 @@ func (e *Evaluator) evaluateChain(
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if entry := run.partialResult(ctx, &cacheKey, inputs, visiting); entry != nil {
+	if entry := run.partialResult(ctx, &cacheKey, inputs, visiting); entry != nil && e.countReuse(entry) {
 		resources, outputs := e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 		return resources, outputs, nil
 	}
@@ -1146,7 +1477,7 @@ func (e *Evaluator) reuseCachedEvaluation(
 	}
 	// A complete result from another ancestry must not bypass the same cycle
 	// check a fresh traversal would apply to one of its descendants.
-	if !entry.compatible(ctx, visiting) {
+	if !entry.compatible(ctx, visiting) || !e.countReuse(entry) {
 		return nil, nil, false
 	}
 	if addr == "" && len(entry.rootFileProviders) > 0 {
@@ -1154,6 +1485,39 @@ func (e *Evaluator) reuseCachedEvaluation(
 	}
 	resources, outputs = e.restoreCachedEvaluation(entry, addr, chain, allVisited)
 	return resources, outputs, true
+}
+
+// evaluationKey is the cache key of the evaluation of the module in dir, read
+// through fsys, with inputs of key inputs, at the call addr.
+func (e *Evaluator) evaluationKey(dir, rootDir, packageRoot string, fsys vfs.FS, inputs inputsDigest, addr string) evalCacheKey {
+	key := evalCacheKey{
+		dir:         dir,
+		rootDir:     rootDir,
+		packageRoot: packageRoot,
+		view:        vfs.ViewID(fsys),
+		inputs:      inputs,
+		canSkipRoot: addr == "" && e.skipRootResources,
+		filtered:    addr == "" && e.rootResourceFilter != nil,
+	}
+	if e.tracer != nil {
+		key.addr = addr
+	}
+	return key
+}
+
+// countReuse counts the instances entry expanded, when its evaluation is
+// reused, against the instance limit, and reports whether they are within
+// it: an evaluation that would go past the limit is evaluated again, which
+// gives the error of the limit where it is reached.
+func (e *Evaluator) countReuse(entry *evalCacheEntry) bool {
+	if e.maxInstances <= 0 {
+		return true
+	}
+	if e.overLimit != nil || e.expanded+entry.expanded > e.maxInstances {
+		return false
+	}
+	e.expanded += entry.expanded
+	return true
 }
 
 func (e *Evaluator) restoreCachedEvaluation(
@@ -1185,8 +1549,14 @@ func (e *Evaluator) preinjectResourceRefs(
 	if len(resourceBlocks) == 0 || len(moduleBlocks) == 0 || !scope.static.needsResourcePreinject {
 		return
 	}
+	// The schedule expands and decodes the same instances again, and counts
+	// them then.
+	expanded := e.expanded
+	e.speculative++
 	resources := e.evalResourceBlocks(ctx, resourceBlocks, evalCtx, addr, chain, scope.fileInputs)
-	injected := injectResourceRefs(evalCtx, resources, scope.static.resourceAttrs)
+	e.speculative--
+	e.expanded = expanded
+	injected := injectResourceRefs(evalCtx, resources, scope.static.resourceAttrs, e.tracer)
 	if injectEmptyResourceRefs(evalCtx, resourceBlocks, resources, scope.Locals) {
 		injected = true
 	}
@@ -1339,7 +1709,7 @@ func (e *Evaluator) cacheEvaluation(
 	addr string,
 	chain *callChain,
 ) {
-	if len(effects.stops) == 0 && !inputsKeyOK {
+	if len(effects.stops) == 0 && !inputsKeyOK || e.speculative > 0 && e.decoder != nil {
 		return
 	}
 
@@ -1357,6 +1727,7 @@ func (e *Evaluator) cacheEvaluation(
 	e.instanceWatermark = max(e.instanceWatermark, len(e.instances))
 	entry.enteredIdentities = effects.entered
 	entry.blockedIdentities = effects.blocked
+	entry.expanded = e.expanded - effects.expandedAt
 	if len(stoppedDirs) > 0 || entry.hasExternalStops() {
 		e.evaluation.rememberPartial(key, inputs, entry)
 		return
@@ -1426,12 +1797,11 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 		if siblings != nil {
 			callCtx = siblings.contextFor(&reads[blockIndex])
 		}
-		call, ok := e.resolveModuleCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
+		call, plan, ok := e.expandCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
 		if !ok {
 			results.finish(blockIndex)
 			continue
 		}
-		plan := moduleInstances(ctx, mb, callCtx)
 		site := call.site(scope)
 		// Do not pre-size to plan.Len(): an uncapped count panics before cancel.
 		outs := make([]cty.Value, 0)
@@ -1447,6 +1817,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 			if instance.unknownKey {
 				instanceSite.InstanceKey = cty.DynamicVal
 			}
+			instanceSite.Invalid, instanceSite.OverBudget = instance.invalid, instance.overBudget
 			childChain := chain.append(&instanceSite)
 			instancesBefore := len(e.instances)
 
@@ -1458,6 +1829,7 @@ func (e *Evaluator) evaluateLocalModuleBlocks(
 				if isReportableModuleEvalError(cErr) {
 					contextLogger.Warn().Msgf("tfeval: failed to evaluate module %q at %s: %v", call.label, call.dir, cErr)
 				}
+				e.countUnresolved(ctx, cErr)
 				// Deliberately not added to allVisited: the module was not resolved, so
 				// it must keep being scanned where it is written.
 				e.instances = e.instances[:instancesBefore]
@@ -1648,7 +2020,12 @@ func (e *Evaluator) expandBlock(
 
 	// Attributes that ignore each/count evaluate identically in every instance.
 	memo := newInvariantMemo()
+	memo.static = e.static
 	views := e.fileViews(ctx, evalCtx, rb.Body, inputs)
+	// A body that reads neither count nor each decodes alike in each instance,
+	// so its instances share one decoded value.
+	var shared any
+	share := e.decoder != nil && !e.static.readsCountOrEach(rb.Body)
 
 	makeOne := func(name string, child *hcl.EvalContext) ResolvedResource {
 		// Only attribution of module resources and data evaluation read the
@@ -1660,7 +2037,15 @@ func (e *Evaluator) expandBlock(
 		state := &bodyState{memo: memo, dynamic: &dynamicRecorder{}}
 		state.setFileInputs(views)
 		attrs := e.evalBodyWith(ctx, rb.Body, child, nil, state)
+		decoded := shared
+		if e.decoder != nil && decoded == nil && e.speculative == 0 {
+			decoded = e.decoder(rb, views.context(child, rb.TypeRange.Filename))
+			if share {
+				shared = decoded
+			}
+		}
 		return ResolvedResource{
+			Decoded:       decoded,
 			Type:          typeName,
 			Name:          name,
 			Attributes:    attrs,
@@ -1685,6 +2070,9 @@ func (e *Evaluator) expandBlock(
 	if out, ok := e.expandForEachInstances(ctx, rb, resName, evalCtx, makeOne, views); ok {
 		return out
 	}
+	if e.admit(1) == admitNone {
+		return nil
+	}
 	return []ResolvedResource{makeOne(resName, evalCtx)}
 }
 
@@ -1701,33 +2089,100 @@ func (e *Evaluator) expandCountInstances(
 		return nil, false
 	}
 	cv, diags := countAttr.Expr.Value(inputs.context(evalCtx, countAttr.SrcRange.Filename))
-	if !diags.HasErrors() && cv.IsKnown() && !cv.IsNull() && cv.Type() == cty.Number {
-		var n int
-		if err := gocty.FromCtyValue(cv, &n); err != nil {
-			return nil, false
-		}
-		if n <= 0 {
+	n, read := e.readCount(cv, diags)
+	switch read {
+	case countIgnored:
+		return nil, false
+	case countUnknown, countInvalid:
+		if e.admit(1) == admitNone {
 			return nil, true
 		}
-		// Grown with append, never sized from n: an uncapped count from an
-		// untrusted repository must not allocate before the scan can stop.
-		out := make([]ResolvedResource, 0)
-		for i := 0; i < n; i++ {
-			if ctx.Err() != nil {
-				break
-			}
-			child := evalCtx.NewChild()
-			child.Variables = map[string]cty.Value{
-				"count": cty.ObjectVal(map[string]cty.Value{
-					"index": cty.NumberIntVal(int64(i)),
-				}),
-			}
-			resource := makeOne(fmt.Sprintf("%s[%d]", resName, i), child)
-			resource.InstanceKey = cty.NumberIntVal(int64(i))
-			out = append(out, resource)
-		}
-		return out, true
+		resource := unknownCountResource(resName, evalCtx, makeOne)
+		resource.Invalid = read == countInvalid
+		return []ResolvedResource{resource}, true
 	}
+	if n <= 0 {
+		return nil, true
+	}
+	switch e.admit(n) {
+	case admitNone:
+		return nil, true
+	case admitOne:
+		resource := unknownCountResource(resName, evalCtx, makeOne)
+		resource.OverBudget = true
+		return []ResolvedResource{resource}, true
+	}
+	// Grown with append, never sized from n: an uncapped count from an
+	// untrusted repository must not allocate before the scan can stop.
+	out := make([]ResolvedResource, 0)
+	for i := 0; i < n; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		child := evalCtx.NewChild()
+		child.Variables = map[string]cty.Value{
+			"count": cty.ObjectVal(map[string]cty.Value{
+				"index": cty.NumberIntVal(int64(i)),
+			}),
+		}
+		resource := makeOne(fmt.Sprintf("%s[%d]", resName, i), child)
+		resource.InstanceKey = cty.NumberIntVal(int64(i))
+		out = append(out, resource)
+	}
+	return out, true
+}
+
+// countRead is how readCount read a count.
+type countRead int
+
+const (
+	countKnown countRead = iota
+	countUnknown
+	// countInvalid is a count Terraform refuses.
+	countInvalid
+	// countIgnored is a count an evaluator without a decoder expands as if
+	// the block had none: a number that is not a whole number in int's range.
+	countIgnored
+)
+
+// readCount reads cv, the value of a count whose evaluation gave diags. An
+// evaluator with a decoder reads it as Terraform does: a count derived from a
+// sensitive value is read, one of another type is converted to a number, and
+// one that is not a whole number in the range of int, or is negative, is
+// refused.
+func (e *Evaluator) readCount(cv cty.Value, diags hcl.Diagnostics) (int, countRead) {
+	strict := e.decoder != nil
+	if strict {
+		cv, _ = cv.Unmark()
+		if converted, err := convert.Convert(cv, cty.Number); err == nil {
+			cv = converted
+		}
+	}
+	switch {
+	case diags.HasErrors():
+		return 0, countInvalid
+	case !cv.IsKnown():
+		return 0, countUnknown
+	case cv.IsNull() || cv.Type() != cty.Number:
+		return 0, countInvalid
+	}
+	var n int
+	if err := gocty.FromCtyValue(cv, &n); err != nil || strict && n < 0 {
+		if !strict {
+			return 0, countIgnored
+		}
+		return 0, countInvalid
+	}
+	return n, countKnown
+}
+
+// unknownCountResource is the one instance of a block whose count is unknown,
+// invalid or past the instance limit.
+func unknownCountResource(
+	resName string,
+	evalCtx *hcl.EvalContext,
+	makeOne func(string, *hcl.EvalContext) ResolvedResource,
+) ResolvedResource {
 	child := evalCtx.NewChild()
 	child.Variables = map[string]cty.Value{
 		"count": cty.ObjectVal(map[string]cty.Value{
@@ -1736,7 +2191,7 @@ func (e *Evaluator) expandCountInstances(
 	}
 	resource := makeOne(resName, child)
 	resource.InstanceKey = cty.DynamicVal
-	return []ResolvedResource{resource}, true
+	return resource
 }
 
 func (e *Evaluator) expandForEachInstances(
@@ -1752,13 +2207,34 @@ func (e *Evaluator) expandForEachInstances(
 		return nil, false
 	}
 	fv, diags := feAttr.Expr.Value(inputs.context(evalCtx, feAttr.SrcRange.Filename))
-	if diags.HasErrors() || !isForEachCollection(fv) {
-		return []ResolvedResource{unknownForEachResource(resName, evalCtx, makeOne)}, true
+	invalid := diags.HasErrors() || invalidForEach(fv)
+	// The marks of a Tracer go on each.key and each.value of every instance.
+	var marks cty.ValueMarks
+	if !invalid {
+		fv, marks = fv.Unmark()
+	}
+	// Only an evaluator with a decoder refuses a for_each Terraform refuses
+	// that tfeval can expand, such as a set of numbers.
+	if invalid && e.decoder != nil || diags.HasErrors() || !isForEachCollection(fv) {
+		if e.admit(1) == admitNone {
+			return nil, true
+		}
+		resource := unknownForEachResource(resName, evalCtx, makeOne)
+		resource.Invalid = invalid
+		return []ResolvedResource{resource}, true
 	}
 	if fv.LengthInt() == 0 {
 		return nil, true
 	}
-	return e.expandKnownForEachResources(ctx, fv, resName, evalCtx, makeOne), true
+	switch e.admit(fv.LengthInt()) {
+	case admitNone:
+		return nil, true
+	case admitOne:
+		resource := unknownForEachResource(resName, evalCtx, makeOne)
+		resource.OverBudget = true
+		return []ResolvedResource{resource}, true
+	}
+	return e.expandKnownForEachResources(ctx, fv, marks, resName, evalCtx, makeOne), true
 }
 
 func unknownForEachResource(
@@ -1781,6 +2257,7 @@ func unknownForEachResource(
 func (e *Evaluator) expandKnownForEachResources(
 	ctx context.Context,
 	fv cty.Value,
+	marks cty.ValueMarks,
 	resName string,
 	evalCtx *hcl.EvalContext,
 	makeOne func(string, *hcl.EvalContext) ResolvedResource,
@@ -1800,7 +2277,7 @@ func (e *Evaluator) expandKnownForEachResources(
 		if s, ok := ctyutil.ConcreteString(k); ok {
 			keyStr = s
 		}
-		out = append(out, makeForEachResource(resName, keyStr, k, kv, evalCtx, makeOne))
+		out = append(out, makeForEachResource(resName, keyStr, k, kv, marks, evalCtx, makeOne))
 	}
 	return out
 }
@@ -1808,14 +2285,15 @@ func (e *Evaluator) expandKnownForEachResources(
 func makeForEachResource(
 	resName, keyStr string,
 	key, value cty.Value,
+	marks cty.ValueMarks,
 	evalCtx *hcl.EvalContext,
 	makeOne func(string, *hcl.EvalContext) ResolvedResource,
 ) ResolvedResource {
 	child := evalCtx.NewChild()
 	child.Variables = map[string]cty.Value{
 		"each": cty.ObjectVal(map[string]cty.Value{
-			"key":   key,
-			"value": value,
+			"key":   key.WithMarks(marks),
+			"value": value.WithMarks(marks),
 		}),
 	}
 	res := makeOne(fmt.Sprintf("%s[%q]", resName, keyStr), child)
@@ -1847,10 +2325,12 @@ func instanceForEach(fe cty.Value, key string, value cty.Value) cty.Value {
 	return fe
 }
 
-// injectResourceRefs sets evalCtx.Variables[type][name] from resources; returns true if changed.
+// injectResourceRefs sets evalCtx.Variables[type][name] from resources, the
+// attributes of each through tracer when it is not nil; returns true if changed.
 // Count-expanded resources are exposed as ordered tuples so that x[0].attr resolves correctly;
 // for_each-expanded resources as keyed objects so that x["k"].attr resolves correctly.
-func injectResourceRefs(evalCtx *hcl.EvalContext, resources []ResolvedResource, referenced map[string][]string) bool {
+func injectResourceRefs(evalCtx *hcl.EvalContext, resources []ResolvedResource, referenced map[string][]string,
+	tracer Tracer) bool {
 	type instBucket struct {
 		keys     []string
 		attrs    []map[string]cty.Value
@@ -1873,6 +2353,9 @@ func injectResourceRefs(evalCtx *hcl.EvalContext, resources []ResolvedResource, 
 		}
 		b.keys = append(b.keys, key)
 		attrs := withReferencedResourceAttrs(referenceAttributes(r.Attributes), referenced[r.Type+"."+base])
+		if tracer != nil {
+			attrs = tracer.Attributes(r, attrs)
+		}
 		b.attrs = append(b.attrs, attrs)
 	}
 	if len(byType) == 0 {
@@ -1972,19 +2455,26 @@ func (e *Evaluator) resolveVariables(
 		if ok && decl.nonNullable && v.IsNull() {
 			ok = false
 		}
-		if !ok {
-			if decl.def == nil {
-				out[name] = cty.UnknownVal(cty.DynamicPseudoType)
-				continue
-			}
+		switch {
+		case ok:
+			v = decl.conform(v)
+		case decl.def == nil:
+			v = cty.UnknownVal(cty.DynamicPseudoType)
+		default:
 			def, diags := decl.def.Value(&hcl.EvalContext{Functions: e.funcs})
 			if diags.HasErrors() {
-				out[name] = cty.UnknownVal(cty.DynamicPseudoType)
-				continue
+				v = cty.UnknownVal(cty.DynamicPseudoType)
+			} else {
+				v = decl.conform(def)
 			}
-			v = def
 		}
-		out[name] = decl.conform(v)
+		if e.decoder != nil && decl.sensitive {
+			v = v.Mark(SensitiveMark)
+		}
+		if e.tracer != nil {
+			v = e.tracer.Variable(v)
+		}
+		out[name] = v
 	}
 	if allowUndeclared {
 		for name, v := range inputs {
@@ -2256,6 +2746,7 @@ func (n *nestedBlocks) flushAll() {
 type invariantMemo struct {
 	values map[hclsyntax.Expression]cty.Value
 	varies map[hclsyntax.Expression]bool
+	static *staticReads
 }
 
 func newInvariantMemo() *invariantMemo {
@@ -2263,6 +2754,19 @@ func newInvariantMemo() *invariantMemo {
 		values: make(map[hclsyntax.Expression]cty.Value),
 		varies: make(map[hclsyntax.Expression]bool),
 	}
+}
+
+// readsCountOrEach reports whether an expression of body, or of a block in
+// it, reads count or each.
+func (s *staticReads) readsCountOrEach(body *hclsyntax.Body) bool {
+	for _, a := range body.Attributes {
+		for _, t := range s.variables(a.Expr) {
+			if root := t.RootName(); root == rootEach || root == metaArgCount {
+				return true
+			}
+		}
+	}
+	return slices.ContainsFunc(body.Blocks, func(b *hclsyntax.Block) bool { return s.readsCountOrEach(b.Body) })
 }
 
 // readsIteration reports whether expr reads each, count, or the iterator of an
@@ -2273,7 +2777,7 @@ func (m *invariantMemo) readsIteration(expr hclsyntax.Expression, iterators []st
 		return v
 	}
 	reads := false
-	for _, t := range expr.Variables() {
+	for _, t := range m.static.variables(expr) {
 		root := t.RootName()
 		if root == rootEach || root == metaArgCount || slices.Contains(iterators, root) {
 			reads = true
@@ -2376,11 +2880,12 @@ func (e *Evaluator) preliminaryModuleOutputs(
 	// Speculative snapshots must never share an accumulated committed prefix.
 	// Each pre-pass gets its own append-only buffer; cached ranges retain that
 	// buffer, while nested pre-passes restore their caller's buffer on return.
-	instancesBefore, watermarkBefore := e.instances, e.instanceWatermark
+	// The main pass expands the same instances again, and counts them then.
+	instancesBefore, watermarkBefore, expandedBefore := e.instances, e.instanceWatermark, e.expanded
 	e.instances, e.instanceWatermark = nil, 0
 	effects := e.evaluation.beginEffects()
 	defer func() {
-		e.instances, e.instanceWatermark = instancesBefore, watermarkBefore
+		e.instances, e.instanceWatermark, e.expanded = instancesBefore, watermarkBefore, expandedBefore
 		e.evaluation.finishEffects(effects, e.notEvaluatedDirs, false)
 	}()
 
@@ -2413,11 +2918,10 @@ func (e *Evaluator) preliminaryModuleOutputs(
 		if ctx.Err() != nil {
 			return out
 		}
-		call, ok := e.resolveModuleCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
+		call, plan, ok := e.expandCall(ctx, scope.fsys, mb, callCtx, dir, packageRoot)
 		if !ok {
 			continue
 		}
-		plan := moduleInstances(ctx, mb, callCtx)
 		site := call.site(scope)
 		// Grown with append, never sized from plan.Len(): an uncapped count
 		// panics in make before the loop can check the context.
@@ -2433,6 +2937,7 @@ func (e *Evaluator) preliminaryModuleOutputs(
 			if instance.unknownKey {
 				instanceSite.InstanceKey = cty.DynamicVal
 			}
+			instanceSite.Invalid, instanceSite.OverBudget = instance.invalid, instance.overBudget
 			childChain := chain.append(&instanceSite)
 			_, childOuts, err := e.evaluateChain(
 				ctx, call.dir, rootDir, call.packageRoot, modInputs, instance.address(addr, call.label), childChain,

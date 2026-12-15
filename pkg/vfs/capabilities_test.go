@@ -30,6 +30,7 @@ func nestings(t *testing.T, base FS) map[string]FS {
 		"overlay+overlay":   mustOverlay(t, mustOverlay(t, base, nil), nil),
 		"w+o+w":             wrapped(mustOverlay(t, wrapped(base), nil)),
 		"overlay+w+overlay": mustOverlay(t, wrapped(mustOverlay(t, base, nil)), nil),
+		"memo+overlay":      NewMemo(mustOverlay(t, base, nil)),
 	}
 }
 
