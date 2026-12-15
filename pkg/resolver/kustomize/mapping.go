@@ -338,7 +338,6 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 	return slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
 }
 
-
 func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph, mode renameMode) (model.ResolvedHelm, bool) {
 	if r.mapHook != nil {
 		r.mapHook(rs.GetName())
