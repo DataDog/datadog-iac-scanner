@@ -165,7 +165,11 @@ func withComputed(attrs map[string]cty.Value, lookup string) map[string]cty.Valu
 	}
 	for name, nb := range res.Block.Blocks {
 		if v, ok := attrs[name]; ok {
-			if w, ok := computedUnknown(v, nb.Block, true); ok {
+			w, changed := computedUnknown(v, nb.Block, true)
+			if l, ok := blockList(w, nb); ok {
+				w, changed = l, true
+			}
+			if changed {
 				set(name, w)
 			}
 		}
@@ -174,6 +178,18 @@ func withComputed(attrs map[string]cty.Value, lookup string) map[string]cty.Valu
 		return attrs
 	}
 	return out
+}
+
+// blockList is v, the value of the blocks nb as tfeval gives them to a
+// reference, as a list of blocks when nb is a list or set of blocks: tfeval
+// gives one block as an object, which metadata[0] or metadata.0 indexes in
+// Terraform, as in kubernetes_secret.s.metadata[0].name.
+func blockList(v cty.Value, nb *schema.NestedBlock) (cty.Value, bool) {
+	u, marks := v.Unmark()
+	if nb.Nesting != nestingList && nb.Nesting != nestingSet || !u.IsKnown() || u.IsNull() || !u.Type().IsObjectType() {
+		return v, false
+	}
+	return cty.TupleVal([]cty.Value{u}).WithMarks(marks), true
 }
 
 // computedUnknown is v, a block of b or a collection of them, with its marks,
@@ -238,7 +254,11 @@ func computedObject(u cty.Value, b *schema.Block, add bool) (cty.Value, bool) {
 	}
 	for name, nb := range b.Blocks {
 		if e, ok := attrs[name]; ok {
-			if w, ok := computedUnknown(e, nb.Block, add); ok {
+			w, ok := computedUnknown(e, nb.Block, add)
+			if l, isList := blockList(w, nb); isList && add {
+				w, ok = l, true
+			}
+			if ok {
 				attrs[name], changed = w, true
 			}
 		}
