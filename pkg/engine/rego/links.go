@@ -277,9 +277,3 @@ func termArray(x *ast.Term) (*ast.Array, bool) {
 	a, ok := x.Value.(*ast.Array)
 	return a, ok
 }
-
-// LinkEdges is datadog_scoped_link_edges, for the checks of the links of a
-// payload outside Rego.
-func LinkEdges(r, direction, t, path, resources, literals *ast.Term) *ast.Term {
-	return linkEdges(r, direction, t, path, resources, literals)
-}

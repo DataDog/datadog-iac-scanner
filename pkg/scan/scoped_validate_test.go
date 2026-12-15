@@ -78,7 +78,7 @@ func TestValidateScopedRule(t *testing.T) {
 			case customValidation:
 				got = allCodes(validate(t, "Terraform", tc.content))
 			case ruleLoader:
-				for _, m := range ValidateScopedModule(context.Background(), tc.content, tc.library) {
+				for _, m := range ValidateScopedModuleWithPolicy(context.Background(), tc.content, "", tc.library) {
 					// "line:column: code: message"
 					got = append(got, strings.SplitN(m, ": ", 3)[1])
 				}

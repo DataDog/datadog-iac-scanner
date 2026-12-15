@@ -101,13 +101,6 @@ func policyModule(policy string) *ast.Module {
 	return module
 }
 
-// ValidateScopedModule checks the source of a results rule, or of a library results
-// rules import when library is set, against the scoped contract with no shared
-// library: ValidateScopedModuleWithPolicy with none, as a library is validated.
-func ValidateScopedModule(ctx context.Context, content string, library bool) []string {
-	return ValidateScopedModuleWithPolicy(ctx, content, "", library)
-}
-
 // ValidateScopedModuleWithPolicy checks the source of a default results rule, or
 // of the library results rules import when library is set, against the scoped
 // contract: the Regal rules, the checks of package schemapath and the facts gate.

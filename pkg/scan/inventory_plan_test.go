@@ -225,7 +225,7 @@ func TestScopedEvaluationCost(t *testing.T) {
 		return
 	}
 	for _, q := range costRules(true) {
-		require.Empty(t, ValidateScopedModule(t.Context(), q.Content, false), q.Query)
+		require.Empty(t, ValidateScopedModuleWithPolicy(t.Context(), q.Content, "", false), q.Query)
 	}
 	costRatios(t, costRoots, costPerType)
 }

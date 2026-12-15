@@ -18,9 +18,10 @@ import (
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/zclconf/go-cty/cty"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/rego"
+	_ "github.com/DataDog/datadog-iac-scanner/pkg/engine/rego" // registers datadog_scoped_link_edges
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/project"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
@@ -146,7 +147,7 @@ func o2Runs(t *testing.T, dir string) []*unit.Unit {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u, err := plan.Decode(data)
+		u, _, err := plan.DecodeRoot(data)
 		if err != nil {
 			t.Fatalf("%s run %d: %v", dir, n, err)
 		}
@@ -175,7 +176,7 @@ func casePlans(t *testing.T, dir string, n int) [][]*unit.Unit {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u, err := plan.Decode(data)
+		u, _, err := plan.DecodeRoot(data)
 		if err != nil {
 			t.Fatalf("%s: %v", f, err)
 		}
@@ -239,7 +240,7 @@ func resolvedLinks(t *testing.T, u *unit.Unit) map[*unit.Instance][]unit.Edge {
 		if doc == nil {
 			continue
 		}
-		edges := rego.LinkEdges(doc, ast.StringTerm("out"), ast.StringTerm("*"), ast.ArrayTerm(), resources, literals)
+		edges := linkEdges(t, doc, resources, literals)
 		for i := range edges.Value.(*ast.Array).Len() {
 			e := edges.Value.(*ast.Array).Elem(i)
 			to := byAddr[string(e.Get(ast.StringTerm("to")).Value.(ast.String))]
@@ -257,6 +258,22 @@ func resolvedLinks(t *testing.T, u *unit.Unit) map[*unit.Instance][]unit.Edge {
 			}
 			out[inst] = append(out[inst], e2)
 		}
+	}
+	return out
+}
+
+// linkEdges are the out links of doc, as links resolves them, with
+// datadog_scoped_link_edges, which pkg/engine/rego registers.
+func linkEdges(t *testing.T, doc, resources, literals *ast.Term) *ast.Term {
+	t.Helper()
+	var out *ast.Term
+	args := []*ast.Term{doc, ast.StringTerm("out"), ast.StringTerm("*"), ast.ArrayTerm(), resources, literals}
+	err := topdown.GetBuiltin("datadog_scoped_link_edges")(topdown.BuiltinContext{}, args, func(x *ast.Term) error {
+		out = x
+		return nil
+	})
+	if err != nil || out == nil {
+		t.Fatalf("link edges: %v", err)
 	}
 	return out
 }

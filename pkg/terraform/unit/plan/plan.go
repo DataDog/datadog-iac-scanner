@@ -85,14 +85,9 @@ type plannedOutput struct {
 	Value     json.RawMessage `json:"value"`
 }
 
-// Decode reads the JSON of one plan. It fails when the format is not 1.x.
-func Decode(data []byte) (*unit.Unit, error) {
-	u, _, err := DecodeRoot(data)
-	return u, err
-}
-
-// DecodeRoot is Decode, and the root module the plan was made from, nil when
-// the plan has no configuration or a value of a variable it cannot read.
+// DecodeRoot reads the JSON of one plan, and the root module the plan was
+// made from, nil when the plan has no configuration or a value of a variable
+// it cannot read. It fails when the format is not 1.x.
 func DecodeRoot(data []byte) (*unit.Unit, *Root, error) {
 	var p tfjson.Plan
 	p.UseJSONNumber(true)
