@@ -836,3 +836,182 @@ func withPriorState(t *testing.T, plan []byte) []byte {
 	require.NoError(t, err)
 	return out
 }
+
+// ignore-resources drops plan findings by the full instance address of their plan resource, and
+// HCL findings by the resources they stand for: a module instance set the HCL scan cannot evaluate
+// is only dropped by an entry without instance keys, while its plan instances are dropped one by
+// one.
+func TestTFPlanHCLMapping_IgnoreResources(t *testing.T) {
+	ignore := func(ruleEntries map[string][]string, global ...string) *config.IacConfig {
+		cfg := &config.IacConfig{}
+		for _, id := range global {
+			cfg.IgnoreResources.Terraform = append(cfg.IgnoreResources.Terraform, resourceEntry(id))
+		}
+		for rule, ids := range ruleEntries {
+			rc := config.IacRuleConfig{}
+			for _, id := range ids {
+				rc.IgnoreResources = append(rc.IgnoreResources, resourceEntry(id))
+			}
+			if cfg.RuleConfigs == nil {
+				cfg.RuleConfigs = map[string]config.IacRuleConfig{}
+			}
+			cfg.RuleConfigs[rule] = rc
+		}
+		return cfg
+	}
+	tests := map[string]struct {
+		name string
+		cfg  *config.IacConfig
+		want []string
+	}{
+		"count instance: the other instance keeps the finding": {
+			name: "count_and_data", cfg: ignore(nil, "aws_s3_bucket.counted[0]"),
+			want: []string{
+				"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -",
+				"Review instance_monitoring main.tf:11 TFPLAN_HCL - [hcl plan] create",
+				"Review s3_custom_dotted main.tf:5 TFPLAN - [plan] create",
+				"Review s3_custom_text main.tf:2 TFPLAN - [plan] create",
+				"Review s3_public_acl main.tf:5 TFPLAN - [plan] create",
+			},
+		},
+		"every count instance listed": {
+			name: "count_and_data", cfg: ignore(nil, "aws_s3_bucket.counted[0]", "aws_s3_bucket.counted[1]"),
+			want: []string{
+				"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -",
+				"Review instance_monitoring main.tf:11 TFPLAN_HCL - [hcl plan] create",
+			},
+		},
+		"data source": {
+			name: "count_and_data", cfg: ignore(nil, "data.aws_ami.ubuntu"),
+			want: []string{
+				"Review instance_monitoring main.tf:11 TFPLAN_HCL - [hcl plan] create",
+				"Review s3_custom_dotted main.tf:5 TFPLAN - [plan] create",
+				"Review s3_custom_text main.tf:2 TFPLAN - [plan] create",
+				"Review s3_public_acl main.tf:5 TFPLAN - [plan] create",
+			},
+		},
+		"rule entry only applies to its rule": {
+			name: "count_and_data", cfg: ignore(map[string][]string{"review-s3_public_acl": {"aws_s3_bucket.counted"}}),
+			want: []string{
+				"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -",
+				"Review instance_monitoring main.tf:11 TFPLAN_HCL - [hcl plan] create",
+				"Review s3_custom_dotted main.tf:5 TFPLAN - [plan] create",
+				"Review s3_custom_text main.tf:2 TFPLAN - [plan] create",
+			},
+		},
+		"unknown module instances: plan instances dropped, HCL placeholder kept": {
+			name: "unresolved_module_key", cfg: ignore(nil, `module.store["a"]`, `module.store["b"]`),
+			want: []string{
+				"Review s3_custom_dotted modules/store/main.tf:4 HCL module.store [hcl] -",
+				"Review s3_public_acl modules/store/main.tf:4 HCL module.store [hcl] -",
+			},
+		},
+		"unknown module instances: an unkeyed entry drops all": {
+			name: "unresolved_module_key", cfg: ignore(nil, "module.store"),
+			want: []string{},
+		},
+		"nested module instance": {
+			name: "module_origins", cfg: ignore(nil, `module.fe["x"].module.inner`, "module.storage.aws_s3_bucket.this"),
+			want: []string{
+				"Review s3_custom_dotted modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted [hcl plan] create",
+				"Review s3_custom_dotted modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner [hcl] -",
+				"Review s3_custom_dotted modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+				"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+				"Review s3_custom_dotted modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+				"Review s3_custom_text modules/defaulted/main.tf:2 TFPLAN_HCL module.defaulted [hcl plan] create",
+				"Review s3_custom_text modules/inner/main.tf:2 HCL module.fe[\"y\"].module.inner [hcl] -",
+				"Review s3_custom_text modules/inner/main.tf:2 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+				"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+				"Review s3_custom_text modules/storage/main.tf:5 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+				"Review s3_public_acl modules/defaulted/main.tf:3 TFPLAN_HCL module.defaulted [hcl plan] create",
+				"Review s3_public_acl modules/inner/main.tf:3 HCL module.fe[\"y\"].module.inner [hcl] -",
+				"Review s3_public_acl modules/inner/main.tf:3 TFPLAN_HCL module.storage.module.inner [hcl plan] create",
+				"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"x\"] [hcl plan] create",
+				"Review s3_public_acl modules/storage/main.tf:6 TFPLAN_HCL module.fe[\"y\"] [hcl plan] create",
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got := scanTFPlanMappingCaseWithConfig(t, tc.name, tc.cfg)
+			if len(tc.want) == 0 {
+				require.Empty(t, got)
+				return
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// only-resources keeps plan findings whose plan instance address an entry covers, and HCL findings
+// one of whose resources an entry covers: a module instance set the HCL scan cannot evaluate is kept
+// by a keyed entry of its declaration, while its plan instances are matched one by one.
+func TestTFPlanHCLMapping_OnlyResources(t *testing.T) {
+	only := func(ids ...string) *config.IacConfig {
+		cfg := &config.IacConfig{}
+		for _, id := range ids {
+			cfg.OnlyResources.Terraform = append(cfg.OnlyResources.Terraform, resourceEntry(id))
+		}
+		return cfg
+	}
+	tests := map[string]struct {
+		name string
+		cfg  *config.IacConfig
+		want []string
+	}{
+		"count instance": {
+			name: "count_and_data", cfg: only("aws_s3_bucket.counted[0]"),
+			want: []string{
+				"Review s3_custom_dotted main.tf:5 TFPLAN - [plan] create",
+				"Review s3_custom_text main.tf:2 TFPLAN - [plan] create",
+				"Review s3_public_acl main.tf:5 TFPLAN - [plan] create",
+			},
+		},
+		"data source": {
+			name: "count_and_data", cfg: only("data.aws_ami.ubuntu"),
+			want: []string{"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -"},
+		},
+		"unknown module instances: one plan instance and the HCL placeholder kept": {
+			name: "unresolved_module_key", cfg: only(`module.store["a"]`),
+			want: []string{
+				"Review s3_custom_dotted modules/store/main.tf:4 TFPLAN_HCL module.store [hcl plan] no_op",
+				"Review s3_custom_text modules/store/main.tf:2 TFPLAN module.store[\"a\"] [plan] no_op",
+				"Review s3_public_acl modules/store/main.tf:4 TFPLAN_HCL module.store [hcl plan] no_op",
+			},
+		},
+		"ignore wins over only": {
+			name: "count_and_data",
+			cfg: func() *config.IacConfig {
+				cfg := only("aws_s3_bucket.counted", "data.aws_ami.ubuntu")
+				cfg.IgnoreResources.Terraform = []config.IacResourceEntry{resourceEntry("aws_s3_bucket.counted")}
+				return cfg
+			}(),
+			want: []string{"Review data_ami main.tf:8 TFPLAN_HCL - [hcl plan] -"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, scanTFPlanMappingCaseWithConfig(t, tc.name, tc.cfg))
+		})
+	}
+}
+
+// resourceEntry returns the entry of a pattern, as the configuration parses it.
+func resourceEntry(resourceID string) config.IacResourceEntry {
+	e, err := config.NewIacResourceEntry(resourceID)
+	if err != nil {
+		panic(err)
+	}
+	return e
+}
+
+// An entry whose paths are all empty changes nothing: the configuration leaves it out rather than applying it to
+// every path.
+func TestTFPlanHCLMapping_ResourceEntryWithEmptyPaths(t *testing.T) {
+	cfg, err := config.ParseConfig([]byte("schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n" +
+		"      terraform:\n        - resource-id: \"**\"\n          paths: [\"\"]\n"))
+	require.NoError(t, err)
+	require.False(t, cfg.HasResourceEntries())
+	require.Equal(t, scanTFPlanMappingCase(t, "count_and_data"), scanTFPlanMappingCaseWithConfig(t, "count_and_data", cfg))
+	require.NotEmpty(t, scanTFPlanMappingCase(t, "count_and_data"))
+}

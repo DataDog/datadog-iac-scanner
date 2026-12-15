@@ -58,6 +58,8 @@ type inspectorOpts struct {
 	useRulesCache    bool
 	inventory        engine.InventorySink
 	indexOccurrences bool
+	ignoreResources  []config.IacResourceEntry
+	onlyResources    []config.IacResourceEntry
 }
 
 func newTestInspector(t *testing.T, opts inspectorOpts) *engine.Inspector {
@@ -97,6 +99,12 @@ func newTestInspectorWithHook(t *testing.T, opts inspectorOpts) (*engine.Inspect
 	}
 
 	hook := NewOrchestrator()
+	hook.SetResourceSettings(opts.ignoreResources, opts.onlyResources)
+	settings := config.IacConfig{
+		IgnoreResources: config.IacPlatformResources{Terraform: opts.ignoreResources},
+		OnlyResources:   config.IacPlatformResources{Terraform: opts.onlyResources},
+		RuleConfigs:     opts.ruleConfigs,
+	}
 	ins, err := engine.NewInspector(context.Background(), &engine.InspectorOptions{
 		QueriesSource:            opts.querySource,
 		VulnBuilder:              opts.vb,
@@ -111,7 +119,7 @@ func newTestInspectorWithHook(t *testing.T, opts inspectorOpts) (*engine.Inspect
 		UseRulesCache:            opts.useRulesCache,
 		PlatformHook:             hook,
 		Inventory:                opts.inventory,
-		IndexResourceOccurrences: opts.indexOccurrences,
+		IndexResourceOccurrences: opts.indexOccurrences || settings.HasResourceEntries(),
 	})
 	require.NoError(t, err)
 

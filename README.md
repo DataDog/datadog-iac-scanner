@@ -106,6 +106,59 @@ A Terraform module's findings and inventory resources are kept when both the mod
 
 A rendered Helm chart that fails marks the inventory partial unless `ignore-paths` excludes the chart's folder: the files it would have rendered are unknown, so `only-paths` does not hide the failure.
 
+#### Ignoring Terraform resources
+
+`ignore-resources` (added in `schema-version: v1.9`) drops the findings of specific Terraform resources, for every rule (`global-config`) or for one rule (`rule-configs`):
+
+```yaml
+schema-version: v1.9
+iac:
+  global-config:
+    ignore-resources:
+      terraform:
+        - aws_s3_bucket.logs["prod"]     # one instance
+        - module.network                 # every resource of a module call
+        - resource-id: aws_s3_bucket.*   # only under these paths
+          paths: ["infra/prod/**"]
+  rule-configs:
+    A:
+      ignore-resources:
+        - aws_s3_bucket.public_assets
+```
+
+- Entries use Terraform address syntax relative to the root module: `[module.<name>[<key>].]*[data.]<type>.<name>[<key>]`, or a module call alone, which covers every resource under it.
+- Without an instance key, or with `[*]`, an entry covers every instance. Instance keys are written as Terraform writes them: `["prod"]`, `[0]`.
+- `*` matches any characters within one step (`aws_*.public`, `module.*.aws_security_group.*`) and never crosses a `.`. Inside a quoted key, `*` is literal. `*.*` covers every managed resource of the root module; `data.*.*` covers its data sources.
+- A whole `**` step stands for any number of module calls, as `**` does for directories in `ignore-paths`: `**.aws_s3_bucket.*` covers the S3 buckets of the root module and of every module, `module.network.**.aws_subnet.*` the subnets of `module.network` and of every module under it, and `**` alone every resource. Within a longer name, `**` is the same as `*`.
+- `paths` restricts an entry to the findings whose file, module caller or Terraform root directory matches one of the globs, with the same syntax as `ignore-paths`.
+- A finding on a declaration with several instances is dropped only when every instance is covered. When `count` or `for_each` cannot be evaluated, only an entry without instance keys covers it. A plan finding is matched on the full instance address of its resource.
+- Entries never drop findings on non-resource blocks, such as a module call, a provider or a variable.
+- A finding a generic rule raises on a resource of a local module file, of a type no rule names, has no address: `ignore-resources` keeps it and `only-resources` drops it.
+- An entry that is not a valid address pattern, or whose `paths` are all empty, is ignored with a warning, as an unusable path in `ignore-paths` is: it matches nothing.
+- Quote an entry that starts with `*`: YAML reads it as an alias otherwise.
+- Run with `--log-level debug` to see which entry dropped each finding.
+
+`only-resources` is the counterpart of `ignore-resources`, as `only-paths` is of `ignore-paths`: only the findings of the listed resources are reported. It takes the same entries, globally (keyed by platform) and per rule.
+
+```yaml
+schema-version: v1.9
+iac:
+  global-config:
+    only-resources:
+      terraform:
+        - module.payments
+  rule-configs:
+    A:
+      only-resources:
+        - aws_s3_bucket.public_assets
+```
+
+- `ignore-resources` wins: a finding it drops stays dropped even when `only-resources` lists its resource.
+- A finding is kept when an entry covers any of its instances. A plan finding is kept when an entry covers its full instance address. When `count` or `for_each` cannot be evaluated, an entry naming the declaration keeps the finding, whatever its instance key.
+- Terraform findings on non-resource blocks (variables, outputs, providers, locals, `terraform` blocks, module call blocks), and findings whose resource could not be resolved, are dropped.
+- When both are set, global and rule entries both apply: a rule's finding is kept only when each list covers it. Findings of other platforms are not affected.
+- A list whose entries are all ignored as invalid restricts nothing.
+
 Terraform plans under the directory given to `--plan-dir` are always analyzed, even when `.gitignore` excludes them, and their findings not mapped to HCL are always reported.
 
 Replace placeholders such as `A` and `B` with Code Security rule IDs. For the full schema, see the [IaC Security configuration documentation](https://docs.datadoghq.com/security/code_security/iac_security/configuration/).

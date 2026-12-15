@@ -358,6 +358,9 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		rc.OnlyPaths = resolvedOnly
 		cfg.RuleConfigs[ruleID] = rc
 	}
+	if err := resolveConfigResourcePaths(repoDir, cfg); err != nil {
+		return errorWithExitCode(err, constants.InvalidConfigErrorCode)
+	}
 
 	reportFormats := c.StringSlice("report-format")
 	if err := validateReportFormats(reportFormats); err != nil {
@@ -805,6 +808,47 @@ func getRepoDir(repoDir, dir string) (string, error) {
 		return "", fmt.Errorf("%q is not a directory", dir)
 	}
 	return out[0], nil
+}
+
+// resolveConfigResourcePaths resolves the paths of the configuration's ignore-resources and only-resources
+// entries, global and per rule.
+func resolveConfigResourcePaths(repoDir string, cfg *config.IacConfig) error {
+	var err error
+	for ruleID, rc := range cfg.RuleConfigs {
+		if rc.IgnoreResources, err = resolveResourceEntryPaths(repoDir, rc.IgnoreResources); err != nil {
+			return fmt.Errorf("invalid ignore-resources path in rule-config %q: %w", ruleID, err)
+		}
+		if rc.OnlyResources, err = resolveResourceEntryPaths(repoDir, rc.OnlyResources); err != nil {
+			return fmt.Errorf("invalid only-resources path in rule-config %q: %w", ruleID, err)
+		}
+		cfg.RuleConfigs[ruleID] = rc
+	}
+	if cfg.IgnoreResources.Terraform, err = resolveResourceEntryPaths(repoDir, cfg.IgnoreResources.Terraform); err != nil {
+		return fmt.Errorf("invalid ignore-resources path in IaC configuration: %w", err)
+	}
+	if cfg.OnlyResources.Terraform, err = resolveResourceEntryPaths(repoDir, cfg.OnlyResources.Terraform); err != nil {
+		return fmt.Errorf("invalid only-resources path in IaC configuration: %w", err)
+	}
+	return nil
+}
+
+// resolveResourceEntryPaths resolves the paths of ignore-resources and only-resources entries as getRepoRelativePaths does.
+func resolveResourceEntryPaths(repoDir string, entries []config.IacResourceEntry) ([]config.IacResourceEntry, error) {
+	if entries == nil {
+		return nil, nil
+	}
+	out := make([]config.IacResourceEntry, 0, len(entries))
+	for _, e := range entries {
+		if len(e.Paths) > 0 {
+			paths, err := getRepoRelativePaths(repoDir, e.Paths)
+			if err != nil {
+				return nil, err
+			}
+			e.Paths = paths
+		}
+		out = append(out, e)
+	}
+	return out, nil
 }
 
 func getRepoRelativePaths(repoDir string, paths []string) ([]string, error) {

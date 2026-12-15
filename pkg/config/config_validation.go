@@ -67,6 +67,52 @@ func (i *iacCategory) UnmarshalYAML(value *yaml.Node) error {
 	return makeUnmarshalError(value, "invalid category: %q", str)
 }
 
+// iacResourceEntry is an ignore-resources or only-resources entry: a resource pattern, or an object giving the
+// pattern as `resource-id` and the paths it is restricted to as `paths`.
+type iacResourceEntry struct {
+	ResourceID string   `yaml:"resource-id"`
+	Paths      []string `yaml:"paths,omitempty"`
+	// line is where the entry is written, for warnings.
+	line int
+}
+
+const (
+	resourceIDField = "resource-id"
+	pathsField      = "paths"
+)
+
+func (i *iacResourceEntry) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if err := value.Decode(&i.ResourceID); err != nil {
+			return err
+		}
+	case yaml.MappingNode:
+		// A custom unmarshaler does not inherit the decoder's strictness: check the keys here.
+		for k := 0; k+1 < len(value.Content); k += 2 {
+			if name := value.Content[k].Value; name != resourceIDField && name != pathsField {
+				return makeUnmarshalError(value.Content[k],
+					"field `%s` is not valid in a resource entry; valid fields are `%s` and `%s`",
+					name, resourceIDField, pathsField)
+			}
+		}
+		type plain iacResourceEntry
+		if err := value.Decode((*plain)(i)); err != nil {
+			return err
+		}
+	default:
+		return makeUnmarshalError(value,
+			"a resource entry must be a resource pattern or an object with `%s` and `%s`", resourceIDField, pathsField)
+	}
+	if strings.TrimSpace(i.ResourceID) == "" {
+		return makeUnmarshalError(value, "a resource entry must have a non-empty `%s`", resourceIDField)
+	}
+	// An entry whose pattern does not parse is skipped with a warning when the configuration is read, as an
+	// unusable path is: see parseResourceEntries.
+	i.line = value.Line
+	return nil
+}
+
 // makeUnmarshalError generates an error message that will be displayed as a YAML unmarshal error for the given node
 func makeUnmarshalError(node *yaml.Node, format string, args ...any) error {
 	var msg string
@@ -144,6 +190,12 @@ func rewriteLocation(where string) string {
 		return "the `iac.rule-configs.<rule-id>` section"
 	case "config.iacPlanScanningYaml":
 		return "the `iac.global-config.plan-scanning` section"
+	case "config.iacPlatformResources":
+		return "the `iac.global-config.ignore-resources` section"
+	case "config.iacOnlyResources":
+		return "the `iac.global-config.only-resources` section"
+	case "config.plain", "config.iacResourceEntry":
+		return "a resource entry"
 	case "config.knownRootsCfgFile", "config.cfgFileYaml":
 		return "the top-level configuration"
 	}

@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
@@ -40,6 +41,8 @@ type Orchestrator struct {
 	mapper          *planmap.Mapper
 	// scope is the scan's global path filters; nil excludes nothing.
 	scope *scope.Scope
+	// resources holds the global ignore-resources and only-resources entries.
+	resources *resourceFilter
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -81,6 +84,12 @@ func (o *Orchestrator) SetMergeAllow(paths []string) {
 // which the scan's Terraform parser registers.
 func (o *Orchestrator) SetAddressRegistry(reg *registry.AddressRegistry) {
 	o.addressRegistry = reg
+}
+
+// SetResourceSettings drops the findings of the Terraform resources ignore lists, and of those only does
+// not, as the global ignore-resources and only-resources settings do. Rule entries come with the rule configs.
+func (o *Orchestrator) SetResourceSettings(ignore, only []config.IacResourceEntry) {
+	o.resources = &resourceFilter{ignore: ignore, only: only}
 }
 
 // selectedConfigFiles returns the configuration files of dir the evaluation reads through fsys,
@@ -170,6 +179,7 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
 	routing.scope = o.scope
+	routing.resources = o.resources
 
 	plan := &engine.PlatformEvalPlan{
 		ExtraDocs:      moduleDocs,

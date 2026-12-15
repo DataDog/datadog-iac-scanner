@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	"github.com/stretchr/testify/assert"
@@ -325,4 +326,44 @@ func TestXTerragruntFlag(t *testing.T) {
 	assert.True(t, found.Hidden)
 	assert.False(t, found.Value)
 	assert.Equal(t, "(experimental) scan Terragrunt units", found.Usage)
+}
+
+func TestResolveIgnoredResourcePaths(t *testing.T) {
+	repoDir := t.TempDir()
+	resolved, err := resolveResourceEntryPaths(repoDir, []config.IacResourceEntry{
+		{ResourceID: "aws_s3_bucket.a"},
+		{ResourceID: "aws_s3_bucket.b", Paths: []string{"infra/prod/**", "./envs"}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []config.IacResourceEntry{
+		{ResourceID: "aws_s3_bucket.a"},
+		{ResourceID: "aws_s3_bucket.b", Paths: []string{filepath.Join(repoDir, "infra/prod/**"), filepath.Join(repoDir, "envs")}},
+	}, resolved)
+
+	_, err = resolveResourceEntryPaths(repoDir, []config.IacResourceEntry{{ResourceID: "a.b", Paths: []string{"../outside"}}})
+	require.Error(t, err)
+
+	resolved, err = resolveResourceEntryPaths(repoDir, nil)
+	require.NoError(t, err)
+	assert.Nil(t, resolved)
+}
+
+func TestResolveConfigResourcePaths(t *testing.T) {
+	repoDir := t.TempDir()
+	entry := func(paths ...string) []config.IacResourceEntry {
+		return []config.IacResourceEntry{{ResourceID: "a.b", Paths: paths}}
+	}
+	cfg := &config.IacConfig{
+		IgnoreResources: config.IacPlatformResources{Terraform: entry("ignore")},
+		OnlyResources:   config.IacPlatformResources{Terraform: entry("only")},
+		RuleConfigs:     map[string]config.IacRuleConfig{"r": {IgnoreResources: entry("rule-ignore"), OnlyResources: entry("rule-only")}},
+	}
+	require.NoError(t, resolveConfigResourcePaths(repoDir, cfg))
+	assert.Equal(t, entry(filepath.Join(repoDir, "ignore")), cfg.IgnoreResources.Terraform)
+	assert.Equal(t, entry(filepath.Join(repoDir, "only")), cfg.OnlyResources.Terraform)
+	assert.Equal(t, entry(filepath.Join(repoDir, "rule-ignore")), cfg.RuleConfigs["r"].IgnoreResources)
+	assert.Equal(t, entry(filepath.Join(repoDir, "rule-only")), cfg.RuleConfigs["r"].OnlyResources)
+
+	err := resolveConfigResourcePaths(repoDir, &config.IacConfig{RuleConfigs: map[string]config.IacRuleConfig{"r": {OnlyResources: entry("../x")}}})
+	require.ErrorContains(t, err, `invalid only-resources path in rule-config "r"`)
 }

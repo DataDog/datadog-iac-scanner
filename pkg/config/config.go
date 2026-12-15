@@ -29,16 +29,26 @@ type iacConfig struct {
 }
 
 type iacGlobalConfig struct {
-	IgnorePaths      []string             `yaml:"ignore-paths,omitempty"`
-	OnlyPaths        []string             `yaml:"only-paths,omitempty"`
-	IgnoreSeverities []iacSeverity        `yaml:"ignore-severities,omitempty"`
-	OnlySeverities   []iacSeverity        `yaml:"only-severities,omitempty"`
-	IgnoreCategories []iacCategory        `yaml:"ignore-categories,omitempty"`
-	OnlyCategories   []iacCategory        `yaml:"only-categories,omitempty"`
-	IgnorePlatforms  []iacPlatform        `yaml:"ignore-platforms,omitempty"`
-	OnlyPlatforms    []iacPlatform        `yaml:"only-platforms,omitempty"`
-	PlanScanning     *iacPlanScanningYaml `yaml:"plan-scanning,omitempty"`
+	IgnorePaths      []string              `yaml:"ignore-paths,omitempty"`
+	OnlyPaths        []string              `yaml:"only-paths,omitempty"`
+	IgnoreSeverities []iacSeverity         `yaml:"ignore-severities,omitempty"`
+	OnlySeverities   []iacSeverity         `yaml:"only-severities,omitempty"`
+	IgnoreCategories []iacCategory         `yaml:"ignore-categories,omitempty"`
+	OnlyCategories   []iacCategory         `yaml:"only-categories,omitempty"`
+	IgnorePlatforms  []iacPlatform         `yaml:"ignore-platforms,omitempty"`
+	OnlyPlatforms    []iacPlatform         `yaml:"only-platforms,omitempty"`
+	PlanScanning     *iacPlanScanningYaml  `yaml:"plan-scanning,omitempty"`
+	IgnoreResources  *iacPlatformResources `yaml:"ignore-resources,omitempty"`
+	OnlyResources    *iacOnlyResources     `yaml:"only-resources,omitempty"`
 }
+
+// iacPlatformResources is the YAML representation of global resource entries, by platform.
+type iacPlatformResources struct {
+	Terraform []iacResourceEntry `yaml:"terraform,omitempty"`
+}
+
+// iacOnlyResources is iacPlatformResources for only-resources, so that errors name its section.
+type iacOnlyResources iacPlatformResources
 
 // iacPlanScanningYaml is the YAML representation of the Terraform plan scanning settings.
 type iacPlanScanningYaml struct {
@@ -51,6 +61,9 @@ type iacRuleConfigYaml struct {
 	OnlyPaths   []string       `yaml:"only-paths,omitempty"`
 	Arguments   map[string]any `yaml:"arguments,omitempty"`
 	Severity    *iacSeverity   `yaml:"severity,omitempty"`
+	// IgnoreResources is a flat list: the rule's platform decides the syntax of its entries.
+	IgnoreResources []iacResourceEntry `yaml:"ignore-resources,omitempty"`
+	OnlyResources   []iacResourceEntry `yaml:"only-resources,omitempty"`
 }
 
 // ParseConfig turns a YAML configuration file into a parsed configuration
@@ -99,6 +112,12 @@ func ParseConfig(cfgBytes []byte) (*IacConfig, error) {
 		IgnorePlatforms:  mapSlice[string](cfg.Iac.GlobalConfig.IgnorePlatforms),
 		RuleConfigs:      parseRuleConfigs(cfg.Iac.RuleConfigs),
 	}
+	if ir := cfg.Iac.GlobalConfig.IgnoreResources; ir != nil {
+		out.IgnoreResources.Terraform = parseResourceEntries(ir.Terraform, "iac.global-config.ignore-resources.terraform")
+	}
+	if or := cfg.Iac.GlobalConfig.OnlyResources; or != nil {
+		out.OnlyResources.Terraform = parseResourceEntries(or.Terraform, "iac.global-config.only-resources.terraform")
+	}
 	return out, nil
 }
 
@@ -113,6 +132,9 @@ func parseRuleConfigs(in map[string]iacRuleConfigYaml) map[string]IacRuleConfig 
 			OnlyPaths:   rc.OnlyPaths,
 			Arguments:   rc.Arguments,
 			Severity:    (*string)(rc.Severity),
+
+			IgnoreResources: parseResourceEntries(rc.IgnoreResources, "iac.rule-configs."+ruleID+".ignore-resources"),
+			OnlyResources:   parseResourceEntries(rc.OnlyResources, "iac.rule-configs."+ruleID+".only-resources"),
 		}
 	}
 	return out
@@ -233,4 +255,36 @@ func mapSlice[T, F ~string](orig []F) []T {
 		out = append(out, T(e))
 	}
 	return out
+}
+
+// parseResourceEntries returns the entries of a resource setting configured at origin. As an unusable path in
+// ignore-paths, an entry whose pattern does not parse matches nothing: it is left out with a warning, so a list
+// of such entries alone restricts nothing.
+// So is an entry whose paths are all empty: scoped to no path, it must not apply to every path.
+func parseResourceEntries(in []iacResourceEntry, origin string) []IacResourceEntry {
+	if in == nil {
+		return nil
+	}
+	out := make([]IacResourceEntry, 0, len(in))
+	for _, e := range in {
+		entry, err := NewIacResourceEntry(e.ResourceID, e.Paths...)
+		if err == nil && len(e.Paths) > 0 && allEmpty(e.Paths) {
+			err = errors.New("all of its paths are empty")
+		}
+		if err != nil {
+			log.Warn().Msgf("Ignoring entry %q of %s (line %d): %v", e.ResourceID, origin, e.line, err)
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func allEmpty(paths []string) bool {
+	for _, p := range paths {
+		if p != "" {
+			return false
+		}
+	}
+	return true
 }

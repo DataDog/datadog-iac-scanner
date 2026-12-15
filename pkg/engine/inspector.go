@@ -1042,7 +1042,7 @@ func (c *Inspector) GetFailedQueries() map[string]error {
 	return maps.Clone(c.failedQueries)
 }
 
-func ruleArgumentsValue(rc config.IacRuleConfig) (ast.Value, bool, error) {
+func ruleArgumentsValue(rc *config.IacRuleConfig) (ast.Value, bool, error) {
 	if rc.Arguments == nil {
 		return nil, false, nil
 	}
@@ -1097,7 +1097,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	payload := *qCtx.payload
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, &qCtx.Query.Metadata)
 	if rc, found := LookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
-		if args, ok, err := ruleArgumentsValue(rc); err != nil {
+		if args, ok, err := ruleArgumentsValue(&rc); err != nil {
 			return nil, 0, "", errors.Wrap(err, "Failed to prepare rule arguments for query "+queryID)
 		} else if ok {
 			payload, err = withRuleArguments(payload, args)

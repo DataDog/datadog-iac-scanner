@@ -158,6 +158,8 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		UseRulesCache: c.ScanParams.UseRulesCache,
 		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
 		Inventory:     c.inventory.sink(c.scope),
+		// The ignore-resources and only-resources settings match findings on the resources they stand for.
+		IndexResourceOccurrences: c.ScanParams.Config.HasResourceEntries(),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.

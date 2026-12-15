@@ -267,3 +267,9 @@ func CallerOccurrences(source, caller []*model.ResourceOccurrence) []*model.Reso
 	}
 	return matched
 }
+
+// TerraformBlockOccurrences returns the occurrences of a Terraform declaration:
+// the instance its name gives when it has a key, else all of its instances.
+func TerraformBlockOccurrences(occurrences []*model.ResourceOccurrence, block model.TerraformBlock) []*model.ResourceOccurrence {
+	return terraformBlockOccurrences(occurrences, block)
+}
