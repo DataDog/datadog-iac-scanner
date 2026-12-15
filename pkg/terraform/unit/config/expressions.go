@@ -194,10 +194,22 @@ func jsonencoded(expr hcl.Expression, ctx *hcl.EvalContext) (cty.Value, bool) {
 	return arg, true
 }
 
-// suffix is the text the last parts of expr, a template of the native syntax,
-// evaluate to in ctx, up to the last part that is not known, or "".
+// suffix is the text the last parts of expr, a template, evaluate to in ctx,
+// up to the last part that is not known, or "". A string of the JSON syntax
+// is its template: hcl/json gives it unparsed without a context.
 func suffix(expr hcl.Expression, ctx *hcl.EvalContext) string {
 	tmpl, ok := expr.(*hclsyntax.TemplateExpr)
+	if !ok && expr != nil {
+		raw, diags := expr.Value(nil)
+		if diags.HasErrors() || raw.Type() != cty.String || !raw.IsKnown() || raw.IsNull() {
+			return ""
+		}
+		parsed, diags := hclsyntax.ParseTemplate([]byte(raw.AsString()), expr.Range().Filename, expr.Range().Start)
+		tmpl, ok = parsed.(*hclsyntax.TemplateExpr)
+		if diags.HasErrors() || !ok {
+			return ""
+		}
+	}
 	if !ok {
 		return ""
 	}
