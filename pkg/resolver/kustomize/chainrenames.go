@@ -97,10 +97,10 @@ func annotates(doc *yaml.Node, match func(key, value string) bool) bool {
 	}
 	kind, unreadKind := plainField(doc, kindField)
 	items, unreadItems := plainField(doc, "items")
-	if unreadKind || kind == nil || !strings.HasSuffix(kind.Value, "List") || items == nil {
+	if unreadKind || kind == nil || !strings.HasSuffix(kind.Value, "List") {
 		return unreadKind
 	}
-	return unreadItems || slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotates(item, match) })
+	return unreadItems || items != nil && slices.ContainsFunc(items.Content, func(item *yaml.Node) bool { return annotates(item, match) })
 }
 
 // annotationMatches reports whether an annotation of mapping annotations

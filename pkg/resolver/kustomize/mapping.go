@@ -486,9 +486,11 @@ func (r *Renderer) renderRenames(g *loadGraph) model.KustomizeWriters {
 			g.renames = model.KustomizeWriters{Any: true}
 			return g.renames
 		}
-		kw := kustomizationWriters(k, false)
-		g.renames.Names = g.renames.Names || kw.Names
-		g.renames.Namespaces = g.renames.Namespaces || kw.Namespaces
+		// A hash of a generated name, or of the names commonAnnotations ask
+		// to hash, renames what refers to them.
+		g.renames.Names = g.renames.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
+			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
+		g.renames.Namespaces = g.renames.Namespaces || k.Namespace != ""
 	}
 	return g.renames
 }
@@ -504,11 +506,6 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	w := model.KustomizeWriters{
 		Images:   len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
 		Replicas: len(k.Replicas) > 0,
-		// A hash of a generated name, or of the names commonAnnotations ask
-		// to hash, renames what refers to them.
-		Names: k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
-			k.CommonAnnotations[needsHashAnnotation] == hashEnabled,
-		Namespaces: k.Namespace != "",
 		Metadata: len(k.Labels) > 0 || len(k.CommonAnnotations) > 0 || len(k.BuildMetadata) > 0 ||
 			len(k.CommonLabels) > 0, //nolint:staticcheck // legacy commonLabels
 	}

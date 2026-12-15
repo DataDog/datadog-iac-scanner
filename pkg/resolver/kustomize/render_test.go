@@ -3590,6 +3590,7 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		for name, list := range map[string]string{
 			"an item of a list": "apiVersion: v1\nkind: ServiceAccountList\nitems:\n- " + strings.ReplaceAll(sa, "\n", "\n  "),
 			"an aliased item":   "apiVersion: v1\nkind: List\nspare: &s {apiVersion: v1, kind: ServiceAccount, metadata: {name: s}}\nitems:\n- *s\n",
+			"aliased items":     "apiVersion: v1\nkind: List\nspare: &s [{apiVersion: v1, kind: ServiceAccount, metadata: {name: s}}]\nitems: *s\n",
 		} {
 			files := with("", map[string]string{"base/kustomization.yaml": "resources: [deploy.yaml, sa.yaml]\n", "base/sa.yaml": list})
 			require.True(t, writersOf(t, files).Any, name)
