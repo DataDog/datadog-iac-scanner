@@ -150,8 +150,7 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		key, value, selector := strings.Cut(segments[i], "=")
 		key, indexes := splitIndexes(key)
 		switch {
-		case selector && key == "name" && (i == 0 || segments[i-1] != "metadata"):
-			// Under metadata, name is a field of a mapping, not a selector.
+		case selector && selectsByName(segments, i, key):
 			last := i == len(segments)-1
 			name, ok := placeholderValue(value, values)
 			if !ok && last && !strings.Contains(value, "{{") {
@@ -182,6 +181,15 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		}
 	}
 	return steps
+}
+
+// metadataKey is the key of an object's metadata, a mapping.
+const metadataKey = "metadata"
+
+// selectsByName reports whether segment i of a search key, a selector on key,
+// picks a list element by its name: under metadata, name is a field.
+func selectsByName(segments []string, i int, key string) bool {
+	return key == "name" && (i == 0 || segments[i-1] != metadataKey)
 }
 
 // placeholderValue returns the value a split search key holds in place of
@@ -328,7 +336,7 @@ func searchKeyStructure(searchKey string) (path model.SourcePath, indexed, ok bo
 // picksObject reports whether segments i and i+1 are the name or namespace
 // picking the object a search key is on, which its document already is.
 func picksObject(segments []string, i int) bool {
-	return segments[i] == "metadata" && i+2 < len(segments) &&
+	return segments[i] == metadataKey && i+2 < len(segments) &&
 		(strings.HasPrefix(segments[i+1], "name=") || strings.HasPrefix(segments[i+1], "namespace="))
 }
 
