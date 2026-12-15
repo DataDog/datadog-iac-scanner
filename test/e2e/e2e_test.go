@@ -664,6 +664,43 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 	}
 }
 
+// Test_E2EFailedChartWithSelectedPackagedDependency checks that a chart's render failure makes
+// the inventory partial when only-paths selects its packaged dependency, which the walk lists not.
+func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
+	rules := planDirRules(t)
+	repo := t.TempDir()
+	for p, content := range map[string]string{
+		"web/Chart.yaml":            "apiVersion: v2\nname: web\nversion: 0.1.0\n",
+		"web/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
+		"web/charts/dep-0.1.0.tgz": string(packChart(t, map[string]string{
+			"dep/Chart.yaml":        "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
+			"dep/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		})),
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+	}
+	params, ctx := scan.GetDefaultParameters(context.Background(), "")
+	params.Path = []string{repo}
+	params.RepoPath = repo
+	params.OutputPath = t.TempDir()
+	params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
+	params.Config.OnlyPaths = []string{filepath.Join(repo, "web", "charts", "dep-0.1.0.tgz")}
+	params.Platform = []string{"kubernetes"}
+	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.SCIInfo = model.SCIInfo{
+		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+	}
+	_, err := executeScan(ctx, params, rules)
+	require.NoError(t, err)
+	data, err := os.ReadFile(params.InventoryPath)
+	require.NoError(t, err)
+	var inv inventory.Inventory
+	require.NoError(t, json.Unmarshal(data, &inv))
+	require.Equal(t, "partial", inv.Status)
+	require.Len(t, inv.UnresolvedSources, 1)
+}
+
 // Test_E2EGitIgnoredHelmTemplateKeepsFindings checks that a chart's rendered template keeps its
 // findings when .gitignore leaves the raw template out of the walk: .gitignore is not a path filter.
 func Test_E2EGitIgnoredHelmTemplateKeepsFindings(t *testing.T) {
