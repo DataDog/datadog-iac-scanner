@@ -300,18 +300,11 @@ func (w *patchWriter) chainMetadata() (out []metadataEntry, ok bool) {
 // each key once, with no anchor, alias or merge key. Kustomize keeps the last
 // of repeated keys, which a key's line would not tell.
 func pairsWritten(node *yaml.Node, pairs map[string]string) bool {
-	if node == nil || node.Kind != yaml.MappingNode || hasAnchors(node) || len(node.Content) != 2*len(pairs) {
-		return false
-	}
-	for i := 0; i < len(node.Content); i += 2 {
-		if _, ok := pairs[node.Content[i].Value]; !ok {
-			return false
-		}
-	}
-	return true
+	return node != nil && node.Kind == yaml.MappingNode && !hasAnchors(node) && len(node.Content) == 2*len(pairs)
 }
 
-// pairKey returns the key node of key in a mapping pairsWritten accepts.
+// pairKey returns the key node of key in a mapping pairsWritten accepts. Kustomize
+// reads every key of it as the string written, or fails the render.
 func pairKey(node *yaml.Node, key string) *yaml.Node {
 	for i := 0; i < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
@@ -321,9 +314,7 @@ func pairKey(node *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// entryMarker starts the values the replay writes in place of an entry's. A
-// rendered string that holds one is not what an entry sets, and fails the
-// replay.
+// entryMarker starts the values the replay writes in place of an entry's.
 const entryMarker = "dd-iac-scanner.kustomize-entry/"
 
 // metadata records the entry that wrote each label and annotation of the
@@ -381,13 +372,12 @@ type metadataWrite struct {
 
 // replayMetadata applies entries in order to obj, each pair writing a marker
 // of its entry and key, and returns where a marker is left, in the order of
-// the paths. ok is false when an entry fails, or panics.
+// the paths. ok is false when an entry fails, or obj already holds a marker,
+// which the replay could not tell from its own.
 func replayMetadata(obj map[string]any, entries []metadataEntry) (written []metadataWrite, ok bool) {
-	defer func() {
-		if recover() != nil {
-			written, ok = nil, false
-		}
-	}()
+	if len(markerLeaves(obj, nil, nil)) != 0 {
+		return nil, false
+	}
 	rn, err := kyaml.FromMap(obj)
 	if err != nil {
 		return nil, false

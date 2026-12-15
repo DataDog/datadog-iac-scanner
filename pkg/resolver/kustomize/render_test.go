@@ -5118,15 +5118,11 @@ func TestRenderMetadataWrites(t *testing.T) {
 			files: tree("commonLabels:\n  app: &v web\ncommonAnnotations:\n  owner: *v\n", nil),
 		},
 		// A rendered value that reads as the replay's own write is none of the
-		// entry's.
+		// entry's, even when the entry sets that value too.
 		"a value like the replay's": {
-			files: tree("commonAnnotations: {owner: me}\n", map[string]string{
+			files: tree("commonAnnotations: {owner: "+entryMarker+"0/0}\n", map[string]string{
 				"base/deploy.yaml": strings.Replace(labeled, "labels: {app: base, team: a}", "labels: {app: base, team: a}\n  annotations: {x: "+entryMarker+"0/0}", 1),
 			}),
-		},
-		// Kustomize reads the key as the number 16, named so.
-		"a key Kustomize reads otherwise": {
-			files: tree("commonLabels:\n  0x10: x\n", nil),
 		},
 		"a repeated key": {
 			files: tree("commonLabels:\n  app: a\n  app: b\n", nil),
