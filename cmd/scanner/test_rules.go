@@ -286,6 +286,9 @@ func runFiles(
 		RepoPath:      rootPath,
 		FlagEvaluator: featureflags.NewLocalEvaluator(),
 		FS:            vfs.DiskFS{},
+		// The same validation and libraries as a scan: the rule loader runs the
+		// Regal rules and the schema paths, then compiles with ScopedModules.
+		ScopedValidator: scan.ScopedContract(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -297,6 +300,13 @@ func runFiles(
 	vulns, err := inspector.Inspect(ctx, "test", allFiles, []string{platformStr})
 	if err != nil {
 		return nil, nil, err
+	}
+	if scan.IsScopedRuleSource(query.Content) {
+		// A results rule that fails validation, compilation or evaluation is
+		// left out of the scan, so its tests fail on the error, not on findings.
+		for name, failure := range inspector.GetFailedQueries() {
+			shapeErrs = append(shapeErrs, fmt.Sprintf("%s: %v", name, failure))
+		}
 	}
 
 	out := make([]ruleFinding, len(vulns))
@@ -476,8 +486,12 @@ func (s *singleRuleSource) GetQueries(_ context.Context, _ *source.QueryInspecto
 	return []model.QueryMetadata{*s.query}, nil
 }
 
+// GetQueryLibrary returns the library of librarySource without its proof of
+// validation: test-rules validates every library it tests, as every rule.
 func (s *singleRuleSource) GetQueryLibrary(ctx context.Context, platform string) (source.RegoLibraries, error) {
-	return s.librarySource.GetQueryLibrary(ctx, platform)
+	lib, err := s.librarySource.GetQueryLibrary(ctx, platform)
+	lib.ValidatedBy = ""
+	return lib, err
 }
 
 type noopTracker struct{}

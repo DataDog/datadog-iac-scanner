@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	"github.com/DataDog/jsonapi"
 	"github.com/stretchr/testify/require"
@@ -34,6 +35,9 @@ DatadogPolicy contains result if {
 	}
 }
 `
+
+// fetchBundleE2EPolicy is a policy library that the scoped contract accepts.
+const fetchBundleE2EPolicy = "package generic.terraform_policy\n"
 
 // Test_E2EFetchBundleThenOfflineScan exercises the full network-isolated
 // workflow end to end: it runs the real `fetch-bundle` command against a stub
@@ -83,6 +87,7 @@ func Test_E2EFetchBundleThenOfflineScan(t *testing.T) {
 			libraries := []*datadog.Library{
 				{ID: "common", RegoCode: "package generic.common\n"},
 				{ID: "terraform", RegoCode: "package generic.terraform\n"},
+				{ID: engine.PolicyLibrary, RegoCode: fetchBundleE2EPolicy},
 			}
 			body, err := jsonapi.Marshal(libraries)
 			require.NoError(t, err)
@@ -113,6 +118,18 @@ func Test_E2EFetchBundleThenOfflineScan(t *testing.T) {
 	for _, f := range []string{"config.yaml", "rules.json", "libraries.json", "manifest.json"} {
 		require.FileExists(t, filepath.Join(bundleDir, f))
 	}
+	rulesBytes, err := os.ReadFile(filepath.Join(bundleDir, "rules.json"))
+	require.NoError(t, err)
+	var bundled datadog.Ruleset
+	require.NoError(t, json.Unmarshal(rulesBytes, &bundled))
+	require.Len(t, bundled.Rules, 1)
+	require.Empty(t, bundled.Rules[0].ValidatedBy, "a legacy rule is not proved")
+	librariesBytes, err := os.ReadFile(filepath.Join(bundleDir, "libraries.json"))
+	require.NoError(t, err)
+	var libraries map[string]datadog.Library
+	require.NoError(t, json.Unmarshal(librariesBytes, &libraries))
+	require.Equal(t, scan.ScopedProof(fetchBundleE2EPolicy, "", true), libraries[engine.PolicyLibrary].ValidatedBy,
+		"the bundle keeps that this build's contract accepted the policy library")
 
 	outputDir := t.TempDir()
 	metadataPath := filepath.Join(outputDir, "metadata.json")

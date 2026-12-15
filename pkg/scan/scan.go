@@ -22,6 +22,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
@@ -136,20 +137,22 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 	contextLogger.Info().Msgf("Preparing to inspect query source %v", querySource)
 
 	metrics.Metric.Start("get_queries")
+	rootVars := terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath)
 	inspector, err := engine.NewInspector(ctx, &engine.InspectorOptions{
-		QueriesSource: querySource,
-		VulnBuilder:   engine.DefaultVulnerabilityBuilder,
-		Tracker:       c.Tracker,
-		QueryParams:   queryFilter,
-		RuleConfigs:   c.ScanParams.Config.RuleConfigs,
-		RepoPath:      c.ScanParams.RepoPath,
-		NeedsLog:      true,
-		NumWorkers:    c.ScanParams.ParallelScanFlag,
-		FlagEvaluator: c.ScanParams.FlagEvaluator,
-		FS:            c.fsys,
-		UseRulesCache: c.ScanParams.UseRulesCache,
-		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
-		Inventory:     c.inventory.sink(),
+		QueriesSource:   querySource,
+		VulnBuilder:     engine.DefaultVulnerabilityBuilder,
+		Tracker:         c.Tracker,
+		QueryParams:     queryFilter,
+		RuleConfigs:     c.ScanParams.Config.RuleConfigs,
+		RepoPath:        c.ScanParams.RepoPath,
+		NeedsLog:        true,
+		NumWorkers:      c.ScanParams.ParallelScanFlag,
+		FlagEvaluator:   c.ScanParams.FlagEvaluator,
+		FS:              c.fsys,
+		UseRulesCache:   c.ScanParams.UseRulesCache,
+		PlatformHook:    c.buildTerraformHook(tfModules, rootVars),
+		Inventory:       c.inventory.sink(),
+		ScopedValidator: ScanContract(),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.

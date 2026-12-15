@@ -27,6 +27,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
+	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/resource"
@@ -329,7 +330,7 @@ func TestRenderSymlinkEscapeRefused(t *testing.T) {
 	outside := writeTree(t, map[string]string{"secret.yaml": deployment})
 	dir := writeTree(t, map[string]string{"o/kustomization.yaml": "resources:\n  - link.yaml\n"})
 	if err := os.Symlink(filepath.Join(outside, "secret.yaml"), filepath.Join(dir, "o/link.yaml")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	for _, fsys := range []vfs.FS{vfs.DiskFS{}, &vfs.DiskFS{}} {
 		if _, err := NewRenderer(fsys, dir, 5<<20).Render(context.Background(), filepath.Join(dir, "o"), nil); err == nil {
@@ -1750,7 +1751,7 @@ func TestRenderSharedBaseSymlinkChainsFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join("..", "base", "kustomization.yaml"), filepath.Join(dir, "alias", "kustomization.yaml")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	res, err := render(t, dir, "top")
 	if err != nil {
@@ -1780,7 +1781,7 @@ func TestRenderSymlinkedKustomizationOtherDirFails(t *testing.T) {
 			"  - name: dev-gen\n    literals:\n      - A=b\n",
 	})
 	if err := os.Symlink(filepath.Join("..", "templates", "deep", "b.yml"), filepath.Join(dir, "b", "kustomization.yaml")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	res, err := render(t, dir, "top")
 	if err != nil {
@@ -1806,7 +1807,7 @@ func TestRenderSymlinkedRootKustomizationFails(t *testing.T) {
 		"o/placeholder": "",
 	})
 	if err := os.Symlink(filepath.Join("..", "t", "k.yml"), filepath.Join(dir, "o", "kustomization.yaml")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	// The chain walk from t then reaches o/cm.yaml through t/cm.yaml.
 	if err := os.Symlink(filepath.Join("..", "o", "cm.yaml"), filepath.Join(dir, "t", "cm.yaml")); err != nil {
@@ -2260,7 +2261,7 @@ func TestPlanSymlinkedBase(t *testing.T) {
 		"o/kustomization.yaml":    "namePrefix: o-\nresources:\n  - ../base-link\n",
 	})
 	if err := os.Symlink(filepath.Join(dir, "base"), filepath.Join(dir, "base-link")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	r := NewRenderer(nil, dir, 5<<20)
 	roots := mustPlan(t, []string{filepath.Join(dir, "base"), filepath.Join(dir, "o")}, nil,
@@ -2297,10 +2298,10 @@ func TestPlanSymlinkConfined(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(esc, filepath.Join(dir, "esc-link")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(esc, "kustomization.yaml"), filepath.Join(dir, "b", "kustomization.yaml")); err != nil {
-		t.Skip(err)
+		test.SkipOrFailInCIf(t, "symlinks unsupported: %v", err)
 	}
 	r := NewRenderer(nil, dir, 5<<20)
 	bounded := r.BoundedRead()
@@ -2413,7 +2414,7 @@ func symlinkedOverlay(t *testing.T) (repo string, fsys vfs.FS) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(repo, "real"), filepath.Join(repo, "link")); err != nil {
-		t.Skipf("symlink: %v", err)
+		test.SkipOrFailInCIf(t, "symlink: %v", err)
 	}
 	return repo, overlayOf(t, vfs.DiskFS{}, map[string][]byte{
 		filepath.Join(repo, "link/cm.yaml"):  []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: overlay\n"),

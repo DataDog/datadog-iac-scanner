@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	cli "github.com/urfave/cli/v3"
 )
 
@@ -87,6 +88,12 @@ func fetchBundle(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("error fetching the custom ruleset: %w", err), constants.EngineErrorCode)
 	}
+	libraries, err := client.GetLibraries(ctx)
+	if err != nil {
+		return errorWithExitCode(fmt.Errorf("error fetching libraries: %w", err), constants.EngineErrorCode)
+	}
+	// A scan of the bundle by this build does not validate again what this build accepted.
+	scan.ProveScopedRules(ctx, defaultRuleset, customRuleset, libraries)
 	ruleset := datadog.MergeRulesets(defaultRuleset, customRuleset)
 	rulesetBytes, err := json.Marshal(ruleset)
 	if err != nil {
@@ -96,10 +103,6 @@ func fetchBundle(ctx context.Context, c *cli.Command) error {
 		return errorWithExitCode(fmt.Errorf("error writing the ruleset bundle: %w", err), constants.EngineErrorCode)
 	}
 
-	libraries, err := client.GetLibraries(ctx)
-	if err != nil {
-		return errorWithExitCode(fmt.Errorf("error fetching libraries: %w", err), constants.EngineErrorCode)
-	}
 	librariesBytes, err := json.Marshal(libraries)
 	if err != nil {
 		return errorWithExitCode(fmt.Errorf("error marshaling libraries: %w", err), constants.EngineErrorCode)

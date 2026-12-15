@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
+	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
 func TestShouldRunRule(t *testing.T) {
@@ -44,4 +47,26 @@ func TestShouldRunRule(t *testing.T) {
 	untested := *rule
 	untested.Tests = nil
 	require.False(t, shouldRunRule(&untested, []string{"Terraform"}, []string{"platform-provider-slug"}))
+}
+
+// test-rules validates every rule and library it tests: none of them carries a
+// proof of validation to its inspector.
+func TestTestRulesValidatesEveryRule(t *testing.T) {
+	query := source.ConvertRule(&datadog.Rule{ID: "rule", Name: "rule", ValidatedBy: "proof"})
+	require.Empty(t, query.ValidatedBy)
+	src := &singleRuleSource{query: &query, librarySource: provedLibrarySource{}}
+	lib, err := src.GetQueryLibrary(t.Context(), "terraform_policy")
+	require.NoError(t, err)
+	require.Empty(t, lib.ValidatedBy)
+}
+
+// provedLibrarySource serves every library with a proof of validation.
+type provedLibrarySource struct{}
+
+func (provedLibrarySource) GetQueries(context.Context, *source.QueryInspectorParameters) ([]model.QueryMetadata, error) {
+	return nil, nil
+}
+
+func (provedLibrarySource) GetQueryLibrary(context.Context, string) (source.RegoLibraries, error) {
+	return source.RegoLibraries{LibraryCode: "package datadog.policy", ValidatedBy: "proof"}, nil
 }
