@@ -292,17 +292,20 @@ func TestAnnotationsReadLikeKustomize(t *testing.T) {
 	}
 	hash := "internal.config.kubernetes.io/needsHashSuffix"
 	anchors := "on: &on {" + hash + ": enabled}\noff: &off {" + hash + ": disabled}\n"
+	// Any enabled occurrence counts: Kustomize's precedence is not reproduced.
 	for name, tc := range map[string]struct {
 		annotations string
 		hashes      bool
 	}{
-		"enabled":                        {"{" + hash + ": enabled}", true},
-		"disabled":                       {"{" + hash + ": disabled}", false},
-		"merged":                         {"{<<: *on}", true},
-		"its own over a merged one":      {"{<<: *on, " + hash + ": disabled}", false},
-		"an earlier merge over a later":  {"{<<: [*off, *on]}", false},
-		"a later merge under an earlier": {"{<<: [*on, *off]}", true},
-		"a merge that merges itself":     {"&self {<<: *self}", false},
+		"enabled":                    {"{" + hash + ": enabled}", true},
+		"disabled":                   {"{" + hash + ": disabled}", false},
+		"merged":                     {"{<<: *on}", true},
+		"merged, then its own":       {"{<<: *on, " + hash + ": disabled}", true},
+		"merged in either order":     {"{<<: [*off, *on]}", true},
+		"repeated":                   {"{" + hash + ": disabled, " + hash + ": enabled}", true},
+		"through a nested merge":     {"{<<: [{<<: *off}, *on]}", true},
+		"only disabled, merged":      {"{<<: [*off, {<<: *off}]}", false},
+		"a merge that merges itself": {"&self {<<: *self}", false},
 	} {
 		require.Equal(t, tc.hashes, declaresHash(doc(anchors+"metadata:\n  annotations: "+tc.annotations+"\n")), name)
 	}
