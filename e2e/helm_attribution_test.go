@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/test"
+
 	"github.com/DataDog/datadog-iac-scanner/e2e/utils"
 	reportmodel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
 	"github.com/stretchr/testify/require"
@@ -18,7 +20,7 @@ func Test_E2E_HelmDuplicateUnpackedDependencyAttribution(t *testing.T) {
 	scanner, err := filepath.Abs(utils.GetScannerLocalBin())
 	require.NoError(t, err)
 	if _, err := os.Stat(scanner); os.IsNotExist(err) {
-		t.Skip("build the scanner binary in bin/ to run CLI e2e tests")
+		test.SkipOrFailInCIf(t, "build the scanner binary in bin/ to run CLI e2e tests")
 	} else {
 		require.NoError(t, err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/e2e/testcases"
 	"github.com/DataDog/datadog-iac-scanner/e2e/utils"
+	"github.com/DataDog/datadog-iac-scanner/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,7 +20,7 @@ func Test_E2E_CLI(t *testing.T) {
 	localBin := utils.GetScannerLocalBin()
 	// Make sure that the scanner binary is available.
 	if _, err := os.Stat(localBin); os.IsNotExist(err) {
-		t.Skip("E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: " + localBin)
+		test.SkipOrFailInCIf(t, "E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: %s", localBin)
 	}
 
 	scanStartTime := time.Now()

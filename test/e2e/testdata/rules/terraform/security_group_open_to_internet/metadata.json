@@ -1,0 +1,12 @@
+{
+  "id": "terraform-aws-security-group-open-to-internet",
+  "queryName": "Security group open to the internet",
+  "severity": "MEDIUM",
+  "category": "Networking and Firewall",
+  "descriptionText": "A security group ingress should not allow 0.0.0.0/0.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "platform": "Terraform",
+  "descriptionID": "d3e4f5a6",
+  "cloudProvider": "aws",
+  "cwe": ""
+}

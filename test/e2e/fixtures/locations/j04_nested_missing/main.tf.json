@@ -1,0 +1,10 @@
+{
+  "resource": {
+    "aws_s3_bucket": {
+      "b": {
+        "bucket": "b",
+        "force_destroy": true
+      }
+    }
+  }
+}

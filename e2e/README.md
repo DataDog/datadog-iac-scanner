@@ -11,13 +11,12 @@ go test ./e2e -count=1 -timeout 1500s           # same, with an existing build
 go test ./e2e -count=1 -run Test_E2E_Config     # one group
 ```
 
-- **Skips.** Without a binary in `bin/`, every test is skipped. `-short` skips
-  them too.
+- **Skips.** Without a binary in `bin/`, every test is skipped locally. In CI (`CI` set)
+  the test fails instead. `-short` skips them too.
 - **Network.** The CLI and configuration suites need network access to the
   Datadog API. The determinism test uses a pinned offline bundle.
 - **CI.** `.github/workflows/go-e2e.yaml` builds the binary and runs this
-  suite, but the job ignores test failures (`|| cat results.json`). Check the
-  results yourself.
+  suite, but the job prints the results and fails when a test fails.
 
 ## Layout
 

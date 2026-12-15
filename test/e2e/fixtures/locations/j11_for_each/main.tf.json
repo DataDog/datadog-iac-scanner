@@ -1,0 +1,12 @@
+{
+  "resource": {
+    "aws_ebs_volume": {
+      "v": {
+        "for_each": "${toset([\"a\", \"b\"])}",
+        "availability_zone": "us-east-1a",
+        "size": 8,
+        "encrypted": false
+      }
+    }
+  }
+}

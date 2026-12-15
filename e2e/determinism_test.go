@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/test"
+
 	"github.com/DataDog/datadog-iac-scanner/e2e/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/stretchr/testify/assert"
@@ -95,7 +97,7 @@ func Test_E2E_ScanOutputDeterminism(t *testing.T) {
 	scanner, err := filepath.Abs(utils.GetScannerLocalBin())
 	require.NoError(t, err)
 	if _, err := os.Stat(scanner); os.IsNotExist(err) {
-		t.Skip("build the scanner binary in bin/ to run CLI e2e tests")
+		test.SkipOrFailInCIf(t, "build the scanner binary in bin/ to run CLI e2e tests")
 	} else {
 		require.NoError(t, err)
 	}

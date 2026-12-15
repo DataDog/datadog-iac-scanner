@@ -1,0 +1,12 @@
+{
+  "id": "location-s3-no-replication",
+  "queryName": "Location s3_no_replication",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A rule of the location comparison of the scanner's tests.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "descriptionID": "locs3nore",
+  "cloudProvider": "aws",
+  "cwe": ""
+}

@@ -1,0 +1,20 @@
+{
+  "resource": {
+    "aws_s3_bucket": {
+      "b": {
+        "bucket": "b",
+        "replication_configuration": {
+          "role": "arn:aws:iam::123456789012:role/r",
+          "rules": {
+            "id": "r1",
+            "status": "Enabled",
+            "destination": {
+              "bucket": "arn:aws:s3:::dst",
+              "storage_class": "REDUCED_REDUNDANCY"
+            }
+          }
+        }
+      }
+    }
+  }
+}

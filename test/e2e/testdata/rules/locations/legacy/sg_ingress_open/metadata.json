@@ -1,0 +1,12 @@
+{
+  "id": "location-sg-ingress-open",
+  "queryName": "Location sg_ingress_open",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A rule of the location comparison of the scanner's tests.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "descriptionID": "locsgingre",
+  "cloudProvider": "aws",
+  "cwe": ""
+}

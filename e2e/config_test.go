@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/test"
+
 	"github.com/DataDog/datadog-iac-scanner/e2e/utils"
 	git "github.com/go-git/go-git/v5"
 	gitconfig "github.com/go-git/go-git/v5/config"
@@ -22,7 +24,7 @@ func Test_E2E_Config(t *testing.T) {
 	localBin := utils.GetScannerLocalBin()
 	// Make sure that the scanner binary is available.
 	if _, err := os.Stat(localBin); os.IsNotExist(err) {
-		t.Skip("E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: " + localBin)
+		test.SkipOrFailInCIf(t, "E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: %s", localBin)
 	}
 
 	if testing.Short() {
@@ -112,7 +114,7 @@ func Test_E2E_Config_RemoteError(t *testing.T) {
 	localBin := utils.GetScannerLocalBin()
 	// Make sure that the scanner binary is available.
 	if _, err := os.Stat(localBin); os.IsNotExist(err) {
-		t.Skip("E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: " + localBin)
+		test.SkipOrFailInCIf(t, "E2E local execution must have a scanner binary in the 'bin' folder.\nPath not found: %s", localBin)
 	}
 
 	if testing.Short() {

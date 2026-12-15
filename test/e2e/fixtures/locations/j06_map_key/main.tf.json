@@ -1,0 +1,12 @@
+{
+  "resource": {
+    "terraform_data": {
+      "d": {
+        "input": {
+          "Name": "x",
+          "a/b": "bad"
+        }
+      }
+    }
+  }
+}

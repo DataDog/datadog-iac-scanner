@@ -1,0 +1,12 @@
+{
+  "id": "location-data-input-bad",
+  "queryName": "Location data_input_bad",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A rule of the location comparison of the scanner's tests.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "descriptionID": "locdatainp",
+  "cloudProvider": "aws",
+  "cwe": ""
+}

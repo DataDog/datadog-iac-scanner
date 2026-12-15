@@ -1,0 +1,12 @@
+{
+  "id": "location-ebs-encrypted-false",
+  "queryName": "Location ebs_encrypted_false",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A rule of the location comparison of the scanner's tests.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "descriptionID": "locebsencr",
+  "cloudProvider": "aws",
+  "cwe": ""
+}
