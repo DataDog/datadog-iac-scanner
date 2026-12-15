@@ -95,6 +95,21 @@ type Instance struct {
 	// example, may hold the id of any of them.
 	Edges []Edge
 	Open  [][]string
+	// Literals are the known strings of the instance that identify another
+	// instance (IdentitiesOf): each may name any instance that has it, so
+	// each is a candidate link to all of them (AddLiterals).
+	Literals []Literal
+}
+
+// Literal is a known string of an instance, at Path, that identifies other
+// instances. Referring is true when an expression with references writes
+// Path, as a plan's evaluated reference does: an edge via the instance
+// (Edge.Via) has the literal's candidates then, and not those of a literal it
+// configures.
+type Literal struct {
+	Path      []string
+	Value     string
+	Referring bool
 }
 
 // Partial is an unknown string attribute that starts with Prefix and ends
@@ -125,6 +140,13 @@ type Edge struct {
 	// derive from it. An edge to an instance that may not exist (Addr.Maybe)
 	// is a candidate whatever Certain says.
 	Certain bool
+	// Via is true when the value is unknown and derives from what To holds
+	// under Through, all of To when Through is empty: its candidates are To
+	// and, transitively, the candidates of the edges and literals of To there,
+	// but for depends_on. They are resolved when read, so that the edges of a
+	// chain of instances grow with its length, not with its square.
+	Via     bool
+	Through []string
 }
 
 // Origin is where the value of an instance is written. For a plan, Pointer is

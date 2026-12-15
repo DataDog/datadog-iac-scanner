@@ -121,20 +121,11 @@ func (d *decoder) decode(block *hclsyntax.Block, ctx *hcl.EvalContext) any {
 	// set keep their own marks, which the tracer reads, and with the sets of
 	// the schema (withSets), it is what hcldec gives for the spec of the schema.
 	tspec := withBlockAttributes(s, res.Block, body)
-	json := d.sentinels != nil && tfpath.IsJSONConfig(file)
-	if json {
-		tspec = withJSONBlocks(tspec, res.Block, block.Body)
-	}
-	tv, more := hcldec.Decode(body, tspec, ctx)
 	if d.sentinels != nil {
 		// certify reads the traced value of the second evaluation alone.
-		var out decoded
-		out.traced, _ = tv.UnmarkDeepWithPaths()
-		if json {
-			out.traced = jsonBlocks(out.traced, res.Block)
-		}
-		return out
+		return decoded{traced: sentinelTrace(body, tspec, ctx, res.Block, block.Body, tfpath.IsJSONConfig(file))}
 	}
+	tv, more := hcldec.Decode(body, tspec, ctx)
 	diags = append(diags, more...)
 	traced, tmarks := tv.UnmarkDeepWithPaths()
 	major := d.versions.Major(schema.ProviderAddress(lookup))
@@ -856,6 +847,21 @@ func withBlockAttributes(s hcldec.ObjectSpec, b *schema.Block, body hcl.Body) hc
 	return s
 }
 
+// sentinelTrace is the traced value of the second evaluation of body, the
+// expanded body src tfeval gives, decoded with the spec s against the schema
+// b, json when it is a block of a JSON file.
+func sentinelTrace(body hcl.Body, s hcldec.ObjectSpec, ctx *hcl.EvalContext, b *schema.Block, src *hclsyntax.Body, json bool) cty.Value {
+	if json {
+		s = withJSONBlocks(s, b, src)
+	}
+	tv, _ := hcldec.Decode(body, s, ctx)
+	traced, _ := tv.UnmarkDeepWithPaths()
+	if json {
+		traced = jsonBlocks(traced, b)
+	}
+	return traced
+}
+
 // withJSONBlocks is s with each block of b that body, the body tfeval gives
 // for a block of a JSON file, holds as an attribute read as that attribute:
 // tfeval reads the arguments of a JSON body alone, and a block is one there.
@@ -889,36 +895,41 @@ func jsonBlocks(v cty.Value, b *schema.Block) cty.Value {
 	attrs := v.AsValueMap()
 	changed := false
 	for name, nb := range b.Blocks {
-		bv, ok := attrs[name]
-		if !ok || bv.IsNull() || !bv.IsKnown() {
-			continue
+		if bv, ok := jsonBlock(attrs[name], nb); ok {
+			attrs[name], changed = bv, true
 		}
-		var elems []cty.Value
-		switch {
-		case bv.Type().IsObjectType():
-			elems = []cty.Value{bv}
-		case bv.Type().IsTupleType() || bv.Type().IsListType():
-			elems = bv.AsValueSlice()
-		default:
-			continue
-		}
-		for i := range elems {
-			elems[i] = jsonBlocks(elems[i], nb.Block)
-		}
-		switch {
-		case nb.Nesting == nestingList || nb.Nesting == nestingSet:
-			attrs[name] = cty.TupleVal(elems)
-		case len(elems) == 1:
-			attrs[name] = elems[0]
-		default:
-			continue
-		}
-		changed = true
 	}
 	if !changed {
 		return v
 	}
 	return cty.ObjectVal(attrs)
+}
+
+// jsonBlock is v, the value of the nested blocks nb as JSON writes them,
+// shaped as jsonBlocks says, and whether it changed.
+func jsonBlock(v cty.Value, nb *schema.NestedBlock) (cty.Value, bool) {
+	if v == cty.NilVal || v.IsNull() || !v.IsKnown() {
+		return v, false
+	}
+	var elems []cty.Value
+	switch {
+	case v.Type().IsObjectType():
+		elems = []cty.Value{v}
+	case v.Type().IsTupleType() || v.Type().IsListType():
+		elems = v.AsValueSlice()
+	default:
+		return v, false
+	}
+	for i := range elems {
+		elems[i] = jsonBlocks(elems[i], nb.Block)
+	}
+	switch {
+	case nb.Nesting == nestingList || nb.Nesting == nestingSet:
+		return cty.TupleVal(elems), true
+	case len(elems) == 1:
+		return elems[0], true
+	}
+	return v, false
 }
 
 // attrsSpec is the spec of a block that writes an object of type t, one

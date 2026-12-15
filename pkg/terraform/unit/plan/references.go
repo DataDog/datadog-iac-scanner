@@ -20,8 +20,8 @@ import (
 )
 
 // addEdges gives the instances of u their edges from the configuration of p:
-// the references of each expression, and the literal edges of every known
-// string (unit.AddLiteralEdges). An output of the root module, an instance
+// the references of each expression, and the literals of every known string
+// (unit.AddLiterals). An output of the root module, an instance
 // of terraform.output, has the references of its expression at its value; an
 // unknown one with no expression is open.
 //
@@ -47,7 +47,7 @@ import (
 // can write, is open.
 func addEdges(p *tfjson.Plan, u *unit.Unit) {
 	ids := unit.IdentitiesOf(u)
-	unit.AddLiteralEdges(u, ids)
+	unit.AddLiterals(u, ids)
 	if p.Config == nil || p.Config.RootModule == nil {
 		return
 	}
@@ -61,6 +61,12 @@ func addEdges(p *tfjson.Plan, u *unit.Unit) {
 		writes: map[*unit.Instance]map[string]bool{}, referring: map[*unit.Instance][][]string{}}
 	for _, inst := range u.Instances {
 		b.build(inst)
+	}
+	for inst, paths := range b.referring {
+		for i := range inst.Literals {
+			l := &inst.Literals[i]
+			l.Referring = slices.ContainsFunc(paths, func(r []string) bool { return under(l.Path, r) })
+		}
 	}
 }
 
@@ -81,11 +87,6 @@ type builder struct {
 	writes    map[*unit.Instance]map[string]bool
 	referring map[*unit.Instance][][]string
 }
-
-// maxInherited is the most targets an unknown value is a candidate of through
-// the edges of what it reads; more make it open, so that the edges of a chain
-// of instances grow with its length, not with its square.
-const maxInherited = 64
 
 func (b *builder) build(inst *unit.Instance) {
 	if b.built[inst] {
@@ -110,8 +111,9 @@ func (b *builder) build(inst *unit.Instance) {
 		}
 		b.referring[inst] = append(b.referring[inst], path)
 		targets, open := b.r.resolve(s, refs)
+		first := len(inst.Edges)
 		if edgesAt(inst, path, targets, open, b.ids) {
-			b.inherit(inst, path, targets)
+			b.inherit(inst, path, inst.Edges[first:])
 		}
 	})
 	openDynamic(inst, written)
@@ -142,41 +144,31 @@ func (b *builder) expressions(inst *unit.Instance) (s *scope, exprs map[string]*
 	return s, cfg.Expressions
 }
 
-// inherit gives inst, whose value at path is unknown, the edges and open
-// paths of targets at the attributes it reads.
-func (b *builder) inherit(inst *unit.Instance, path []string, targets []unit.Target) {
-	seen := map[string]bool{}
-	for _, t := range targets {
-		seen[t.Addr.String()] = true
-	}
+// inherit makes each edge of inst at path, whose value is unknown, an edge
+// via its target (unit.Edge.Via) at the attribute it reads, and opens path
+// where that attribute of a target may be open. Its edges, from edges, are
+// those edgesAt gave the targets.
+func (b *builder) inherit(inst *unit.Instance, path []string, edges []unit.Edge) {
 	open := false
-	for _, t := range targets {
-		from := b.r.instances[t.Addr.String()]
+	for i := range edges {
+		e := &edges[i]
+		from := b.r.instances[e.To.String()]
 		if from == nil {
 			continue
 		}
 		b.build(from)
-		at := b.readAt(from, t.Attr)
-		open = open || b.fromAccount(from, t.Attr)
+		at := b.readAt(from, e.ToAttr)
+		e.Via, e.Through = true, at
+		open = open || b.fromAccount(from, e.ToAttr)
 		referring := func(p []string) bool {
 			return slices.ContainsFunc(b.referring[from], func(r []string) bool { return under(p, r) })
-		}
-		for i := range from.Edges {
-			e := &from.Edges[i]
-			if len(seen) > maxInherited {
-				break
-			}
-			if under(e.Path, at) && referring(e.Path) && !seen[e.To.String()] {
-				seen[e.To.String()] = true
-				inst.Edges = append(inst.Edges, unit.Edge{Path: path, To: e.To, ToAttr: e.ToAttr})
-			}
 		}
 		open = open || slices.ContainsFunc(from.Open, func(o []string) bool {
 			n := min(len(o), len(at))
 			return slices.Equal(o[:n], at[:n]) && referring(o)
 		})
 	}
-	if open || len(seen) > maxInherited {
+	if open {
 		inst.Open = append(inst.Open, path)
 	}
 }

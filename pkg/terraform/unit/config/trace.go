@@ -30,9 +30,11 @@ import (
 // The first marks what references read: each attribute of an instance with a
 // ref, and each unknown leaf of a variable with open. An unknown attribute
 // the instance does not configure may be one the provider sets from what it
-// configures, as the output of terraform_data is its input, so it carries the
-// marks of what it configures too, as refs to whole instances; one the
-// provider may set from the account too is open (schema.FromAccount). cty
+// configures, as the output of terraform_data is its input, so its ref is a
+// via ref: the edge it gives is via the instance (unit.Edge.Via), whose
+// candidates are those of what the instance configures too, resolved when
+// read. It is open when what the instance configures is, or when the provider
+// may set it from the account (schema.FromAccount). cty
 // carries the marks through locals, module calls, expressions and functions,
 // so each value of an instance carries the refs it derives from, which are
 // its candidates. An unknown value that carries open, or no ref, is open: it
@@ -55,7 +57,7 @@ import (
 // value is that instance's, as policy_name = alicloud_ram_policy.p.policy_name
 // is the name of p, whatever the provider's identity schema says. Identity
 // only decides whether an equal value that is no reference, a literal or a
-// value of a plan, names the instance (unit.AddLiteralEdges). A value in a
+// value of a plan, names the instance (unit.AddLiterals). A value in a
 // representative block, which may not be there, is never certain.
 type tracer struct {
 	// sentinels is true in the second evaluation.
@@ -66,16 +68,19 @@ type tracer struct {
 
 // ref marks a value read from attribute attr of the instance at addr, or
 // from the whole instance when attr is "". replaced is true when the second
-// evaluation replaces the attribute by its sentinel.
+// evaluation replaces the attribute by its sentinel, and via when the
+// instance does not configure the attribute, which may derive from what it
+// configures.
 type ref struct {
-	addr, attr string
-	replaced   bool
+	addr, attr    string
+	replaced, via bool
 }
 
 // MarkKey is the key of r in the cache key of a module evaluation
 // (tfeval.KeyMark): an evaluation with the inputs marked alike is the same.
 func (r ref) MarkKey() string {
-	return "ref " + strconv.Quote(r.addr) + " " + strconv.Quote(r.attr) + " " + strconv.FormatBool(r.replaced)
+	return "ref " + strconv.Quote(r.addr) + " " + strconv.Quote(r.attr) + " " + strconv.FormatBool(r.replaced) +
+		" " + strconv.FormatBool(r.via)
 }
 
 // openMark marks an unknown value read from a variable.
@@ -102,10 +107,7 @@ func (t *tracer) Attributes(r *tfeval.ResolvedResource, attrs map[string]cty.Val
 	addr := address(r, r.Calls())
 	text, lookup := addr.String(), addr.TypeKey()
 	t.addrs[text] = addr
-	var inputs cty.ValueMarks
-	if !t.sentinels {
-		inputs = inputMarks(r, attrs)
-	}
+	inputsOpen := !t.sentinels && openInputs(r, attrs)
 	attrs = withComputed(attrs, lookup)
 	out := make(map[string]cty.Value, len(attrs))
 	for name, v := range attrs {
@@ -121,7 +123,8 @@ func (t *tracer) Attributes(r *tfeval.ResolvedResource, attrs map[string]cty.Val
 		r := ref{addr: text, attr: name, replaced: replaced}
 		switch {
 		case !t.sentinels && !configured && !v.IsKnown():
-			out[name] = v.WithMarks(inputs, unconfiguredMarks(r, lookup))
+			r.via = true
+			out[name] = v.WithMarks(unconfiguredMarks(r, lookup, inputsOpen))
 		case !t.sentinels:
 			out[name] = v.Mark(r)
 		case replaced:
@@ -249,18 +252,10 @@ func computedObject(u cty.Value, b *schema.Block, add bool) (cty.Value, bool) {
 // dependsOn is the meta-argument of what an instance depends on.
 const dependsOn = "depends_on"
 
-// maxInputRefs is the most instances the inputs of an instance carry to the
-// attributes it does not configure; more make them open, so that the marks of
-// a chain of instances grow with its length, not with its square.
-const maxInputRefs = 64
-
-// inputMarks returns the marks of what r configures, in attrs: each ref as a
-// ref to its whole instance, which the second evaluation does not replace,
-// and open. depends_on is not what r configures: a data source that depends
-// on a resource reads what its arguments name, after the resource.
-func inputMarks(r *tfeval.ResolvedResource, attrs map[string]cty.Value) cty.ValueMarks {
-	out := cty.ValueMarks{}
-	refs := 0
+// openInputs reports whether a value r configures is open. depends_on is not
+// what r configures: a data source that depends on a resource reads what its
+// arguments name, after the resource.
+func openInputs(r *tfeval.ResolvedResource, attrs map[string]cty.Value) bool {
 	for name := range r.Attributes {
 		if name == dependsOn {
 			// What an instance depends on orders its read or its apply,
@@ -269,22 +264,12 @@ func inputMarks(r *tfeval.ResolvedResource, attrs map[string]cty.Value) cty.Valu
 		}
 		_, marks := attrs[name].UnmarkDeepWithPaths()
 		for _, m := range marks {
-			for mark := range m.Marks {
-				switch mark := mark.(type) {
-				case ref:
-					if whole := (ref{addr: mark.addr}); !out.Has(whole) {
-						out[whole], refs = struct{}{}, refs+1
-					}
-				case openMark:
-					out[mark] = struct{}{}
-				}
+			if m.Marks.Has(openMark{}) {
+				return true
 			}
 		}
 	}
-	if refs > maxInputRefs {
-		return cty.NewValueMarks(openMark{})
-	}
-	return out
+	return false
 }
 
 func (t *tracer) Instances(r *tfeval.ResolvedResource) cty.Value {
@@ -417,10 +402,11 @@ func holdsSentinel(vals ...cty.Value) bool {
 }
 
 // unconfiguredMarks are the marks of r, an unknown attribute of an instance
-// of the type lookup that it does not configure, but for those of what it
-// configures: r, and open when the provider may fill it from the account.
-func unconfiguredMarks(r ref, lookup string) cty.ValueMarks {
-	if schema.FromAccount(lookup, r.attr) {
+// of the type lookup that it does not configure: r, and open when what the
+// instance configures is (inputsOpen) or the provider may fill it from the
+// account.
+func unconfiguredMarks(r ref, lookup string, inputsOpen bool) cty.ValueMarks {
+	if inputsOpen || schema.FromAccount(lookup, r.attr) {
 		return cty.NewValueMarks(r, openMark{})
 	}
 	return cty.NewValueMarks(r)
@@ -502,7 +488,7 @@ func (t *tracer) trace(v cty.Value, marks []cty.PathValueMarks) (edges []leafEdg
 				continue
 			}
 			edges = append(edges, leafEdge{
-				edge: unit.Edge{Path: unit.AttrNames(m.Path), To: to, ToAttr: r.attr}, at: m.Path, replaced: replaced,
+				edge: unit.Edge{Path: unit.AttrNames(m.Path), To: to, ToAttr: r.attr, Via: r.via}, at: m.Path, replaced: replaced,
 			})
 		}
 	}

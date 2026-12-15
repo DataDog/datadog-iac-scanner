@@ -17,8 +17,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/rego"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/project"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit/plan"
@@ -117,14 +120,14 @@ func TestLinksHoldInEveryRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: decode the configuration: %v", name, err)
 			}
-			report(form.name, o2Problems(u, runs, true))
+			report(form.name, o2Problems(t, u, runs, true))
 		}
 		for i, p := range casePlans(t, dir, len(runs)) {
 			against := runs
 			if len(p) == 1 {
 				against = runs[i : i+1]
 			}
-			report(fmt.Sprintf("plan %d", i+1), o2Problems(p[0], against, false))
+			report(fmt.Sprintf("plan %d", i+1), o2Problems(t, p[0], against, false))
 		}
 	}
 	for i, x := range exceptions {
@@ -188,15 +191,18 @@ func casePlans(t *testing.T, dir string, n int) [][]*unit.Unit {
 	return out
 }
 
-// o2Problems checks the edges of u against runs. configured is true for the
-// unit of a configuration, whose Origin tells the paths it writes.
-func o2Problems(u *unit.Unit, runs []*unit.Unit, configured bool) []linkProblem {
+// o2Problems checks the links of u against runs: its edges, and the
+// candidates links resolves from its via edges and literals. configured is
+// true for the unit of a configuration, whose Origin tells the paths it
+// writes.
+func o2Problems(t *testing.T, u *unit.Unit, runs []*unit.Unit, configured bool) []linkProblem {
+	resolved := resolvedLinks(t, u)
 	var out []linkProblem
 	for _, inst := range u.Instances {
 		if inst.Addr.Mode == unit.Output {
 			continue
 		}
-		for _, e := range mergedEdges(inst.Edges) {
+		for _, e := range mergedEdges(append(slices.Clone(inst.Edges), resolved[inst]...)) {
 			p := linkProblem{from: inst.Addr.String(), path: strings.Join(e.Path, "."), to: e.To.String()}
 			switch held, matched := edgeInRuns(inst, &e, runs); {
 			case e.Certain && !e.To.Maybe() && !held:
@@ -210,7 +216,50 @@ func o2Problems(u *unit.Unit, runs []*unit.Unit, configured bool) []linkProblem 
 		if u.Gaps.Types["*"] || u.Gaps.Types[inst.Addr.TypeKey()] {
 			continue
 		}
-		out = append(out, unclosedLinks(u, inst, runs, configured)...)
+		out = append(out, unclosedLinks(u, inst, resolved[inst], runs, configured)...)
+	}
+	return out
+}
+
+// resolvedLinks are the candidates links resolves for each instance of u
+// beyond its edges: through its via edges, which read the whole target, and
+// its literals, which read the attribute that has the string.
+func resolvedLinks(t *testing.T, u *unit.Unit) map[*unit.Instance][]unit.Edge {
+	t.Helper()
+	v, err := project.Value(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := ast.NewTerm(v)
+	resources, literals := payload.Get(ast.StringTerm("resources")), payload.Get(ast.StringTerm("_literals"))
+	byAddr := map[string]*unit.Instance{}
+	for _, inst := range u.Instances {
+		byAddr[inst.Addr.String()] = inst
+	}
+	out := map[*unit.Instance][]unit.Edge{}
+	for _, inst := range u.Instances {
+		doc := resources.Get(ast.StringTerm(inst.Addr.TypeKey())).Get(ast.StringTerm(inst.Addr.String()))
+		if doc == nil {
+			continue
+		}
+		edges := rego.LinkEdges(doc, ast.StringTerm("out"), ast.StringTerm("*"), ast.ArrayTerm(), resources, literals)
+		for i := range edges.Value.(*ast.Array).Len() {
+			e := edges.Value.(*ast.Array).Elem(i)
+			to := byAddr[string(e.Get(ast.StringTerm("to")).Value.(ast.String))]
+			if to == nil || bool(e.Get(ast.StringTerm("certain")).Value.(ast.Boolean)) {
+				continue
+			}
+			var path []string
+			p := e.Get(ast.StringTerm("path")).Value.(*ast.Array)
+			for j := range p.Len() {
+				path = append(path, string(p.Elem(j).Value.(ast.String)))
+			}
+			e2 := unit.Edge{Path: path, To: to.Addr}
+			if a := e.Get(ast.StringTerm("attr")); a != nil {
+				e2.ToAttr = string(a.Value.(ast.String))
+			}
+			out[inst] = append(out[inst], e2)
+		}
 	}
 	return out
 }
@@ -260,7 +309,7 @@ func edgeInRuns(inst *unit.Instance, e *unit.Edge, runs []*unit.Unit) (held, mat
 
 // unclosedLinks returns the targets a referring value of inst equals in a
 // run, at a path whose links are closed, that are no candidate of the path.
-func unclosedLinks(u *unit.Unit, inst *unit.Instance, runs []*unit.Unit, configured bool) []linkProblem {
+func unclosedLinks(u *unit.Unit, inst *unit.Instance, resolved []unit.Edge, runs []*unit.Unit, configured bool) []linkProblem {
 	var out []linkProblem
 	for _, path := range referringPaths(inst, configured) {
 		if slices.ContainsFunc(inst.Open, func(o []string) bool { return overlap(o, path) }) {
@@ -275,7 +324,7 @@ func unclosedLinks(u *unit.Unit, inst *unit.Instance, runs []*unit.Unit, configu
 						continue
 					}
 					for s := range identities(to, "", target, configured) {
-						if slices.Contains(strs, s) && !hasEdge(inst, path, target.Addr) {
+						if slices.Contains(strs, s) && !hasEdge(append(slices.Clone(inst.Edges), resolved...), path, target.Addr) {
 							out = append(out, linkProblem{kind: unclosed, from: inst.Addr.String(), path: strings.Join(path, "."), to: target.Addr.String()})
 						}
 					}
@@ -433,8 +482,8 @@ func standsIn(u *unit.Unit, a unit.Addr) *unit.Instance {
 
 // hasEdge reports whether inst has an edge to to from a path that overlaps
 // path.
-func hasEdge(inst *unit.Instance, path []string, to unit.Addr) bool {
-	return slices.ContainsFunc(inst.Edges, func(e unit.Edge) bool {
+func hasEdge(edges []unit.Edge, path []string, to unit.Addr) bool {
+	return slices.ContainsFunc(edges, func(e unit.Edge) bool {
 		return overlap(e.Path, path) && e.To.String() == to.String()
 	})
 }

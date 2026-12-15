@@ -30,11 +30,12 @@ import (
 // stand for no instance (unit.Addr.Maybe). _representatives lists the paths of
 // the representative blocks of the instance (unit.Representative), each of
 // which stands for blocks whose number is unknown. _edges and _open are the
-// references of the instance (see links). _partial lists its unknown strings
+// references of the instance (see linkValues). _partial lists its unknown strings
 // whose start or end is known (unit.Partial), which only the starts_with and
 // ends_with of scoped.rego read.
 // _incomplete.types names the types the unit may not have read completely, and
-// _incomplete.open_in the open paths of the instances of each type. attrs is
+// _incomplete.open_in the open paths of the instances of each type. _literals
+// indexes the literal links of the unit (see linkValues). attrs is
 // empty for an instance of a type whose values may be incomplete.
 //
 // It is built as OPA values: a scan evaluates its results rules on it, and
@@ -72,7 +73,7 @@ func Value(u *unit.Unit) (ast.Value, error) {
 		docs[addr], doc.byAddr = doc, byAddr
 		order = append(order, doc)
 	}
-	openIn := linkValues(u, docs)
+	openIn, literals := linkValues(u, docs)
 	for _, doc := range order {
 		if !doc.dropped {
 			doc.byAddr.Value.(ast.Object).Insert(ast.StringTerm(doc.addr), doc.term())
@@ -101,18 +102,20 @@ func Value(u *unit.Unit) (ast.Value, error) {
 			ast.Item(ast.StringTerm("types"), ast.NewTerm(types)),
 			ast.Item(ast.StringTerm("open_in"), ast.NewTerm(openIn)),
 		)),
+		ast.Item(ast.StringTerm("_literals"), ast.NewTerm(literals)),
 	), nil
 }
 
 // valueDoc is the document of an instance while Value builds it: its fields
 // but _edges and _open, which the links of the unit fill.
 type valueDoc struct {
-	addr    string
-	fields  [][2]*ast.Term
-	out, in []*ast.Term
-	open    []*ast.Term
-	byAddr  *ast.Term
-	dropped bool
+	addr         string
+	fields       [][2]*ast.Term
+	out, in      []*ast.Term
+	literal, ids []*ast.Term
+	open         []*ast.Term
+	byAddr       *ast.Term
+	dropped      bool
 }
 
 func (d *valueDoc) term() *ast.Term {
@@ -122,6 +125,8 @@ func (d *valueDoc) term() *ast.Term {
 		ast.Item(ast.StringTerm("_edges"), ast.ObjectTerm(
 			ast.Item(ast.StringTerm("out"), ast.ArrayTerm(d.out...)),
 			ast.Item(ast.StringTerm("in"), ast.ArrayTerm(d.in...)),
+			ast.Item(ast.StringTerm("literal"), ast.ArrayTerm(d.literal...)),
+			ast.Item(ast.StringTerm("ids"), ast.ArrayTerm(d.ids...)),
 		)),
 		ast.Item(ast.StringTerm("_open"), ast.ArrayTerm(d.open...)),
 	)
@@ -184,23 +189,31 @@ func instanceValue(inst *unit.Instance, typ string, idx *unitIndex) (*valueDoc, 
 }
 
 // linkValues sets the _edges and _open of the document of each instance of
-// u, docs keyed by address, and returns _incomplete.open_in.
+// u, docs keyed by address, and returns _incomplete.open_in and _literals.
 //
 // _edges.out lists each edge of an instance as {path, to, type, certain}: the
 // attribute path of the referring value, the address and type of the target,
-// and whether the target is certain. _edges.in lists the same edges on their
-// target, as {path, from, type, certain} with the referring instance and its
-// type. An edge is certain only when its target may not be missing, and an in
-// edge only when its referrer may not be missing either: an instance that may
-// not exist refers to its targets in each instance that exists, but a target
-// is not certain to be referred to by it. An edge to an address the unit has
-// no instance of is only an out edge.
+// and whether the target is certain. An edge via its target (unit.Edge.Via)
+// has via true and through, the path of the target whose links it has too.
+// _edges.in lists the same edges on their target, as {path, from, type,
+// certain, via, through} with the referring instance and its type. An edge is
+// certain only when its target may not be missing, and an in edge only when
+// its referrer may not be missing either: an instance that may not exist
+// refers to its targets in each instance that exists, but a target is not
+// certain to be referred to by it. An edge to an address the unit has no
+// instance of is only an out edge.
+//
+// _edges.literal lists the literals of an instance (unit.Literal) as {path,
+// value, referring}, and _edges.ids the strings that identify it and that a literal of
+// the unit has. _literals[value] is {to, from}: the instances the string
+// identifies, as {to, type, attr} with the attribute that has it, and the literals that have it, as {from, type,
+// path}. links resolves them, and the via edges, when it reads them.
 //
 // _open lists the open paths of an instance, and open_in[type] those of the
 // instances of type, each once. The edges and open paths of an instance are
 // those of its references and of the join keys (instanceLinks).
-func linkValues(u *unit.Unit, docs map[string]*valueDoc) ast.Object {
-	openIn := map[string][]*ast.Term{}
+func linkValues(u *unit.Unit, docs map[string]*valueDoc) (openIn, literals ast.Object) {
+	openInByType := map[string][]*ast.Term{}
 	var openTypes []string
 	seen := map[string]bool{}
 	joined := joinLinks(u)
@@ -212,35 +225,102 @@ func linkValues(u *unit.Unit, docs map[string]*valueDoc) ast.Object {
 			e := &edges[i]
 			to := e.To.String()
 			certain := e.Certain && !e.To.Maybe()
-			doc.out = append(doc.out, ast.ObjectTerm(
-				ast.Item(ast.StringTerm("path"), pathValue(e.Path)),
-				ast.Item(ast.StringTerm("to"), ast.StringTerm(to)),
-				ast.Item(ast.StringTerm("type"), ast.StringTerm(e.To.TypeKey())),
-				ast.Item(ast.StringTerm("certain"), ast.BooleanTerm(certain)),
-			))
+			doc.out = append(doc.out, edgeTerm("to", to, e.To.TypeKey(), e, certain))
 			if target, ok := docs[to]; ok {
-				target.in = append(target.in, ast.ObjectTerm(
-					ast.Item(ast.StringTerm("path"), pathValue(e.Path)),
-					ast.Item(ast.StringTerm("from"), ast.StringTerm(from)),
-					ast.Item(ast.StringTerm("type"), ast.StringTerm(typ)),
-					ast.Item(ast.StringTerm("certain"), ast.BooleanTerm(certain && !inst.Addr.Maybe())),
-				))
+				target.in = append(target.in, edgeTerm("from", from, typ, e, certain && !inst.Addr.Maybe()))
 			}
 		}
 		for _, p := range open {
 			doc.open = append(doc.open, pathValue(p))
 			if key := typ + "\x00" + strings.Join(p, "\x00"); !seen[key] {
 				seen[key] = true
-				if _, ok := openIn[typ]; !ok {
+				if _, ok := openInByType[typ]; !ok {
 					openTypes = append(openTypes, typ)
 				}
-				openIn[typ] = append(openIn[typ], pathValue(p))
+				openInByType[typ] = append(openInByType[typ], pathValue(p))
+			}
+		}
+	}
+	openIn = ast.NewObject()
+	for _, typ := range openTypes {
+		openIn.Insert(ast.StringTerm(typ), ast.ArrayTerm(openInByType[typ]...))
+	}
+	return openIn, literalValues(u, docs)
+}
+
+// edgeTerm is e as an edge of _edges, whose peer, "to" or "from", is addr of
+// the type typ.
+func edgeTerm(peer, addr, typ string, e *unit.Edge, certain bool) *ast.Term {
+	items := [][2]*ast.Term{
+		ast.Item(ast.StringTerm("path"), pathValue(e.Path)),
+		ast.Item(ast.StringTerm(peer), ast.StringTerm(addr)),
+		ast.Item(ast.StringTerm("type"), ast.StringTerm(typ)),
+		ast.Item(ast.StringTerm("certain"), ast.BooleanTerm(certain)),
+	}
+	if e.Via {
+		items = append(items,
+			ast.Item(ast.StringTerm("via"), ast.BooleanTerm(true)),
+			ast.Item(ast.StringTerm("through"), pathValue(e.Through)))
+	}
+	return ast.ObjectTerm(items...)
+}
+
+// literalValues sets _edges.literal and _edges.ids of the documents of the
+// instances of u, and returns _literals (see linkValues).
+func literalValues(u *unit.Unit, docs map[string]*valueDoc) ast.Object {
+	type entry struct{ to, from []*ast.Term }
+	byValue := map[string]*entry{}
+	var values []string
+	for _, inst := range u.Instances {
+		from := inst.Addr.String()
+		for _, l := range inst.Literals {
+			e := byValue[l.Value]
+			if e == nil {
+				e = &entry{}
+				byValue[l.Value] = e
+				values = append(values, l.Value)
+			}
+			e.from = append(e.from, ast.ObjectTerm(
+				ast.Item(ast.StringTerm("from"), ast.StringTerm(from)),
+				ast.Item(ast.StringTerm("type"), ast.StringTerm(inst.Addr.TypeKey())),
+				ast.Item(ast.StringTerm("path"), pathValue(l.Path)),
+			))
+			docs[from].literal = append(docs[from].literal, ast.ObjectTerm(
+				ast.Item(ast.StringTerm("path"), pathValue(l.Path)),
+				ast.Item(ast.StringTerm("value"), ast.StringTerm(l.Value)),
+				ast.Item(ast.StringTerm("referring"), ast.BooleanTerm(l.Referring)),
+			))
+		}
+	}
+	if len(byValue) == 0 {
+		return ast.NewObject()
+	}
+	for value, targets := range unit.IdentitiesOf(u) {
+		e := byValue[value]
+		if e == nil {
+			continue
+		}
+		added := map[string]bool{}
+		for _, t := range targets {
+			to := t.Addr.String()
+			e.to = append(e.to, ast.ObjectTerm(
+				ast.Item(ast.StringTerm("to"), ast.StringTerm(to)),
+				ast.Item(ast.StringTerm("type"), ast.StringTerm(t.Addr.TypeKey())),
+				ast.Item(ast.StringTerm("attr"), ast.StringTerm(t.Attr)),
+			))
+			if doc, ok := docs[to]; ok && !added[to] {
+				added[to] = true
+				doc.ids = append(doc.ids, ast.StringTerm(value))
 			}
 		}
 	}
 	out := ast.NewObject()
-	for _, typ := range openTypes {
-		out.Insert(ast.StringTerm(typ), ast.ArrayTerm(openIn[typ]...))
+	for _, v := range values {
+		e := byValue[v]
+		out.Insert(ast.StringTerm(v), ast.ObjectTerm(
+			ast.Item(ast.StringTerm("to"), ast.ArrayTerm(e.to...)),
+			ast.Item(ast.StringTerm("from"), ast.ArrayTerm(e.from...)),
+		))
 	}
 	return out
 }

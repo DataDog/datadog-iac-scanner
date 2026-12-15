@@ -45,18 +45,14 @@ func IdentitiesOf(u *Unit) Identities {
 	return ids
 }
 
-// MaxLiteralTargets is the most instances a literal is a candidate of.
-const MaxLiteralTargets = 8
-
-// AddLiteralEdges gives each instance of u a candidate edge from each known
-// string of its value to each other instance that one of its identifying
-// attributes has the string for. A string equal to an id or a name may name
-// that instance, or another one Terraform does not see, so it is never
-// certain. A string that more than MaxLiteralTargets other instances have,
-// such as a name a count repeats or an account id, makes its path open
-// instead, so that the edges grow with the instances and not with their
-// square. Sensitive values are not read.
-func AddLiteralEdges(u *Unit, ids Identities) {
+// AddLiterals gives each instance of u each known string of its value that
+// identifies an instance other than itself, once per path: a string equal to
+// an id or a name may name each instance that has it, or one Terraform does
+// not see, so it is a candidate link to each of them, never a certain one.
+// The links are the instances ids has for the string, resolved when read, so
+// that a name a count repeats, or an account id, costs one literal per
+// instance, not one edge per pair. Sensitive values are not read.
+func AddLiterals(u *Unit, ids Identities) {
 	if len(ids) == 0 {
 		return
 	}
@@ -65,20 +61,19 @@ func AddLiteralEdges(u *Unit, ids Identities) {
 			continue
 		}
 		self := inst.Addr.String()
-		opened := map[string]bool{}
+		seen := map[string]bool{}
 		_ = cty.Walk(inst.Value, func(p cty.Path, v cty.Value) (bool, error) {
 			if v.Type() != cty.String || !v.IsKnown() || v.IsNull() || slices.ContainsFunc(inst.Sensitive, p.HasPrefix) {
 				return true, nil
 			}
-			targets := ids[v.AsString()]
-			if others(targets, self) > MaxLiteralTargets {
-				inst.OpenOnce(opened, AttrNames(p))
+			s := v.AsString()
+			if !slices.ContainsFunc(ids[s], func(t Target) bool { return t.Addr.String() != self }) {
 				return true, nil
 			}
-			for _, t := range targets {
-				if t.Addr.String() != self {
-					inst.Edges = append(inst.Edges, Edge{Path: AttrNames(p), To: t.Addr, ToAttr: t.Attr})
-				}
+			path := AttrNames(p)
+			if key := strings.Join(path, "\x00") + "\x01" + s; !seen[key] {
+				seen[key] = true
+				inst.Literals = append(inst.Literals, Literal{Path: path, Value: s})
 			}
 			return true, nil
 		})
@@ -92,21 +87,6 @@ func (inst *Instance) OpenOnce(opened map[string]bool, path []string) {
 		opened[key] = true
 		inst.Open = append(inst.Open, path)
 	}
-}
-
-// others counts the instances but self that targets are on, up to one more
-// than MaxLiteralTargets.
-func others(targets []Target, self string) int {
-	seen := map[string]bool{}
-	for _, t := range targets {
-		if addr := t.Addr.String(); addr != self && !seen[addr] {
-			seen[addr] = true
-			if len(seen) > MaxLiteralTargets {
-				break
-			}
-		}
-	}
-	return len(seen)
 }
 
 // AttrNames is p without its index steps: the path of an edge.

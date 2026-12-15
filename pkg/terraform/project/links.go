@@ -30,15 +30,18 @@ func instanceLinks(inst *unit.Instance, joined map[*unit.Instance]*joined) (edge
 	return merged(edges), open
 }
 
-// merged returns edges with one edge per path and target, in the order of
-// their keys: the edges of the elements of one list share their path, and the
-// target is certain when one of them is.
+// merged returns edges with one edge per path, target and via path, in the
+// order of their keys: the edges of the elements of one list share their
+// path, and the target is certain when one of them is.
 func merged(edges []unit.Edge) []unit.Edge {
 	byKey := map[string]*unit.Edge{}
 	var keys []string
 	for i := range edges {
 		e := edges[i]
 		key := strings.Join(e.Path, "\x00") + "\x01" + e.To.String()
+		if e.Via {
+			key += "\x01" + strings.Join(e.Through, "\x00") + "\x02"
+		}
 		if m, ok := byKey[key]; ok {
 			m.Certain = m.Certain || e.Certain
 			continue

@@ -128,7 +128,7 @@ func decodeWithFacts(ctx context.Context, fsys vfs.FS, dir string, vars map[stri
 		}
 	}
 	certify(u, pending, sentinels)
-	unit.AddLiteralEdges(u, unit.IdentitiesOf(u))
+	unit.AddLiterals(u, unit.IdentitiesOf(u))
 	return u, calls, nil
 }
 

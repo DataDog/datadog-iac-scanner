@@ -56,8 +56,8 @@ input.resources[<type>][<address>] = {
 
 The fields whose name starts with `_` (`_unknowns`, `_sensitive`, `_maybe`,
 `_representatives`, `_edges`, `_open`, `_partial` on a resource,
-`_incomplete` on `input`) are how the library answers "unknown". A rule never
-reads them (`payload_read`), never reads `input.document`
+`_incomplete` and `_literals` on `input`) are how the library answers
+"unknown" and resolves links. A rule never reads them (`payload_read`), never reads `input.document`
 (`payload_read`), and never parses an `id`
 (`parsed_id`). So that no other form reaches them, it reads
 `input` only as `input.resources.<type>`, by a literal or a variable, or

@@ -157,18 +157,17 @@ links(r, direction, t, path) := object.union(
 
 # link_edges are the edges of r in direction to or from type t whose referring
 # path overlaps path: an edge from a whole object, such as a nested attribute,
-# may be from the value at path in it.
-link_edges(r, "out", t, path) := [e | some e in r._edges.out; of_type(e, t); overlaps(e.path, path)]
-
-link_edges(r, "in", t, path) := [e | some e in r._edges["in"]; of_type(e, t); overlaps(e.path, path)]
+# may be from the value at path in it. They are those of _edges, and the
+# candidates of the edges via their target and of the literals, which
+# datadog_scoped_link_edges resolves in Go (pkg/engine/rego/links.go).
+link_edges(r, direction, t, path) := datadog_scoped_link_edges(
+	r, direction, t, path,
+	object.get(input, "resources", {}), object.get(input, "_literals", {}),
+)
 
 peer(e) := e.to
 
 peer(e) := e.from
-
-of_type(_, "*")
-
-of_type(e, t) if e.type == t
 
 # overlaps is true when one of p and q is a prefix of the other.
 overlaps(p, q) if {

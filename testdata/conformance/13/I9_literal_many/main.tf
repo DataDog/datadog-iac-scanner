@@ -1,6 +1,6 @@
-# A literal that more buckets have than a literal names: their names are not
-# names, but each may still be the bucket the literal names. A reference to
-# one of them reads it, whatever the others are.
+# A literal that many buckets have: their names are not names, and each may
+# be the bucket the literal names. A reference to one of them reads it,
+# whatever the others are.
 resource "aws_s3_bucket" "b" {
   count  = 9
   bucket = "conformance-13-i9"
