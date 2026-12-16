@@ -186,8 +186,11 @@ func (cache *sourceDocumentCache) patchSteps(ctx context.Context, document *yaml
 		return steps
 	}
 	parent := steps[: len(steps)-1 : len(steps)-1]
-	return append(parent, model.KustomizePatchStep{Kind: model.PatchName, Key: name}, model.KustomizePatchStep{Key: "name"})
+	return append(parent, model.KustomizePatchStep{Kind: model.PatchName, Key: name}, model.KustomizePatchStep{Key: nameKey})
 }
+
+// nameKey is the key an element of a list is picked by.
+const nameKey = "name"
 
 // lastNameSelector returns the value of the name selector a search key ends
 // in, when it ends in one whose value is known.
@@ -197,7 +200,7 @@ func lastNameSelector(searchKey string) (string, bool) {
 		return "", false
 	}
 	key, value, selector := strings.Cut(segments[len(segments)-1], "=")
-	if !selector || key != "name" {
+	if !selector || key != nameKey {
 		return "", false
 	}
 	if name, ok := placeholderValue(value, values); ok {
@@ -214,12 +217,12 @@ func (cache *sourceDocumentCache) holdsList(ctx context.Context, document *yaml.
 	node := document
 	for _, step := range steps {
 		var err error
-		switch {
-		case step.Kind == model.PatchName:
+		switch step.Kind {
+		case model.PatchName:
 			node, err = cache.namedElement(ctx, node, step.Key)
-		case step.Kind == model.PatchIndex:
+		case model.PatchIndex:
 			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Index: step.Index, IsIndex: true})
-		case step.Kind == model.PatchKey:
+		case model.PatchKey:
 			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Key: step.Key})
 		default:
 			return false
@@ -241,7 +244,7 @@ func (cache *sourceDocumentCache) namedElement(ctx context.Context, node *yaml.N
 		if element.Kind != yaml.MappingNode {
 			continue
 		}
-		value, _, err := cache.writtenMappingChild(ctx, element, "name")
+		value, _, err := cache.writtenMappingChild(ctx, element, nameKey)
 		if err != nil || value == nil || value.Kind != yaml.ScalarNode || value.Value != name {
 			continue
 		}
