@@ -611,6 +611,14 @@ func Test_E2EGlobalPathFiltersExcludedOnlyCaller(t *testing.T) {
 			},
 			ignorePaths: []string{"examples"}, uris: []string{"main.tf"},
 		},
+		"ignored example of a module with an override file": {
+			files: map[string]string{
+				"main.tf":                   bucket,
+				"override.tf":               "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b2\"\n}\n",
+				"examples/complete/main.tf": "module \"m\" {\n  source = \"../../\"\n}\n",
+			},
+			ignorePaths: []string{"examples"}, uris: []string{"main.tf"},
+		},
 		"only-paths selecting the module": {
 			files: map[string]string{
 				"modules/bucket/main.tf": bucket,

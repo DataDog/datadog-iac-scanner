@@ -14,6 +14,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1707,26 +1708,65 @@ func calledModuleDirsFromDocuments(
 	repoPath string,
 	resolver tfeval.RemoteResolver,
 ) ([]string, bool) {
+	calls, ok := moduleCallsFromDocuments(files)
+	if !ok {
+		return nil, false
+	}
 	var dirs []string
-	for _, file := range files {
-		if file == nil || len(file.Document) == 0 || tfpath.IsOverrideFile(file.FilePath) {
-			return nil, false
-		}
-		modules := docAsMap(file.Document["module"])
-		fileDir := filepath.Dir(absPath(file.FilePath, repoPath))
-		for name, callRaw := range modules {
-			call := docAsMap(callRaw)
-			source, _ := call["source"].(string)
-			if source == "" {
-				continue
-			}
-			version, _ := call["version"].(string)
-			if dir, ok := resolveModuleTargetDir(ctx, fsys, fileDir, repoPath, source, version, file.FilePath, name, resolver); ok {
-				dirs = append(dirs, dir)
-			}
+	for _, c := range calls {
+		fileDir := filepath.Dir(absPath(c.file, repoPath))
+		if dir, ok := resolveModuleTargetDir(ctx, fsys, fileDir, repoPath, c.source, c.version, c.file, c.name, resolver); ok {
+			dirs = append(dirs, dir)
 		}
 	}
 	return dirs, true
+}
+
+type documentModuleCall struct {
+	name, source, version, file string
+}
+
+// moduleCallsFromDocuments lists a folder's module calls, with override files applied in name order
+// as Terraform does. ok is false when a file has no document.
+func moduleCallsFromDocuments(files []*model.FileMetadata) (calls []*documentModuleCall, ok bool) {
+	byName := make(map[string]*documentModuleCall)
+	var overrides []*model.FileMetadata
+	for _, file := range files {
+		if file == nil || len(file.Document) == 0 {
+			return nil, false
+		}
+		if tfpath.IsOverrideFile(file.FilePath) {
+			overrides = append(overrides, file)
+			continue
+		}
+		for name, callRaw := range docAsMap(file.Document["module"]) {
+			call := docAsMap(callRaw)
+			source, _ := call["source"].(string)
+			version, _ := call["version"].(string)
+			c := &documentModuleCall{name: name, source: source, version: version, file: file.FilePath}
+			byName[name] = c
+			calls = append(calls, c)
+		}
+	}
+	slices.SortFunc(overrides, func(a, b *model.FileMetadata) int {
+		return strings.Compare(filepath.Base(a.FilePath), filepath.Base(b.FilePath))
+	})
+	for _, file := range overrides {
+		for name, callRaw := range docAsMap(file.Document["module"]) {
+			c := byName[name]
+			if c == nil {
+				continue
+			}
+			call := docAsMap(callRaw)
+			if source, ok := call["source"].(string); ok {
+				c.source = source
+			}
+			if version, ok := call["version"].(string); ok {
+				c.version = version
+			}
+		}
+	}
+	return slices.DeleteFunc(calls, func(c *documentModuleCall) bool { return c.source == "" }), true
 }
 
 func resolveModuleTargetDir(

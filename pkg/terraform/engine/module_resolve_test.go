@@ -2090,3 +2090,19 @@ DatadogPolicy contains r if {
 	require.Contains(t, policyStr, `"Action":"s3:GetObject"`, "duplicate actions must collapse to scalar string")
 	require.Contains(t, policyStr, `"Principal":"*"`, "duplicate wildcard principal identifiers must collapse to scalar wildcard")
 }
+
+// An override file replaces the source of a call its folder declares.
+func TestCalledModuleDirsFromDocuments_OverrideFile(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "stack")
+	call := func(source string) model.Document {
+		return model.Document{"module": map[string]interface{}{"m": map[string]interface{}{"source": source}}}
+	}
+	dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{
+		{FilePath: filepath.Join(stack, "main.tf"), Document: call("../modules/a")},
+		{FilePath: filepath.Join(stack, "override.tf"), Document: call("../modules/b")},
+		{FilePath: filepath.Join(stack, "extra_override.tf"), Document: model.Document{"locals": map[string]interface{}{"x": 1}}},
+	}, root, nil)
+	require.True(t, ok)
+	require.Equal(t, []string{filepath.Join(root, "modules", "b")}, dirs)
+}
