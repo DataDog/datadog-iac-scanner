@@ -158,7 +158,10 @@ func requireDeterminismFindings(t *testing.T, sarif []byte) {
 	var report struct {
 		Runs []struct {
 			Results []struct {
-				RuleID    string `json:"ruleId"`
+				RuleID     string `json:"ruleId"`
+				Properties struct {
+					Tags []string `json:"tags"`
+				} `json:"properties"`
 				Locations []struct {
 					PhysicalLocation struct {
 						ArtifactLocation struct {
@@ -179,6 +182,9 @@ func requireDeterminismFindings(t *testing.T, sarif []byte) {
 	}
 	for _, result := range report.Runs[0].Results {
 		suffix, expected := want[result.RuleID]
+		if result.RuleID == dockerfileFinding {
+			require.Contains(t, result.Properties.Tags, "IAC_RESOURCE_NAME:Dockerfile")
+		}
 		for _, location := range result.Locations {
 			if expected && strings.HasSuffix(location.PhysicalLocation.ArtifactLocation.URI, suffix) {
 				delete(want, result.RuleID)

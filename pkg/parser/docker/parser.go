@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -16,6 +17,11 @@ import (
 
 // Parser is a Dockerfile parser
 type Parser struct {
+}
+
+// ResourceName returns the display name shared by Dockerfile findings and inventory.
+func ResourceName(filePath string) string {
+	return filepath.Base(filePath)
 }
 
 // Resource Separates the list of commands by file

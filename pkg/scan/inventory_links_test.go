@@ -148,6 +148,37 @@ func decodeSARIFModule(t *testing.T, module any) model.ModuleAttributionSARIF {
 	return attr
 }
 
+func TestInventoryLinksDockerfileFindings(t *testing.T) {
+	const ruleID = "test-dockerfile-name"
+	rule := syntheticQuery(ruleID, "dockerfile", platforms.Dockerfile, `
+	some i
+	input.document[i].command["alpine:3.23"]
+	typ := "dockerfile_container"
+	name := "dockerfile_container"
+	key := "FROM={{alpine:3.23}}.{{RUN echo hello}}"`)
+	for _, name := range []string{"Dockerfile", "Dockerfile.prod"} {
+		t.Run(name, func(t *testing.T) {
+			file := "services/api/" + name
+			root := writeRepo(t, map[string]string{file: "FROM alpine:3.23\nRUN echo hello\n"})
+			params := documentParams(root)
+			inv, fingerprints := scanLinks(t, params, rule)
+
+			const legacyName = "dockerfile_container"
+			fingerprint := model.GetDatadogFingerprintHash(
+				params.SCIInfo, file, platforms.Dockerfile, legacyName, legacyName, ruleID, "RUN echo hello", "",
+			)
+			require.Equal(t, []string{fingerprint}, fingerprints)
+			require.Equal(t, []inventory.FindingLink{
+				{FindingFingerprint: fingerprint, ResourceRef: file + "|Dockerfile"},
+			}, inv.FindingLinks)
+			require.Len(t, inv.Resources, 1)
+			require.Equal(t, name, inv.Resources[0].ResourceName)
+			result := readSARIFRun(t, params).Results[0]
+			require.Contains(t, result.ResultProperties["tags"], "IAC_RESOURCE_NAME:"+name)
+		})
+	}
+}
+
 func TestInventoryLinksTerraformFindings(t *testing.T) {
 	rootTF := inventoryRootTF + "\nresource \"aws_s3_bucket\" \"pair\" {\n  count  = 2\n  bucket = \"pair-${count.index}\"\n}\n"
 	root := writeRepo(t, map[string]string{
