@@ -925,7 +925,7 @@ func dataLineInfoEntries(root *gjson.Result, deleted map[string]bool) []dataLine
 				key = address + "." + key
 			}
 			if index := resource.Get("index"); index.Exists() {
-				key = formatResourceKeyWithIndex(key, index.Value())
+				key = FormatResourceKeyWithIndex(key, index.Value())
 			}
 			// gjson strings may reference the whole input buffer. The returned
 			// tree must not retain that temporary copy of the plan.
@@ -1263,7 +1263,7 @@ func (d *planDocument) readModule(
 			resourceKey = moduleAddress + "." + resource.Name
 		}
 		if resource.Index != nil {
-			resourceKey = formatResourceKeyWithIndex(resourceKey, resource.Index)
+			resourceKey = FormatResourceKeyWithIndex(resourceKey, resource.Index)
 		}
 		section, metaSection := d.resource, resource.Type
 		if resource.Mode == hcl_plan.DataResourceMode {
@@ -1301,7 +1301,7 @@ func (d *planDocument) readLineInfoModule(module map[string]interface{}, moduleL
 		if moduleAddress != "" {
 			key = moduleAddress + "." + name
 		}
-		key = formatResourceKeyWithIndex(key, resource["index"])
+		key = FormatResourceKeyWithIndex(key, resource["index"])
 		line := 0
 		if i < len(resourceLines) && resourceLines[i]["_dd_values"] != nil {
 			line = resourceLines[i]["_dd_values"].Line
@@ -1375,7 +1375,7 @@ func (d *planDocument) readPriorStateData(
 			dataKey = moduleAddress + "." + resource.Name
 		}
 		if resource.Index != nil {
-			dataKey = formatResourceKeyWithIndex(dataKey, resource.Index)
+			dataKey = FormatResourceKeyWithIndex(dataKey, resource.Index)
 		}
 		if entries, _ := d.data[resource.Type].(map[string]interface{}); entries != nil {
 			if _, planned := entries[dataKey]; planned {
@@ -1394,8 +1394,8 @@ func (d *planDocument) readPriorStateData(
 	}
 }
 
-// formatResourceKeyWithIndex appends a count/for_each index, e.g. "web[0]" or "bucket[\"prod\"]".
-func formatResourceKeyWithIndex(baseName string, index any) string {
+// FormatResourceKeyWithIndex appends a count/for_each index, e.g. "web[0]" or "bucket[\"prod\"]".
+func FormatResourceKeyWithIndex(baseName string, index any) string {
 	switch idx := index.(type) {
 	case float64:
 		return fmt.Sprintf("%s[%d]", baseName, int(idx))
