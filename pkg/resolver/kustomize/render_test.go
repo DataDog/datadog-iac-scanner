@@ -1159,7 +1159,7 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 		t.Fatalf("got a result: %t, error %v", res != nil, err)
 	}
 	// The panic's value, which may come from the input, is not kept.
-	require.Equal(t, "string", re.Cause)
+	require.Equal(t, "string", re.Detail)
 	require.Contains(t, string(re.Stack), "mapRecovered")
 	if r.SafetyNetTripped() {
 		t.Fatal("a mapping panic tripped the wall-clock safety net")
@@ -1465,30 +1465,30 @@ func TestRejectCollisionsRecordsUnmapped(t *testing.T) {
 	}, res.Unmapped)
 }
 
-// TestRenderErrorCauses: a cause names the fixed phrases an error holds, the
+// TestRenderErrorDetails: a detail names the fixed phrases an error holds, the
 // types of its chain and a file error's path, never its text; a panic's, its
 // type and only a runtime error's text.
-func TestRenderErrorCauses(t *testing.T) {
-	require.Empty(t, redactedCause(nil))
+func TestRenderErrorDetails(t *testing.T) {
+	require.Empty(t, redactedDetail(nil))
 	require.Equal(t, "loading KV pairs (*errors.errorString)",
-		redactedCause(errors.New("loading KV pairs: literal sources [SECRET]: invalid literal source SECRET")))
-	require.Equal(t, "out of bounds (*errors.errorString)", redactedCause(errors.New("options.index 3 is out of bounds for value SECRET")),
+		redactedDetail(errors.New("loading KV pairs: literal sources [SECRET]: invalid literal source SECRET")))
+	require.Equal(t, "out of bounds (*errors.errorString)", redactedDetail(errors.New("options.index 3 is out of bounds for value SECRET")),
 		"a value Kustomize prints unquoted")
-	require.Equal(t, "(*errors.errorString)", redactedCause(errors.New("SECRET")), "no known phrase")
+	require.Equal(t, "(*errors.errorString)", redactedDetail(errors.New("SECRET")), "no known phrase")
 	pathErr := fmt.Errorf("reading SECRET: %w", &fs.PathError{Op: "open", Path: "base/a.yaml", Err: fs.ErrNotExist})
-	require.Equal(t, "file does not exist (*fmt.wrapError, *fs.PathError, *errors.errorString): open base/a.yaml", redactedCause(pathErr))
-	long := redactedCause(fmt.Errorf("%w", &fs.PathError{Op: "open", Path: strings.Repeat("é", 300), Err: fs.ErrNotExist}))
-	require.True(t, strings.HasSuffix(long, "...") && len(long) <= maxCauseLen+3 && utf8.ValidString(long), long)
+	require.Equal(t, "file does not exist (*fmt.wrapError, *fs.PathError, *errors.errorString): open base/a.yaml", redactedDetail(pathErr))
+	long := redactedDetail(fmt.Errorf("%w", &fs.PathError{Op: "open", Path: strings.Repeat("é", 300), Err: fs.ErrNotExist}))
+	require.True(t, strings.HasSuffix(long, "...") && len(long) <= maxDetailLen+3 && utf8.ValidString(long), long)
 
-	require.Equal(t, "string", panicCause("SECRET"))
-	require.Equal(t, "*errors.errorString", panicCause(errors.New("SECRET")))
+	require.Equal(t, "string", panicDetail("SECRET"))
+	require.Equal(t, "*errors.errorString", panicDetail(errors.New("SECRET")))
 	var p any
 	func() {
 		defer func() { p = recover() }()
 		var m map[string]int
 		m["x"] = 1
 	}()
-	require.Equal(t, "runtime.plainError: assignment to entry in nil map", panicCause(p))
+	require.Equal(t, "runtime.plainError: assignment to entry in nil map", panicDetail(p))
 }
 
 // TestRenderAffixSameKind maps every document of a file holding several of

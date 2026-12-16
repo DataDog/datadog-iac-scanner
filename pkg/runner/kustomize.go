@@ -150,19 +150,19 @@ func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root k
 }
 
 // logUnrendered logs why a root was not rendered: at debug, with its redacted
-// cause, but at warn for a panic, a defect of the mapping rather than of the
+// detail, but at warn for a panic, a defect of the mapping rather than of the
 // repository, whose stack goes to debug.
 func logUnrendered(ctx context.Context, rel, reason string, failure *kustomize.RenderError) {
 	contextLogger := logger.FromContext(ctx)
-	var cause string
+	var detail string
 	if failure != nil {
-		cause = failure.Cause
+		detail = failure.Detail
 	}
 	if reason != kustomize.ReasonPanic {
-		contextLogger.Debug().Str("cause", cause).Msgf("Kustomize root '%s' not rendered: %s", rel, reason)
+		contextLogger.Debug().Str("detail", detail).Msgf("Kustomize root '%s' not rendered: %s", rel, reason)
 		return
 	}
-	contextLogger.Warn().Str("root", rel).Str("reason", reason).Str("cause", cause).
+	contextLogger.Warn().Str("root", rel).Str("reason", reason).Str("detail", detail).
 		Msg("Kustomize root not rendered; its files are scanned as written")
 	if failure != nil && len(failure.Stack) > 0 {
 		contextLogger.Debug().Str("root", rel).Str("stack", string(failure.Stack)).Msg("Kustomize mapping panic")

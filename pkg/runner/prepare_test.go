@@ -1269,15 +1269,15 @@ func TestKustomizeBadKustomizationDoesNotStopOtherRoots(t *testing.T) {
 }
 
 // TestKustomizeLogsAMappingPanic: a root whose mapping panicked is logged at
-// warn with its root, reason and redacted cause, and its stack at debug.
+// warn with its root, reason and redacted detail, and its stack at debug.
 func TestKustomizeLogsAMappingPanic(t *testing.T) {
 	var logs bytes.Buffer
 	ctx := zerolog.New(&logs).Level(zerolog.DebugLevel).WithContext(t.Context())
 	logUnrendered(ctx, "boom", kustomize.ReasonPanic,
-		&kustomize.RenderError{Reason: kustomize.ReasonPanic, Cause: "string", Stack: []byte("goroutine 1 [running]:\nmapRecovered")})
+		&kustomize.RenderError{Reason: kustomize.ReasonPanic, Detail: "string", Stack: []byte("goroutine 1 [running]:\nmapRecovered")})
 	warn := logLine(t, &logs, "Kustomize root not rendered; its files are scanned as written")
-	require.Equal(t, map[string]any{"level": "warn", "root": "boom", "reason": "panic", "cause": "string"},
-		pick(warn, "level", "root", "reason", "cause"))
+	require.Equal(t, map[string]any{"level": "warn", "root": "boom", "reason": "panic", "detail": "string"},
+		pick(warn, "level", "root", "reason", "detail"))
 	stack := logLine(t, &logs, "Kustomize mapping panic")
 	require.Equal(t, "debug", stack["level"])
 	require.Contains(t, stack["stack"], "mapRecovered")
@@ -1288,7 +1288,7 @@ func TestKustomizeLogsAMappingPanic(t *testing.T) {
 // input.
 func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
 	for root, tc := range map[string]struct {
-		kustomization, cause string
+		kustomization, detail string
 	}{
 		"missing": {"resources: [nope.yaml]\n", "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
 		// Kustomize prints the value of the source field, unquoted.
@@ -1311,7 +1311,7 @@ func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
 		runKustomize(t, map[string]string{root + "/kustomization.yaml": tc.kustomization, root + "/deploy.yaml": kustomizeDeployment},
 			[]string{root}, kustomizeOptions{Logs: &logs})
 		line := logLine(t, &logs, "Kustomize root '"+root+"' not rendered: render_error")
-		require.Equal(t, map[string]any{"level": "debug", "cause": tc.cause}, pick(line, "level", "cause"), root)
+		require.Equal(t, map[string]any{"level": "debug", "detail": tc.detail}, pick(line, "level", "detail"), root)
 		require.NotContains(t, logs.String(), "CANARY", root)
 	}
 }

@@ -95,14 +95,15 @@ func (l *renderLock) change(o *lockOwner, f func()) {
 }
 
 // RenderError tells why a root did not render. It carries only a category
-// and a redacted cause: Kustomize error text may echo secret input and is
+// and a redacted detail: Kustomize error text may echo secret input and is
 // dropped.
 type RenderError struct {
+	// Reason is the category (a Reason* constant); Detail the redacted
+	// specifics, for diagnostics (see redactedDetail); Stack the stack of a
+	// panic.
 	Reason string
-	// Cause is the redacted cause, for diagnostics (see redactedCause), and
-	// Stack the stack of a panic.
-	Cause string
-	Stack []byte
+	Detail string
+	Stack  []byte
 }
 
 func (e *RenderError) Error() string { return "kustomize render failed: " + e.Reason }
@@ -425,7 +426,7 @@ func (r *Renderer) completeRender(
 		if reason == ReasonTimeout {
 			r.recordDeadlineTimeout(ctx, &RenderError{Reason: reason})
 		}
-		return nil, &RenderError{Reason: reason, Cause: redactedCause(out.err)}
+		return nil, &RenderError{Reason: reason, Detail: redactedDetail(out.err)}
 	}
 	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual}
 	mapStart := time.Now()
@@ -452,7 +453,7 @@ func (r *Renderer) mapRecovered(ctx context.Context, res *Result, m resmap.ResMa
 	closure map[string]Affixes, deadline time.Time) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			err = &RenderError{Reason: ReasonPanic, Cause: panicCause(p), Stack: debug.Stack()}
+			err = &RenderError{Reason: ReasonPanic, Detail: panicDetail(p), Stack: debug.Stack()}
 		}
 	}()
 	return r.mapResources(ctx, res, m, rootKust, closure, deadline)
