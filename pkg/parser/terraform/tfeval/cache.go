@@ -38,6 +38,11 @@ type evalCacheKey struct {
 	inputs      inputsDigest
 	canSkipRoot bool
 	filtered    bool
+	// addr is the address of the call, with a tracer: the values a tracer
+	// gives carry the addresses of the instances they read, so its
+	// evaluations are reused at their own call alone, by the main pass after
+	// the sibling pre-pass.
+	addr string
 }
 
 // evalCacheEntry holds a module evaluation and its native effects. Entries with
@@ -62,6 +67,9 @@ type evalCacheEntry struct {
 	enteredIdentities *directorySet
 	blockedIdentities *directorySet
 	rootFileProviders []*ProviderConfig
+	// expanded is the number of instances the evaluation expanded, which a
+	// reuse counts against the instance limit as the evaluation did.
+	expanded int
 }
 
 // rebase returns the cached resources as they would have been recorded had the
@@ -158,6 +166,8 @@ type evaluationEffects struct {
 	stops   map[string]bool
 	entered *directorySet
 	blocked *directorySet
+	// expandedAt is the instance count when the frame began.
+	expandedAt int
 }
 
 func (f *evaluationEffects) recordDecision(dir string, blocked bool) {
@@ -250,9 +260,10 @@ type keyMemoEntry struct {
 // retained: the key of every evaluation is kept until the root is merged, and
 // a module input can be a decoded configuration passed to every instance.
 // A canceled ctx stops the encoding and ok comes back false: the caller then
-// skips the cache. Marked values are also ineligible: their metadata must not
-// be erased or treated as equivalent to an unmarked input. Values unsupported
-// by the encoding are likewise evaluated without cache reuse.
+// skips the cache. A marked value is encoded with its marks, at their paths
+// (writeMarks), so it is equivalent to the same value with the same marks
+// alone; a value with a mark writeMarks cannot encode is ineligible. Values
+// unsupported by the encoding are likewise evaluated without cache reuse.
 func (m *keyMemo) inputsKey(ctx context.Context, inputs map[string]cty.Value) (key inputsDigest, ok bool) {
 	if ctx.Err() != nil {
 		return inputsDigest{}, false
@@ -273,11 +284,104 @@ func (m *keyMemo) inputsKey(ctx context.Context, inputs map[string]cty.Value) (k
 		w.WriteString(k)
 		w.WriteString("=")
 		if !m.writeValue(ctx, w, inputs[k], true) {
+			if ctx.Err() == nil && inputs[k].ContainsMarked() {
+				return m.markedInputsKey(ctx, inputs, keys)
+			}
 			return inputsDigest{}, false
 		}
 		w.WriteString("\n")
 	}
 	return w.digest(), true
+}
+
+// markedInputsKey is inputsKey of inputs, keys sorted, one of which has marks:
+// each value is encoded without its marks, and then its marks.
+func (m *keyMemo) markedInputsKey(ctx context.Context, inputs map[string]cty.Value, keys []string) (inputsDigest, bool) {
+	w := newKeyWriter()
+	for _, k := range keys {
+		v := inputs[k]
+		var marks []cty.PathValueMarks
+		if v.ContainsMarked() {
+			v, marks = v.UnmarkDeepWithPaths()
+		}
+		w.WriteString(k)
+		w.WriteString("=")
+		if !m.writeValue(ctx, w, v, true) || !writeMarks(w, marks) {
+			return inputsDigest{}, false
+		}
+		w.WriteString("\n")
+	}
+	return w.digest(), true
+}
+
+// KeyMark is a mark a cache key can encode: two marks with the same key are
+// the same mark to every evaluation. A mark that is a string is its own key.
+type KeyMark interface {
+	MarkKey() string
+}
+
+// writeMarks encodes the marks of a value at their paths, in the order of
+// their encoding, and reports whether it could encode each.
+func writeMarks(w keySink, marks []cty.PathValueMarks) bool {
+	if len(marks) == 0 {
+		return true
+	}
+	encoded := make([]string, 0, len(marks))
+	for _, pm := range marks {
+		var b strings.Builder
+		for _, step := range pm.Path {
+			switch s := step.(type) {
+			case cty.GetAttrStep:
+				b.WriteString("." + strconv.Quote(s.Name))
+			case cty.IndexStep:
+				b.WriteString("[")
+				if !writeIndexKey(&b, s.Key) {
+					return false
+				}
+				b.WriteString("]")
+			default:
+				return false
+			}
+		}
+		keys := make([]string, 0, len(pm.Marks))
+		for mark := range pm.Marks {
+			switch mk := mark.(type) {
+			case string:
+				keys = append(keys, "s"+strconv.Quote(mk))
+			case KeyMark:
+				keys = append(keys, "k"+strconv.Quote(mk.MarkKey()))
+			default:
+				return false
+			}
+		}
+		sort.Strings(keys)
+		b.WriteString("=")
+		b.WriteString(strings.Join(keys, ","))
+		encoded = append(encoded, b.String())
+	}
+	sort.Strings(encoded)
+	w.WriteString("marks(")
+	for _, e := range encoded {
+		w.WriteString(strconv.Quote(e))
+		w.WriteString(";")
+	}
+	w.WriteString(")")
+	return true
+}
+
+// writeIndexKey encodes the key of an index step: a known string or number.
+func writeIndexKey(b *strings.Builder, k cty.Value) bool {
+	switch {
+	case !k.IsKnown() || k.IsNull() || k.IsMarked():
+		return false
+	case k.Type() == cty.String:
+		b.WriteString(strconv.Quote(k.AsString()))
+	case k.Type() == cty.Number:
+		b.WriteString("n" + k.AsBigFloat().Text('g', -1))
+	default:
+		return false
+	}
+	return true
 }
 
 // keySink receives a key encoding.

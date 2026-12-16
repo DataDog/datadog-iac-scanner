@@ -80,6 +80,10 @@ const (
 type moduleInstance struct {
 	key        cty.Value
 	unknownKey bool
+	// invalid means Terraform refuses the call's count or for_each.
+	invalid bool
+	// overBudget means the call's instances are past the instance limit.
+	overBudget bool
 	ctx        *hcl.EvalContext
 }
 
@@ -101,6 +105,9 @@ type moduleExpansionPlan struct {
 	base *hcl.EvalContext
 	plan *Plan
 	n    int
+	// overBudget means the call's instances are past the instance limit, so
+	// it is expanded as if its count or for_each were unknown.
+	overBudget bool
 }
 
 // Len is the number of instances of the call.
@@ -114,7 +121,9 @@ func (p moduleExpansionPlan) At(i int) moduleInstance {
 	case expansionNone:
 		return moduleInstance{ctx: p.base}
 	case expansionUnknown:
-		return moduleInstance{unknownKey: true, ctx: instanceContext(p.base, p.plan, Item{})}
+		return moduleInstance{
+			unknownKey: true, invalid: p.plan.Invalid, overBudget: p.overBudget, ctx: instanceContext(p.base, p.plan, Item{}),
+		}
 	}
 	item := p.plan.At(i)
 	return moduleInstance{key: item.Key, ctx: instanceContext(p.base, p.plan, item)}
@@ -146,6 +155,47 @@ func modulePlan(ctx context.Context, plan *Plan, evalCtx *hcl.EvalContext) modul
 		n = plan.Len()
 	}
 	return moduleExpansionPlan{mode: mode, base: evalCtx, plan: plan, n: n}
+}
+
+// refused is p, or an unknown expansion of its call marked invalid when an
+// evaluator with a decoder reads its count as Terraform does, which refuses a
+// negative count. Legacy scans, which set no decoder, give such a call no
+// instance.
+func (e *Evaluator) refused(p moduleExpansionPlan) moduleExpansionPlan {
+	if e.decoder == nil || p.mode != expansionCount || !p.plan.negative {
+		return p
+	}
+	invalid := *p.plan
+	invalid.Unresolved, invalid.Invalid = true, true
+	return moduleExpansionPlan{mode: expansionUnknown, base: p.base, plan: &invalid, n: 1}
+}
+
+// expandCall resolves the module call mb and plans its instances, and reports
+// whether they are evaluated: not when the call does not resolve, which an
+// evaluator with a decoder counts when the call has instances, nor when
+// the evaluation is past the instance limit. A call whose instances are more
+// than the limit has left is one instance with an unknown key, marked
+// OverBudget (see SetMaxInstances).
+func (e *Evaluator) expandCall(
+	ctx context.Context, fsys vfs.FS, mb *hclsyntax.Block, evalCtx *hcl.EvalContext, callerDir, packageRoot string,
+) (moduleCall, moduleExpansionPlan, bool) {
+	call, ok := e.resolveModuleCall(ctx, fsys, mb, evalCtx, callerDir, packageRoot)
+	if !ok {
+		if p := moduleInstances(ctx, mb, evalCtx); p.mode == expansionUnknown || p.Len() > 0 {
+			e.countUnresolved(ctx, nil)
+		}
+		return call, moduleExpansionPlan{}, false
+	}
+	plan := e.refused(moduleInstances(ctx, mb, evalCtx))
+	switch e.admit(plan.Len()) {
+	case admitNone:
+		return call, plan, false
+	case admitOne:
+		unresolved := *plan.plan
+		unresolved.Unresolved = true
+		plan = moduleExpansionPlan{mode: expansionUnknown, base: plan.base, plan: &unresolved, n: 1, overBudget: true}
+	}
+	return call, plan, true
 }
 
 func instanceContext(ctx *hcl.EvalContext, plan *Plan, item Item) *hcl.EvalContext {

@@ -35,11 +35,21 @@ type Plan struct {
 	// Unresolved means the expression failed or its instance keys are unknown
 	// or invalid. No concrete instances are returned in this case.
 	Unresolved bool
+	// Invalid means the plan is unresolved because Terraform refuses the
+	// expression: it does not evaluate, or its value is known and is not one
+	// Terraform expands, such as a null count or a for_each of a tuple.
+	Invalid bool
 	// count is the size of a resolved count. Its instances are produced by At,
 	// so a large count is not allocated before the caller can stop.
 	count int
+	// negative means the count is less than zero: it has no instance, which
+	// legacy scans keep, but Terraform refuses it.
+	negative bool
 	// Items holds a resolved for_each. A count leaves it empty.
 	Items []Item
+	// marks are the marks of the for_each collection that are not
+	// SensitiveMark, which each.key and each.value read it with.
+	marks cty.ValueMarks
 }
 
 // Attributes picks the count and for_each expressions of an HCL body.
@@ -69,21 +79,26 @@ func Resolve(scanCtx context.Context, count, forEach hcl.Expression, evalCtx *hc
 	return Plan{}
 }
 
-func countValue(expr hcl.Expression, ctx *hcl.EvalContext) (int, bool) {
+// countValue is the count expr evaluates to, and whether Terraform refuses it
+// when it has none: it does not evaluate or is known. Terraform reads a count
+// derived from a sensitive value.
+func countValue(expr hcl.Expression, ctx *hcl.EvalContext) (n int, ok, invalid bool) {
 	v, diags := expr.Value(ctx)
 	if diags.HasErrors() {
-		return 0, false
+		return 0, false, true
 	}
-	return ctyutil.LiteralInt(v)
+	v, _ = v.Unmark()
+	n, ok = ctyutil.LiteralInt(v)
+	return n, ok, !ok && v.IsKnown()
 }
 
 func resolveCount(expr hcl.Expression, ctx *hcl.EvalContext) Plan {
-	n, ok := countValue(expr, ctx)
+	n, ok, invalid := countValue(expr, ctx)
 	if !ok {
-		return Plan{Kind: KindCount, Unresolved: true}
+		return Plan{Kind: KindCount, Unresolved: true, Invalid: invalid}
 	}
 	if n <= 0 {
-		return Plan{Kind: KindCount}
+		return Plan{Kind: KindCount, negative: n < 0}
 	}
 	return Plan{Kind: KindCount, count: n}
 }
@@ -112,7 +127,14 @@ func resolveForEach(scanCtx context.Context, expr hcl.Expression, evalCtx *hcl.E
 		return unknown
 	}
 	v, diags := expr.Value(evalCtx)
-	if diags.HasErrors() || !ForEachCollection(v) {
+	// A value derived from a sensitive one cannot be iterated as it is, and
+	// Terraform refuses it. Other marks are those of a Tracer.
+	var marks cty.ValueMarks
+	if !v.HasMark(SensitiveMark) {
+		v, marks = v.Unmark()
+	}
+	if diags.HasErrors() || v.IsMarked() || !ForEachCollection(v) {
+		unknown.Invalid = diags.HasErrors() || invalidForEach(v)
 		return unknown
 	}
 	if v.LengthInt() == 0 {
@@ -132,11 +154,32 @@ func resolveForEach(scanCtx context.Context, expr hcl.Expression, evalCtx *hcl.E
 		if _, ok := ctyutil.ConcreteString(key); !ok {
 			// A collection with any key that is not a concrete string is not a
 			// for_each Terraform itself would accept; resolve it as unknown.
+			unknown.Invalid = key.IsKnown()
 			return unknown
 		}
 		items = append(items, Item{Key: key, Value: value})
 	}
-	return Plan{Kind: KindForEach, Items: items}
+	return Plan{Kind: KindForEach, Items: items, marks: marks}
+}
+
+// invalidForEach reports whether Terraform refuses v, the value of a for_each
+// expression, whatever its unknowns: v is derived from a sensitive value, or
+// is known and null or of another type than a map, an object or a set of
+// strings. Marks other than SensitiveMark are those of a Tracer, which
+// Terraform does not have.
+func invalidForEach(v cty.Value) bool {
+	if v.HasMark(SensitiveMark) {
+		return true
+	}
+	v, _ = v.Unmark()
+	if !v.IsKnown() {
+		return false
+	}
+	t := v.Type()
+	if t.IsSetType() {
+		return v.IsNull() || !t.ElementType().Equals(cty.String) && t.ElementType() != cty.DynamicPseudoType
+	}
+	return v.IsNull() || !t.IsMapType() && !t.IsObjectType()
 }
 
 // ForEachCollection reports whether v is a known, non-null map, object or set
@@ -161,7 +204,7 @@ func (p *Plan) Variable(item Item) (name string, value cty.Value) {
 		return KindCount, cty.ObjectVal(map[string]cty.Value{"index": index})
 	}
 	if p.Kind == KindForEach {
-		key, value := item.Key, item.Value
+		key, value := item.Key.WithMarks(p.marks), item.Value.WithMarks(p.marks)
 		if p.Unresolved {
 			key, value = cty.UnknownVal(cty.String), cty.DynamicVal
 		}

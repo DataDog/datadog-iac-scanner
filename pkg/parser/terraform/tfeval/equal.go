@@ -18,7 +18,10 @@ import (
 // over a decoded configuration holds that configuration. RawEquals walks it and
 // re-compares its type at every level, once per instance and pass.
 func equalValues(a, b cty.Value) bool {
-	if a.IsMarked() || b.IsMarked() || !a.IsKnown() || !b.IsKnown() || a.IsNull() || b.IsNull() {
+	if a.IsMarked() || b.IsMarked() {
+		return equalMarked(a, b)
+	}
+	if !a.IsKnown() || !b.IsKnown() || a.IsNull() || b.IsNull() {
 		return a.RawEquals(b)
 	}
 	ta, tb := a.Type(), b.Type()
@@ -31,6 +34,17 @@ func equalValues(a, b cty.Value) bool {
 		return sharesStorage(a, b) || equalElements(a, b)
 	}
 	return a.RawEquals(b)
+}
+
+// equalMarked is equalValues of a and b, one of which is marked: RawEquals
+// compares the marks of each level, then what they mark.
+func equalMarked(a, b cty.Value) bool {
+	if !a.Type().Equals(b.Type()) || !a.HasSameMarks(b) {
+		return false
+	}
+	ua, _ := a.Unmark()
+	ub, _ := b.Unmark()
+	return equalValues(ua, ub)
 }
 
 func equalObjects(a, b cty.Value) bool {
@@ -63,6 +77,15 @@ func equalElements(a, b cty.Value) bool {
 		}
 	}
 	return true
+}
+
+// SameValue reports whether a and b are the same value without comparing
+// what they hold: the same marks on the same storage (sharesStorage). It is
+// false for values that only compare equal.
+func SameValue(a, b cty.Value) bool {
+	ua, ma := a.Unmark()
+	ub, mb := b.Unmark()
+	return ma.Equal(mb) && ua.Type().Equals(ub.Type()) && sharesStorage(ua, ub)
 }
 
 // sharesStorage reports whether a and b hold their elements in the same

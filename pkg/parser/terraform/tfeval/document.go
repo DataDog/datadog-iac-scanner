@@ -7,9 +7,11 @@
 package tfeval
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -577,7 +579,10 @@ func asWrittenCount(dynamic DynamicCounts, b *hclsyntax.Block) (int, bool) {
 // src to recover what an unresolved value looked like in the configuration.
 // rd renders unresolved values and retains direct resource references for
 // legacy joins. Known collections retain their source mapping for that purpose.
+// Marks, which only an evaluator that marks sensitive variables sets, are not
+// part of a document.
 func ctyValueToDocument(v cty.Value, src *attrSource, rd *documentRenderer) interface{} {
+	v, _ = v.Unmark()
 	rendered, renderer, ok := rd.renderValue(v, src)
 	if ok {
 		return rendered
@@ -835,12 +840,25 @@ type RemoteResolver func(
 	source, version, callerFile, moduleName string,
 ) (dir, packageRoot string, ok bool)
 
+// CalledModuleDirs returns the directories the module calls of dir resolve
+// to: the local ones, and those resolver resolves when it is not nil. A source
+// may read path.module, as the evaluation reads it; path.root and path.cwd
+// are unknown, since dir may be called from any root.
 func CalledModuleDirs(dir string, resolver RemoteResolver, fsys vfs.FS) []string {
-	bodies, _, err := parseDir(context.Background(), dir, "", nil, fsys)
+	// A file may declare a module call: a block of native syntax names its
+	// type as written, so a file without the word declares none; a JSON key
+	// may escape it, so a JSON file may.
+	bodies, _, _, err := parseDir(context.Background(), dir, "", nil, fsys, func(src []byte, path string) bool {
+		return tfpath.IsJSONConfig(path) || bytes.Contains(src, []byte(blockTypeModule))
+	})
 	if err != nil {
 		return nil
 	}
-	return calledModuleDirs(context.Background(), dir, bodies, resolver, fsys)
+	unknown := cty.UnknownVal(cty.String)
+	paths := &hcl.EvalContext{Variables: map[string]cty.Value{"path": cty.ObjectVal(map[string]cty.Value{
+		"module": cty.StringVal(filepath.ToSlash(filepath.Clean(dir))), "root": unknown, "cwd": unknown,
+	})}}
+	return calledModuleDirs(context.Background(), dir, bodies, resolver, fsys, paths)
 }
 
 func (e *Evaluator) CalledModuleDirs(dir string) []string {
@@ -854,16 +872,17 @@ func (e *Evaluator) CalledModuleDirsWithContext(ctx context.Context, dir string)
 	if parsed.err != nil {
 		return nil
 	}
-	return calledModuleDirs(ctx, dir, parsed.bodies, e.remoteResolver, e.fsys)
+	return calledModuleDirs(ctx, dir, parsed.bodies, e.remoteResolver, e.fsys, &hcl.EvalContext{})
 }
 
-func calledModuleDirs(ctx context.Context, dir string, bodies []*hclsyntax.Body, resolver RemoteResolver, fsys vfs.FS) []string {
+func calledModuleDirs(
+	ctx context.Context, dir string, bodies []*hclsyntax.Body, resolver RemoteResolver, fsys vfs.FS, evalCtx *hcl.EvalContext,
+) []string {
 	moduleBlocks := collectModuleBlocks(bodies)
 
-	emptyCtx := &hcl.EvalContext{}
 	var dirs []string
 	for _, mb := range moduleBlocks {
-		source := ctyutil.StringFromAttribute(mb.Body.Attributes["source"], emptyCtx)
+		source := ctyutil.StringFromAttribute(mb.Body.Attributes["source"], evalCtx)
 		if source == "" {
 			continue
 		}
@@ -874,17 +893,11 @@ func calledModuleDirs(ctx context.Context, dir string, bodies []*hclsyntax.Body,
 			continue
 		}
 		if resolver != nil {
-			version := ctyutil.StringFromAttribute(mb.Body.Attributes["version"], emptyCtx)
+			version := ctyutil.StringFromAttribute(mb.Body.Attributes["version"], evalCtx)
 			if d, _, ok := resolver(source, version, mb.TypeRange.Filename, blockLabel(mb)); ok {
 				dirs = append(dirs, d)
 			}
 		}
 	}
 	return dirs
-}
-
-// CalledLocalDirs returns the resolved directories of every local module called
-// from dir. Remote/registry sources are ignored.
-func CalledLocalDirs(dir string, fsys vfs.FS) []string {
-	return CalledModuleDirs(dir, nil, fsys)
 }
