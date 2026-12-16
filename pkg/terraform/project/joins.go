@@ -157,12 +157,15 @@ var joins = []join{
 	groupNames("aws_spot_instance_request"),
 }
 
-// groupNames is the join of the security groups of typ, by name, to a group.
+// groupNames is the join of the security groups of typ, by name, to a group
+// of its region: a name is that of a group of the default VPC, which is
+// regional.
 func groupNames(typ string) join {
 	return join{
-		from: joinSide{typ: typ, each: []string{"security_groups"}, keys: [][]string{{}}, provided: true},
-		to:   joinSide{typ: "aws_security_group", keys: [][]string{{"name"}}},
-		path: []string{"security_groups"},
+		from:  joinSide{typ: typ, each: []string{"security_groups"}, keys: [][]string{{}}, provided: true, conds: []condPath{regionCond}},
+		to:    joinSide{typ: "aws_security_group", keys: [][]string{{"name"}}, conds: []condPath{regionCond}},
+		path:  []string{"security_groups"},
+		conds: []condKind{sameRegion},
 	}
 }
 
