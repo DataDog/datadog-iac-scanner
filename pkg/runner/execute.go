@@ -14,6 +14,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
@@ -122,6 +123,7 @@ func StartScan(ctx context.Context, scanID string, services serviceSlice) error 
 	contextLogger.Info().Msgf("Got %d queries", total)
 
 	totalFiles := services.TotalFiles()
+	services.shareScanFiles()
 
 	// GC pressure relief for large scans, gated on measured live heap.
 	if totalFiles > evalGcFileThreshold && liveHeapAfterGC() > evalGcHeapBytes {
@@ -132,10 +134,23 @@ func StartScan(ctx context.Context, scanID string, services serviceSlice) error 
 		}
 	}
 
+	defer services.trackScopedRules()
 	if len(services) > 1 && totalFiles >= sequentialScanFileThreshold {
 		return runServicesSequentially(ctx, scanID, services)
 	}
 	return runServicesConcurrently(ctx, scanID, services)
+}
+
+// trackScopedRules counts the results rules of each inspector of s once, after
+// every service inspected its files (engine.Inspector.TrackScopedRules).
+func (s serviceSlice) trackScopedRules() {
+	seen := make(map[*engine.Inspector]bool, len(s))
+	for _, service := range s {
+		if service.Inspector != nil && !seen[service.Inspector] {
+			seen[service.Inspector] = true
+			service.Inspector.TrackScopedRules()
+		}
+	}
 }
 
 func runServicesSequentially(ctx context.Context, scanID string, services serviceSlice) error {
@@ -216,6 +231,21 @@ func (s serviceSlice) GetQueriesLength() int {
 		count += service.Inspector.LenQueriesByPlat(service.Parser.Platform)
 	}
 	return count
+}
+
+// shareScanFiles gives the inspectors of s the files of every service, all
+// parsed by now: a plan, which one service inspects, merges with the root
+// module it was made from, which another parses.
+func (s serviceSlice) shareScanFiles() {
+	var files model.FileMetadatas
+	for _, service := range s {
+		files = append(files, service.files...)
+	}
+	for _, service := range s {
+		if service.Inspector != nil {
+			service.Inspector.SetScanFiles(files)
+		}
+	}
 }
 
 // TotalFiles returns the number of files collected across services.
