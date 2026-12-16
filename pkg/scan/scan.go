@@ -9,10 +9,8 @@ package scan
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
@@ -492,60 +490,6 @@ func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root str
 // excluded reports a file, known by paths, the global path filters exclude.
 func (c *Client) excluded(paths ...string) bool {
 	return c.outOfScope != nil && c.outOfScope(paths...)
-}
-
-// chartOutOfScope reports a chart none of whose files the global path filters keep, so that
-// a render failure counts when any file of the chart is reported.
-func (c *Client) chartOutOfScope() func(root string) bool {
-	if c.outOfScope == nil {
-		return nil
-	}
-	files := c.walkInventory
-	if c.inMemory {
-		files = c.inMemoryPaths
-	}
-	return func(root string) bool {
-		var under []string
-		for _, f := range files {
-			if isUnder(f, root) {
-				under = append(under, f)
-			}
-		}
-		if !c.inMemory {
-			under = append(under, packagedDependencies(root, under)...)
-		}
-		for _, f := range under {
-			if !c.outOfScope(f) {
-				return false
-			}
-		}
-		// A chart with no listed file, such as a gitignored one, is judged by its root.
-		return len(under) > 0 || c.outOfScope(root)
-	}
-}
-
-// packagedDependencies lists the packaged charts in the charts folder of root and of the charts
-// files lists under it. The walk leaves archives out: no parser reads them.
-func packagedDependencies(root string, files []string) []string {
-	dirs := []string{root}
-	for _, f := range files {
-		if filepath.Base(f) == "Chart.yaml" && filepath.Dir(f) != filepath.Clean(root) {
-			dirs = append(dirs, filepath.Dir(f))
-		}
-	}
-	var archives []string
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(filepath.Join(dir, "charts"))
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".tgz") {
-				archives = append(archives, filepath.Join(dir, "charts", e.Name()))
-			}
-		}
-	}
-	return archives
 }
 
 // outputPaths are the files the scan writes itself, which it never scans.

@@ -665,7 +665,8 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 }
 
 // Test_E2EFailedChartWithSelectedPackagedDependency checks that a chart's render failure makes
-// the inventory partial when only-paths selects its packaged dependency, which the walk lists not.
+// the inventory partial when only-paths selects its packaged dependency, or a template inside
+// it, which the walk lists not.
 func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
 	rules := planDirRules(t)
 	repo := t.TempDir()
@@ -680,25 +681,32 @@ func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
 	}
-	params, ctx := scan.GetDefaultParameters(context.Background(), "")
-	params.Path = []string{repo}
-	params.RepoPath = repo
-	params.OutputPath = t.TempDir()
-	params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
-	params.Config.OnlyPaths = []string{filepath.Join(repo, "web", "charts", "dep-0.1.0.tgz")}
-	params.Platform = []string{"kubernetes"}
-	params.FlagEvaluator = featureflags.NewLocalEvaluator()
-	params.SCIInfo = model.SCIInfo{
-		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+	for name, only := range map[string]string{
+		"archive selected":        "web/charts/dep-0.1.0.tgz",
+		"archive member selected": "**/templates/cm.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			params, ctx := scan.GetDefaultParameters(context.Background(), "")
+			params.Path = []string{repo}
+			params.RepoPath = repo
+			params.OutputPath = t.TempDir()
+			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
+			params.Config.OnlyPaths = []string{filepath.Join(repo, only)}
+			params.Platform = []string{"kubernetes"}
+			params.FlagEvaluator = featureflags.NewLocalEvaluator()
+			params.SCIInfo = model.SCIInfo{
+				RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
+			}
+			_, err := executeScan(ctx, params, rules)
+			require.NoError(t, err)
+			data, err := os.ReadFile(params.InventoryPath)
+			require.NoError(t, err)
+			var inv inventory.Inventory
+			require.NoError(t, json.Unmarshal(data, &inv))
+			require.Equal(t, "partial", inv.Status)
+			require.Len(t, inv.UnresolvedSources, 1)
+		})
 	}
-	_, err := executeScan(ctx, params, rules)
-	require.NoError(t, err)
-	data, err := os.ReadFile(params.InventoryPath)
-	require.NoError(t, err)
-	var inv inventory.Inventory
-	require.NoError(t, json.Unmarshal(data, &inv))
-	require.Equal(t, "partial", inv.Status)
-	require.Len(t, inv.UnresolvedSources, 1)
 }
 
 // Test_E2EGitIgnoredHelmTemplateKeepsFindings checks that a chart's rendered template keeps its
