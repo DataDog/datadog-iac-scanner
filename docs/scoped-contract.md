@@ -114,7 +114,6 @@ never reads an unknown as known:
 | `value(r, space, path)` | the value when it is known and not null; undefined otherwise |
 | `absent(r, space, path)` | true when the value is absent; undefined when it is known or unknown |
 | `keys(r, space, path)` | the set of the keys of a map, or of the indexes of a list, when the set is known; undefined otherwise |
-| `known_but(r, space, path, ignored)` | the value as `value` answers it, but for a member of an object under it at a key of the set `ignored` (lower-case, compared case-insensitively) that is unknown, which it leaves out; undefined when any other value under it is unknown |
 | `fields(r, space, path, names)` | the object of the fields of `names` at `path` that are present, each its value, when each is known or absent; undefined when one is unknown |
 | `starts_with(r, space, path, s)`, `ends_with(...)` | true or false; undefined when the string is unknown, unless its known start or end, of a template, decides |
 | `present(t)` | true when the unit has an instance of type `t` that is not a representative; undefined otherwise |
@@ -231,8 +230,7 @@ of two kinds:
 
 - **certain**: undefined unless all it reads is known, and exact when
   defined: `value`, `absent`, `keys`, `fields`, `instances`, `present`,
-  `starts_with`, `ends_with`, the `candidates` of `links`, `known_but` but
-  for the members at the keys it ignores, which it may lack, a resource of
+  `starts_with`, `ends_with`, the `candidates` of `links`, a resource of
   `instances` and its `id` and `type`, a builtin over certain terms, a
   collection or comprehension of certain terms bound outside it, and a raw
   value passed, outside a negation, to a builtin whose parameter is a string,
@@ -433,14 +431,14 @@ results rule.
 The facts gate (`schemapath.Unfacted`) checks the default rules against the
 facts where they are tested, by the rule harness, not by a scan: an Optional
 attribute a configuration may omit is read only when a row speaks for it
-(`provider_fact`). A read of a whole value (`value`, `known_but`, `fields`)
+(`provider_fact`). A read of a whole value (`value`, `fields`)
 reads each attribute and field under it, as one that is unknown makes the
 value unknown.
 
 Both checks follow each read statically
 (`pkg/terraform/schemapath/schemapath.go`), and fail closed:
 
-- a read is the path of `value`, `absent`, `keys`, `known_but`, `fields`,
+- a read is the path of `value`, `absent`, `keys`, `fields`,
   `starts_with` or `ends_with` in `"attrs"`, a ref under `attrs`, or the path `walk` reads
   under `attrs`, of a resource bound from `input.resources` or from
   `instances`, of a literal type, of a type a variable takes, or of any type;

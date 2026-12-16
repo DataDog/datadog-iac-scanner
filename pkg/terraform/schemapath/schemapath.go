@@ -121,7 +121,6 @@ const keysFunction = "keys"
 // function that reads one: value(r, "attrs", path) and its siblings.
 var pathArgs = map[string]int{
 	valueFunction: 2, "state": 2, absentFunction: 2, keysFunction: 2, startsFunction: 2, endsFunction: 2, fieldsFunction: 2,
-	knownButFunction: 2,
 }
 
 var (
@@ -1482,11 +1481,11 @@ func (c *checker) checkCall(vars env, call ast.Call, term *ast.Term) {
 	if name == fieldsFunction && len(call) == 5 && isString(call[2], "attrs") {
 		c.checkFields(vars, call)
 	} else if i, ok := pathArgs[name]; ok && len(call) > i+1 && isString(call[2], "attrs") {
-		// value, known_but and state observe the whole value at the path:
+		// value and state observe the whole value at the path:
 		// one unknown member makes it unknown. absent is true of an absent
 		// value alone, keys reads the keys there, and starts_with and
 		// ends_with a string.
-		c.checkRead(vars, call[1], call[i+1], name == valueFunction || name == knownButFunction || name == "state")
+		c.checkRead(vars, call[1], call[i+1], name == valueFunction || name == "state")
 		if name == keysFunction {
 			c.checkKeys(vars, call[1], call[i+1])
 		}

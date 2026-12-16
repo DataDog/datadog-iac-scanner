@@ -97,9 +97,6 @@ type class struct {
 	count *class
 	// gated is set on the value of a call whose callee reads resources itself.
 	gated bool
-	// ignored are the keys, lower case, at which the value of known_but, or
-	// an object under it, may lack an unknown member.
-	ignored []string
 }
 
 func (a *class) bad() bool { return a.t == partial || a.unk || len(a.fb) > 0 || a.fbOpen }
@@ -107,7 +104,7 @@ func (a *class) bad() bool { return a.t == partial || a.unk || len(a.fb) > 0 || 
 // unsure is bad, or a term that may stand for what it does not show: the
 // answer of links, a partial collection of resources.
 func (a *class) unsure() bool {
-	return a.bad() || a.links || (a.handles && a.t == partial) || len(a.ignored) > 0
+	return a.bad() || a.links || (a.handles && a.t == partial)
 }
 
 // by is test of a, or, for an object of known fields, of any of its fields:
@@ -125,9 +122,8 @@ func (a *class) by(test func(*class) bool) bool {
 	return false
 }
 
-// lacks is a term that may lack its unknown members: partial, or a value of
-// known_but.
-func (a *class) lacks() bool { return a.t == partial || len(a.ignored) > 0 }
+// lacks is a term that may lack its unknown members: partial.
+func (a *class) lacks() bool { return a.t == partial }
 
 //nolint:gocyclo,gocritic // one line per field of a class, a value the forms check builds
 func join(a, b class) class {
@@ -141,7 +137,6 @@ func join(a, b class) class {
 	}
 	o.unk, o.fbOpen, o.gated, o.raw = a.unk || b.unk, a.fbOpen || b.fbOpen, a.gated || b.gated, a.raw || b.raw
 	o.fb = append(slices.Clip(a.fb), b.fb...)
-	o.ignored = append(slices.Clip(a.ignored), b.ignored...)
 	if o.cmp == nil {
 		o.cmp = b.cmp
 	}
@@ -177,7 +172,6 @@ func (a *class) key() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%d%t%t%t%t%t%t%t%t%t%t%t%t%v%t%t%v%t%t%t", a.t, a.handle, a.handles, a.links, a.cand, a.linked, a.num, a.scalar,
 		a.cmpElem, a.fbElem, a.empty, a.unk, a.raw, a.lit, a.bare, a.gated, a.fb, a.fbOpen, a.cmp != nil, a.fields != nil)
-	fmt.Fprintf(&sb, "%v", a.ignored)
 	for i := range a.cmp {
 		sb.WriteString("<" + a.cmp[i].key() + ">")
 	}
@@ -213,8 +207,8 @@ type formsState struct {
 	on, record bool
 	// gate is set when a resource is read since it was last cleared.
 	gate bool
-	// bare are the refs that read a field that may be left out, a bare field
-	// or one at a key known_but ignores, since it was last cleared.
+	// bare are the refs that read a field that may be left out, since it was
+	// last cleared.
 	bare map[string]bool
 	// libSite is the call, in the module, of the function of the library
 	// being checked: a form in the library is reported there.
@@ -275,9 +269,7 @@ func (c *checker) forms() []Problem {
 // guard makes certain a raw variable body passes, outside a negation, to a
 // builtin whose parameter there is a string, number or boolean, or to a test
 // of one of these types that is the expression itself: a raw value that is
-// one is not the null of an unknown element. A value of known_but asserted an
-// array by is_array, the expression itself, lacks no element: only its
-// members may lack theirs.
+// one is not the null of an unknown element.
 //
 //nolint:gocyclo // a walk of the calls of each expression of a body
 func guard(vars env, body ast.Body) {
@@ -299,10 +291,6 @@ func guard(vars env, body ast.Body) {
 					case !ok || b.cl == nil:
 					case b.cl.raw && b.cl.t == partial && (scalarParam(decl, i) || typeTest):
 						b.cl = &class{t: certain, scalar: true}
-						vars[x] = b
-					case top && op == "is_array" && len(b.cl.ignored) > 0 && b.cl.t == certain && b.cl.elem == nil:
-						e := *b.cl
-						b.cl = &class{t: certain, elem: &e}
 						vars[x] = b
 					}
 				case ast.Call:
@@ -362,8 +350,7 @@ func elemOf(d *class) class {
 	case d.elem != nil:
 		return *d.elem
 	}
-	// a member of the value of known_but lacks what it lacks
-	return class{t: d.t, unk: d.unk, raw: d.raw, ignored: d.ignored}
+	return class{t: d.t, unk: d.unk, raw: d.raw}
 }
 
 // keyOf is what a key of d holds.
@@ -515,7 +502,7 @@ func (c *checker) formCompare(e *ast.Expr, op string, a, b class) {
 		if a.empty {
 			x = b
 		}
-		ok := !x.bad() && !x.handles && !x.bare && len(x.ignored) == 0
+		ok := !x.bad() && !x.handles && !x.bare
 		c.reject("eqempty", at, text, ok, "a term that may lack its unknown members compared to null or an "+
 			"empty collection: ask dd.absent(…), or compare dd.value(…) or dd.keys(…)")
 		return
@@ -577,7 +564,7 @@ func (c *checker) formNot(vars env, e *ast.Expr) {
 			ok = ok && !x.by(func(f *class) bool {
 				// a function is checked with what it is passed: one that reads
 				// a field that may be left out is gated
-				return f.bad() || f.links || (f.handles && f.t == partial) || !isFn && (len(f.ignored) > 0 || eq && f.bare)
+				return f.bad() || f.links || (f.handles && f.t == partial) || !isFn && eq && f.bare
 			})
 		}
 		if isFn {
@@ -739,10 +726,6 @@ func (c *checker) clsComp(outer env, body ast.Body, heads ...*ast.Term) class {
 					if call, ok := sym.Value.(ast.Call); ok && len(call) >= 3 {
 						d := c.cls(vars, call[len(call)-1])
 						o = joinElem(o, class{t: d.t, unk: d.unk})
-						if len(d.ignored) > 0 {
-							// over a domain that may lack members
-							o.t = partial
-						}
 					}
 				}
 			}
@@ -1007,18 +990,9 @@ func (c *checker) clsSteps(vars env, b class, ref ast.Ref, from int) class {
 			// a member of a built collection, by its key or index
 			c.clsStep(vars, s, &b)
 			b = *b.elem
-		case len(b.ignored) > 0 && isStringTerm(s):
-			// an object under the value of known_but lacks the unknown members
-			// at the keys it ignores, and one of them may be left out
-			ign := b.ignored
-			b = class{t: certain, ignored: ign}
-			if slices.Contains(ign, strings.ToLower(string(s.Value.(ast.String)))) {
-				b = class{t: partial}
-				c.fs.readBare(at)
-			}
 		default:
 			c.clsStep(vars, s, &b)
-			b = class{t: b.t, unk: b.unk, raw: b.raw, ignored: b.ignored}
+			b = class{t: b.t, unk: b.unk, raw: b.raw}
 		}
 	}
 	return b
@@ -1047,7 +1021,7 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 			return class{t: certain, links: true}
 		case !ruleAPI[name]:
 			c.rejectCode(codePayload, "api", term.Location, term.String(), false, fmt.Sprintf("%s is not a function a rule calls: "+
-				"ask value, absent, keys, known_but, fields, starts_with, ends_with, present, instances or links, each undefined "+
+				"ask value, absent, keys, fields, starts_with, ends_with, present, instances or links, each undefined "+
 				"unless it knows", name))
 			return class{unk: true}
 		case name == fieldsFunction:
@@ -1064,16 +1038,6 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 			return class{t: certain, fields: fs}
 		case name == startsFunction || name == endsFunction || name == absentFunction || name == presentFunction:
 			return class{t: certain, scalar: true}
-		case name == knownButFunction:
-			// certain but for the unknown members at the keys it ignores
-			ns, ok := stringsOf(c.cls(vars, call[len(call)-1]).lit)
-			if !ok || len(ns) == 0 {
-				return class{t: partial}
-			}
-			for i := range ns {
-				ns[i] = strings.ToLower(ns[i])
-			}
-			return class{t: certain, ignored: ns}
 		case certainScoped[name]:
 			return class{t: certain}
 		}
@@ -1175,13 +1139,6 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 				c.fs.gate = true
 			}
 			return join(f, args[2])
-		}
-		if k, ok := call[2].Value.(ast.String); ok && len(o.ignored) > 0 && !o.bad() {
-			// a key known_but does not ignore is not left out
-			ign := slices.Contains(o.ignored, strings.ToLower(string(k)))
-			c.reject("objget", term.Location, term.String(), !ign, "object.get of a key at which known_but leaves out an "+
-				"unknown member gives the default for it")
-			return join(class{t: certain, ignored: o.ignored}, args[2])
 		}
 		c.reject("objget", term.Location, term.String(), !o.unsure() && !o.handle && !o.handles, "object.get over a value that may "+
 			"lack its unknown members gives the default for them: read the field with dd.value(…)")

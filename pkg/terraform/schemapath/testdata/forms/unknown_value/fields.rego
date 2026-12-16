@@ -59,26 +59,3 @@ results contains result if {
 	object.get(private, "acl", false) == false # want: unknown_value
 	result := dd_output.format(b, ["acl"], null)
 }
-
-# known_but leaves out an unknown member at a key it ignores: a read of that
-# key, or a form over the whole value, concludes from what it lacks.
-results contains result if {
-	some b in input.resources.aws_s3_bucket
-	tags := dd.known_but(b, "attrs", ["tags"], {"env"})
-	object.get(tags, "env", null) == null # want: unknown_value
-	not tags.env # want: unknown_value
-	count(tags) == 0 # want: unknown_value
-	tags == {} # want: unknown_value
-	result := dd_output.format(b, ["tags"], null)
-}
-
-# An object reached by iterating the value of known_but lacks the unknown
-# members at the keys it ignores too.
-results contains result if {
-	some b in input.resources.aws_s3_bucket
-	tags := dd.known_but(b, "attrs", ["tags"], {"env"})
-	some _, sub in tags
-	object.get(sub, "env", null) == null # want: unknown_value
-	count(sub) == 0 # want: unknown_value
-	result := dd_output.format(b, ["tags"], null)
-}

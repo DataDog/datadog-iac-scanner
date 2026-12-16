@@ -48,10 +48,6 @@ func init() { //nolint:gochecknoinits // registration must precede every compile
 	register("datadog_scoped_keys", read, func(args []*ast.Term) *ast.Term {
 		return keys(args[0], args[1], args[2], args[3])
 	})
-	register("datadog_scoped_known_but", types.NewFunction(types.Args(types.A, types.A, types.A, types.A, types.A), types.A),
-		func(args []*ast.Term) *ast.Term {
-			return knownBut(args[0], args[1], args[2], args[3], args[4])
-		})
 	affix := types.NewFunction(types.Args(types.A, types.A, types.A, types.A, types.A), types.A)
 	for _, b := range []struct {
 		name  string
@@ -132,7 +128,6 @@ var builtinOf = map[string]struct {
 	"data.datadog.scoped.state":       {ast.Ref{ast.VarTerm("datadog_scoped_state")}, 3},
 	"data.datadog.scoped.absent":      {ast.Ref{ast.VarTerm("datadog_scoped_absent")}, 3},
 	"data.datadog.scoped.keys":        {ast.Ref{ast.VarTerm("datadog_scoped_keys")}, 3},
-	"data.datadog.scoped.known_but":   {ast.Ref{ast.VarTerm("datadog_scoped_known_but")}, 4},
 	"data.datadog.scoped.starts_with": {ast.Ref{ast.VarTerm("datadog_scoped_starts_with")}, 4},
 	"data.datadog.scoped.ends_with":   {ast.Ref{ast.VarTerm("datadog_scoped_ends_with")}, 4},
 }
@@ -307,82 +302,6 @@ func keys(r, space, path, incompleteTypes *ast.Term) *ast.Term {
 		return nil
 	}
 	return ast.NewTerm(out)
-}
-
-// knownBut is the value at path in space of r, as value answers it, but for
-// the members of an object under it at a key of ignored, a set of lower-case
-// strings compared case-insensitively, that are unknown: it leaves those out,
-// and is nil, for undefined, when any other value under path is unknown.
-func knownBut(r, space, path, ignored, incompleteTypes *ast.Term) *ast.Term {
-	if !typed(r, incompleteTypes) || unknownAbove(r, space, path) || representativeAt(r, space, path) ||
-		countsRepresentative(r, space, path) {
-		return nil
-	}
-	ign, ok := ignored.Value.(ast.Set)
-	v := node(get(r, space), path)
-	if !ok || v == nil || isNull(v) {
-		return nil
-	}
-	m, _ := maskAt(r, space, path)
-	return withoutUnknown(v, m, ign)
-}
-
-// withoutUnknown is v with the unknown members its mask m names at a key of
-// ign left out, and nil when m names another unknown value under v.
-//
-//nolint:gocyclo // a walk of an object and an array with their masks
-func withoutUnknown(v, m *ast.Term, ign ast.Set) *ast.Term {
-	switch {
-	case m == nil:
-		return v
-	case isTrue(m.Value):
-		return nil
-	}
-	switch x := v.Value.(type) {
-	case ast.Object:
-		out := ast.NewObject()
-		mo, _ := m.Value.(ast.Object)
-		ok := true
-		if mo != nil {
-			mo.Foreach(func(k, km *ast.Term) {
-				if s, isStr := k.Value.(ast.String); isTrue(km.Value) && (!isStr || !ign.Contains(ast.StringTerm(strings.ToLower(string(s))))) {
-					ok = false
-				}
-			})
-		}
-		x.Foreach(func(k, e *ast.Term) {
-			var em *ast.Term
-			if mo != nil {
-				em = mo.Get(k)
-			}
-			if w := withoutUnknown(e, em, ign); w != nil {
-				out.Insert(k, w)
-			} else {
-				ok = false
-			}
-		})
-		if !ok {
-			return nil
-		}
-		return ast.NewTerm(out)
-	case *ast.Array:
-		ma, _ := m.Value.(*ast.Array)
-		elems := make([]*ast.Term, x.Len())
-		for i := range x.Len() {
-			var em *ast.Term
-			if ma != nil && i < ma.Len() {
-				em = ma.Elem(i)
-			}
-			if elems[i] = withoutUnknown(x.Elem(i), em, ign); elems[i] == nil {
-				return nil
-			}
-		}
-		return ast.ArrayTerm(elems...)
-	}
-	if holdsTrue(m.Value) {
-		return nil
-	}
-	return v
 }
 
 // withAffix is true when the value at path is a string that has s, false when
