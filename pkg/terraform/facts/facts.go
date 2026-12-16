@@ -501,7 +501,7 @@ const (
 )
 
 // holds reports whether the conditions of r hold for obj: unknown when a
-// sibling is unknown, or Computed and omitted.
+// sibling is unknown or holds an unknown value, or is Computed and omitted.
 func (r *Row) holds(obj cty.Value) int {
 	for _, c := range r.when {
 		s := cty.DynamicVal
@@ -509,7 +509,7 @@ func (r *Row) holds(obj cty.Value) int {
 			s = obj.GetAttr(c.name)
 		}
 		switch {
-		case !s.IsKnown() || s.IsNull() && c.computed:
+		case !s.IsWhollyKnown() || s.IsNull() && c.computed:
 			return unknownCondition
 		case s.IsNull() || s.Equals(c.value).False():
 			return notHolding
