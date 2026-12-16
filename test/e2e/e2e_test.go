@@ -666,32 +666,43 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 
 // Test_E2EFailedChartWithSelectedPackagedDependency checks that a chart's render failure makes
 // the inventory partial when only-paths selects its packaged dependency, or a template inside
-// it, which the walk lists not.
+// it, which the walk lists not, unless ignore-paths excludes the archive.
 func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
 	rules := planDirRules(t)
-	repo := t.TempDir()
-	for p, content := range map[string]string{
-		"web/Chart.yaml":            "apiVersion: v2\nname: web\nversion: 0.1.0\n",
-		"web/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
-		"web/charts/dep-0.1.0.tgz": string(packChart(t, map[string]string{
-			"dep/Chart.yaml":        "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
-			"dep/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
-		})),
-	} {
-		require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
-	}
-	for name, only := range map[string]string{
-		"archive selected":        "web/charts/dep-0.1.0.tgz",
-		"archive member selected": "**/templates/cm.yaml",
+	const chart = "apiVersion: v2\nname: web\nversion: 0.1.0\n"
+	const aliased = chart + "dependencies:\n- name: dep\n  version: 0.1.0\n  alias: cache\n"
+	for name, tc := range map[string]struct {
+		chart, only, ignore string
+		status              string
+		unresolved          int
+	}{
+		"archive selected":          {chart: chart, only: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
+		"archive member selected":   {chart: chart, only: "**/templates/cm.yaml", status: "partial", unresolved: 1},
+		"aliased member selected":   {chart: aliased, only: "web/charts/cache/templates/*.yaml", status: "partial", unresolved: 1},
+		"member of ignored archive": {chart: chart, only: "web/charts/dep/templates/cm.yaml", ignore: "web/charts/dep-0.1.0.tgz", status: "complete"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			repo := t.TempDir()
+			for p, content := range map[string]string{
+				"web/Chart.yaml":            tc.chart,
+				"web/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
+				"web/charts/dep-0.1.0.tgz": string(packChart(t, map[string]string{
+					"dep/Chart.yaml":        "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
+					"dep/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+				})),
+			} {
+				require.NoError(t, os.MkdirAll(filepath.Join(repo, filepath.Dir(p)), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(repo, filepath.FromSlash(p)), []byte(content), 0o600))
+			}
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
 			params.Path = []string{repo}
 			params.RepoPath = repo
 			params.OutputPath = t.TempDir()
 			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
-			params.Config.OnlyPaths = []string{filepath.Join(repo, only)}
+			params.Config.OnlyPaths = []string{filepath.Join(repo, tc.only)}
+			if tc.ignore != "" {
+				params.Config.IgnorePaths = []string{filepath.Join(repo, tc.ignore)}
+			}
 			params.Platform = []string{"kubernetes"}
 			params.FlagEvaluator = featureflags.NewLocalEvaluator()
 			params.SCIInfo = model.SCIInfo{
@@ -703,8 +714,8 @@ func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
 			require.NoError(t, err)
 			var inv inventory.Inventory
 			require.NoError(t, json.Unmarshal(data, &inv))
-			require.Equal(t, "partial", inv.Status)
-			require.Len(t, inv.UnresolvedSources, 1)
+			require.Equal(t, tc.status, inv.Status)
+			require.Len(t, inv.UnresolvedSources, tc.unresolved)
 		})
 	}
 }

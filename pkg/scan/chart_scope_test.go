@@ -11,7 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An archive member is named at the path it renders at; one escaping the charts folder is skipped.
+// An archive member is named at the path it renders at, under each alias of its chart; one
+// escaping the charts folder is skipped.
 func TestArchiveMembers(t *testing.T) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -31,6 +32,12 @@ func TestArchiveMembers(t *testing.T) {
 	require.Equal(t, []string{
 		filepath.Join(chartsDir, "dep", "Chart.yaml"),
 		filepath.Join(chartsDir, "dep", "templates", "cm.yaml"),
-	}, archiveMembers(archive, chartsDir))
-	require.Empty(t, archiveMembers(filepath.Join(chartsDir, "missing.tgz"), chartsDir))
+	}, archiveMembers(archive, chartsDir, nil))
+	require.Equal(t, []string{
+		filepath.Join(chartsDir, "cache", "Chart.yaml"),
+		filepath.Join(chartsDir, "queue", "Chart.yaml"),
+		filepath.Join(chartsDir, "cache", "templates", "cm.yaml"),
+		filepath.Join(chartsDir, "queue", "templates", "cm.yaml"),
+	}, archiveMembers(archive, chartsDir, map[string][]string{"dep": {"cache", "queue"}}), "aliases")
+	require.Empty(t, archiveMembers(filepath.Join(chartsDir, "missing.tgz"), chartsDir, nil))
 }
