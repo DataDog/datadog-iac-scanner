@@ -114,7 +114,7 @@ func (c *Inspector) prepareResultsRule(ctx context.Context, files model.FileMeta
 	}
 	defer func() { c.collectUnits = nil }()
 	// No legacy rule reads the documents: the units alone are prepared.
-	roots := c.newScopedRoots(files)
+	roots := c.newScopedRoots(files, nil)
 	_, plans := c.inspectPlanUnits(ctx, "", files, c.planRoots(roots))
 	c.inspectScopedConfigs(ctx, "", roots, nil, plans)
 	if err := ctx.Err(); err != nil {

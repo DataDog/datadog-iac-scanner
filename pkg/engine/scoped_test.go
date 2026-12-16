@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/DataDog/datadog-iac-scanner/test"
 )
 
@@ -305,4 +307,28 @@ results contains {"id": id, "path": ["self"]} if {
 				"broken:7: rego_type_error: undefined function data.datadog.scoped.nope")
 		})
 	}
+}
+
+// TestPlanRootsReadScanSources reads the configuration a plan merges with
+// from the contents SetScanFiles took, while the call that inspects that
+// configuration releases it.
+func TestPlanRootsReadScanSources(t *testing.T) {
+	const src = `resource "a" "b" {}`
+	f := &model.FileMetadata{FilePath: "/r/main.tf", Kind: model.KindTerraform, OriginalData: src}
+	c := &Inspector{}
+	c.SetScanFiles(model.FileMetadatas{f, {FilePath: "/r/plan.json", Kind: model.KindTerraformPlan}})
+	// An empty file system: the content comes from the snapshot or nowhere.
+	mem := vfs.NewMemFS(nil)
+	fs := &scannedFileFS{Wrapper: vfs.Wrapper{FS: mem}, byPath: map[string]*model.FileMetadata{vfs.AbsOrClean(mem, f.FilePath): f}, sources: c.scanSources}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		assert.False(t, dirHasModuleCall([]*model.FileMetadata{f}, c.scanSources))
+		b, err := fs.ReadFile(f.FilePath)
+		assert.NoError(t, err)
+		assert.Equal(t, src, string(b))
+	}()
+	go func() { defer wg.Done(); f.ReleasePostEvalData() }()
+	wg.Wait()
 }

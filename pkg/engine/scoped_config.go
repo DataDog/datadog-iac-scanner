@@ -69,19 +69,32 @@ type scopedRoots struct {
 	// its key by its slash path.
 	byDeclares map[string][]string
 	declaredAt map[string]declaredRoot
+	// sources are the contents of the files, by file, when they are not
+	// read from the files themselves (sourceOf).
+	sources map[*model.FileMetadata]string
+}
+
+// sourceOf is the content of f: its entry in sources, or its own when sources
+// is nil.
+func sourceOf(sources map[*model.FileMetadata]string, f *model.FileMetadata) string {
+	if sources != nil {
+		return sources[f]
+	}
+	return f.OriginalData
 }
 
 // declaredRoot is a root module directory and the declaresKey of what it
 // declares.
 type declaredRoot struct{ dir, key string }
 
-// newScopedRoots returns the configuration files of files; their roots are
-// found when first asked for.
-func (c *Inspector) newScopedRoots(files model.FileMetadatas) *scopedRoots {
+// newScopedRoots returns the configuration files of files, whose contents are
+// sources, or their own when it is nil; their roots are found when first
+// asked for.
+func (c *Inspector) newScopedRoots(files model.FileMetadatas, sources map[*model.FileMetadata]string) *scopedRoots {
 	byPath := map[string]*model.FileMetadata{}
 	r := &scopedRoots{
-		byPath: byPath, byDir: map[string][]*model.FileMetadata{},
-		dirs: map[string]bool{}, fsys: &scannedFileFS{Wrapper: vfs.Wrapper{FS: vfs.NewMemo(c.fsys)}, byPath: byPath}, files: files,
+		byPath: byPath, byDir: map[string][]*model.FileMetadata{}, dirs: map[string]bool{}, files: files, sources: sources,
+		fsys: &scannedFileFS{Wrapper: vfs.Wrapper{FS: vfs.NewMemo(c.fsys)}, byPath: byPath, sources: sources},
 	}
 	for _, file := range files {
 		if file.Kind != model.KindTerraform || !tfpath.IsConfig(file.FilePath) {
@@ -112,7 +125,7 @@ func (r *scopedRoots) find(ctx context.Context, c *Inspector) []string {
 		calls := make([][]string, len(dirList))
 		_ = utils.ForEach(ctx, dirList, utils.PoolOptions{Workers: c.numWorkers, CPUBound: true},
 			func(_ context.Context, dir string, i int) error {
-				if !dirHasModuleCall(r.byDir[dir]) {
+				if !dirHasModuleCall(r.byDir[dir], r.sources) {
 					return nil
 				}
 				calls[i] = tfeval.CalledModuleDirs(dir, r.modules, r.fsys)
@@ -261,7 +274,7 @@ func (c *Inspector) inspectConfigUnit(
 	// The fixes of the unit parse each of its files once.
 	files := config.NewFiles(func(name string) ([]byte, bool) {
 		if file := byPath[name]; file != nil {
-			return []byte(file.OriginalData), true
+			return []byte(sourceOf(roots.sources, file)), true
 		}
 		return nil, false
 	})
@@ -343,7 +356,8 @@ func (c *Inspector) inventoryKey(scope, addr string) string {
 // memory, avoiding a second disk read and duplicate caching in vfs.Memo.
 type scannedFileFS struct {
 	vfs.Wrapper
-	byPath map[string]*model.FileMetadata
+	byPath  map[string]*model.FileMetadata
+	sources map[*model.FileMetadata]string
 }
 
 func (s *scannedFileFS) ReadFile(name string) ([]byte, error) {
@@ -351,8 +365,10 @@ func (s *scannedFileFS) ReadFile(name string) ([]byte, error) {
 	if err != nil {
 		path = filepath.Clean(name)
 	}
-	if f := s.byPath[path]; f != nil && f.OriginalData != "" {
-		return []byte(f.OriginalData), nil
+	if f := s.byPath[path]; f != nil {
+		if src := sourceOf(s.sources, f); src != "" {
+			return []byte(src), nil
+		}
 	}
 	return s.FS.ReadFile(name)
 }
@@ -360,12 +376,12 @@ func (s *scannedFileFS) ReadFile(name string) ([]byte, error) {
 // dirHasModuleCall reports whether a file of a directory may call a module. It
 // fails closed: any mention of "module", wherever HCL places the block, a JSON
 // configuration, or a file whose content is not loaded counts as a call.
-func dirHasModuleCall(files []*model.FileMetadata) bool {
+func dirHasModuleCall(files []*model.FileMetadata, sources map[*model.FileMetadata]string) bool {
 	if len(files) == 0 {
 		return true
 	}
 	for _, f := range files {
-		if tfpath.IsJSONConfig(f.FilePath) || f.OriginalData == "" || strings.Contains(f.OriginalData, "module") {
+		if src := sourceOf(sources, f); tfpath.IsJSONConfig(f.FilePath) || src == "" || strings.Contains(src, "module") {
 			return true
 		}
 	}
