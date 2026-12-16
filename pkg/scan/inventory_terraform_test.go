@@ -526,6 +526,23 @@ func TestInventoryTerraformUnresolvedModuleInExcludedRoot(t *testing.T) {
 	require.Empty(t, inv.UnresolvedSources)
 }
 
+// An excluded file of an in-scope root is context: its module calls are still resolved, so their
+// failures make the inventory partial.
+func TestInventoryTerraformUnresolvedModuleInExcludedFileOfInScopeRoot(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"app/main.tf":   "resource \"aws_s3_bucket\" \"b\" {}\n",
+		"app/legacy.tf": "module \"missing\" {\n  source  = \"terraform-aws-modules/missing/aws\"\n  version = \"1.0.0\"\n}\n",
+	})
+	params := terraformParams(root)
+	params.TerraformModules = TerraformModulesOn
+	params.NetworkIsolation = true
+	params.Config.IgnorePaths = []string{filepath.Join(root, "app", "legacy.tf")}
+
+	inv := scanInventory(t, params)
+	require.Equal(t, inventory.StatusPartial, inv.Status)
+	require.Len(t, inv.UnresolvedSources, 1)
+}
+
 func TestInventoryFailsWhenResourcesMayBeMissing(t *testing.T) {
 	inventoryPath := filepath.Join(t.TempDir(), "inventory.json")
 	c := &Client{ScanParams: &Parameters{InventoryPath: inventoryPath}}

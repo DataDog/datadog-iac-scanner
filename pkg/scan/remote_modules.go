@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -88,6 +89,7 @@ func (c *Client) resolveTerraformModulesForScan(
 	if err != nil {
 		return terraformModuleSetup{}, err
 	}
+	moduleDiscoveryPaths = c.inScopeFolders(moduleDiscoveryPaths)
 	resolveCtx, cancel := c.moduleResolutionContext(ctx)
 	defer cancel()
 
@@ -116,7 +118,7 @@ func (c *Client) resolveTerraformModulesForScan(
 			Msg("Terraform module excluded by resource budget")
 	}
 	logModuleResolutionFailures(&contextLogger, result.Failures)
-	c.inventory.noteModuleFailures(c.inScopeModuleFailures(result.Failures))
+	c.inventory.noteModuleFailures(result.Failures)
 	if len(result.ScanPaths) > 0 {
 		contextLogger.Info().Msgf("Adding %d remote module file(s) to scan", len(result.ScanPaths))
 	}
@@ -405,10 +407,17 @@ func platformsIncludeTerraform(platforms []string) bool {
 	return false
 }
 
-// inScopeModuleFailures drops the failures of module calls in repository files the global
-// path filters exclude. A call in a fetched module, wherever its cache is, is kept.
-func (c *Client) inScopeModuleFailures(failures []modulegraph.ResolutionFailure) []modulegraph.ResolutionFailure {
-	return slices.DeleteFunc(slices.Clone(failures), func(f modulegraph.ResolutionFailure) bool {
-		return f.CallerPackageRoot == "" && c.excluded(f.CallerFile)
-	})
+// inScopeFolders keeps the files of the folders holding a file the global path filters keep: a
+// folder of excluded files is not evaluated, so its module calls are not resolved.
+func (c *Client) inScopeFolders(files []string) []string {
+	if c.outOfScope == nil {
+		return files
+	}
+	live := make(map[string]bool)
+	for _, f := range files {
+		if !c.excluded(f) {
+			live[filepath.Dir(f)] = true
+		}
+	}
+	return slices.DeleteFunc(files, func(f string) bool { return !live[filepath.Dir(f)] })
 }
