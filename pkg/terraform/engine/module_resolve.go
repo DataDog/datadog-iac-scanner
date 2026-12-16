@@ -592,6 +592,7 @@ func (o *Orchestrator) resolveModulesSafely(
 	externalModuleFile := o.IsExternalPath
 	lookup := o.buildModuleProvenanceLookup()
 	inv = o.newTerraformInventory(sink, repoPath, lookup, externalModuleFile, occurrences)
+	files = withoutExcludedRoots(ctx, files, repoPath, fsys, resolver, o.excluded)
 	return resolveModuleDocuments(
 		ctx, files, repoPath, resolver, targets, lookup, o.mergeAllow, fsys,
 		externalModuleFile, inv, o.rootVars,

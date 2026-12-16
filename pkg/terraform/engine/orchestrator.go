@@ -37,6 +37,8 @@ type Orchestrator struct {
 	addressRegistry *registry.AddressRegistry
 	mapperOnce      sync.Once
 	mapper          *planmap.Mapper
+	// excluded reports a file the scan's global path filters exclude; nil excludes none.
+	excluded func(path string) bool
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -61,6 +63,12 @@ func (o *Orchestrator) SetExternalModulePaths(paths []string) {
 		roots[filepath.Clean(p)] = true
 	}
 	o.externalPathRoots = roots
+}
+
+// SetExcluded sets the files the scan's global path filters exclude. A folder of only such files
+// that no other folder reaches is not evaluated, nor are its module calls.
+func (o *Orchestrator) SetExcluded(excluded func(path string) bool) {
+	o.excluded = excluded
 }
 
 // SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.

@@ -1850,9 +1850,10 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 // Every file is still parsed and evaluated: the filters only drop findings. A plan
 // finding in the plan directory is kept unless it maps to excluded HCL.
 func (c *Inspector) reportedFileExcluded(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) bool {
-	// A Terragrunt unit's finding is matched on the file it is reported on alone.
+	// A Terragrunt unit calls the module whose files it reports on, so, as for a Terraform caller,
+	// its finding is dropped when the unit or the file it is reported on is excluded.
 	if file.TerragruntTranslation != nil && v.FileName != "" && v.FileName != file.FilePath {
-		return c.pathFilter != nil && c.pathFilter.ExcludesAny(v.FileName)
+		return (c.pathFilter != nil && c.pathFilter.ExcludesAny(v.FileName)) || c.globalPathExcluded(file.FilePath)
 	}
 	if c.globalFilter == nil {
 		return false

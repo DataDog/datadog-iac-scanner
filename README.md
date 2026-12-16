@@ -102,6 +102,8 @@ iac:
 
 `only-paths` and `ignore-paths` filter findings, not files: every file is still parsed, so the files they exclude still provide values and modules to the files in scope. They are not counted in the scan statistics or listed in the inventory, and their parse failures are not reported. A finding in a Terraform plan mapped to its HCL source is filtered by that source.
 
+A Terraform module's findings and inventory resources are kept when both the module's file and the root that calls it are in scope; a Terragrunt unit is such a caller. A folder whose Terraform files are all excluded is not evaluated, unless an in-scope folder calls it: a module that only excluded folders call is evaluated on its own, as if they were not there.
+
 A Helm chart that fails to render marks the inventory partial unless `ignore-paths` excludes the chart's folder: the files it would have rendered are unknown, so `only-paths` does not hide the failure.
 
 Terraform plans under the directory given to `--plan-dir` are always analyzed, even when `.gitignore` excludes them, and their findings not mapped to HCL are always reported.

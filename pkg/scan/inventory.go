@@ -90,18 +90,24 @@ func (run *inventoryRun) sink(outOfScope func(...string) bool) engine.InventoryS
 	if outOfScope == nil {
 		return run.collector
 	}
-	return &scopedSink{InventorySink: run.collector, outOfScope: outOfScope}
+	return &scopedSink{InventorySink: run.collector, outOfScope: outOfScope, external: run.isExternal}
 }
 
-// scopedSink drops the Terraform resources the configuration's path filters exclude.
+// scopedSink drops the Terraform resources the configuration's path filters exclude, by the rule
+// their findings follow: the file declaring a resource, unless a fetched module's, and the root
+// call site reaching it must both be in scope.
 type scopedSink struct {
 	engine.InventorySink
 	outOfScope func(...string) bool
+	external   func(string) bool
 }
 
 func (s *scopedSink) AddResource(r *inventory.Resource) {
-	if r.Platform == platforms.Terraform && s.outOfScope(r.File) && (r.CallSiteFile == "" || s.outOfScope(r.CallSiteFile)) {
-		return
+	if r.Platform == platforms.Terraform {
+		fileOut := !s.external(r.File) && s.outOfScope(r.File)
+		if fileOut || (r.CallSiteFile != "" && s.outOfScope(r.CallSiteFile)) {
+			return
+		}
 	}
 	s.InventorySink.AddResource(r)
 }

@@ -181,8 +181,8 @@ func TestTerragruntRulePathFiltersMatchTheReportedFile(t *testing.T) {
 }
 
 // The scan's global path filters drop a finding reported on a file they exclude
-// (Terraform still reads it); the unit's own findings and a scan without
-// filters are unaffected.
+// (Terraform still reads it), and every finding of a unit they exclude, as for a
+// Terraform caller; a scan without filters is unaffected.
 func TestTerragruntGlobalPathFiltersMatchTheReportedFile(t *testing.T) {
 	const unit = "terraform {\n  source = \"../modules/bucket\"\n}\ninputs = {\n  acl = \"public-read\"\n}\n"
 	for _, tc := range []struct {
@@ -195,6 +195,9 @@ func TestTerragruntGlobalPathFiltersMatchTheReportedFile(t *testing.T) {
 		{"ignore another file", "acl = \"public-read\"\n", []string{"**/other.tfvars"}, nil, "terraform.tfvars"},
 		{"only the unit", "acl = \"public-read\"\n", nil, []string{"**/terragrunt.hcl"}, ""},
 		{"unit finding, ignore the tfvars", "", []string{"**/terraform.tfvars"}, nil, "terragrunt.hcl"},
+		{"ignore the unit", "acl = \"public-read\"\n", []string{"**/terragrunt.hcl"}, nil, ""},
+		{"only the tfvars, unit out of scope", "acl = \"public-read\"\n", nil, []string{"**/terraform.tfvars"}, ""},
+		{"only the unit's folder", "acl = \"public-read\"\n", nil, []string{"live/prod"}, "terraform.tfvars"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -212,7 +215,10 @@ func TestTerragruntGlobalPathFiltersMatchTheReportedFile(t *testing.T) {
 			}
 			filter, err := provider.ExpandPathFilter(abs(tc.ignore), abs(tc.only))
 			require.NoError(t, err)
-			_, vulns := tgScanUnitWith(t, root, unitPath, func(ins *Inspector) { ins.SetPathFilter(filter) })
+			_, vulns := tgScanUnitWith(t, root, unitPath, func(ins *Inspector) {
+				ins.SetPathFilter(filter)
+				ins.SetGlobalPathFilter(filter)
+			})
 			if tc.want == "" {
 				require.Empty(t, vulns)
 				return
