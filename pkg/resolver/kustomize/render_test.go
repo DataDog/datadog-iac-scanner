@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -1149,7 +1150,7 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	r.mapHook = func(name string) {
 		if name == "boom" {
-			panic("mapping defect")
+			panic("CANARY " + name)
 		}
 	}
 	res, err := r.Render(context.Background(), filepath.Join(dir, "boom"), nil)
@@ -1157,6 +1158,9 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 	if res != nil || !errors.As(err, &re) || re.Reason != ReasonPanic {
 		t.Fatalf("got a result: %t, error %v", res != nil, err)
 	}
+	// The panic's value, which may come from the input, is not kept.
+	require.Equal(t, "string", re.Cause)
+	require.Contains(t, string(re.Stack), "mapRecovered")
 	if r.SafetyNetTripped() {
 		t.Fatal("a mapping panic tripped the wall-clock safety net")
 	}
@@ -1442,6 +1446,49 @@ func TestRenderGeneratorTieFails(t *testing.T) {
 	if len(res.Documents) != 2 || res.MappingFailures != 2 {
 		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
 	}
+	require.Equal(t, []UnmappedObject{{Reason: UnmappedNoEntry}, {Reason: UnmappedNoEntry}}, res.Unmapped)
+}
+
+// TestRejectCollisionsRecordsUnmapped: two objects attributed to one source
+// document of a namespace are both unmapped, and say so.
+func TestRejectCollisionsRecordsUnmapped(t *testing.T) {
+	doc := func(name string) model.ResolvedHelm {
+		return model.ResolvedHelm{FileName: "a.yaml", SourceDocumentIndex: 0, Kustomize: &model.KustomizeAttribution{
+			Kind: "Service", RenderedName: name, RenderedNamespace: "ns", SourceName: "app",
+		}}
+	}
+	res := &Result{Documents: []model.ResolvedHelm{doc("app-1"), doc("app-2")}}
+	rejectCollisions(res)
+	require.Equal(t, 2, res.MappingFailures)
+	require.Equal(t, []UnmappedObject{
+		{Reason: UnmappedSharedDocument}, {Reason: UnmappedSharedDocument},
+	}, res.Unmapped)
+}
+
+// TestRenderErrorCauses: a cause names the fixed phrases an error holds, the
+// types of its chain and a file error's path, never its text; a panic's, its
+// type and only a runtime error's text.
+func TestRenderErrorCauses(t *testing.T) {
+	require.Empty(t, redactedCause(nil))
+	require.Equal(t, "loading KV pairs (*errors.errorString)",
+		redactedCause(errors.New("loading KV pairs: literal sources [SECRET]: invalid literal source SECRET")))
+	require.Equal(t, "out of bounds (*errors.errorString)", redactedCause(errors.New("options.index 3 is out of bounds for value SECRET")),
+		"a value Kustomize prints unquoted")
+	require.Equal(t, "(*errors.errorString)", redactedCause(errors.New("SECRET")), "no known phrase")
+	pathErr := fmt.Errorf("reading SECRET: %w", &fs.PathError{Op: "open", Path: "base/a.yaml", Err: fs.ErrNotExist})
+	require.Equal(t, "file does not exist (*fmt.wrapError, *fs.PathError, *errors.errorString): open base/a.yaml", redactedCause(pathErr))
+	long := redactedCause(fmt.Errorf("%w", &fs.PathError{Op: "open", Path: strings.Repeat("é", 300), Err: fs.ErrNotExist}))
+	require.True(t, strings.HasSuffix(long, "...") && len(long) <= maxCauseLen+3 && utf8.ValidString(long), long)
+
+	require.Equal(t, "string", panicCause("SECRET"))
+	require.Equal(t, "*errors.errorString", panicCause(errors.New("SECRET")))
+	var p any
+	func() {
+		defer func() { p = recover() }()
+		var m map[string]int
+		m["x"] = 1
+	}()
+	require.Equal(t, "runtime.plainError: assignment to entry in nil map", panicCause(p))
 }
 
 // TestRenderAffixSameKind maps every document of a file holding several of

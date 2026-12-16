@@ -59,21 +59,18 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	for _, root := range plan {
 		rel := renderRootPath(repo, root.Dir)
 		renderStart := time.Now()
-		res, resFiles, reads, skip := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope)
+		res, resFiles, reads, skip, failure := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope)
 		stats.renderNs += time.Since(renderStart)
 		if skip != "" {
 			reasons[skip]++
-			if skip == kustomize.ReasonPanic {
-				// A defect of the mapping, not of the repository: worth a warning.
-				contextLogger.Warn().Str("root", rel).Str("reason", skip).
-					Msg("Kustomize root not rendered; its files are scanned as written")
-			} else {
-				contextLogger.Debug().Msgf("Kustomize root '%s' not rendered: %s", rel, skip)
-			}
+			logUnrendered(ctx, rel, skip, failure)
 			consumed.unrendered(root)
 			continue
 		}
 		stats.rendered++
+		for _, u := range res.Unmapped {
+			contextLogger.Debug().Str("root", rel).Str("reason", u.Reason).Msg("Kustomize object not mapped to its source")
+		}
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
 		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth,
 			func(file string) (string, bool) { return scanPath(settings.RepoPath, repo, file) })
@@ -133,24 +130,43 @@ func kustomizeInputPaths(settings *provider.KustomizeSettings, chartRoots []stri
 }
 
 // renderPlannedRoot renders one planned root and returns its stored files plus
-// the files the render read; skip is the reason the root was not rendered.
+// the files the render read; skip is the reason the root was not rendered, and
+// failure the render's error when it failed.
 func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root kustomize.PlannedRoot, rel string,
-	listed map[string]string, scope *provider.PathFilter) (res kustomize.Result, files model.ResolvedFiles, reads []string, skip string) {
+	listed map[string]string, scope *provider.PathFilter) (res kustomize.Result, files model.ResolvedFiles, reads []string,
+	skip string, failure *kustomize.RenderError) {
 	if root.Skip != "" {
-		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip
+		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip, nil
 	}
 	r, err := renderer.Render(ctx, root.Dir, root.Closure)
 	if err != nil {
-		var re *kustomize.RenderError
-		reason := kustomize.ReasonRenderError
-		if errors.As(err, &re) {
-			reason = re.Reason
-		}
-		return kustomize.Result{}, model.ResolvedFiles{}, nil, reason
+		failure = &kustomize.RenderError{Reason: kustomize.ReasonRenderError}
+		errors.As(err, &failure)
+		return kustomize.Result{}, model.ResolvedFiles{}, nil, failure.Reason, failure
 	}
 	res = *r
 	files = rootFileList(&res, rel, listed, scope)
-	return res, files, r.Reads, ""
+	return res, files, r.Reads, "", nil
+}
+
+// logUnrendered logs why a root was not rendered: at debug, with its redacted
+// cause, but at warn for a panic, a defect of the mapping rather than of the
+// repository, whose stack goes to debug.
+func logUnrendered(ctx context.Context, rel, reason string, failure *kustomize.RenderError) {
+	contextLogger := logger.FromContext(ctx)
+	var cause string
+	if failure != nil {
+		cause = failure.Cause
+	}
+	if reason != kustomize.ReasonPanic {
+		contextLogger.Debug().Str("cause", cause).Msgf("Kustomize root '%s' not rendered: %s", rel, reason)
+		return
+	}
+	contextLogger.Warn().Str("root", rel).Str("reason", reason).Str("cause", cause).
+		Msg("Kustomize root not rendered; its files are scanned as written")
+	if failure != nil && len(failure.Stack) > 0 {
+		contextLogger.Debug().Str("root", rel).Str("stack", string(failure.Stack)).Msg("Kustomize mapping panic")
+	}
 }
 
 // setCallSiteCommands gives the documents reported in their root
