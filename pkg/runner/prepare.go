@@ -310,7 +310,8 @@ func resolveChart(
 		reportRenderFailure(ctx, services, kind, chartPath, err)
 		// A missing deploy-time value is not a file the IDE can push. Re-requesting
 		// the chart directory cannot supply it; the raw templates are still scanned.
-		if kind != model.KindHELM || !helmRenderNeedsNoFiles(err) {
+		// Nor is a chart ignore-paths excludes asked for: its failure is not reported.
+		if (kind != model.KindHELM || !helmRenderNeedsNoFiles(err)) && !services[0].chartOutOfScope(chartPath) {
 			src.chartFailed(chartPath)
 		}
 		return resolvedChart{}, false
