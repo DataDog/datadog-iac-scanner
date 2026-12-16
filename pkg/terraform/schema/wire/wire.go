@@ -10,6 +10,7 @@
 package wire
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -99,8 +100,10 @@ type NestedBlock struct {
 	Block   *Block `json:"block"`
 }
 
-// Digest returns the SHA-256 of the source files in dir. The generator records
-// it in the output, and the tests check that the output still matches.
+// Digest returns the SHA-256 of the source files in dir, with their line
+// endings as git stores them, so that a checkout that writes CRLF gives the
+// same. The generator records it in the output, and the tests check that the
+// output still matches.
 func Digest(dir string) (string, error) {
 	h := sha256.New()
 	for _, name := range sourceFiles {
@@ -108,6 +111,7 @@ func Digest(dir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 		h.Write(fmt.Appendf(nil, "%s %d\n", name, len(body)))
 		h.Write(body)
 	}
