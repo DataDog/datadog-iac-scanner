@@ -347,6 +347,13 @@ func commonPathLength(path1, path2 string) int {
 	return common
 }
 
+// Proximity is how close the directory dir is to near, another directory, both
+// slash paths: the root of a plan is the directory closest to the plan file of
+// those that match it equally (bestDirectory).
+func Proximity(dir, near string) int {
+	return commonPathLength(dir+"/_", near+"/_")
+}
+
 // cleanDir returns the directory portion of filePath, with backslashes normalized to forward
 // slashes and no trailing slash.
 func cleanDir(filePath string) string {
@@ -473,7 +480,7 @@ func (index *dirIndex) bestDirectory(module *ConfigModule, near string, download
 		c.foreign = len(registered) - c.matched
 		c.literals = literalsAgreeing(module, registered)
 		c.calls = callsAgreeing(module, registered)
-		c.proximity = commonPathLength(c.dir+"/_", near+"/_")
+		c.proximity = Proximity(c.dir, near)
 		ranked = append(ranked, c)
 	}
 	if len(ranked) == 0 {

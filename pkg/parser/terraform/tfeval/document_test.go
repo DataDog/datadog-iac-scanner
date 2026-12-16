@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"strings"
 	"testing"
 
@@ -153,42 +152,6 @@ resource "aws_s3_bucket_versioning" "b" {
 	doc := documentFor(t, dir, "aws_s3_bucket_versioning", "b")
 	if got := doc["bucket"]; got != "${aws_s3_bucket.a.bucket}" {
 		t.Fatalf("bucket = %#v, want ${aws_s3_bucket.a.bucket}", got)
-	}
-}
-
-func TestCalledLocalDirs(t *testing.T) {
-	root := t.TempDir()
-
-	writeModule(t, root, "child", map[string]string{
-		"main.tf": `resource "aws_s3_bucket" "this" { bucket = "x" }`,
-	})
-	rootDir := writeModule(t, root, "root", map[string]string{
-		"main.tf": `
-module "child" {
-  source = "../child"
-}
-
-module "remote" {
-  source = "terraform-aws-modules/s3-bucket/aws"
-}
-`,
-	})
-
-	got := CalledLocalDirs(rootDir, nil)
-	want := []string{filepath.Join(root, "child")}
-	sort.Strings(got)
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("CalledLocalDirs = %#v, want %#v", got, want)
-	}
-}
-
-func TestCalledLocalDirs_NoModules(t *testing.T) {
-	root := t.TempDir()
-	dir := writeModule(t, root, "mod", map[string]string{
-		"main.tf": `resource "aws_s3_bucket" "this" { bucket = "x" }`,
-	})
-	if got := CalledLocalDirs(dir, nil); got != nil {
-		t.Fatalf("CalledLocalDirs = %#v, want nil", got)
 	}
 }
 

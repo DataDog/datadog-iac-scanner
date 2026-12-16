@@ -22,6 +22,7 @@ import (
 
 const (
 	blockTypeVariable    = "variable"
+	blockTypeOutput      = "output"
 	blockTypeLifecycle   = "lifecycle"
 	blockTypeDynamic     = "dynamic"
 	blockTypeConnection  = "connection"
@@ -29,8 +30,8 @@ const (
 	metaArgDependsOn     = "depends_on"
 )
 
-// BlockOverride retains the declaration of a resource, data, module or
-// variable block and every matching override in application order. Effective
+// BlockOverride retains the declaration of a resource, data, module,
+// variable or output block and every matching override in application order. Effective
 // keeps the declaration's header and body range, and each effective argument
 // and nested block retains its own source range.
 type BlockOverride struct {
@@ -55,7 +56,7 @@ func (e *Evaluator) ResourceOverrides(ctx context.Context, dir string) []BlockOv
 }
 
 // Overrides returns every override of a scanned directory: resource and data
-// overrides first, then module and variable ones.
+// overrides first, then module, variable and output ones.
 func (e *Evaluator) Overrides(ctx context.Context, dir string) []BlockOverride {
 	parsed := e.parseDir(ctx, dir, "")
 	return slices.Concat(parsed.overrides, parsed.configOverrides)
@@ -106,12 +107,13 @@ type overrideBlockKey struct{ kind, typ, name string }
 type blockPosition struct{ body, block int }
 
 // overrideKey identifies the blocks an override file merges into: resources,
-// data sources, module calls and variables.
+// data sources, module calls, variables and outputs.
 func overrideKey(block *hclsyntax.Block) (overrideBlockKey, bool) {
 	switch {
 	case (block.Type == scheduledResource || block.Type == blockTypeData) && len(block.Labels) == 2:
 		return overrideBlockKey{block.Type, block.Labels[0], block.Labels[1]}, true
-	case (block.Type == blockTypeVariable || block.Type == blockTypeModule) && len(block.Labels) == 1:
+	case (block.Type == blockTypeVariable || block.Type == blockTypeOutput || block.Type == blockTypeModule) &&
+		len(block.Labels) == 1:
 		return overrideBlockKey{kind: block.Type, name: block.Labels[0]}, true
 	default:
 		return overrideBlockKey{}, false
@@ -139,11 +141,11 @@ func baseDeclarations(bodies []*hclsyntax.Body) map[overrideBlockKey]blockPositi
 // resolveOverrides receives bodies in configuration order, with overrides
 // last. Copy only the bodies and blocks an override changes, so directories
 // without applicable overrides keep their existing parse shape. It returns the
-// resource and data overrides apart from the module and variable ones.
+// resource and data overrides apart from the module, variable and output ones.
 //
 // As in Terraform, a module override replaces each argument it sets (source,
 // version, count, for_each, providers and the module's inputs) and cannot set
-// depends_on. A variable override replaces each argument it sets.
+// depends_on. A variable or output override replaces each argument it sets.
 func resolveOverrides(
 	ctx context.Context, bodies []*hclsyntax.Body, sources map[string][]byte,
 ) (result []*hclsyntax.Body, resources, config []BlockOverride) {
@@ -175,7 +177,7 @@ func resolveOverrides(
 				remaining = append(remaining, block)
 				continue
 			}
-			isVariable := key.kind == blockTypeVariable
+			isVariable := key.kind == blockTypeVariable || key.kind == blockTypeOutput
 			decl := bodies[pos.body].Blocks[pos.block]
 			effective := result[pos.body].Blocks[pos.block]
 			contribution := block
@@ -216,12 +218,12 @@ func resolveOverrides(
 	return result, resources, config
 }
 
-// splitOverrides separates the resource and data overrides from the module and
-// variable ones, keeping their order.
+// splitOverrides separates the resource and data overrides from the module,
+// variable and output ones, keeping their order.
 func splitOverrides(overrides []BlockOverride) (resources, config []BlockOverride) {
 	for _, override := range overrides {
 		switch override.Effective.Type {
-		case blockTypeVariable, blockTypeModule:
+		case blockTypeVariable, blockTypeOutput, blockTypeModule:
 			config = append(config, override)
 		default:
 			resources = append(resources, override)
