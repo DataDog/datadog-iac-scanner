@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd/gitlab"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vocabulary"
 	"gopkg.in/yaml.v3"
 )
 
@@ -230,7 +231,7 @@ func cloudFormationOccurrence(key string, value interface{}) (model.ResourceOccu
 		Platform:     platforms.CloudFormation,
 		ResourceType: typ,
 		ResourceName: cloudFormationName(key, typ, resource),
-		Provider:     "aws",
+		Provider:     vocabulary.CloudFormationProvider,
 	}, true
 }
 
@@ -251,7 +252,7 @@ func composeServiceOccurrence(key string, _ interface{}) (model.ResourceOccurren
 	return model.ResourceOccurrence{
 		ResourcePath: "services." + key,
 		Platform:     platforms.DockerCompose,
-		ResourceType: "docker_compose_service",
+		ResourceType: vocabulary.DockerComposeService,
 		ResourceName: key,
 	}, true
 }

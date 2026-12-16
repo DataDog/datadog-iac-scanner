@@ -18,6 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vocabulary"
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/rego"
 )
@@ -32,48 +33,17 @@ const (
 // occurrence retains the original values for finding links and row ordering.
 func projectInventoryResource(o *model.ResourceOccurrence, ansible ansibleInventoryModules) inventory.Resource {
 	row := inventory.ProjectResource(o)
-	switch o.Platform {
-	case platforms.Terraform:
-		row.Provider = inventoryTerraformProvider(o.ResourceType)
-	case platforms.Kubernetes:
-		row.Provider = "kubernetes"
-	case platforms.CICD:
-		switch {
-		case strings.HasPrefix(o.ResourceType, "github_actions_"):
-			row.Provider = "github"
-			if o.ResourceType == "github_actions_job" {
-				row.ResourceType = "github_job"
-			}
-		case strings.HasPrefix(o.ResourceType, "gitlab_ci_"):
-			row.Provider = "gitlab"
-		case strings.HasPrefix(o.ResourceType, "azure_pipelines_"):
-			row.Provider = "azure_pipelines"
-		}
-	case platforms.Ansible:
+	if o.Platform == platforms.Ansible {
 		if module, ok := ansible[o.ResourceType]; ok {
 			row.ResourceType, row.Provider = module.canonical, module.provider
 		} else {
 			row.ResourceType = utils.NormalizeAnsibleResourceType(o.ResourceType)
 			row.Provider = ansibleInventoryProvider(o.ResourceType)
 		}
-	case platforms.Dockerfile:
-		row.ResourceType = "dockerfile_container"
+	} else {
+		row.ResourceType, row.Provider = vocabulary.ProjectInventory(o.Platform, o.ResourceType, o.Provider)
 	}
 	return row
-}
-
-func inventoryTerraformProvider(resourceType string) string {
-	prefix, _, _ := strings.Cut(resourceType, "_")
-	switch prefix {
-	case "awscc":
-		return inventoryProviderAWS
-	case "azurerm", "azuread", "azapi":
-		return inventoryProviderAzure
-	case "google", "google-beta":
-		return inventoryProviderGCP
-	default:
-		return prefix
-	}
 }
 
 type ansibleInventoryModule struct {
