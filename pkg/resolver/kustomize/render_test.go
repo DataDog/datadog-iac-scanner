@@ -3573,8 +3573,9 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	})
 	t.Run("field transformers", func(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))
-		// The root's images and replicas entries are followed under its renames.
-		require.Equal(t, model.KustomizeWriters{Names: true, Namespaces: true, Metadata: true}, w)
+		// The root's images, replicas and labels entries are followed under its
+		// renames.
+		require.Equal(t, model.KustomizeWriters{Names: true, Namespaces: true}, w)
 	})
 	t.Run("generators rename what refers to them", func(t *testing.T) {
 		for name, overlay := range map[string]string{
@@ -5081,6 +5082,135 @@ func TestRenderTransformerWritesLeaveThePatchesFollowed(t *testing.T) {
 	require.Contains(t, patchedNodes(a), "spec.replicas set o/kustomization.yaml:13 overlay")
 	// Nothing of the entries is recorded.
 	require.NotContains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].image set o/kustomization.yaml:4 overlay")
+}
+
+func TestRenderMetadataWrites(t *testing.T) {
+	labeled := strings.Replace(identityDeployment, "  name: web\n", "  name: web\n  labels: {app: base, team: a}\n", 1)
+	tree := func(overlay string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"o/kustomization.yaml":    "resources: [../base]\n" + overlay,
+			"base/kustomization.yaml": "resources: [deploy.yaml]\n",
+			"base/deploy.yaml":        labeled,
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		// kind is the object's, a Deployment when unset.
+		kind string
+		// want are the nodes, or nil when the labels and annotations are not
+		// followed: they may then have been written anywhere.
+		want []string
+	}{
+		"commonLabels, on the selector and the template too": {
+			files: tree("commonLabels:\n  app: web\n", nil),
+			want: []string{
+				"metadata.labels.app set o/kustomization.yaml:3 overlay", "spec.selector.matchLabels.app set o/kustomization.yaml:3 overlay",
+				"spec.template.metadata.labels.app set o/kustomization.yaml:3 overlay",
+			},
+		},
+		"a labels entry, on the metadata alone": {
+			files: tree("labels:\n- pairs:\n    tier: front\n", nil),
+			want:  []string{"metadata.labels.tier set o/kustomization.yaml:4 overlay"},
+		},
+		"commonAnnotations": {
+			files: tree("commonAnnotations: {owner: me}\n", nil),
+			want: []string{
+				"metadata.annotations.owner set o/kustomization.yaml:2 overlay",
+				"spec.template.metadata.annotations.owner set o/kustomization.yaml:2 overlay",
+			},
+		},
+		// commonLabels applies after the labels entries of its kustomization.
+		"the last entry of a kustomization to write a key": {
+			files: tree("labels:\n- pairs: {app: a}\n  includeSelectors: true\ncommonLabels: {app: b}\n", nil),
+			want: []string{
+				"metadata.labels.app set o/kustomization.yaml:5 overlay", "spec.selector.matchLabels.app set o/kustomization.yaml:5 overlay",
+				"spec.template.metadata.labels.app set o/kustomization.yaml:5 overlay",
+			},
+		},
+		"the root's entry after a base's": {
+			files: tree("labels:\n- pairs: {app: root}\n", map[string]string{
+				"base/kustomization.yaml": "resources: [deploy.yaml]\nlabels:\n- pairs: {app: base, team: b}\n",
+			}),
+			want: []string{"metadata.labels.app set o/kustomization.yaml:3 overlay", "metadata.labels.team set base/kustomization.yaml:3"},
+		},
+		// A claim template is named in its metadata: it is known by its
+		// position.
+		"a claim template": {
+			files: map[string]string{
+				"o/kustomization.yaml": "resources: [sts.yaml]\ncommonLabels: {app: web}\n",
+				"o/sts.yaml": "apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: db\nspec:\n  volumeClaimTemplates:\n" +
+					"  - metadata: {name: data}\n",
+			},
+			kind: "StatefulSet",
+			want: []string{
+				"metadata.labels.app set o/kustomization.yaml:2 overlay", "spec.selector.matchLabels.app set o/kustomization.yaml:2 overlay",
+				"spec.template.metadata.labels.app set o/kustomization.yaml:2 overlay",
+				"spec.volumeClaimTemplates.[0].metadata.labels.app set o/kustomization.yaml:2 overlay",
+			},
+		},
+		"a patch of a label the entry writes": {
+			files: tree("commonLabels: {app: web}\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /metadata/labels/app\n      value: web\n", nil),
+		},
+		// A legacy JSON 6902 patch applies after the entries of its
+		// kustomization: the patch, not the entry, wrote last.
+		"a legacy JSON patch of a label after the entry": {
+			files: tree("commonLabels: {app: web}\npatchesJson6902:\n- target: {group: apps, version: v1, kind: Deployment, name: web}\n"+
+				"  path: fix.yaml\n", map[string]string{"o/fix.yaml": "- op: replace\n  path: /metadata/labels/app\n  value: other\n"}),
+		},
+		"a patch of another label": {
+			files: tree("commonLabels: {app: web}\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n"+
+				"      path: /metadata/labels/team\n      value: b\n", nil),
+			want: []string{
+				"metadata.labels.app set o/kustomization.yaml:2 overlay", "metadata.labels.team set o/kustomization.yaml:8 overlay",
+				"spec.selector.matchLabels.app set o/kustomization.yaml:2 overlay",
+				"spec.template.metadata.labels.app set o/kustomization.yaml:2 overlay",
+			},
+		},
+		"an alias": {
+			files: tree("labels:\n- pairs: &p {tier: front}\ncommonAnnotations: *p\n", nil),
+		},
+		"an anchored value": {
+			files: tree("commonLabels:\n  app: &v web\ncommonAnnotations:\n  owner: *v\n", nil),
+		},
+		// A rendered value that reads as the replay's own write is none of the
+		// entry's, even when the entry sets that value too.
+		"a value like the replay's": {
+			files: tree("commonAnnotations: {owner: "+entryMarker+"0/0}\n", map[string]string{
+				"base/deploy.yaml": strings.Replace(labeled, "labels: {app: base, team: a}", "labels: {app: base, team: a}\n  annotations: {x: "+entryMarker+"0/0}", 1),
+			}),
+		},
+		"a repeated key": {
+			files: tree("commonLabels:\n  app: a\n  app: b\n", nil),
+		},
+		"a merge key": {
+			files: tree("labels:\n- pairs:\n    <<: {tier: front}\n", nil),
+		},
+		"build metadata": {
+			files: tree("labels:\n- pairs: {tier: front}\nbuildMetadata: [managedByLabel]\n", nil),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "Deployment"
+			}
+			a := objectOf(t, tc.files, kind)
+			if tc.want == nil {
+				require.True(t, a.Writers.Metadata, "the labels and annotations are among the writers")
+				return
+			}
+			require.False(t, a.Writers.Any)
+			require.False(t, a.Writers.Metadata)
+			got := patchedNodes(a)
+			slices.Sort(got)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestRenderTransformerWritesOfSeveralObjectsInOneFile(t *testing.T) {

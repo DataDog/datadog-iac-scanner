@@ -42,6 +42,7 @@ var fingerprintRuleIDByQueryID = map[string]string{
 	"kubernetes-container-is-privileged":                "dd29336b-fe57-445b-a26e-e6aa867ae609",
 	"kubernetes-image-uses-latest-tag":                  "7b0f3f6e-1f1b-4a3c-8c0e-0a9d3b8f1a21",
 	"kubernetes-too-many-replicas":                      "2c6e9d14-5a77-4e0b-9f43-6d1c8b7e5a02",
+	"kubernetes-public-pod-label":                       "4d8e2a61-3c9b-4f7a-b1e5-8a2c6f0d9e13",
 	"test-kubernetes-secret-with-data":                  "00000000-0000-4000-8000-00000000c1de",
 	"test-kubernetes-deployment-without-network-policy": "00000000-0000-4000-8000-00000000c0de",
 }
@@ -1312,6 +1313,31 @@ func Test_E2EKustomize(t *testing.T) {
 			findings(with("images:\n  - name: nginx\n    newTag: \"1.2\"\n  - name: nginx\n    newTag: latest\n", nil)))
 	})
 
+	t.Run("a label a labels entry writes is reported on the entry's line", func(t *testing.T) {
+		deployment := strings.Replace(privilegedDeployment, "          securityContext:\n            privileged: true\n", "", 1)
+		labeled := strings.Replace(deployment, "  template:\n    spec:\n", "  template:\n    metadata:\n      labels:\n        exposure: public\n    spec:\n", 1)
+		files := func(source, overlay string) map[string]string {
+			return map[string]string{
+				"base/kustomization.yaml":         "resources:\n  - deployment.yaml\n",
+				"base/deployment.yaml":            source,
+				"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n" + overlay,
+			}
+		}
+		identity := []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||web"}}
+		rules := func(p *scan.Parameters) {
+			p.QueriesPath = []string{mustAbs(t, filepath.Join("testdata", "rules", "k8s_transformed"))}
+		}
+		dev := "overlays/dev/kustomization.yaml"
+
+		// The overlay's entry sets the label on the pod template.
+		got, _ := scanKustomize(t, files(deployment, "commonLabels:\n  exposure: public\n"), true, identity, "k8s_transformed")
+		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 4}}, got)
+		// An entry of another label leaves the label at the base's line, not at
+		// the object's start.
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: dev, line: 2}, "base/deployment.yaml:9"}},
+			scanKustomizeDetectedTweaked(t, files(labeled, "labels:\n- pairs: {team: a}\n  includeTemplates: true\n"), identity, rules))
+	})
+
 	t.Run("an intermediate overlay's patches, images and replicas are reported on their lines", func(t *testing.T) {
 		unprivileged := strings.Replace(privilegedDeployment, "privileged: true", "privileged: false", 1)
 		fix := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
@@ -1581,13 +1607,20 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, "complete", inv.Status)
 		refs := map[string]bool{}
 		fromBase := 0
+		generatedSecret := false
 		for _, r := range inv.Resources {
+			require.Equal(t, "kubernetes", r.Platform)
+			require.Equal(t, "kubernetes", r.Provider)
 			require.False(t, refs[r.ResourceRef], "resource %s listed twice", r.ResourceRef)
 			refs[r.ResourceRef] = true
+			if r.ResourceType == "Secret" {
+				generatedSecret = true
+			}
 			if r.File == "base/deployment.yaml" {
 				fromBase++
 			}
 		}
+		require.True(t, generatedSecret, "Kustomize-generated resources have a provider too")
 		require.Equal(t, 2, fromBase, "the shared source is one resource per render root, not one or three")
 		require.NotEmpty(t, inv.FindingLinks)
 		for _, link := range inv.FindingLinks {

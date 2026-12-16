@@ -31,11 +31,12 @@ var replicaKinds = []string{"Deployment", "ReplicationController", "ReplicaSet",
 // crdKind is the kind the images transformer leaves alone.
 const crdKind = "CustomResourceDefinition"
 
-// chainFollowed says which of the images and replicas of an object's chain
-// are followed in it: what they write is among its nodes, on the entry that
-// wrote it, so they are not among its writers.
+// chainFollowed says which of the images, replicas, and labels and
+// annotations of an object's chain are followed in it: what they write is
+// among its nodes, on the entry that wrote it, so they are not among its
+// writers.
 type chainFollowed struct {
-	images, replicas bool
+	images, replicas, metadata bool
 }
 
 // chainLevel is a kustomization of the chain, at path, and whether it is an
@@ -68,8 +69,8 @@ func (w *patchWriter) level(path string, k *types.Kustomization, overlay bool) {
 	}
 }
 
-// transformers records what the images and replicas of the chain's
-// kustomizations write in the object, once the patches of the chain are
+// transformers records what the images, replicas, labels and annotations of
+// the chain's kustomizations write in the object, once the patches of the chain are
 // recorded. Each applies to what the entries before it left, a
 // kustomization's after those of the ones below it. A field they write is
 // reported on the entry that wrote it, as one a patch writes is reported on
@@ -77,7 +78,7 @@ func (w *patchWriter) level(path string, k *types.Kustomization, overlay bool) {
 func (w *patchWriter) transformers() chainFollowed {
 	// The patches' nodes alone, which an entry's write must not overlap.
 	patched := &model.KustomizePatches{Nodes: slices.Clone(w.out.Nodes), Reordered: w.out.Reordered}
-	return chainFollowed{replicas: w.replicas(), images: w.images(patched)}
+	return chainFollowed{replicas: w.replicas(), images: w.images(patched), metadata: w.metadata(patched)}
 }
 
 // kustEntries are the entries of a kustomization as written.

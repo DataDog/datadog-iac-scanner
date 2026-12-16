@@ -125,7 +125,7 @@
         },
         "resource_name": { "type": "string" },
         "provider": {
-          "description": "The provider in the rules' vocabulary, omitted when unknown or inapplicable. Terraform uses the type prefix, mapping azurerm, azuread and azapi to azure, and google and google-beta to gcp. CloudFormation uses aws. CI/CD uses github, gitlab or azure_pipelines. Ansible derives aws, azure or gcp from the namespaces of the canonical module's library variants, or from the written namespace if no library match is available.",
+          "description": "The inventory provider, omitted when unknown or inapplicable. Terraform uses the type prefix, mapping awscc to aws, azurerm, azuread and azapi to azure, and google and google-beta to gcp; other prefixes, including kubectl and helm, are kept as written. CloudFormation uses aws. Kubernetes manifests, including rendered Helm and Kustomize resources and list members, use kubernetes even though native Kubernetes rules have an empty cloudProvider. Finding links use occurrence identity, resource references and fingerprints, not provider equality. CI/CD uses github, gitlab or azure_pipelines. Ansible derives aws, azure or gcp from the namespaces of the canonical module's library variants, or from the written namespace if no library match is available.",
           "type": "string"
         },
         "file": { "type": "string", "minLength": 1 },

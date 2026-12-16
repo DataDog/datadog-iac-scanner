@@ -33,6 +33,7 @@ func TestProjectInventoryResourceVocabulary(t *testing.T) {
 		platform, sourceType, sourceProvider, wantType, wantProvider string
 	}{
 		{platforms.Terraform, "aws_instance", "custom", "aws_instance", "aws"},
+		{platforms.Terraform, "awscc_s3_bucket", "awscc", "awscc_s3_bucket", "aws"},
 		{platforms.Terraform, "azurerm_virtual_network", "azurerm", "azurerm_virtual_network", "azure"},
 		{platforms.Terraform, "azuread_group", "azuread", "azuread_group", "azure"},
 		{platforms.Terraform, "azapi_resource", "azapi", "azapi_resource", "azure"},
@@ -47,6 +48,7 @@ func TestProjectInventoryResourceVocabulary(t *testing.T) {
 		{platforms.Terraform, "cloudflare_record", "cloudflare", "cloudflare_record", "cloudflare"},
 		{platforms.Terraform, "random_id", "aws", "random_id", "random"},
 		{platforms.Terraform, "helm_release", "helm", "helm_release", "helm"},
+		{platforms.Terraform, "kubectl_manifest", "kubectl", "kubectl_manifest", "kubectl"},
 		{platforms.Terraform, "custom", "", "custom", "custom"},
 		{platforms.CloudFormation, "AWS::S3::Bucket", "aws", "AWS::S3::Bucket", "aws"},
 		{platforms.CICD, "github_actions_job", "", "github_job", "github"},
@@ -56,7 +58,8 @@ func TestProjectInventoryResourceVocabulary(t *testing.T) {
 		{platforms.CICD, "azure_pipelines_step", "", "azure_pipelines_step", "azure_pipelines"},
 		{platforms.Dockerfile, "dockerfile", "", "dockerfile_container", ""},
 		{platforms.DockerCompose, "docker_compose_service", "", "docker_compose_service", ""},
-		{platforms.Kubernetes, "Pod", "", "Pod", ""},
+		{platforms.Kubernetes, "Pod", "", "Pod", "kubernetes"},
+		{platforms.Kubernetes, "Bucket", "aws", "Bucket", "kubernetes"},
 	} {
 		t.Run(test.platform+"/"+test.sourceType, func(t *testing.T) {
 			o := &model.ResourceOccurrence{

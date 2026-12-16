@@ -93,9 +93,9 @@ type keyedList struct {
 }
 
 // patchWrites returns the nodes the patches of chain write in rs, which
-// Kustomize applies in each kustomization of chain, and those the images and
-// replicas of each write after its patches, with which of the two are
-// followed. ok is false when the patches cannot be told: a patch that does not
+// Kustomize applies in each kustomization of chain, and those its images,
+// replicas, labels and annotations write after its patches, with which of
+// them are followed. ok is false when the patches cannot be told: a patch that does not
 // decode, is not served, or whose target cannot be decided.
 // Identities may change only by the namespace, name prefix and suffix of the
 // chain: the kustomizations are visited deepest first, as Kustomize builds
