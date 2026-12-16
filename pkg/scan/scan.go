@@ -80,6 +80,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		// Pushed files are not on disk: patterns match them as text.
 		c.pathFilter = provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
 		c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx), "")
+		c.chartIgnored = outOfScopeFunc(provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, nil), nil, "")
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)

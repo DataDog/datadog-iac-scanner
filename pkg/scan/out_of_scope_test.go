@@ -35,23 +35,20 @@ func TestOutOfScopeFunc(t *testing.T) {
 	require.True(t, outIgnored(rendered, filepath.Join(root, "charts", "dep.tgz")), "an ignored archive excludes its rendered files")
 }
 
-// A chart's render failure is in scope when any file of the chart is, in content-push scans too.
+// A chart's render failure is hidden only when ignore-paths excludes the chart.
 func TestChartOutOfScope(t *testing.T) {
-	paths := []string{"chart/Chart.yaml", "chart/templates/cm.yaml", "other/main.tf"}
 	for name, tc := range map[string]struct {
-		ignore, only []string
-		out          bool
+		ignore []string
+		out    bool
 	}{
-		"no filter":                     {out: false},
-		"only-paths naming a template":  {only: []string{"chart/templates/cm.yaml"}, out: false},
-		"only Chart.yaml ignored":       {ignore: []string{"chart/Chart.yaml"}, out: false},
-		"chart ignored":                 {ignore: []string{"chart"}, out: true},
-		"only-paths globbing .tf files": {only: []string{"**/*.tf"}, out: true},
+		"no filter":               {out: false},
+		"chart ignored":           {ignore: []string{"apps/web"}, out: true},
+		"parent folder ignored":   {ignore: []string{"apps"}, out: true},
+		"only Chart.yaml ignored": {ignore: []string{"apps/web/Chart.yaml"}, out: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := &Client{inMemory: true, inMemoryPaths: paths}
-			c.outOfScope = outOfScopeFunc(provider.NewPatternFilter(tc.ignore, tc.only), nil, "")
-			require.Equal(t, tc.out, c.chartOutOfScope()("chart"))
+			c := &Client{chartIgnored: outOfScopeFunc(provider.NewPatternFilter(tc.ignore, nil), nil, "")}
+			require.Equal(t, tc.out, c.chartOutOfScope()("apps/web"))
 		})
 	}
 }

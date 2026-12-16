@@ -102,6 +102,8 @@ iac:
 
 `only-paths` and `ignore-paths` filter findings, not files: every file is still parsed, so the files they exclude still provide values and modules to the files in scope. They are not counted in the scan statistics or listed in the inventory, and their parse failures are not reported. A finding in a Terraform plan mapped to its HCL source is filtered by that source.
 
+A Helm chart that fails to render marks the inventory partial unless `ignore-paths` excludes the chart's folder: the files it would have rendered are unknown, so `only-paths` does not hide the failure.
+
 Terraform plans under the directory given to `--plan-dir` are always analyzed, even when `.gitignore` excludes them, and their findings not mapped to HCL are always reported.
 
 Replace placeholders such as `A` and `B` with Code Security rule IDs. For the full schema, see the [IaC Security configuration documentation](https://docs.datadoghq.com/security/code_security/iac_security/configuration/).

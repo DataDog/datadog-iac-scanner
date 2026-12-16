@@ -90,6 +90,11 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	if err != nil {
 		return provider.ExtractedPath{}, nil, err
 	}
+	ignoreFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, nil)
+	if err != nil {
+		return provider.ExtractedPath{}, nil, err
+	}
+	c.chartIgnored = outOfScopeFunc(ignoreFilter, nil, c.ScanParams.RepoPath)
 
 	c.ScanParams.Platform = pathTypes.Types
 	c.ScanParams.PreAnalysisExcludePaths = c.ScanParams.Config.IgnorePaths

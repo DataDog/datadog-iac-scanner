@@ -630,7 +630,9 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 		"failed chart's Chart.yaml ignored, its templates kept": {
 			ignorePaths: []string{"legacy/big.tf", "legacy/chart/Chart.yaml"}, status: "partial", unresolved: 1,
 		},
-		"only-paths globbing no file of the failed chart": {onlyPaths: []string{"**/main.tf"}, status: "complete"},
+		"only-paths selecting no file of the failed chart": {
+			onlyPaths: []string{"**/main.tf"}, status: "partial", unresolved: 1,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, ctx := scan.GetDefaultParameters(context.Background(), "")
@@ -664,27 +666,26 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 	}
 }
 
-// Test_E2EFailedChartWithSelectedPackagedDependency checks that a chart's render failure makes
-// the inventory partial when only-paths selects its packaged dependency, or a template inside
-// it, which the walk lists not, unless ignore-paths excludes the archive.
-func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
+// Test_E2EFailedChartRenderScope checks that a chart's render failure makes the inventory partial
+// whatever only-paths selects, since the failed chart's files cannot be known, and is hidden only
+// when ignore-paths excludes the chart.
+func Test_E2EFailedChartRenderScope(t *testing.T) {
 	rules := planDirRules(t)
-	const chart = "apiVersion: v2\nname: web\nversion: 0.1.0\n"
-	const aliased = chart + "dependencies:\n- name: dep\n  version: 0.1.0\n  alias: cache\n"
 	for name, tc := range map[string]struct {
-		chart, only, ignore string
-		status              string
-		unresolved          int
+		only, ignore string
+		status       string
+		unresolved   int
 	}{
-		"archive selected":          {chart: chart, only: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
-		"archive member selected":   {chart: chart, only: "**/templates/cm.yaml", status: "partial", unresolved: 1},
-		"aliased member selected":   {chart: aliased, only: "web/charts/cache/templates/*.yaml", status: "partial", unresolved: 1},
-		"member of ignored archive": {chart: chart, only: "web/charts/dep/templates/cm.yaml", ignore: "web/charts/dep-0.1.0.tgz", status: "complete"},
+		"packaged dependency selected":      {only: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
+		"template in a packaged dependency": {only: "**/templates/cm.yaml", status: "partial", unresolved: 1},
+		"another folder selected":           {only: "infra", status: "partial", unresolved: 1},
+		"packaged dependency ignored":       {ignore: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
+		"chart ignored":                     {ignore: "web", status: "complete"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			repo := t.TempDir()
 			for p, content := range map[string]string{
-				"web/Chart.yaml":            tc.chart,
+				"web/Chart.yaml":            "apiVersion: v2\nname: web\nversion: 0.1.0\n",
 				"web/templates/broken.yaml": "{{ fail \"not rendered\" }}\n",
 				"web/charts/dep-0.1.0.tgz": string(packChart(t, map[string]string{
 					"dep/Chart.yaml":        "apiVersion: v2\nname: dep\nversion: 0.1.0\n",
@@ -699,7 +700,9 @@ func Test_E2EFailedChartWithSelectedPackagedDependency(t *testing.T) {
 			params.RepoPath = repo
 			params.OutputPath = t.TempDir()
 			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
-			params.Config.OnlyPaths = []string{filepath.Join(repo, tc.only)}
+			if tc.only != "" {
+				params.Config.OnlyPaths = []string{filepath.Join(repo, tc.only)}
+			}
 			if tc.ignore != "" {
 				params.Config.IgnorePaths = []string{filepath.Join(repo, tc.ignore)}
 			}

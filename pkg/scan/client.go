@@ -149,6 +149,8 @@ type Client struct {
 	walkScopeExcludes []string
 	// pathFilter holds the configuration's path filters.
 	pathFilter provider.FileFilter
+	// chartIgnored reports the charts whose render failure ignore-paths hides; nil when unset.
+	chartIgnored func(paths ...string) bool
 	// outOfScope reports the files pathFilter excludes; nil when unset.
 	outOfScope func(paths ...string) bool
 	// reportFilter holds the configuration's path filters plus the files discovery
