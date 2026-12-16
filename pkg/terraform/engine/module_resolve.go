@@ -93,7 +93,7 @@ func (o *Orchestrator) instantiateLocalModules(
 	extras map[string][]extraCallerInfo,
 	moduleFiles map[string]*moduleFileCalls,
 ) {
-	resolver := o.buildRemoteResolver(repoPath)
+	resolver := o.RemoteResolver(repoPath)
 	res := o.resolveModulesSafely(ctx, files, repoPath, fsys, sink, resolver, targets, occurrences)
 	contextLogger := logger.FromContext(ctx)
 	logModuleInstantiationSummary(&contextLogger, &res)

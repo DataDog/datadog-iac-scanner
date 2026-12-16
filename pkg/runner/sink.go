@@ -131,7 +131,11 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 
 	// Line info is rebuilt on demand (see SetLineInfoLoader below), so the
 	// documents' line markers are never read.
-	documents, err := s.Parser.Parse(iacparser.WithLazyLineInfo(ctx), filename, *content,
+	parseCtx := iacparser.WithLazyLineInfo(ctx)
+	if s.Inspector.SkipsLegacyDocuments(s.Parser.Platform) {
+		parseCtx = model.WithSkipLegacyDocument(parseCtx)
+	}
+	documents, err := s.Parser.Parse(parseCtx, filename, *content,
 		c.IsMinified, maxResolverDepth)
 	if err != nil {
 		s.recordParseFailure(ctx, filename, *content, err)

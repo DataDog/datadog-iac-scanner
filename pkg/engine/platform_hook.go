@@ -8,9 +8,12 @@ package engine
 import (
 	"context"
 
+	"github.com/zclconf/go-cty/cty"
+
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
 
@@ -67,4 +70,32 @@ type PlatformEvalPlan struct {
 type PlatformHook interface {
 	PrepareEval(ctx context.Context, req *PlatformEvalRequest) (*PlatformEvalPlan, error)
 	IsExternalPath(filePath string) bool
+}
+
+// TerraformRoots is implemented by a PlatformHook that evaluates the Terraform
+// root modules of a scan. The results rules read a root module's instances,
+// those its module calls declare included, decoded as the hook evaluates them,
+// and their findings are routed as the Router of PrepareEval routes the
+// legacy rules' findings.
+type TerraformRoots interface {
+	// ModuleCallRouter returns the router of the root modules of files, the
+	// files of an Inspect call, in the repository at repoPath.
+	ModuleCallRouter(files model.FileMetadatas, repoPath string) ModuleCallRouter
+	// RemoteResolver resolves a Terraform module call that is not local, from
+	// a file of repoPath, to the directory of the module the scan fetched, or
+	// is nil when the scan fetched none.
+	RemoteResolver(repoPath string) tfeval.RemoteResolver
+	// TerraformRootVars are the scan's own variable inputs, from its variables
+	// file, which a root module reads as Terraform reads -var-file.
+	TerraformRootVars() map[string]cty.Value
+}
+
+// ModuleCallRouter routes the findings of the results rules on one root module.
+type ModuleCallRouter interface {
+	// Route attributes each finding vulns[i] on resources[i], a resource a
+	// module call declares, or nil for one the root declares, to the root call
+	// reaching it, and routes the findings as FindingRouter.Route does. It is
+	// safe for concurrent use.
+	Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability,
+		resources []*tfeval.ResolvedResource) []model.Vulnerability
 }
