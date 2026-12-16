@@ -165,7 +165,7 @@ func TestInventoryLinksDockerfileFindings(t *testing.T) {
 
 			const legacyName = "dockerfile_container"
 			fingerprint := model.GetDatadogFingerprintHash(
-				params.SCIInfo, file, platforms.Dockerfile, legacyName, legacyName, ruleID, "RUN echo hello", "",
+				params.SCIInfo, filepath.FromSlash(file), platforms.Dockerfile, legacyName, legacyName, ruleID, "RUN echo hello", "",
 			)
 			require.Equal(t, []string{fingerprint}, fingerprints)
 			require.Equal(t, []inventory.FindingLink{
