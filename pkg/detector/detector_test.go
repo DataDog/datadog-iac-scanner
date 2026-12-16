@@ -391,8 +391,7 @@ func TestKustomizeSearchKeyLocation(t *testing.T) {
 }
 
 // TestSearchKeySteps: a search key reads as the path patches are matched
-// against, its wrapped keys restored and a last selector naming its field, a
-// last name selector the name of the element it picks.
+// against, its wrapped keys restored and a last selector naming its field.
 func TestSearchKeySteps(t *testing.T) {
 	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
 	for searchKey, want := range map[string][]model.KustomizePatchStep{
@@ -402,13 +401,49 @@ func TestSearchKeySteps(t *testing.T) {
 			{Kind: model.PatchName, Key: "web"}, key("image")},
 		"metadata.name={{web}}.spec.ports.port={{80}}.protocol": {key("spec"), key("ports"), {Kind: model.PatchAnyElement}, key("protocol")},
 		"metadata.name={{web}}.spec.containers[1].image":        {key("spec"), key("containers"), {Kind: model.PatchIndex, Index: 1}, key("image")},
-		// A key ending in a container's selector points at that container's name.
-		"metadata.name={{web}}.spec.containers.name={{web}}": {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
-		"metadata.name={{web}}.spec.containers.name=web":     {key("spec"), key("containers"), {Kind: model.PatchName, Key: "web"}, key("name")},
-		// The object's own name is a field of its metadata.
-		"metadata.name={{web}}": {key("metadata"), key("name")},
 	} {
 		require.Equal(t, want, searchKeySteps(searchKey), searchKey)
+	}
+}
+
+// TestKustomizePatchedLastNameSelector: a key ending in a name selector points
+// at the name of the element it picks under a list of the source, which a
+// write elsewhere in that element leaves alone, and at the field it names under
+// a mapping, which a patch may set.
+func TestKustomizePatchedLastNameSelector(t *testing.T) {
+	const source = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:\n        - name: web\n          image: nginx\n      serviceAccountName: web\n" +
+		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: binding\nroleRef:\n  name: admin\n"
+	patch := []string{"apiVersion: rbac.authorization.k8s.io/v1", "kind: RoleBinding", "metadata:", "  name: binding",
+		"roleRef:", "  # dd-iac-scan ignore-line", "  name: admin"}
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	web := model.KustomizePatchStep{Kind: model.PatchElement, Index: 0, Key: "web"}
+	for name, tc := range map[string]struct {
+		kind, object, searchKey string
+		index                   int
+		node                    model.KustomizePatchNode
+		file                    string
+		line                    int
+	}{
+		"a container's name, beside an image an images entry writes": {"Deployment", "web",
+			"metadata.name={{web}}.spec.template.spec.containers.name={{web}}", 0,
+			model.KustomizePatchNode{Path: []model.KustomizePatchStep{key("spec"), key("template"), key("spec"), key("containers"), web, key("image")},
+				Kind: model.PatchSet, Group: 1, File: "/abs/fix.yaml", Line: 1}, "base/all.yaml", 9},
+		"a role reference's name a patch sets": {"RoleBinding", "binding",
+			"metadata.name={{binding}}.roleRef.name={{admin}}", 1,
+			model.KustomizePatchNode{Path: []model.KustomizePatchStep{key("roleRef"), key("name")},
+				Kind: model.PatchSet, Group: 1, File: "/abs/fix.yaml", Line: 7}, "overlays/dev/fix.yaml", 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "base/all.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index,
+				Kustomize: &model.KustomizeAttribution{Kind: tc.kind, SourceName: tc.object, RenderedName: tc.object,
+					Patches: &model.KustomizePatches{Nodes: []model.KustomizePatchNode{tc.node}, Sources: map[string]*model.KustomizePatchSource{
+						"/abs/fix.yaml": {Lines: patch, Path: "overlays/dev/fix.yaml", Comments: &model.FileComments{IgnoreLines: []int{7}}}}}}}
+			got := NewDetectLine(3).DetectLine(context.Background(), file, tc.searchKey)
+			require.Equal(t, tc.file, got.ResolvedFile)
+			require.Equal(t, tc.line, got.Line)
+			require.False(t, got.SkipInlineSuppression, "an exact line honors an ignore comment on it")
+		})
 	}
 }
 

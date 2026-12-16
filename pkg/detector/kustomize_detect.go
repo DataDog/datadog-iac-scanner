@@ -2,6 +2,7 @@ package detector
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,7 +46,7 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
-	verdict, node := a.Patches.Locate(searchKeySteps(searchKey))
+	verdict, node := a.Patches.Locate(d.source.patchSteps(ctx, documents[index], searchKey))
 	switch verdict {
 	case model.PatchWritten:
 		return d.patchedOr(file, node, &fallback)
@@ -138,7 +139,7 @@ func (d *DetectLine) patchedOr(file *model.FileMetadata, node *model.KustomizePa
 // searchKeySteps reads a search key as a path in its object, for locating it
 // among the nodes patches write: without the name and namespace that pick the
 // object, an element selected by name picked by it, one selected otherwise
-// unknown. A key ending in an element's name selector points at that name.
+// unknown.
 func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
 	var steps []model.KustomizePatchStep
@@ -150,22 +151,13 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		key, value, selector := strings.Cut(segments[i], "=")
 		key, indexes := splitIndexes(key)
 		switch {
-		case selector && selectsByName(segments, i, key):
-			last := i == len(segments)-1
+		case selector && key == "name" && i < len(segments)-1:
 			name, ok := placeholderValue(value, values)
-			if !ok && last && !strings.Contains(value, "{{") {
-				// A last value written without braces holds no dot.
-				name, ok = value, true
-			}
-			step := model.KustomizePatchStep{Kind: model.PatchName, Key: name}
 			if !ok {
-				step = model.KustomizePatchStep{Kind: model.PatchAnyElement}
+				steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
+				break
 			}
-			steps = append(steps, step)
-			if last {
-				// A last name selector is the name of the element it picks.
-				steps = append(steps, model.KustomizePatchStep{Key: key})
-			}
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchName, Key: name})
 		case selector && i < len(segments)-1:
 			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement})
 		default:
@@ -183,13 +175,85 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 	return steps
 }
 
-// metadataKey is the key of an object's metadata, a mapping.
-const metadataKey = "metadata"
+// patchSteps reads searchKey as searchKeySteps does, but for a key ending in a
+// name selector under a list of the source document (containers.name={{web}}),
+// which picks the element and points at its name: under a mapping
+// (roleRef.name={{admin}}), the selector names the field it holds a value of.
+func (cache *sourceDocumentCache) patchSteps(ctx context.Context, document *yaml.Node, searchKey string) []model.KustomizePatchStep {
+	steps := searchKeySteps(searchKey)
+	name, ok := lastNameSelector(searchKey)
+	if !ok || len(steps) == 0 || !cache.holdsList(ctx, document, steps[:len(steps)-1]) {
+		return steps
+	}
+	parent := steps[: len(steps)-1 : len(steps)-1]
+	return append(parent, model.KustomizePatchStep{Kind: model.PatchName, Key: name}, model.KustomizePatchStep{Key: "name"})
+}
 
-// selectsByName reports whether segment i of a search key, a selector on key,
-// picks a list element by its name: under metadata, name is a field.
-func selectsByName(segments []string, i int, key string) bool {
-	return key == "name" && (i == 0 || segments[i-1] != metadataKey)
+// lastNameSelector returns the value of the name selector a search key ends
+// in, when it ends in one whose value is known.
+func lastNameSelector(searchKey string) (string, bool) {
+	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
+	if len(segments) == 0 {
+		return "", false
+	}
+	key, value, selector := strings.Cut(segments[len(segments)-1], "=")
+	if !selector || key != "name" {
+		return "", false
+	}
+	if name, ok := placeholderValue(value, values); ok {
+		return name, true
+	}
+	// A last value written without braces holds no dot.
+	return value, !strings.Contains(value, "{{")
+}
+
+// holdsList reports whether the node steps reach from document, as written,
+// is a list: every key is written, and every element picked by name or
+// position is the only one.
+func (cache *sourceDocumentCache) holdsList(ctx context.Context, document *yaml.Node, steps []model.KustomizePatchStep) bool {
+	node := document
+	for _, step := range steps {
+		var err error
+		switch {
+		case step.Kind == model.PatchName:
+			node, err = cache.namedElement(ctx, node, step.Key)
+		case step.Kind == model.PatchIndex:
+			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Index: step.Index, IsIndex: true})
+		case step.Kind == model.PatchKey:
+			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Key: step.Key})
+		default:
+			return false
+		}
+		if err != nil || node == nil {
+			return false
+		}
+	}
+	return node.Kind == yaml.SequenceNode
+}
+
+// namedElement returns the only element of the list node whose name is name.
+func (cache *sourceDocumentCache) namedElement(ctx context.Context, node *yaml.Node, name string) (*yaml.Node, error) {
+	if node.Kind != yaml.SequenceNode {
+		return nil, errors.New("not a list")
+	}
+	var found *yaml.Node
+	for _, element := range node.Content {
+		if element.Kind != yaml.MappingNode {
+			continue
+		}
+		value, _, err := cache.writtenMappingChild(ctx, element, "name")
+		if err != nil || value == nil || value.Kind != yaml.ScalarNode || value.Value != name {
+			continue
+		}
+		if found != nil {
+			return nil, errors.New("several elements of that name")
+		}
+		found = element
+	}
+	if found == nil {
+		return nil, errors.New("no element of that name")
+	}
+	return found, nil
 }
 
 // placeholderValue returns the value a split search key holds in place of
@@ -336,7 +400,7 @@ func searchKeyStructure(searchKey string) (path model.SourcePath, indexed, ok bo
 // picksObject reports whether segments i and i+1 are the name or namespace
 // picking the object a search key is on, which its document already is.
 func picksObject(segments []string, i int) bool {
-	return segments[i] == metadataKey && i+2 < len(segments) &&
+	return segments[i] == "metadata" && i+2 < len(segments) &&
 		(strings.HasPrefix(segments[i+1], "name=") || strings.HasPrefix(segments[i+1], "namespace="))
 }
 
