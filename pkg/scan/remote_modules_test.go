@@ -638,13 +638,9 @@ func remoteModuleScanParams(root string) *Parameters {
 
 func executeRemoteModuleScan(t *testing.T, params *Parameters) *Results {
 	t.Helper()
-	ctx := context.Background()
-	client, err := NewClient(ctx, params, &consolePrinter.Printer{})
-	require.NoError(t, err)
-	client.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
-		return &stubQuerySource{queries: []model.QueryMetadata{{
-			Query: "remote-module-vpc-rule",
-			Content: `package datadog
+	return executeRemoteModuleScanWith(t, params, model.QueryMetadata{
+		Query: "remote-module-vpc-rule",
+		Content: `package datadog
 
 DatadogPolicy contains result if {
 	input.document[i].resource.aws_vpc[name]
@@ -655,18 +651,28 @@ DatadogPolicy contains result if {
 		"searchKey": sprintf("aws_vpc[%s]", [name]),
 	}
 }`,
-			InputData: "{}",
-			Platform:  "terraform",
-			Metadata: map[string]interface{}{
-				"id":        "remote-module-vpc-rule",
-				"legacyId":  "remote-module-vpc-rule",
-				"queryName": "Remote Module VPC Rule",
-				"severity":  "HIGH",
-				"platform":  "Terraform",
-				"category":  "Configuration",
-			},
-			Aggregation: 1,
-		}}}, nil
+		InputData: "{}",
+		Platform:  "terraform",
+		Metadata: map[string]interface{}{
+			"id":        "remote-module-vpc-rule",
+			"legacyId":  "remote-module-vpc-rule",
+			"queryName": "Remote Module VPC Rule",
+			"severity":  "HIGH",
+			"platform":  "Terraform",
+			"category":  "Configuration",
+		},
+		Aggregation: 1,
+	})
+}
+
+// executeRemoteModuleScanWith scans with query as the only rule.
+func executeRemoteModuleScanWith(t *testing.T, params *Parameters, query model.QueryMetadata) *Results {
+	t.Helper()
+	ctx := context.Background()
+	client, err := NewClient(ctx, params, &consolePrinter.Printer{})
+	require.NoError(t, err)
+	client.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
+		return &stubQuerySource{queries: []model.QueryMetadata{query}}, nil
 	}
 	results, err := client.executeScan(ctx)
 	require.NoError(t, err)

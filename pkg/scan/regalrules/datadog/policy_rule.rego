@@ -1,13 +1,15 @@
 # METADATA
-# description: Custom rules must define a `DatadogPolicy` rule
+# description: Custom rules must define a `DatadogPolicy` or `results` rule
 package custom.regal.rules.datadog["policy-rule"]
 
 import data.regal.ast
 import data.regal.result
 
+_valid_entrypoints := {"DatadogPolicy", "results"}
+
 report contains violation if {
 	every rule in ast.rules {
-		ast.ref_to_string(rule.head.ref) != "DatadogPolicy"
+		not ast.ref_to_string(rule.head.ref) in _valid_entrypoints
 	}
 
 	violation := result.fail(
@@ -15,8 +17,9 @@ report contains violation if {
 		object.union(
 			_location,
 			{"description": concat("", [
-				"no 'DatadogPolicy' rule found. The scanner evaluates ",
-				"data.datadog.DatadogPolicy so the rule must use that exact name",
+				"no 'DatadogPolicy' or 'results' rule found. The scanner evaluates ",
+				"data.datadog.DatadogPolicy (legacy) or data.datadog.results (scoped) ",
+				"so the rule must use one of those exact names",
 			])},
 		),
 	)
