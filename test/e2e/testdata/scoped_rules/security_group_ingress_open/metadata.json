@@ -1,0 +1,8 @@
+{
+  "id": "seed-security_group_ingress_open",
+  "queryName": "Seed security_group_ingress_open",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A seed results rule of the scanner's tests."
+}

@@ -1,0 +1,12 @@
+{
+  "id": "terraform-aws-s3-bucket-acl-public-read",
+  "queryName": "S3 bucket ACL allows public read",
+  "severity": "HIGH",
+  "category": "Access Control",
+  "descriptionText": "An S3 bucket ACL should not grant public read.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "platform": "Terraform",
+  "descriptionID": "c2d3e4f5",
+  "cloudProvider": "aws",
+  "cwe": ""
+}
