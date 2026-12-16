@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // TestParse reads the rows of the input data of the terraform_policy library,
@@ -49,4 +50,19 @@ func TestParse(t *testing.T) {
 		_, err := Parse([]byte(`{"terraform_facts": [` + row + `]}`))
 		assert.Error(t, err, name)
 	}
+}
+
+// TestApplyPartlyUnknownCondition leaves an omitted attribute unknown when
+// the sibling a condition of its row reads holds an unknown value.
+func TestApplyPartlyUnknownCondition(t *testing.T) {
+	table, err := Parse([]byte(`{"terraform_facts": [
+		{"types": ["aws_security_group"], "path": "revoke_rules_on_delete", "value": false, "majors": [6], "when": {"tags": {"k": "v"}}}
+	]}`))
+	require.NoError(t, err)
+	attrs := map[string]cty.Value{
+		"revoke_rules_on_delete": cty.NullVal(cty.Bool),
+		"tags":                   cty.MapVal(map[string]cty.Value{"k": cty.UnknownVal(cty.String)}),
+	}
+	table.ApplyAttrs("aws_security_group", 6, attrs)
+	assert.False(t, attrs["revoke_rules_on_delete"].IsKnown())
 }
