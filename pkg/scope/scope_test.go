@@ -67,3 +67,18 @@ func TestExcludesChart(t *testing.T) {
 		})
 	}
 }
+
+// Only a parsed plan under the plan dir is exempt from the filters, not any .json there.
+func TestExcludesFindingPlanDir(t *testing.T) {
+	root := t.TempDir()
+	filter, err := provider.ExpandPathFilter(nil, []string{filepath.Join(root, "infra")})
+	require.NoError(t, err)
+	s := New(filter, nil, filter, model.NewPlanDir(root, filepath.Join(root, "plans")), root)
+	path := filepath.Join(root, "plans", "deploy.json")
+	v := &model.Vulnerability{FileName: path}
+
+	plan := &model.FileMetadata{FilePath: path, Kind: model.KindTerraformPlan}
+	require.False(t, s.ExcludesFinding(plan, v))
+	other := &model.FileMetadata{FilePath: path, Kind: model.KindJSON}
+	require.True(t, s.ExcludesFinding(other, v))
+}

@@ -62,21 +62,21 @@ func (s *Scope) Excludes(paths ...string) bool {
 		return false
 	}
 	if len(paths) != 1 {
-		return s.decide(paths)
+		return s.decide(paths, true)
 	}
 	if out, ok := s.decided.Load(paths[0]); ok {
 		return out.(bool)
 	}
-	out := s.decide(paths)
+	out := s.decide(paths, true)
 	s.decided.Store(paths[0], out)
 	return out
 }
 
-func (s *Scope) decide(paths []string) bool {
+func (s *Scope) decide(paths []string, planExempt bool) bool {
 	abs := make([]string, 0, len(paths))
 	for _, p := range paths {
 		p = s.resolve(p)
-		if s.planDir.HoldsPlan(p) {
+		if planExempt && s.planDir.HoldsPlan(p) {
 			return false
 		}
 		if !s.isExternal(p) {
@@ -110,6 +110,10 @@ func (s *Scope) ExcludesFinding(file *model.FileMetadata, v *model.Vulnerability
 	}
 	if call := v.MappedModuleCall; call != nil && s.Excludes(call.Filename) {
 		return true
+	}
+	if file.Kind != model.KindTerraformPlan {
+		// Only a parsed plan is exempt, not any .json under the plan dir.
+		return s.filter != nil && s.decide(FindingPaths(file, v), false)
 	}
 	return s.Excludes(FindingPaths(file, v)...)
 }
