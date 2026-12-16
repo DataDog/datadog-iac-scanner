@@ -49,14 +49,6 @@ state(r, space, path) := datadog_scoped_state(r, space, path, _incomplete_types)
 # datadog_scoped_absent answers it in Go.
 absent(r, space, path) if datadog_scoped_absent(r, space, path, _incomplete_types)
 
-# known_but is the value at path, as value answers it, but for a member of an
-# object under it at a key of ignored, a set of lower-case strings compared
-# case-insensitively, that is unknown: it leaves that member out, and is
-# undefined when any other value under path is unknown, as value is. A policy
-# whose sts:ExternalId alone is unknown has a known Condition this way.
-# datadog_scoped_known_but answers it in Go.
-known_but(r, space, path, ignored) := datadog_scoped_known_but(r, space, path, ignored, _incomplete_types)
-
 # fields is the object of the fields of names at path that are present, each
 # its value, when each is known or absent, and is undefined when one is
 # unknown: a field it lacks is absent.

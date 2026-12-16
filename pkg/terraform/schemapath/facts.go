@@ -27,8 +27,8 @@ import (
 // attribute's type holds, which blocks write, or a map, for a read of one of
 // its keys. Omitted with no row, the decoder reads it as unknown, where a
 // plan may have the provider's value, so the rule finds less in a
-// configuration than in its plan. A read of a whole value, as value, state,
-// known_but and fields of data.datadog.scoped make, reads each attribute and
+// configuration than in its plan. A read of a whole value, as value, state
+// and fields of data.datadog.scoped make, reads each attribute and
 // field under it: one that is unknown makes it unknown. Reason
 // names the row it needs. It fails closed: a read of a resource whose type
 // the module does not name, at a path whose step names an attribute the

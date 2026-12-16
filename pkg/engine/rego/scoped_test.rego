@@ -44,14 +44,6 @@ test_absent if {
 	not scoped.absent(res, "attrs", ["unk"])
 }
 
-# known_but leaves out an unknown member at an ignored key, and is undefined
-# when another is unknown.
-test_known_but if {
-	scoped.known_but(res, "attrs", ["desc"], {"x"}) == {"y": "ok"}
-	not scoped.known_but(res, "attrs", ["desc"], {"z"})
-	scoped.known_but(res, "attrs", ["str"], {"x"}) == "abc"
-}
-
 # fields leaves out a field that is absent, and is undefined when one is
 # unknown.
 test_fields if {

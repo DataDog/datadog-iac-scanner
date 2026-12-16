@@ -28,26 +28,25 @@ const fieldsFunction = "fields"
 // The other names the checks compare: functions of data.datadog.scoped and
 // builtins.
 const (
-	absentFunction   = "absent"
-	knownButFunction = "known_but"
-	linksFunction    = "links"
-	startsFunction   = "starts_with"
-	endsFunction     = "ends_with"
-	opEqual          = "equal"
-	opEq             = "eq"
-	opNeq            = "neq"
-	opCount          = "count"
-	opMember         = "internal.member_2"
-	opKeyedMember    = "internal.member_3"
-	opIsBoolean      = "is_boolean"
-	opIsNumber       = "is_number"
-	opIsString       = "is_string"
-	opObjectGet      = "object.get"
-	opGt             = "gt"
-	opLt             = "lt"
-	opGte            = "gte"
-	opLte            = "lte"
-	presentFunction  = "present"
+	absentFunction  = "absent"
+	linksFunction   = "links"
+	startsFunction  = "starts_with"
+	endsFunction    = "ends_with"
+	opEqual         = "equal"
+	opEq            = "eq"
+	opNeq           = "neq"
+	opCount         = "count"
+	opMember        = "internal.member_2"
+	opKeyedMember   = "internal.member_3"
+	opIsBoolean     = "is_boolean"
+	opIsNumber      = "is_number"
+	opIsString      = "is_string"
+	opObjectGet     = "object.get"
+	opGt            = "gt"
+	opLt            = "lt"
+	opGte           = "gte"
+	opLte           = "lte"
+	presentFunction = "present"
 )
 
 // fieldsArity is the length of the call fields(r, space, path, names).
@@ -58,7 +57,7 @@ const fieldsArity = 5
 // "unknown", are the library's own.
 var ruleAPI = map[string]bool{
 	valueFunction: true, keysFunction: true, instancesFunction: true, fieldsFunction: true, absentFunction: true, presentFunction: true,
-	startsFunction: true, endsFunction: true, linksFunction: true, knownButFunction: true,
+	startsFunction: true, endsFunction: true, linksFunction: true,
 }
 
 // parsingBuiltins are the builtins that parse a string: an id is an address,

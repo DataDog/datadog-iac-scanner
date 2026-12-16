@@ -43,28 +43,3 @@ results contains result if {
 	abs(b.attrs.to_port - b.attrs.from_port) > 255 # want: unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
-
-# known_but lacks only the unknown members at a key it ignores: a read of
-# another key, and its members, are exact.
-results contains result if {
-	some b in input.resources.aws_s3_bucket
-	tags := dd.known_but(b, "attrs", ["tags"], {"env"})
-	tags.owner == "me"
-	object.get(tags, "owner", "none") != "you"
-	some k, v in tags
-	k != "team"
-	v == "prod"
-	result := dd_output.format(b, ["tags"], null)
-}
-
-# A member of known_but asserted an array lacks no element.
-results contains result if {
-	some b in input.resources.aws_s3_bucket
-	tags := dd.known_but(b, "attrs", ["tags"], {"env"})
-	some _, values in tags
-	is_array(values)
-	every v in values {
-		v != "x"
-	}
-	result := dd_output.format(b, ["tags"], null)
-}
