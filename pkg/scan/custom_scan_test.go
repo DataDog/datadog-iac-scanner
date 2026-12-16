@@ -12,13 +12,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 )
 
-// stubLibSource returns minimal Rego stubs sufficient for OPA compilation in tests.
-type stubLibSource struct{}
+// stubLibSource returns minimal Rego stubs sufficient for OPA compilation in tests,
+// with policy as terraform_policy, or stubPolicyLibrary when it is empty.
+type stubLibSource struct{ policy string }
 
 func (s *stubLibSource) GetQueries(_ context.Context, _ *source.QueryInspectorParameters) ([]model.QueryMetadata, error) {
 	return nil, nil
@@ -50,6 +52,11 @@ is_privileged(container) := container.securityContext.privileged
 `,
 			LibraryInputData: "{}",
 		}, nil
+	case engine.PolicyLibrary:
+		if s.policy != "" {
+			return source.RegoLibraries{LibraryCode: s.policy, LibraryInputData: "{}"}, nil
+		}
+		return source.RegoLibraries{LibraryCode: stubPolicyLibrary, LibraryInputData: "{}"}, nil
 	case "dockercompose", "ansible":
 		return source.RegoLibraries{
 			LibraryCode:      fmt.Sprintf("package generic.%s\nimport rego.v1\n", strings.ToLower(platform)),
@@ -61,6 +68,14 @@ is_privileged(container) := container.securityContext.privileged
 }
 
 func testLibSource() source.QueriesSource { return &stubLibSource{} }
+
+// stubPolicyLibrary stands for terraform_policy, which results rules import.
+const stubPolicyLibrary = `package datadog.policy
+
+import data.datadog.scoped as dd
+
+public(r) if dd.value(r, "attrs", ["acl"]) == "public-read"
+`
 
 func TestCustomTerraformModuleFindingKeepsSourceLocation(t *testing.T) {
 	const sample = `module "example" {
@@ -207,6 +222,14 @@ DatadogPolicy contains result if {
 func validate(t *testing.T, platform, rego string) []RegoValidationError {
 	t.Helper()
 	errs, err := ValidateCustomRegoQuery(context.Background(), platform, rego, testLibSource())
+	require.NoError(t, err)
+	return errs
+}
+
+// validateWithPolicy is validate of a Terraform rule, with policy as terraform_policy.
+func validateWithPolicy(t *testing.T, rego, policy string) []RegoValidationError {
+	t.Helper()
+	errs, err := ValidateCustomRegoQuery(context.Background(), "Terraform", rego, &stubLibSource{policy: policy})
 	require.NoError(t, err)
 	return errs
 }

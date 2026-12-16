@@ -51,7 +51,7 @@ func (c *Client) withTerraformPackageContext(ctx context.Context, packageRoots [
 	return tfmodules.WithLinkPlaceholderPackages(ctx, packageRoots)
 }
 
-func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSetup) *tfengine.Orchestrator {
+func (c *Client) buildTerraformHook(setup terraformModuleSetup, rootVars terraformParser.VariableMap) *tfengine.Orchestrator {
 	tfHook := tfengine.NewOrchestrator()
 	if len(setup.remoteModules) > 0 {
 		tfHook.SetRemoteModules(setup.remoteModules)
@@ -60,7 +60,7 @@ func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSe
 	tfHook.SetAddressRegistry(c.addressRegistry)
 	tfHook.SetScope(c.scope)
 	tfHook.SetResourceSettings(c.ScanParams.Config.IgnoreResources.Terraform, c.ScanParams.Config.OnlyResources.Terraform)
-	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
+	tfHook.SetTerraformRootVars(rootVars)
 	if c.inMemory {
 		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), setup.scanPaths...))
 	} else {
