@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -93,9 +94,17 @@ func (l *renderLock) change(o *lockOwner, f func()) {
 	l.changed = make(chan struct{})
 }
 
-// RenderError tells why a root did not render. It carries only a category:
-// Kustomize error text may echo secret input and is dropped.
-type RenderError struct{ Reason string }
+// RenderError tells why a root did not render. It carries only a category
+// and a redacted detail: Kustomize error text may echo secret input and is
+// dropped.
+type RenderError struct {
+	// Reason is the category (a Reason* constant); Detail the redacted
+	// specifics, for diagnostics (see redactedDetail); Stack the stack of a
+	// panic.
+	Reason string
+	Detail string
+	Stack  []byte
+}
 
 func (e *RenderError) Error() string { return "kustomize render failed: " + e.Reason }
 
@@ -109,8 +118,10 @@ type Result struct {
 	// LoadedDirs maps each kustomization read to the directories it was loaded
 	// from, which differ from its own when it is a symlink.
 	LoadedDirs map[string][]string
-	// MappingFailures counts documents whose source document was not found.
+	// MappingFailures counts documents whose source document was not found;
+	// Unmapped lists them.
 	MappingFailures int
+	Unmapped        []UnmappedObject
 	// RunNs is the time krusty spent building the ResMap; MapNs the time
 	// mapping and attribution took afterwards.
 	RunNs, MapNs time.Duration
@@ -118,6 +129,28 @@ type Result struct {
 	graphSteps int
 	// inflated are the manifests of the charts the render inflated.
 	inflated map[string][]byte
+}
+
+// UnmappedObject is a rendered object not mapped to its source, by why: one
+// of the Unmapped reasons. Its identity is not kept: a replacement may copy
+// data into its kind, name or namespace, and a chart may template them from
+// its values.
+type UnmappedObject struct {
+	Reason string
+}
+
+// Reasons an object is not mapped to its source.
+const (
+	UnmappedNoOrigin       = "no_origin"
+	UnmappedNoDocument     = "no_source_document"
+	UnmappedNoEntry        = "generator_entry_not_matched"
+	UnmappedSharedDocument = "source_shared_with_another_object"
+)
+
+// unmapped records that an object is not mapped to its source.
+func (res *Result) unmapped(reason string) {
+	res.MappingFailures++
+	res.Unmapped = append(res.Unmapped, UnmappedObject{Reason: reason})
 }
 
 // Renderer renders the kustomizations of one scan. Its methods are safe for
@@ -393,7 +426,7 @@ func (r *Renderer) completeRender(
 		if reason == ReasonTimeout {
 			r.recordDeadlineTimeout(ctx, &RenderError{Reason: reason})
 		}
-		return nil, &RenderError{Reason: reason}
+		return nil, &RenderError{Reason: reason, Detail: redactedDetail(out.err)}
 	}
 	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual}
 	mapStart := time.Now()
@@ -419,8 +452,8 @@ func (r *Renderer) completeRender(
 func (r *Renderer) mapRecovered(ctx context.Context, res *Result, m resmap.ResMap, rootKust string,
 	closure map[string]Affixes, deadline time.Time) (err error) {
 	defer func() {
-		if recover() != nil {
-			err = &RenderError{Reason: ReasonPanic}
+		if p := recover(); p != nil {
+			err = &RenderError{Reason: ReasonPanic, Detail: panicDetail(p), Stack: debug.Stack()}
 		}
 	}()
 	return r.mapResources(ctx, res, m, rootKust, closure, deadline)

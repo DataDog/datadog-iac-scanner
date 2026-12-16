@@ -8,6 +8,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -981,6 +982,8 @@ type kustomizeOptions struct {
 	Settings func(root string, s *provider.KustomizeSettings)
 	// Inventory narrows the files listed for the scan, given the repository root.
 	Inventory func(root string, all []provider.InventoryFile) []provider.InventoryFile
+	// Logs, when set, receives the render's logs, down to debug, as JSON lines.
+	Logs *bytes.Buffer
 }
 
 func without(root string, names ...string) func(string, []provider.InventoryFile) []provider.InventoryFile {
@@ -1056,7 +1059,11 @@ func runKustomize(t *testing.T, files map[string]string, roots []string, opts ku
 	if opts.Inventory != nil {
 		inventory = opts.Inventory(root, inventory)
 	}
-	kept := renderKustomizeRoots(t.Context(), settings, nil, services, inventory, "kustomize", 15)
+	ctx := t.Context()
+	if opts.Logs != nil {
+		ctx = zerolog.New(opts.Logs).Level(zerolog.DebugLevel).WithContext(ctx)
+	}
+	kept := renderKustomizeRoots(ctx, settings, nil, services, inventory, "kustomize", 15)
 	stored, err := store.GetFiles(t.Context(), "kustomize")
 	require.NoError(t, err)
 	return kustomizeRun{root: root, stored: stored, kept: kept}
@@ -1259,6 +1266,127 @@ func TestKustomizeBadKustomizationDoesNotStopOtherRoots(t *testing.T) {
 	}
 	require.Equal(t, []string{"bad/deploy.yaml", "bad/kustomization.yaml"}, run.keptPaths(),
 		"the bad root's files are scanned as written")
+}
+
+// TestKustomizeLogsAMappingPanic: a root whose mapping panicked is logged at
+// warn with its root, reason and redacted detail, and its stack at debug.
+func TestKustomizeLogsAMappingPanic(t *testing.T) {
+	var logs bytes.Buffer
+	ctx := zerolog.New(&logs).Level(zerolog.DebugLevel).WithContext(t.Context())
+	logUnrendered(ctx, "boom", kustomize.ReasonPanic,
+		&kustomize.RenderError{Reason: kustomize.ReasonPanic, Detail: "string", Stack: []byte("goroutine 1 [running]:\nmapRecovered")})
+	warn := logLine(t, &logs, "Kustomize root not rendered; its files are scanned as written")
+	require.Equal(t, map[string]any{"level": "warn", "root": "boom", "reason": "panic", "detail": "string"},
+		pick(warn, "level", "root", "reason", "detail"))
+	stack := logLine(t, &logs, "Kustomize mapping panic")
+	require.Equal(t, "debug", stack["level"])
+	require.Contains(t, stack["stack"], "mapRecovered")
+}
+
+// TestKustomizeLogsWhyARootDidNotRender: the debug line of a root that did not
+// render gives the start of Kustomize's error, never what it quotes of the
+// input.
+func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
+	for root, tc := range map[string]struct {
+		kustomization, detail string
+	}{
+		"missing": {"resources: [nope.yaml]\n", "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
+		// Kustomize prints the value of the source field, unquoted.
+		"replacement": {
+			"resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYREPLACED]\n  options: {disableNameSuffixHash: true}\n" +
+				"replacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P, options: {delimiter: \"-\", index: 3}}\n" +
+				"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n",
+			"out of bounds (*errors.errorString)",
+		},
+		"literal": {
+			"secretGenerator:\n- name: s\n  literals: [CANARYLITERAL]\n", "loading KV pairs (*errors.Error, *errors.errorString)",
+		},
+		"patch": {
+			"resources: [deploy.yaml]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n" +
+				"      path: /spec/template/spec/containers/0/image\n      value: CANARYPATCH\n",
+			"test failed (*errors.Error, *fmt.wrapError, *errors.errorString)",
+		},
+	} {
+		var logs bytes.Buffer
+		runKustomize(t, map[string]string{root + "/kustomization.yaml": tc.kustomization, root + "/deploy.yaml": kustomizeDeployment},
+			[]string{root}, kustomizeOptions{Logs: &logs})
+		line := logLine(t, &logs, "Kustomize root '"+root+"' not rendered: render_error")
+		require.Equal(t, map[string]any{"level": "debug", "detail": tc.detail}, pick(line, "level", "detail"), root)
+		require.NotContains(t, logs.String(), "CANARY", root)
+	}
+}
+
+// TestKustomizeLogsUnmappedObjects: each object not mapped to its source
+// document gets a debug line with why, never its kind, name or namespace,
+// which may come from data.
+func TestKustomizeLogsUnmappedObjects(t *testing.T) {
+	unmappedLines := func(files map[string]string) ([]map[string]any, string) {
+		var logs bytes.Buffer
+		runKustomize(t, files, []string{"app"}, kustomizeOptions{Logs: &logs})
+		var got []map[string]any
+		for _, line := range logLines(t, &logs) {
+			if line["message"] == "Kustomize object not mapped to its source" {
+				got = append(got, line)
+			}
+		}
+		return got, logs.String()
+	}
+	line := func(reason string) map[string]any {
+		return map[string]any{"level": "debug", "root": "app", "reason": reason,
+			"message": "Kustomize object not mapped to its source"}
+	}
+	got, _ := unmappedLines(map[string]string{
+		"app/kustomization.yaml": "namespace: prod\nresources: [list.yaml]\n",
+		"app/list.yaml": "apiVersion: v1\nkind: ConfigMapList\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: one\n" +
+			"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: two\n",
+	})
+	require.Equal(t, []map[string]any{line("no_source_document"), line("no_source_document")}, got)
+
+	// A replacement copies a value into a kind and a name.
+	got, logs := unmappedLines(map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYNAME]\n" +
+			"  options: {disableNameSuffixHash: true}\nreplacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P}\n" +
+			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name, kind]\n",
+		"app/deploy.yaml": kustomizeDeployment,
+	})
+	require.ElementsMatch(t, []map[string]any{line("no_source_document"), line("generator_entry_not_matched")}, got)
+	require.NotContains(t, logs, "CANARY")
+}
+
+// logLines decodes the JSON log lines in logs.
+func logLines(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &line), raw)
+		out = append(out, line)
+	}
+	return out
+}
+
+// logLine returns the only log line with message.
+func logLine(t *testing.T, logs *bytes.Buffer, message string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, line := range logLines(t, logs) {
+		if line["message"] == message {
+			found = append(found, line)
+		}
+	}
+	require.Len(t, found, 1, "log lines %q in %s", message, logs.String())
+	return found[0]
+}
+
+// pick returns the fields of line named by keys.
+func pick(line map[string]any, keys ...string) map[string]any {
+	out := map[string]any{}
+	for _, k := range keys {
+		if v, ok := line[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // TestKustomizeConsumesOnlyWhatTheRenderDelivered: a file is dropped from the raw
