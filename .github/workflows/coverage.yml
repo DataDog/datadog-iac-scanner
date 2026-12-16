@@ -6,7 +6,10 @@ permissions:
   contents: read
 
 jobs:
+  conformance-plans:
+    uses: ./.github/workflows/conformance-plans.yml
   coverage:
+    needs: conformance-plans
     runs-on: ubuntu-latest
     environment: coverage
     env:
@@ -18,6 +21,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Restore the conformance plans
+        uses: ./.github/actions/conformance-plans
+        with:
+          key: ${{ needs.conformance-plans.outputs.cache-key }}
       - name: Run Tests
         run: |
           set -o pipefail
