@@ -289,7 +289,11 @@ type Inspector struct {
 	// modules the plans of one call merge with (SetScanFiles); nil means the
 	// files of the call.
 	scanFiles model.FileMetadatas
-	detector  *detector.DetectLine
+	// scanSources are the contents of the configuration files of scanFiles
+	// when they hold a plan: the call that inspects those files releases
+	// them while the plan's merges with their root modules.
+	scanSources map[*model.FileMetadata]string
+	detector    *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -358,7 +362,16 @@ func (c *Inspector) SetPathFilter(f provider.FileFilter) {
 // plans of a scan are inspected apart from the root modules they were made
 // from, which they merge with.
 func (c *Inspector) SetScanFiles(files model.FileMetadatas) {
-	c.scanFiles = files
+	c.scanFiles, c.scanSources = files, nil
+	if !slices.ContainsFunc(files, func(f *model.FileMetadata) bool { return f.Kind == model.KindTerraformPlan }) {
+		return
+	}
+	c.scanSources = map[*model.FileMetadata]string{}
+	for _, f := range files {
+		if f.Kind == model.KindTerraform {
+			c.scanSources[f] = f.OriginalData
+		}
+	}
 }
 
 // planRoots are the root modules the plans of an Inspect call merge with:
@@ -367,7 +380,7 @@ func (c *Inspector) planRoots(roots *scopedRoots) *scopedRoots {
 	if c.scanFiles == nil {
 		return roots
 	}
-	return c.newScopedRoots(c.scanFiles)
+	return c.newScopedRoots(c.scanFiles, c.scanSources)
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -858,7 +871,7 @@ func (c *Inspector) scopedBefore(
 	if len(c.scopedQueries) == 0 {
 		return scopedPrelude{}
 	}
-	pre := scopedPrelude{roots: c.newScopedRoots(files)}
+	pre := scopedPrelude{roots: c.newScopedRoots(files, nil)}
 	pre.vulns, pre.plans = c.inspectPlanUnits(ctx, scanID, files, c.planRoots(pre.roots))
 	if !c.readsLegacyDocuments(queries) {
 		for _, f := range files {
