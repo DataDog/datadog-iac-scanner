@@ -39,9 +39,6 @@ func (s *Service) resolveOnly(ctx context.Context, filename string) (model.Resol
 	if err != nil {
 		return model.ResolvedFiles{}, kind, err
 	}
-	if kind == model.KindHELM && s.RenderedFileFilter != nil {
-		resFiles = withoutExcludedFiles(ctx, s.RenderedFileFilter, filename, resFiles)
-	}
 	return resFiles, kind, nil
 }
 

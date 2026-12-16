@@ -90,9 +90,6 @@ type Service struct {
 	Inspector      *engine.Inspector
 	Tracker        Tracker
 	Resolver       *resolver.Resolver
-	// RenderedFileFilter applies the scan's path filters to rendered Helm
-	// files; nil keeps them all.
-	RenderedFileFilter provider.FileFilter
 	// OutOfScope reports a file the configuration's path filters exclude: it is parsed for
 	// context, but not counted and its parse failures are not reported. nil keeps them all.
 	OutOfScope func(paths ...string) bool

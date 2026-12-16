@@ -364,12 +364,12 @@ func (c *Client) createService(
 	filePlatform map[string]string,
 	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
 	var filesSource provider.SourceProvider
-	var renderedFileFilter, reportFilter provider.FileFilter
+	var reportFilter provider.FileFilter
 	if c.inMemory {
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
 		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths, nil, nil)
-		filesSource, renderedFileFilter = memSource, memSource
+		filesSource = memSource
 		reportFilter = c.pathFilter
 	} else {
 		fsSource, err := c.getFileSystemSourceProvider(ctx, paths)
@@ -388,13 +388,10 @@ func (c *Client) createService(
 
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
 		fsSource.SetUnfilteredFiles(c.planDirFiles)
-		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
+		filesSource = fsSource
 		if c.reportFilter != nil {
 			reportFilter = c.reportFilter
 		}
-	}
-	if reportFilter == nil {
-		reportFilter = renderedFileFilter
 	}
 	if inspector != nil {
 		inspector.SetPathFilter(reportFilter)
@@ -431,22 +428,21 @@ func (c *Client) createService(
 		services = append(
 			services,
 			&runner.Service{
-				SourceProvider:     filesSource,
-				Storage:            store,
-				Parser:             p,
-				Inspector:          inspector,
-				Tracker:            t,
-				Resolver:           combinedResolver,
-				RenderedFileFilter: renderedFileFilter,
-				OutOfScope:         c.outOfScope,
-				ChartOutOfScope:    c.chartOutOfScope(),
-				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
-				PlanDir:            model.PlanDirFromContext(ctx),
-				ScanRoot:           c.ScanParams.RepoPath,
-				Platforms:          types,
-				FilePlatform:       filePlatform,
-				PathExtractionMap:  pathExtractionMap,
-				LineInfoPayload:    c.ScanParams.LineInfoPayload,
+				SourceProvider:    filesSource,
+				Storage:           store,
+				Parser:            p,
+				Inspector:         inspector,
+				Tracker:           t,
+				Resolver:          combinedResolver,
+				OutOfScope:        c.outOfScope,
+				ChartOutOfScope:   c.chartOutOfScope(),
+				MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
+				PlanDir:           model.PlanDirFromContext(ctx),
+				ScanRoot:          c.ScanParams.RepoPath,
+				Platforms:         types,
+				FilePlatform:      filePlatform,
+				PathExtractionMap: pathExtractionMap,
+				LineInfoPayload:   c.ScanParams.LineInfoPayload,
 			},
 		)
 	}

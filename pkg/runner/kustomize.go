@@ -80,17 +80,6 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		stats.mappingFailures += res.MappingFailures
 		stats.runNs += res.RunNs
 		stats.mapNs += res.MapNs
-		if f := k8s[0].RenderedFileFilter; f != nil {
-			// The same scope rule as the root's own: a document answers to its
-			// render root as well as to its sources.
-			kept := resFiles.File[:0]
-			for i := range resFiles.File {
-				if !f.ExcludesAny(resFiles.File[i].KnownPaths()...) {
-					kept = append(kept, resFiles.File[i])
-				}
-			}
-			resFiles.File = kept
-		}
 		stats.docs += len(resFiles.File)
 		storeStart := time.Now()
 		for _, s := range k8s {
