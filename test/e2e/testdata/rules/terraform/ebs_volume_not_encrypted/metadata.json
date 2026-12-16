@@ -1,0 +1,12 @@
+{
+  "id": "terraform-aws-ebs-volume-not-encrypted",
+  "queryName": "EBS volume not encrypted",
+  "severity": "HIGH",
+  "category": "Encryption",
+  "descriptionText": "An EBS volume should set encrypted to true.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs",
+  "platform": "Terraform",
+  "descriptionID": "b1c2d3e4",
+  "cloudProvider": "aws",
+  "cwe": ""
+}
