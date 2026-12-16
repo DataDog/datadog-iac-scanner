@@ -7,6 +7,9 @@
 package tfeval
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	tfaddress "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/address"
+	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 )
 
 var jsonConfigSchema = &hcl.BodySchema{
@@ -151,4 +155,28 @@ func jsonExprSource(expr hcl.Expression, src []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(string(src[r.Start.Byte:r.End.Byte]))
+}
+
+// Literal is the value of the argument a of a block of dir, which
+// Declarations returned, as Terraform reads an argument it evaluates without
+// a context, such as a description: in a JSON file a string is the string it
+// writes, where tfeval reads a template.
+func (e *Evaluator) Literal(ctx context.Context, dir string, a *hclsyntax.Attribute) (cty.Value, hcl.Diagnostics) {
+	rng := a.Expr.Range()
+	if !tfpath.IsJSONConfig(rng.Filename) {
+		return a.Expr.Value(nil)
+	}
+	src := e.parseDir(ctx, dir, "").sources[rng.Filename]
+	if rng.Start.Byte < 0 || rng.Start.Byte >= len(src) {
+		return cty.DynamicVal, nil
+	}
+	var raw json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(src[rng.Start.Byte:])).Decode(&raw); err != nil {
+		return cty.DynamicVal, nil
+	}
+	expr, diags := hcljson.ParseExpressionWithStartPos(raw, rng.Filename, rng.Start)
+	if diags.HasErrors() {
+		return cty.DynamicVal, diags
+	}
+	return expr.Value(nil)
 }

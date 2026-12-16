@@ -253,7 +253,7 @@ func (d *moduleData) evaluate(ctx context.Context, evalCtx *hcl.EvalContext) cty
 	}
 	d.instances = instances
 	byType := &hcl.EvalContext{Variables: map[string]cty.Value{}}
-	injectResourceRefs(byType, exposed, nil)
+	injectResourceRefs(byType, exposed, nil, d.e.tracer)
 	for _, b := range d.blocks {
 		if d.cyclic[b] {
 			exposeUnknown(byType, b.Labels[0], b.Labels[1])
@@ -296,6 +296,9 @@ type blockEvalCache struct {
 	// exposed are the instances as data.* exposes them, with the attributes
 	// localdata computes added and, at the root module, the iteration dropped.
 	exposed []ResolvedResource
+	// expanded is the number of instances the evaluation counted against the
+	// instance limit (see SetMaxInstances).
+	expanded int
 }
 
 // evalBlock evaluates one data block and memoizes the result against the
@@ -305,8 +308,12 @@ func (d *moduleData) evalBlock(
 ) blockEvalCache {
 	cached := blockEvalCache{inputs: inputs}
 	d.e.dataBlockEvals++
+	// The instances of the evaluation this one replaces count no more.
+	d.e.expanded -= d.evalCache[b].expanded
+	before := d.e.expanded
 	fileInputs := d.fileInputs.forBody(b.Body)
 	expanded := d.e.expandBlock(ctx, b, evalCtx, d.addr, d.chain, true, fileInputs)
+	cached.expanded = d.e.expanded - before
 	for i := range expanded {
 		inst := &expanded[i]
 		view := *inst

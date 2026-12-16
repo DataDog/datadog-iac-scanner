@@ -58,6 +58,16 @@ func (DiskFS) Glob(pattern string) ([]string, error) { return filepath.Glob(patt
 // Abs resolves name against the process working directory.
 func (DiskFS) Abs(name string) (string, error) { return filepath.Abs(name) }
 
+// ListsWhole reports whether fsys lists the whole of each directory, so a name
+// a listing lacks is not a file: true for the disk, or for an FS that says so
+// with a ListsWhole method; false for one that holds what a client pushed.
+func ListsWhole(fsys FS) bool {
+	if w, ok := fsys.(interface{ ListsWhole() bool }); ok {
+		return w.ListsWhole()
+	}
+	return IsDisk(fsys)
+}
+
 // Default returns the filesystem used when none is injected (the real disk).
 func Default() FS { return DiskFS{} }
 

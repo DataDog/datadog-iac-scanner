@@ -9,6 +9,8 @@ permissions:
   contents: read
 
 jobs:
+  conformance-plans:
+    uses: ./.github/workflows/conformance-plans.yml
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -41,6 +43,7 @@ jobs:
         run: make generate
   unit-tests:
     name: unit-tests
+    needs: conformance-plans
     strategy:
       matrix:
         go-version: [1.26.x]
@@ -55,6 +58,10 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+      - name: Restore the conformance plans
+        uses: ./.github/actions/conformance-plans
+        with:
+          key: ${{ needs.conformance-plans.outputs.cache-key }}
       - name: Set Windows Page size
         if: matrix.os == 'windows-2022'
         uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc # v1.5

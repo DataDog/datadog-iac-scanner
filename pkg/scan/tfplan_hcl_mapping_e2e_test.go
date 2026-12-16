@@ -108,6 +108,12 @@ func describeTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig)
 // plans included when plans is set.
 func runTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig, plans bool) *Results {
 	t.Helper()
+	return runPlanScan(t, root, cfg, plans, loadTFPlanMappingRules(t))
+}
+
+// runPlanScan is runTFPlanMappingScan with the rules queries.
+func runPlanScan(t *testing.T, root string, cfg *config.IacConfig, plans bool, queries []model.QueryMetadata) *Results {
+	t.Helper()
 	scanParams := Parameters{
 		Path:              []string{root},
 		RepoPath:          root,
@@ -124,7 +130,6 @@ func runTFPlanMappingScan(t *testing.T, root string, cfg *config.IacConfig, plan
 	ctx := context.Background()
 	c, err := NewClient(ctx, &scanParams, &consolePrinter.Printer{})
 	require.NoError(t, err)
-	queries := loadTFPlanMappingRules(t)
 	c.querySourceFactory = func(_ context.Context, _ []string) (source.QueriesSource, error) {
 		return &stubQuerySource{queries: queries}, nil
 	}

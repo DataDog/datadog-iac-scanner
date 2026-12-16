@@ -32,18 +32,19 @@ type queryBatch struct {
 	payload  ast.Value
 }
 
-// isPartialSetPolicy reports whether every DatadogPolicy rule in mod is a
-// partial-set rule (`DatadogPolicy contains result if { ... }`) without else
-// branches. A partial-set rule always evaluates to a defined set (possibly
-// empty), so combining multiple such rules in one conjunction query never
-// causes one rule's zero-result outcome to short-circuit another rule.
-func isPartialSetPolicy(mod *ast.Module) bool {
+// isPartialSetPolicy reports whether every rule named head in mod, the
+// DatadogPolicy rule of a legacy rule or the results rule of a results rule,
+// is a partial-set rule (`DatadogPolicy contains result if { ... }`) without
+// else branches. A partial-set rule always evaluates to a defined set
+// (possibly empty), so combining multiple such rules in one conjunction query
+// never causes one rule's zero-result outcome to short-circuit another rule.
+func isPartialSetPolicy(mod *ast.Module, head ast.Var) bool {
 	if mod == nil {
 		return false
 	}
 	found := false
 	for _, r := range mod.Rules {
-		if r.Head != nil && r.Head.Name == policyRuleName {
+		if r.Head != nil && r.Head.Name == head {
 			if r.Head.Key == nil || r.Else != nil {
 				return false
 			}
@@ -104,8 +105,7 @@ func prepareBatchChunk(
 		if k > 0 {
 			qb.WriteString("; ")
 		}
-		qb.WriteByte('r')
-		qb.WriteString(strconv.Itoa(k))
+		qb.WriteString(batchVar(k))
 		qb.WriteString(" = ")
 		qb.WriteString(queryPath[qid])
 	}
@@ -235,7 +235,7 @@ func (c *Inspector) evalQueryBatch(
 	perRuleDur := evalDuration / time.Duration(len(batch.queryIDs))
 	bindings := results[0].Bindings
 	for k, qid := range batch.queryIDs {
-		raw, ok := bindings["r"+strconv.Itoa(k)]
+		raw, ok := bindings[batchVar(k)]
 		if !ok {
 			c.tracker.TrackQueryExecution(queries[qid].Aggregation)
 			out[qid] = QueryResult{queryID: qid}
@@ -295,6 +295,13 @@ func (c *Inspector) decodeBatchedQuerySafely(
 	return c.DecodeQueryResults(ctx, qCtx, ctx, singleRS, perRuleDur)
 }
 
+// batchVar is the variable a batch binds the results of its rule k to.
+func batchVar(k int) string {
+	return "r" + strconv.Itoa(k)
+}
+
+// evalBatchSafely evaluates the query of batch on its payload, with a panic as
+// its error.
 func evalBatchSafely(ctx context.Context, batch queryBatch) (results rego.ResultSet, dur time.Duration, err error) {
 	defer func() {
 		if r := recover(); r != nil {

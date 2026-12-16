@@ -53,6 +53,9 @@ func (e *Evaluator) moduleContext(dir, root string, fsys vfs.FS) moduleContext {
 		functions: functions.EvalFuncsWithRoot(dir, root, e.viewScanFS(fsys)),
 		variables: functions.ContextVariables(dir, root),
 	}
+	if e.tracer != nil {
+		shared.functions = e.tracer.Functions(shared.functions)
+	}
 	if e.contexts == nil {
 		e.contexts = make(map[moduleContextKey]moduleContext)
 	}
