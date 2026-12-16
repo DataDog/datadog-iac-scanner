@@ -543,6 +543,21 @@ func TestInventoryTerraformUnresolvedModuleInExcludedFileOfInScopeRoot(t *testin
 	require.Len(t, inv.UnresolvedSources, 1)
 }
 
+// With every Terraform file excluded, module discovery does not fall back to every folder.
+func TestInventoryTerraformNoDiscoveryWhenEveryFileExcluded(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"main.tf": "module \"missing\" {\n  source  = \"terraform-aws-modules/missing/aws\"\n  version = \"1.0.0\"\n}\n",
+	})
+	params := terraformParams(root)
+	params.TerraformModules = TerraformModulesOn
+	params.NetworkIsolation = true
+	params.Config.IgnorePaths = []string{filepath.Join(root, "main.tf")}
+
+	inv := scanInventory(t, params)
+	require.NotEqual(t, inventory.StatusPartial, inv.Status)
+	require.Empty(t, inv.UnresolvedSources)
+}
+
 func TestInventoryFailsWhenResourcesMayBeMissing(t *testing.T) {
 	inventoryPath := filepath.Join(t.TempDir(), "inventory.json")
 	c := &Client{ScanParams: &Parameters{InventoryPath: inventoryPath}}

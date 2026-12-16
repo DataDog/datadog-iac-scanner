@@ -88,6 +88,10 @@ func (c *Client) resolveTerraformModulesForScan(
 		return terraformModuleSetup{}, err
 	}
 	moduleDiscoveryPaths = c.inScopeFolders(moduleDiscoveryPaths)
+	if len(moduleDiscoveryPaths) == 0 {
+		// Empty discovery paths would mean every folder.
+		return terraformModuleSetup{}, nil
+	}
 	resolveCtx, cancel := c.moduleResolutionContext(ctx)
 	defer cancel()
 
