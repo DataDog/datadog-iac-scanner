@@ -18,6 +18,7 @@ import (
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/planmap"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -37,8 +38,8 @@ type Orchestrator struct {
 	addressRegistry *registry.AddressRegistry
 	mapperOnce      sync.Once
 	mapper          *planmap.Mapper
-	// excluded reports a file the scan's global path filters exclude; nil excludes none.
-	excluded func(path string) bool
+	// scope is the scan's global path filters; nil excludes nothing.
+	scope *scope.Scope
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -65,10 +66,10 @@ func (o *Orchestrator) SetExternalModulePaths(paths []string) {
 	o.externalPathRoots = roots
 }
 
-// SetExcluded sets the files the scan's global path filters exclude. A folder of only such files
-// that no other folder reaches is not evaluated, nor are its module calls.
-func (o *Orchestrator) SetExcluded(excluded func(path string) bool) {
-	o.excluded = excluded
+// SetScope sets the scan's global path filters. A folder of only excluded files that no other
+// folder reaches is not evaluated, and module findings at an excluded caller are dropped.
+func (o *Orchestrator) SetScope(s *scope.Scope) {
+	o.scope = s
 }
 
 // SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
@@ -168,6 +169,7 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
+	routing.scope = o.scope
 
 	plan := &engine.PlatformEvalPlan{
 		ExtraDocs:      moduleDocs,

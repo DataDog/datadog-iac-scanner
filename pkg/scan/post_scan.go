@@ -133,7 +133,7 @@ func (c *Client) postScan(ctx context.Context, scanResults *Results) (ScanMetada
 	seenSets := make(map[diagnosticSet]bool)
 	seenDiagnostics := make(map[model.ParseDiagnostic]bool)
 	for _, file := range scanResults.Files {
-		if len(file.ParseDiagnostics) == 0 || c.excluded(file.KnownPaths()...) {
+		if len(file.ParseDiagnostics) == 0 || c.scope.Excludes(file.KnownPaths()...) {
 			continue
 		}
 		set := diagnosticSet{first: &file.ParseDiagnostics[0], length: len(file.ParseDiagnostics)}

@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/google/uuid"
 )
 
@@ -81,16 +82,16 @@ func (run *inventoryRun) writes() bool {
 // sink is where the engine reports resources, nil without an inventory. It drops the
 // Terraform resources of out-of-scope files unless their call site is in scope; the
 // inspector filters document resources by every path of their document.
-func (run *inventoryRun) sink(outOfScope func(...string) bool) engine.InventorySink {
+func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
 	// or listed for it.
 	if !run.writes() {
 		return nil
 	}
-	if outOfScope == nil {
+	if s == nil {
 		return run.collector
 	}
-	return &scopedSink{InventorySink: run.collector, outOfScope: outOfScope, external: run.isExternal}
+	return &scopedSink{InventorySink: run.collector, scope: s}
 }
 
 // scopedSink drops the Terraform resources the configuration's path filters exclude, by the rule
@@ -98,14 +99,12 @@ func (run *inventoryRun) sink(outOfScope func(...string) bool) engine.InventoryS
 // call site reaching it must both be in scope.
 type scopedSink struct {
 	engine.InventorySink
-	outOfScope func(...string) bool
-	external   func(string) bool
+	scope *scope.Scope
 }
 
 func (s *scopedSink) AddResource(r *inventory.Resource) {
 	if r.Platform == platforms.Terraform {
-		fileOut := !s.external(r.File) && s.outOfScope(r.File)
-		if fileOut || (r.CallSiteFile != "" && s.outOfScope(r.CallSiteFile)) {
+		if s.scope.Excludes(r.File) || (r.CallSiteFile != "" && s.scope.Excludes(r.CallSiteFile)) {
 			return
 		}
 	}

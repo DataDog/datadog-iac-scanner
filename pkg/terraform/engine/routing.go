@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
@@ -27,6 +28,8 @@ type findingRouting struct {
 	// external includes both fetched paths and files outside the repository.
 	// Every routing instance has this predicate, including scans without a cache.
 	external func(string) bool
+	// scope is the scan's global path filters: a module finding at a caller it excludes is dropped.
+	scope *scope.Scope
 }
 
 // newFindingRouting indexes the caller files once for the whole scan. The
@@ -56,8 +59,7 @@ func newFindingRouting(
 // for them. It runs per rule rather than over the whole scan so the copies it
 // makes are a rule's findings rather than every finding of the scan.
 func (r *findingRouting) Route(
-	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, callerExcluded func(string) bool,
-	vulns []model.Vulnerability,
+	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability,
 ) []model.Vulnerability {
 	if r == nil {
 		return vulns
@@ -79,7 +81,7 @@ func (r *findingRouting) Route(
 					caller.FilePath, v.QueryID)
 				continue
 			}
-			if callerExcluded != nil && callerExcluded(caller.FilePath) {
+			if r.scope.Excludes(caller.FilePath) {
 				contextLogger := logger.FromContext(ctx)
 				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (global path filter)",
 					caller.FilePath, v.QueryID)

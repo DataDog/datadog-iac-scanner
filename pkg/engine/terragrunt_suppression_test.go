@@ -17,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/google/uuid"
@@ -216,8 +217,7 @@ func TestTerragruntGlobalPathFiltersMatchTheReportedFile(t *testing.T) {
 			filter, err := provider.ExpandPathFilter(abs(tc.ignore), abs(tc.only))
 			require.NoError(t, err)
 			_, vulns := tgScanUnitWith(t, root, unitPath, func(ins *Inspector) {
-				ins.SetPathFilter(filter)
-				ins.SetGlobalPathFilter(filter)
+				ins.SetScope(scope.New(filter, nil, filter, nil, ""))
 			})
 			if tc.want == "" {
 				require.Empty(t, vulns)
@@ -253,7 +253,7 @@ func TestTerragruntDiscoveryIgnoredReportedFile(t *testing.T) {
 				ignored = append(ignored, filepath.Join(root, filepath.FromSlash(p)))
 			}
 			filter := (*provider.PathFilter)(nil).WithIgnored(ignored)
-			_, vulns := tgScanUnitWith(t, root, unitPath, func(ins *Inspector) { ins.SetPathFilter(filter) })
+			_, vulns := tgScanUnitWith(t, root, unitPath, func(ins *Inspector) { ins.SetScope(scope.New(nil, nil, filter, nil, "")) })
 			if tc.want == "" {
 				require.Empty(t, vulns)
 				return

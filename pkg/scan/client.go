@@ -15,7 +15,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -25,6 +24,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog/log"
 )
@@ -147,15 +147,8 @@ type Client struct {
 	// walkScopeExcludes are the scan scope's own exclusions (gitignore), without
 	// parser-ineligible content.
 	walkScopeExcludes []string
-	// pathFilter holds the configuration's path filters.
-	pathFilter provider.FileFilter
-	// chartIgnored reports the charts whose render failure ignore-paths hides; nil when unset.
-	chartIgnored func(paths ...string) bool
-	// outOfScope reports the files pathFilter excludes; nil when unset.
-	outOfScope func(paths ...string) bool
-	// reportFilter holds the configuration's path filters plus the files discovery
-	// skipped by .gitignore; it drops findings reported on such files.
-	reportFilter *provider.PathFilter
+	// scope is the configuration's global path filters; nil until the scan's files are known.
+	scope *scope.Scope
 	// planDirFiles are the files under --plan-dir, which no path filter or .gitignore drops.
 	planDirFiles []string
 	contentCache map[string][]byte

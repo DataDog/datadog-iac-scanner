@@ -137,9 +137,9 @@ func Test_PrintOutput(t *testing.T) {
 					FailedToExecuteQueries: 0,
 				},
 				SeveritySummary: model.SeveritySummary{
-					ScanID:            "console",
-					SeverityCounters:  map[model.Severity]int{},
-					TotalCounter:      14,
+					ScanID:           "console",
+					SeverityCounters: map[model.Severity]int{},
+					TotalCounter:     14,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{
@@ -178,9 +178,9 @@ func Test_PrintOutput(t *testing.T) {
 					FailedToExecuteQueries: 0,
 				},
 				SeveritySummary: model.SeveritySummary{
-					ScanID:            "console",
-					SeverityCounters:  map[model.Severity]int{},
-					TotalCounter:      14,
+					ScanID:           "console",
+					SeverityCounters: map[model.Severity]int{},
+					TotalCounter:     14,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{
@@ -219,9 +219,9 @@ func Test_PrintOutput(t *testing.T) {
 					FailedToExecuteQueries: 0,
 				},
 				SeveritySummary: model.SeveritySummary{
-					ScanID:            "console",
-					SeverityCounters:  map[model.Severity]int{},
-					TotalCounter:      14,
+					ScanID:           "console",
+					SeverityCounters: map[model.Severity]int{},
+					TotalCounter:     14,
 				},
 				Times: model.Times{},
 				ScannedPaths: []string{

@@ -29,12 +29,12 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/docker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/terraform"
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
@@ -277,12 +277,9 @@ type Inspector struct {
 	// vulnerability-build error)
 	failedQueriesMu sync.Mutex
 	ruleConfigs     map[string]config.IacRuleConfig
-	// pathFilter holds the scan's global ignore-paths and only-paths plus the files
-	// discovery skipped, for the file a Terragrunt finding is reported on; nil means none.
-	pathFilter provider.FileFilter
-	// globalFilter holds the scan's global ignore-paths and only-paths alone; nil means none.
-	globalFilter provider.FileFilter
-	detector     *detector.DetectLine
+	// scope is the scan's global path filters; nil keeps every finding.
+	scope    *scope.Scope
+	detector *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -316,15 +313,9 @@ type Inspector struct {
 	compactFindingsAtDecode bool
 }
 
-// SetPathFilter supplies the scan's global path filters and the files discovery skipped,
-// which apply to the file a Terragrunt unit's finding is reported on.
-func (c *Inspector) SetPathFilter(f provider.FileFilter) {
-	c.pathFilter = f
-}
-
-// SetGlobalPathFilter supplies the scan's global path filters, which apply to every finding.
-func (c *Inspector) SetGlobalPathFilter(f provider.FileFilter) {
-	c.globalFilter = f
+// SetScope supplies the scan's global path filters, which apply to every finding.
+func (c *Inspector) SetScope(s *scope.Scope) {
+	c.scope = s
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -1827,7 +1818,7 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 		if rc.Severity != nil {
 			v.Severity = model.Severity(strings.ToUpper(*rc.Severity))
 		}
-		if c.rulePathsExcluded(findingPaths(file, v), rc.IgnorePaths, rc.OnlyPaths) {
+		if c.rulePathsExcluded(scope.FindingPaths(file, v), rc.IgnorePaths, rc.OnlyPaths) {
 			contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (rule path filter)",
 				file.Reported.PathOr(file.FilePath), v.QueryID)
 			return true
@@ -1839,61 +1830,11 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 			return true
 		}
 	}
-	if c.reportedFileExcluded(ctx, file, v) {
+	if c.scope.ExcludesFinding(file, v) {
 		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
 		return true
 	}
 	return false
-}
-
-// reportedFileExcluded reports that the global path filters exclude a finding's files.
-// Every file is still parsed and evaluated: the filters only drop findings. A plan
-// finding in the plan directory is kept unless it maps to excluded HCL.
-func (c *Inspector) reportedFileExcluded(ctx context.Context, file *model.FileMetadata, v *model.Vulnerability) bool {
-	// A Terragrunt unit calls the module whose files it reports on, so, as for a Terraform caller,
-	// its finding is dropped when the unit or the file it is reported on is excluded.
-	if file.TerragruntTranslation != nil && v.FileName != "" && v.FileName != file.FilePath {
-		return (c.pathFilter != nil && c.pathFilter.ExcludesAny(v.FileName)) || c.globalPathExcluded(file.FilePath)
-	}
-	if c.globalFilter == nil {
-		return false
-	}
-	if file.Kind == model.KindTerraformPlan && model.PlanDirFromContext(ctx).Contains(file.FilePath) && !mappedPlanFinding(file, v) {
-		return false
-	}
-	// A plan finding mapped into a local module's own files is filtered at its caller too.
-	if call := v.MappedModuleCall; call != nil && c.globalPathExcluded(call.Filename) {
-		return true
-	}
-	paths := slices.DeleteFunc(findingPaths(file, v), c.isExternalModulePath)
-	return len(paths) > 0 && c.globalFilter.ExcludesAny(paths...)
-}
-
-// globalPathExcluded reports a file the global path filters exclude.
-func (c *Inspector) globalPathExcluded(path string) bool {
-	return c.globalFilter != nil && !c.isExternalModulePath(path) && c.globalFilter.ExcludesAny(path)
-}
-
-// mappedPlanFinding reports a plan finding mapped to another file, its HCL source.
-func mappedPlanFinding(file *model.FileMetadata, v *model.Vulnerability) bool {
-	return v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath
-}
-
-// findingPaths lists the paths a rule's path filters match a finding against: the
-// file's, plus the file a Terragrunt unit reports the finding on when it differs. A plan finding
-// mapped to HCL is reported in, and filtered by, the HCL file it was mapped to rather than the
-// plan file; one left in the plan keeps the plan's paths.
-func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
-	if mappedPlanFinding(file, v) {
-		return []string{v.FileName}
-	}
-	paths := file.KnownPaths()
-	// A Terragrunt unit's finding on a file it reads, and a Kustomize finding
-	// in a patch, answer to the file they are reported in too.
-	if (file.TerragruntTranslation != nil || file.Kustomize != nil) && v.FileName != "" && !slices.Contains(paths, v.FileName) {
-		paths = append(paths, v.FileName)
-	}
-	return paths
 }
 
 // LookupRuleConfig returns the rule config matching the queryID, legacyQueryID or one of the legacyQueryIDs.

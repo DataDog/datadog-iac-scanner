@@ -29,6 +29,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/jsonfilter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/pkg/errors"
 )
 
@@ -90,15 +91,13 @@ type Service struct {
 	Inspector      *engine.Inspector
 	Tracker        Tracker
 	Resolver       *resolver.Resolver
-	// OutOfScope reports a file the configuration's path filters exclude: it is parsed for
-	// context, but not counted and its parse failures are not reported. nil keeps them all.
-	OutOfScope func(paths ...string) bool
-	// ChartOutOfScope reports a chart none of whose files the path filters keep. nil uses OutOfScope.
-	ChartOutOfScope func(root string) bool
-	files           model.FileMetadatas
-	filesMu         sync.Mutex
-	ScanRoot        string
-	MaxFileSize     int
+	// Scope is the scan's global path filters: a file out of scope is parsed for context, but not
+	// counted and its parse failures are not reported. nil keeps them all.
+	Scope       *scope.Scope
+	files       model.FileMetadatas
+	filesMu     sync.Mutex
+	ScanRoot    string
+	MaxFileSize int
 	// PlanDir holds the files MaxFileSize does not apply to.
 	PlanDir *model.PlanDir
 	// Platforms is the scan's effective platform set, used to classify each

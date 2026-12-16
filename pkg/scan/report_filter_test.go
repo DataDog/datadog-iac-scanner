@@ -31,6 +31,6 @@ func TestPrepareBuildsReportFilterFromGitIgnoreMatcher(t *testing.T) {
 
 	_, _, err = client.prepareAndAnalyzePaths(context.Background())
 	require.NoError(t, err)
-	require.True(t, client.reportFilter.ExcludesAny(hidden))
-	require.False(t, client.reportFilter.ExcludesAny(filepath.Join(dir, "elsewhere", "main.tf")))
+	require.True(t, client.scope.ExcludesReported(hidden))
+	require.False(t, client.scope.ExcludesReported(filepath.Join(dir, "elsewhere", "main.tf")))
 }

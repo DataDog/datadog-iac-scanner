@@ -58,9 +58,7 @@ func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSe
 	}
 	tfHook.SetExternalModulePaths(setup.scanPaths)
 	tfHook.SetAddressRegistry(c.addressRegistry)
-	if c.outOfScope != nil {
-		tfHook.SetExcluded(func(path string) bool { return c.excluded(path) })
-	}
+	tfHook.SetScope(c.scope)
 	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
 	if c.inMemory {
 		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), setup.scanPaths...))
@@ -410,12 +408,12 @@ func platformsIncludeTerraform(platforms []string) bool {
 // inScopeFolders keeps the files of the folders holding a file the global path filters keep: a
 // folder of excluded files is not evaluated, so its module calls are not resolved.
 func (c *Client) inScopeFolders(files []string) []string {
-	if c.outOfScope == nil {
+	if c.scope == nil {
 		return files
 	}
 	live := make(map[string]bool)
 	for _, f := range files {
-		if !c.excluded(f) {
+		if !c.scope.Excludes(f) {
 			live[filepath.Dir(f)] = true
 		}
 	}

@@ -50,15 +50,12 @@ func redactErrorForLog(err error) string {
 
 // outOfScope reports a file, known by paths, the configuration's path filters exclude.
 func (s *Service) outOfScope(paths ...string) bool {
-	return s.OutOfScope != nil && s.OutOfScope(paths...)
+	return s.Scope.Excludes(paths...)
 }
 
-// chartOutOfScope reports a chart whose render failure concerns no in-scope file.
+// chartOutOfScope reports a chart whose render failure is not reported.
 func (s *Service) chartOutOfScope(root string) bool {
-	if s.ChartOutOfScope != nil {
-		return s.ChartOutOfScope(root)
-	}
-	return s.outOfScope(root)
+	return s.Scope.ExcludesChart(root)
 }
 
 // tracker returns the statistics tracker of a file known by paths: none for an out-of-scope one.

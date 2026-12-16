@@ -9,9 +9,7 @@ package scan
 
 import (
 	"context"
-	"path/filepath"
 	"slices"
-	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
@@ -29,6 +27,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -78,9 +77,9 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		// cross-chart dependencies in server mode.
 		c.chartRoots = provider.ChartRoots(c.inMemoryPaths)
 		// Pushed files are not on disk: patterns match them as text.
-		c.pathFilter = provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
-		c.outOfScope = outOfScopeFunc(c.pathFilter, model.PlanDirFromContext(ctx), "")
-		c.chartIgnored = outOfScopeFunc(provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, nil), nil, "")
+		filter := provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+		c.scope = scope.New(filter, provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, nil), filter,
+			model.PlanDirFromContext(ctx), "")
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)
@@ -116,6 +115,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		ctx, paramsPlatforms, &extractedPaths, baselinePaths,
 	)
 	c.inventory.noteFiles(filePlatform, tfModules.scanPaths)
+	c.scope.SetExternalPaths(tfModules.scanPaths)
 	metrics.Metric.Stop()
 	memwatch.Sample(ctx, memwatch.PhaseModuleResolve)
 	if err != nil {
@@ -156,7 +156,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		FS:            c.fsys,
 		UseRulesCache: c.ScanParams.UseRulesCache,
 		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
-		Inventory:     c.inventory.sink(c.outOfScope),
+		Inventory:     c.inventory.sink(c.scope),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.
@@ -364,13 +364,11 @@ func (c *Client) createService(
 	filePlatform map[string]string,
 	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
 	var filesSource provider.SourceProvider
-	var reportFilter provider.FileFilter
 	if c.inMemory {
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
 		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths, nil, nil)
 		filesSource = memSource
-		reportFilter = c.pathFilter
 	} else {
 		fsSource, err := c.getFileSystemSourceProvider(ctx, paths)
 		if err != nil {
@@ -389,13 +387,9 @@ func (c *Client) createService(
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
 		fsSource.SetUnfilteredFiles(c.planDirFiles)
 		filesSource = fsSource
-		if c.reportFilter != nil {
-			reportFilter = c.reportFilter
-		}
 	}
 	if inspector != nil {
-		inspector.SetPathFilter(reportFilter)
-		inspector.SetGlobalPathFilter(c.pathFilter)
+		inspector.SetScope(c.scope)
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
@@ -434,8 +428,7 @@ func (c *Client) createService(
 				Inspector:         inspector,
 				Tracker:           t,
 				Resolver:          combinedResolver,
-				OutOfScope:        c.outOfScope,
-				ChartOutOfScope:   c.chartOutOfScope(),
+				Scope:             c.scope,
 				MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
 				PlanDir:           model.PlanDirFromContext(ctx),
 				ScanRoot:          c.ScanParams.RepoPath,
@@ -447,46 +440,6 @@ func (c *Client) createService(
 		)
 	}
 	return services, nil
-}
-
-// outOfScopeFunc reports the files the configuration's path filters exclude, known by
-// paths, as findings are. Terraform plans under the plan directory are always in scope.
-// A relative path is resolved against root when set, as the inventory names call sites.
-func outOfScopeFunc(filter provider.FileFilter, planDir *model.PlanDir, root string) func(...string) bool {
-	if filter == nil {
-		return nil
-	}
-	decide := func(paths []string) bool {
-		abs := make([]string, len(paths))
-		for i, p := range paths {
-			abs[i] = p
-			if root != "" && p != "" && !filepath.IsAbs(p) {
-				abs[i] = filepath.Join(root, filepath.FromSlash(p))
-			}
-			if planDir.HoldsPlan(abs[i]) {
-				return false
-			}
-		}
-		return filter.ExcludesAny(abs...)
-	}
-	// Each file is asked about once per counter update: decide it once.
-	var decided sync.Map
-	return func(paths ...string) bool {
-		if len(paths) != 1 {
-			return decide(paths)
-		}
-		if out, ok := decided.Load(paths[0]); ok {
-			return out.(bool)
-		}
-		out := decide(paths)
-		decided.Store(paths[0], out)
-		return out
-	}
-}
-
-// excluded reports a file, known by paths, the global path filters exclude.
-func (c *Client) excluded(paths ...string) bool {
-	return c.outOfScope != nil && c.outOfScope(paths...)
 }
 
 // outputPaths are the files the scan writes itself, which it never scans.
@@ -531,21 +484,21 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 	// The walk's excludes, plus the configuration's path filters: a source they exclude
 	// gives no location, as on findings.
 	excludes := append(slices.Clone(c.walkScopeExcludes), c.ScanParams.PreAnalysisExcludePaths...)
-	scope, scopeErr := provider.ExpandPathFilter(excludes, c.ScanParams.Config.OnlyPaths)
+	sourceScope, scopeErr := provider.ExpandPathFilter(excludes, c.ScanParams.Config.OnlyPaths)
 	if scopeErr != nil {
 		return scopeErr
 	}
 	// A scan may start below the repository root, so the walk's excludes do
 	// not cover a gitignored sibling a root reads: apply the repository's
 	// gitignore to every source path as well.
-	scope = scope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
+	sourceScope = sourceScope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
 	// Pointed at files, the scan reports those files and what they sit in,
 	// not whatever a sibling kustomization also lists.
 	if c.kustomizeFileTargets {
-		scope = scope.WithTargets(paths)
+		sourceScope = sourceScope.WithTargets(paths)
 	}
 	fsSource.SetKustomize(&provider.KustomizeSettings{
-		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: scope,
+		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: sourceScope,
 	})
 	return nil
 }

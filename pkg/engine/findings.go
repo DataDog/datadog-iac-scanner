@@ -67,7 +67,7 @@ func (s *findingSet) addRouted(ctx context.Context, c *Inspector, v *model.Vulne
 	if s.routing == nil {
 		routed = []model.Vulnerability{*v}
 	} else {
-		routed = s.routing.Route(ctx, c.ruleConfigs, c.globalPathExcluded, []model.Vulnerability{*v})
+		routed = s.routing.Route(ctx, c.ruleConfigs, []model.Vulnerability{*v})
 	}
 	if s.kept == nil {
 		s.out = append(s.out, routed...)

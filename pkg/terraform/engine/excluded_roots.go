@@ -12,6 +12,7 @@ import (
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -22,12 +23,12 @@ import (
 // A folder an in-scope one reaches stays: its files are context for that evaluation.
 func withoutExcludedRoots(
 	ctx context.Context, files model.FileMetadatas, repoPath string, fsys vfs.FS,
-	resolver tfeval.RemoteResolver, excluded func(string) bool,
+	resolver tfeval.RemoteResolver, s *scope.Scope,
 ) model.FileMetadatas {
-	if excluded == nil {
+	if s == nil {
 		return files
 	}
-	byDir, live := configDirs(files, repoPath, excluded)
+	byDir, live := configDirs(files, repoPath, s.Excludes)
 	if len(live) == len(byDir) {
 		return files
 	}
@@ -50,7 +51,7 @@ func withoutExcludedRoots(
 
 // configDirs groups the configuration files by folder, and lists the folders holding a file
 // excluded does not exclude.
-func configDirs(files model.FileMetadatas, repoPath string, excluded func(string) bool) (
+func configDirs(files model.FileMetadatas, repoPath string, excluded func(...string) bool) (
 	byDir map[string][]*model.FileMetadata, live []string,
 ) {
 	byDir = make(map[string][]*model.FileMetadata)

@@ -127,7 +127,7 @@ type funcRouter struct {
 	fn func(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability
 }
 
-func (r funcRouter) Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, _ func(string) bool, vulns []model.Vulnerability) []model.Vulnerability {
+func (r funcRouter) Route(ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability) []model.Vulnerability {
 	return r.fn(ctx, ruleConfigs, vulns)
 }
 
