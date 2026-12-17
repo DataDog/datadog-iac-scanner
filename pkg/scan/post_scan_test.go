@@ -359,7 +359,6 @@ func Test_GetScanMetadata(t *testing.T) {
 					},
 				},
 				RuleStats: RuleStats{
-					TimedOut: nil,
 					MostExpensiveRule: RuleTiming{
 						Name: "Action Trail Logging For All Regions Disabled",
 						Time: time.Minute,

@@ -182,7 +182,7 @@ func (c *Client) postScan(ctx context.Context, scanResults *Results) (ScanMetada
 
 func (c *Client) generateMetadata(scanResults *Results, startTime, endTime time.Time) ScanMetadata {
 	stats := c.generateStats(scanResults, endTime.Sub(startTime))
-	ruleStats := c.generateRuleStats(scanResults)
+	ruleStats := generateRuleStats(scanResults)
 
 	metadata := ScanMetadata{
 		StartTime:          startTime,
@@ -237,12 +237,10 @@ func (c *Client) generateStats(scanResults *Results, scanDuration time.Duration)
 	}
 }
 
-func (c *Client) generateRuleStats(scanResults *Results) RuleStats {
-	failedQueries := make([]string, 0, len(scanResults.FailedQueries))
+func generateRuleStats(scanResults *Results) RuleStats {
 	longest := getLongestRunningQuery(scanResults.Results)
 
 	return RuleStats{
-		TimedOut:          failedQueries,
 		MostExpensiveRule: longest,
 		SlowestRule:       longest,
 	}
