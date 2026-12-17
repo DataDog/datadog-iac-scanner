@@ -21,14 +21,14 @@ func Test_GetSummary(t *testing.T) {
 		scanStartTime  time.Time
 		endTime        time.Time
 		scanParameters Parameters
-		tracker        tracker.CITracker
+		tracker        *tracker.CITracker
 		results        []model.Vulnerability
 		pathParameters model.PathParameters
 		expectedResult model.Summary
 	}{
 		{
 			name: "test valid getSummary",
-			tracker: tracker.CITracker{
+			tracker: &tracker.CITracker{
 				FoundFiles:       1,
 				FoundCountLines:  1,
 				ParsedCountLines: 1,
@@ -100,7 +100,7 @@ func Test_GetSummary(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := Client{}
-			c.Tracker = &tt.tracker
+			c.Tracker = tt.tracker
 			c.ScanParams = &tt.scanParameters
 
 			v := c.getSummary(ctx, tt.results, tt.endTime, tt.pathParameters)
@@ -263,7 +263,7 @@ func Test_resolveOutputs(t *testing.T) {
 		name        string
 		scanResults *Results
 		scanParams  Parameters
-		tracker     tracker.CITracker
+		tracker     *tracker.CITracker
 		sevSummary  model.SeveritySummary
 	}{
 		{
@@ -274,7 +274,7 @@ func Test_resolveOutputs(t *testing.T) {
 					filepath.Join("..", "..", "lib"),
 				},
 			},
-			tracker: tracker.CITracker{
+			tracker: &tracker.CITracker{
 				ExecutingQueries: 0,
 				ExecutedQueries:  0,
 				FoundFiles:       0,
@@ -290,7 +290,7 @@ func Test_resolveOutputs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := Client{}
-			c.Tracker = &tt.tracker
+			c.Tracker = tt.tracker
 			c.ScanParams = &tt.scanParams
 			c.Printer = printer.NewPrinter()
 			md, err := c.postScan(ctx, tt.scanResults)
@@ -303,7 +303,7 @@ func Test_resolveOutputs(t *testing.T) {
 func Test_GetScanMetadata(t *testing.T) {
 	tests := []struct {
 		name             string
-		tracker          tracker.CITracker
+		tracker          *tracker.CITracker
 		scanStartTime    time.Time
 		endTime          time.Time
 		results          *Results
@@ -311,7 +311,7 @@ func Test_GetScanMetadata(t *testing.T) {
 	}{
 		{
 			name: "test valid getScanMetadata",
-			tracker: tracker.CITracker{
+			tracker: &tracker.CITracker{
 				FoundFiles:       1,
 				FoundCountLines:  1,
 				ParsedCountLines: 1,
@@ -375,7 +375,7 @@ func Test_GetScanMetadata(t *testing.T) {
 			// not inflate Violations or ViolationBreakdowns (those drive CLI
 			// exit codes and downstream metadata).
 			name: "suppressed vulnerabilities are excluded from stats",
-			tracker: tracker.CITracker{
+			tracker: &tracker.CITracker{
 				FoundFiles:       1,
 				ExecutedQueries:  1,
 				ExecutingQueries: 1,
@@ -433,7 +433,7 @@ func Test_GetScanMetadata(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := Client{}
-			c.Tracker = &tt.tracker
+			c.Tracker = tt.tracker
 			c.ScanParams, _ = GetDefaultParameters(ctx, ".")
 			v := c.generateMetadata(tt.results, tt.scanStartTime, tt.endTime)
 
