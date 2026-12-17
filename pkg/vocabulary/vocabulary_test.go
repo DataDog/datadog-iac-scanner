@@ -7,6 +7,7 @@
 package vocabulary_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
@@ -57,6 +58,11 @@ func TestClassifyResultType(t *testing.T) {
 		{platforms.CloudFormation, "Custom::New-Thing", vocabulary.ResultType, "Custom::New-Thing", "aws"},
 		{platforms.CloudFormation, "AWS::Lambda", vocabulary.ResultInvalidType, "", ""},
 		{platforms.Kubernetes, "CustomWorkloadV2", vocabulary.ResultType, "CustomWorkloadV2", "kubernetes"},
+		{platforms.Kubernetes, "widget", vocabulary.ResultType, "widget", "kubernetes"},
+		{platforms.Kubernetes, "My-Widget", vocabulary.ResultType, "My-Widget", "kubernetes"},
+		{platforms.Kubernetes, "1Widget", vocabulary.ResultInvalidType, "", ""},
+		{platforms.Kubernetes, "Widget-", vocabulary.ResultInvalidType, "", ""},
+		{platforms.Kubernetes, strings.Repeat("a", 64), vocabulary.ResultInvalidType, "", ""},
 		{platforms.Kubernetes, "n/a", vocabulary.ResultInvalidType, "", ""},
 		{platforms.CICD, "github_job", vocabulary.ResultType, "github_job", "github"},
 		{platforms.CICD, "github_actions_job", vocabulary.ResultInvalidType, "", ""},

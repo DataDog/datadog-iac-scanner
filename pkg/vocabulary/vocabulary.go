@@ -6,6 +6,9 @@
 
 // Package vocabulary owns the resource types and provider conventions shared
 // by inventory projection and rule fixture validation.
+//
+// To roll out a vocabulary change, release the scanner first. Consumers then
+// update their scanner module pin and rerun their rule fixtures on that version.
 package vocabulary
 
 import (

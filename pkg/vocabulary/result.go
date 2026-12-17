@@ -37,11 +37,16 @@ type ResultTypeInfo struct {
 var (
 	terraformType      = regexp.MustCompile(`^[a-z][a-z0-9-]*_[a-z0-9_]+$`)
 	cloudFormationType = regexp.MustCompile(`^([A-Za-z0-9]+::[A-Za-z0-9]+::[A-Za-z0-9]+|Custom::[A-Za-z0-9_@-]+)$`)
-	kubernetesKind     = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	dns1035Label       = regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])?$`)
 )
 
+const dns1035LabelMaxLength = 63
+
 // ClassifyResultType looks up a raw result type without mutating a finding.
-// platform is one of the identifiers in pkg/platforms.
+// Platform is one of the identifiers in pkg/platforms. Open type families
+// check naming conventions and supply an expected provider. The caller's
+// fixtures are responsible for checking the spelling of resource type names and
+// whether a result identifies the object the rule evaluated.
 func ClassifyResultType(platform, rawType string) ResultTypeInfo {
 	for _, entry := range fixedTypes {
 		if entry.Platform == platform && entry.Type == rawType {
@@ -61,7 +66,10 @@ func ClassifyResultType(platform, rawType string) ResultTypeInfo {
 			return ResultTypeInfo{Kind: ResultType, Type: rawType, Provider: CloudFormationProvider}
 		}
 	case platforms.Kubernetes:
-		if kubernetesKind.MatchString(rawType) {
+		// Kubernetes validates a CRD's kind as a DNS-1035 label after
+		// lowercasing it. Keep the original spelling in the result.
+		label := strings.ToLower(rawType)
+		if len(label) <= dns1035LabelMaxLength && dns1035Label.MatchString(label) {
 			return ResultTypeInfo{Kind: ResultType, Type: rawType, Provider: platforms.Kubernetes}
 		}
 	case platforms.CICD, platforms.DockerCompose, platforms.Dockerfile:
