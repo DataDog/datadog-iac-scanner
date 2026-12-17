@@ -82,3 +82,16 @@ func TestExcludesFindingPlanDir(t *testing.T) {
 	other := &model.FileMetadata{FilePath: path, Kind: model.KindJSON}
 	require.True(t, s.ExcludesFinding(other, v))
 }
+
+// A chart or overlay renders unless the filters exclude its folder.
+func TestRenders(t *testing.T) {
+	root := t.TempDir()
+	var none *Scope
+	require.True(t, none.Renders("apps/web"))
+	s := New(nil, nil, nil, nil, root)
+	require.True(t, s.Renders("apps/web"), "no render filter renders all")
+	s.SetRenderFilter(provider.NewPathFilter([]string{filepath.Join(root, "legacy")}, []string{filepath.Join(root, "apps", "web", "templates")}))
+	require.True(t, s.Renders("apps/web"), "an only path inside the chart")
+	require.False(t, s.Renders("apps/api"), "outside every only path")
+	require.False(t, s.Renders("legacy/web"), "ignored")
+}

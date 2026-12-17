@@ -80,6 +80,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		filter := provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
 		c.scope = scope.New(filter, provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, nil), filter,
 			model.PlanDirFromContext(ctx), "")
+		c.scope.SetRenderFilter(provider.NewLexicalPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths))
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)
@@ -368,6 +369,7 @@ func (c *Client) createService(
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
 		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths, nil, nil)
+		memSource.SetChartFilter(c.scope.RenderFilter())
 		filesSource = memSource
 	} else {
 		fsSource, err := c.getFileSystemSourceProvider(ctx, paths)
@@ -377,9 +379,9 @@ func (c *Client) createService(
 		if len(c.walkInventory) > 0 {
 			fsSource.SetPrebuiltWalk(c.walkInventory, c.chartRoots, c.contentCache)
 		}
-		// Every chart renders: the path filters apply to findings. The walk's excludes
-		// list raw templates, whose rendered documents are scanned.
-		fsSource.SetChartFilter(provider.NewPathFilter(nil, nil))
+		// The user's filters decide which charts render. The walk's excludes list raw
+		// templates, whose rendered documents are scanned.
+		fsSource.SetChartFilter(c.scope.RenderFilter())
 		if err := c.configureKustomizeSource(fsSource, paths); err != nil {
 			return nil, err
 		}
@@ -472,7 +474,8 @@ func (c *Client) getFileSystemSourceProvider(
 }
 
 func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourceProvider, paths []string) error {
-	if len(c.kustomizeRoots) == 0 {
+	roots := slices.DeleteFunc(slices.Clone(c.kustomizeRoots), func(root string) bool { return !c.scope.Renders(root) })
+	if len(roots) == 0 {
 		return nil
 	}
 
@@ -498,7 +501,7 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 		sourceScope = sourceScope.WithTargets(paths)
 	}
 	fsSource.SetKustomize(&provider.KustomizeSettings{
-		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: sourceScope,
+		Roots: roots, RepoPath: repo, MaxFileBytes: maxFile, Scope: sourceScope,
 	})
 	return nil
 }

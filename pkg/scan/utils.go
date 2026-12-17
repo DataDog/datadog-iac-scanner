@@ -100,6 +100,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		skipped = skipped.WithIgnoredFunc(pathTypes.GitIgnored)
 	}
 	c.scope = scope.New(pathFilter, ignoreFilter, skipped, model.PlanDirFromContext(ctx), c.ScanParams.RepoPath)
+	c.scope.SetRenderFilter(pathFilter)
 
 	c.ScanParams.Platform = pathTypes.Types
 	c.ScanParams.PreAnalysisExcludePaths = c.ScanParams.Config.IgnorePaths

@@ -33,12 +33,35 @@ type Scope struct {
 	// external holds the fetched remote modules, which the filters never match.
 	external map[string]bool
 	decided  sync.Map
+	// render decides which Helm charts and Kustomize overlays render; nil renders all.
+	render *provider.PathFilter
 }
 
 // New returns the scope of filter, with ignore its ignore-paths alone and skipped filter plus
 // the files discovery skipped. A plan under planDir is always in scope.
 func New(filter, ignore, skipped provider.FileFilter, planDir *model.PlanDir, root string) *Scope {
 	return &Scope{filter: filter, ignore: ignore, skipped: skipped, planDir: planDir, root: root}
+}
+
+// SetRenderFilter sets the filter that decides which charts and overlays render.
+func (s *Scope) SetRenderFilter(f *provider.PathFilter) {
+	if s != nil {
+		s.render = f
+	}
+}
+
+// RenderFilter returns the filter that decides which charts and overlays render; nil renders all.
+func (s *Scope) RenderFilter() *provider.PathFilter {
+	if s == nil {
+		return nil
+	}
+	return s.render
+}
+
+// Renders reports whether the chart or overlay at root renders: one the filters exclude
+// gives no context to the files in scope, since an in-scope one renders its own dependencies.
+func (s *Scope) Renders(root string) bool {
+	return s == nil || s.render.ChartInScope(s.resolve(root))
 }
 
 // SetExternalPaths sets the fetched remote modules, once they are known and before the scope is

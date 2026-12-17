@@ -30,6 +30,14 @@ type MemorySourceProvider struct {
 	paths       []string
 	ignorePaths []string
 	onlyPaths   []string
+	// chartFilter, when set, decides which charts render in place of ignorePaths and onlyPaths.
+	chartFilter *PathFilter
+}
+
+// SetChartFilter sets the filter that decides which charts render, so the file filters can
+// stay empty.
+func (m *MemorySourceProvider) SetChartFilter(f *PathFilter) {
+	m.chartFilter = f
 }
 
 // NewMemorySourceProvider builds a provider over the given paths, reading each
@@ -111,7 +119,10 @@ func (m *MemorySourceProvider) WalkInventoryWithChartBatches(ctx context.Context
 // A chart is rendered unless its Chart.yaml is ignored, and with only-paths,
 // when the chart lies within one, contains one, or a glob could reach it.
 func (m *MemorySourceProvider) partitionChartRoots(roots []string) (inScope, outOfScope []string) {
-	scope := NewLexicalPathFilter(m.ignorePaths, m.onlyPaths)
+	scope := m.chartFilter
+	if scope == nil {
+		scope = NewLexicalPathFilter(m.ignorePaths, m.onlyPaths)
+	}
 	inScope = make([]string, 0, len(roots))
 	for _, root := range roots {
 		if scope.ChartInScope(root) {

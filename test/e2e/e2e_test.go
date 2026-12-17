@@ -781,8 +781,8 @@ func Test_E2EGlobalPathFiltersInventoryFailures(t *testing.T) {
 		"only-paths selecting a failed chart's templates": {
 			onlyPaths: []string{"legacy/chart/templates"}, status: "partial", unresolved: 1,
 		},
-		"failed chart's Chart.yaml ignored, its templates kept": {
-			ignorePaths: []string{"legacy/big.tf", "legacy/chart/Chart.yaml"}, status: "partial", unresolved: 1,
+		"failed chart's Chart.yaml ignored, so not rendered": {
+			ignorePaths: []string{"legacy/big.tf", "legacy/chart/Chart.yaml"}, status: "complete",
 		},
 		"only-paths selecting no file of the failed chart": {
 			onlyPaths: []string{"**/main.tf"}, status: "partial", unresolved: 1,
@@ -832,7 +832,7 @@ func Test_E2EFailedChartRenderScope(t *testing.T) {
 	}{
 		"packaged dependency selected":      {only: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
 		"template in a packaged dependency": {only: "**/templates/cm.yaml", status: "partial", unresolved: 1},
-		"another folder selected":           {only: "infra", status: "partial", unresolved: 1},
+		"another folder selected":           {only: "infra", status: "complete"},
 		"packaged dependency ignored":       {ignore: "web/charts/dep-0.1.0.tgz", status: "partial", unresolved: 1},
 		"chart ignored":                     {ignore: "web", status: "complete"},
 	} {
