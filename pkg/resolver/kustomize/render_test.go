@@ -1578,6 +1578,15 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 			cm + deploy + "---\n" + strings.Replace(deploy, "web", "api", 1), map[string]int{"ConfigMap": 1, "Deployment": 0}},
 		"a patch that may change a kind": {root + "patches:\n  - target: {kind: Deployment}\n    options: {allowKindChange: true}\n" +
 			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// Kustomize decodes the options as JSON, whatever the case of a name.
+		"a patch option in another case": {root + "patches:\n  - target: {kind: Deployment}\n    options: {AllowKindChange: true}\n" +
+			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// The prefix then writes the kind too: Widget becomes dev-Widget, the
+		// kind of the other document.
+		"a configuration naming the kind as a field": {strings.Replace(root, "cfg.yaml", "kind.yaml", 1),
+			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
+				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
+			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
 		// Each object lands in the other's kind, without any option, by
 		// pointers and members Kustomize's JSON patch library accepts: it
 		// drops a path's first segment, slash or not, and a member's last
@@ -1595,6 +1604,7 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
+				"o/kind.yaml":          "namePrefix:\n  - path: kind\n",
 				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
 				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
 			res, err := render(t, dir, "o")
