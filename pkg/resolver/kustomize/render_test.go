@@ -4717,6 +4717,18 @@ func TestRenderPatchWrites(t *testing.T) {
 				"patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
 				map[string]string{"base/deploy.yaml": strings.Replace(labeled, "{app: web}", "{app: $(APP)}", 1)}),
 		},
+		// Variables resolve across the whole build: one a sibling declares
+		// fills a label here too.
+		"a label selector on a label a sibling's variable fills": {
+			files: tree("", map[string]string{
+				"o/kustomization.yaml": "resources: [../base, ../vars]\n" +
+					"patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				"vars/kustomization.yaml": "resources: [cm.yaml]\nvars:\n- name: APP\n  objref: {kind: ConfigMap, name: app, apiVersion: v1}\n" +
+					"  fieldref: {fieldpath: data.app}\n",
+				"vars/cm.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  app: web\n",
+				"base/deploy.yaml": strings.Replace(labeled, "{app: web}", "{app: $(APP)}", 1),
+			}),
+		},
 		"a label selector once a patch writes labels": {
 			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels/tier\n      value: web\n",

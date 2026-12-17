@@ -473,10 +473,7 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 		}
 		kw := kustomizationWriters(k, patchesApart)
 		kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
-		// Kustomize fills variables once patches have selected: a reference in
-		// a label or an annotation is not what a selector saw, whatever the
-		// labels entries replayed.
-		kw.Metadata = kw.Metadata && !followed.metadata || len(k.Vars) > 0 //nolint:staticcheck // legacy vars still render
+		kw.Metadata = kw.Metadata && !followed.metadata
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -484,6 +481,10 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 	}
 	w.Any = w.Any || g.renames.Any
 	w.Names, w.Namespaces = g.renames.Names, g.renames.Namespaces
+	// Kustomize fills variables once patches have selected, from any
+	// kustomization of the render: a reference in a label or an annotation is
+	// not what a selector saw, whatever the labels entries replayed.
+	w.Metadata = w.Metadata || g.renames.Metadata
 	return w
 }
 
@@ -520,7 +521,9 @@ func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, exp
 	return w, err
 }
 
-// kustomizationRenames is what the kustomizations of the render may rename.
+// kustomizationRenames is what the kustomizations of the render may rename,
+// and Metadata when one declares variables, which fill labels and annotations
+// anywhere in the build.
 func (r *Renderer) kustomizationRenames(g *loadGraph) model.KustomizeWriters {
 	var w model.KustomizeWriters
 	for p := range g.kusts {
@@ -533,6 +536,7 @@ func (r *Renderer) kustomizationRenames(g *loadGraph) model.KustomizeWriters {
 		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
 			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
 		w.Namespaces = w.Namespaces || k.Namespace != ""
+		w.Metadata = w.Metadata || len(k.Vars) > 0 //nolint:staticcheck // legacy vars still render
 	}
 	return w
 }
