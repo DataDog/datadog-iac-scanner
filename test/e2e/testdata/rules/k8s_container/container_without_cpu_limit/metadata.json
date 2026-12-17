@@ -1,0 +1,13 @@
+{
+  "id": "test-kubernetes-container-without-cpu-limit",
+  "queryName": "CPU limits not set",
+  "severity": "LOW",
+  "category": "Resource Management",
+  "descriptionText": "Containers should set a CPU limit. This rule reports a container of a workload whose resources have no CPU limit, at the container.",
+  "descriptionUrl": "https://docs.datadoghq.com/security/code_security/iac_security/iac_rules/k8s/cpu_limits_not_set",
+  "platform": "Kubernetes",
+  "descriptionID": "0000c2de",
+  "cwe": "770",
+  "providerUrl": "https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/",
+  "cloudProvider": ""
+}

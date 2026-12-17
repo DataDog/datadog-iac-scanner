@@ -233,17 +233,24 @@ func opsKeepIdentity(ops jsonpatch.Patch) bool {
 // whether the path starts with a slash or not, and each token is decoded as
 // RFC 6901 says.
 func writesIdentity(path string) bool {
-	unescape := strings.NewReplacer("~1", "/", "~0", "~")
-	tokens := strings.Split(path, "/")[1:]
-	for i := range tokens {
-		tokens[i] = unescape.Replace(tokens[i])
-	}
+	tokens := pointerTokens(path)
 	for _, identity := range identityPointers {
 		if slices.Equal(tokens, identity) {
 			return true
 		}
 	}
 	return len(tokens) == 3 && slices.Equal(tokens[:2], annotationsPointer) && steersIdentity(tokens[2])
+}
+
+// pointerTokens splits a JSON pointer path as the JSON patch library
+// Kustomize uses splits it: see writesIdentity.
+func pointerTokens(path string) []string {
+	unescape := strings.NewReplacer("~1", "/", "~0", "~")
+	tokens := strings.Split(path, "/")[1:]
+	for i := range tokens {
+		tokens[i] = unescape.Replace(tokens[i])
+	}
+	return tokens
 }
 
 // replacements returns the replacements of a replacements entry as

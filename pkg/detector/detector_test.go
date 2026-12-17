@@ -406,6 +406,47 @@ func TestSearchKeySteps(t *testing.T) {
 	}
 }
 
+// TestKustomizePatchedLastNameSelector: a key ending in a name selector points
+// at the name of the element it picks under a list of the source, which a
+// write elsewhere in that element leaves alone, and at the field it names under
+// a mapping, which a patch may set.
+func TestKustomizePatchedLastNameSelector(t *testing.T) {
+	const source = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+		"      containers:\n        - name: web\n          image: nginx\n      serviceAccountName: web\n" +
+		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: binding\nroleRef:\n  name: admin\n"
+	patch := []string{"apiVersion: rbac.authorization.k8s.io/v1", "kind: RoleBinding", "metadata:", "  name: binding",
+		"roleRef:", "  # dd-iac-scan ignore-line", "  name: admin"}
+	key := func(k string) model.KustomizePatchStep { return model.KustomizePatchStep{Key: k} }
+	web := model.KustomizePatchStep{Kind: model.PatchElement, Index: 0, Key: "web"}
+	for name, tc := range map[string]struct {
+		kind, object, searchKey string
+		index                   int
+		node                    model.KustomizePatchNode
+		file                    string
+		line                    int
+	}{
+		"a container's name, beside an image an images entry writes": {"Deployment", "web",
+			"metadata.name={{web}}.spec.template.spec.containers.name={{web}}", 0,
+			model.KustomizePatchNode{Path: []model.KustomizePatchStep{key("spec"), key("template"), key("spec"), key("containers"), web, key("image")},
+				Kind: model.PatchSet, Group: 1, File: "/abs/fix.yaml", Line: 1}, "base/all.yaml", 9},
+		"a role reference's name a patch sets": {"RoleBinding", "binding",
+			"metadata.name={{binding}}.roleRef.name={{admin}}", 1,
+			model.KustomizePatchNode{Path: []model.KustomizePatchStep{key("roleRef"), key("name")},
+				Kind: model.PatchSet, Group: 1, File: "/abs/fix.yaml", Line: 7}, "overlays/dev/fix.yaml", 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := &model.FileMetadata{FilePath: "base/all.yaml", OriginalData: source, Kind: model.KindKUSTOMIZE, SourceDocumentIndex: tc.index,
+				Kustomize: &model.KustomizeAttribution{Kind: tc.kind, SourceName: tc.object, RenderedName: tc.object,
+					Patches: &model.KustomizePatches{Nodes: []model.KustomizePatchNode{tc.node}, Sources: map[string]*model.KustomizePatchSource{
+						"/abs/fix.yaml": {Lines: patch, Path: "overlays/dev/fix.yaml", Comments: &model.FileComments{IgnoreLines: []int{7}}}}}}}
+			got := NewDetectLine(3).DetectLine(context.Background(), file, tc.searchKey)
+			require.Equal(t, tc.file, got.ResolvedFile)
+			require.Equal(t, tc.line, got.Line)
+			require.False(t, got.SkipInlineSuppression, "an exact line honors an ignore comment on it")
+		})
+	}
+}
+
 // TestKustomizePatchedLocation: a field one patch sets is detected on the
 // patch's line, in its file, under its comments; one a patch merges into is
 // the source's when the source holds it, else the patch's; a field no patch

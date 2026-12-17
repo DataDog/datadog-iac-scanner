@@ -1556,6 +1556,76 @@ func TestRenderAffixSameKind(t *testing.T) {
 	}
 }
 
+// TestRenderUnmappedObjectDocument places an object no name match maps, in a
+// file of several documents: at the only document of its kind when nothing
+// can change a kind, else at the root entry that loads the file, never on the
+// file's first line, which is another object's.
+func TestRenderUnmappedObjectDocument(t *testing.T) {
+	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n"
+	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
+	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
+	for name, tc := range map[string]struct {
+		kustomization, all string
+		// want is the document each kind is placed at, 0 for the root entry.
+		want map[string]int
+	}{
+		"the only document of its kind": {root, cm + deploy, map[string]int{"ConfigMap": 1, "Deployment": 2}},
+		"two documents of a kind":       {root, cm + deploy + "---\n" + strings.Replace(deploy, "web", "api", 1), map[string]int{"ConfigMap": 1, "Deployment": 0}},
+		// The Deployment left may be either document.
+		"two documents of a kind, a patch deleting one": {root + "patches:\n  - patch: |-\n      apiVersion: apps/v1\n      kind: Deployment\n" +
+			"      metadata:\n        name: web\n      $patch: delete\n",
+			cm + deploy + "---\n" + strings.Replace(deploy, "web", "api", 1), map[string]int{"ConfigMap": 1, "Deployment": 0}},
+		"a patch that may change a kind": {root + "patches:\n  - target: {kind: Deployment}\n    options: {allowKindChange: true}\n" +
+			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// Kustomize decodes the options as JSON, whatever the case of a name.
+		"a patch option in another case": {root + "patches:\n  - target: {kind: Deployment}\n    options: {AllowKindChange: true}\n" +
+			"    patch: |-\n      - op: add\n        path: /metadata/labels\n        value: {a: b}\n", cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// The prefix then writes the kind too: Widget becomes dev-Widget, the
+		// kind of the other document.
+		"a configuration naming the kind as a field": {strings.Replace(root, "cfg.yaml", "kind.yaml", 1),
+			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
+				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
+			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
+		// Each object lands in the other's kind, without any option, by
+		// pointers and members Kustomize's JSON patch library accepts: it
+		// drops a path's first segment, slash or not, and a member's last
+		// duplicate wins.
+		"inline JSON patches swapping kinds": {root + "patches:\n" +
+			"  - target: {kind: ConfigMap}\n    patch: |-\n      - op: replace\n        path: ignored/kind\n        value: Deployment\n" +
+			"  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: ignored/kind\n        value: ConfigMap\n",
+			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		"JSON patch files swapping kinds": {root + "patches:\n  - target: {kind: ConfigMap}\n    path: to-deployment.yaml\n" +
+			"  - target: {kind: Deployment, name: web}\n    path: to-configmap.yaml\n",
+			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		"replacements, which may write a kind": {root + "replacements:\n  - source: {kind: ConfigMap, fieldPath: metadata.name}\n" +
+			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.cm]\n        options: {create: true}\n",
+			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
+				"o/kind.yaml":          "namePrefix:\n  - path: kind\n",
+				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
+				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			for _, d := range res.Documents {
+				a := d.Kustomize
+				require.Negative(t, d.SourceDocumentIndex, "configurations may rename anything: %s", a.RenderedName)
+				want := tc.want[a.Kind]
+				require.Equal(t, want, a.ObjectDocument, a.RenderedName)
+				if want > 0 {
+					require.Nil(t, a.CallSite, a.RenderedName)
+					continue
+				}
+				// The root's "- all.yaml" entry.
+				require.Equal(t, &model.SourceLocation{Filename: "o/kustomization.yaml", LineStart: 5, LineEnd: 5, ColumnStart: 5, ColumnEnd: 13},
+					a.CallSite, a.RenderedName)
+			}
+		})
+	}
+}
+
 // TestRenderAffixCollisionDisambiguates attributes the documents of a file
 // holding several of their kind under a name prefix: the affix chain names
 // one document per rendered name (app rendered as dev-app, dev-app as

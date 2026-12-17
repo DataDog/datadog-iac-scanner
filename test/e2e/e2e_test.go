@@ -1665,6 +1665,42 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"app/deploy.yaml", "app", 12}}, got)
 	})
 
+	t.Run("a hashed generator keeps a finding on the container that the container's selector names", func(t *testing.T) {
+		files := map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\nconfigMapGenerator:\n  - name: cfg\n    literals: [A=b]\n",
+			"app/deploy.yaml":        privilegedDeployment,
+		}
+		got, _ := scanKustomize(t, files, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}},
+			"k8s_container")
+		// The rule's key ends at the container's name, which no rename writes.
+		require.Equal(t, []kustomizeFinding{{"app/deploy.yaml", "app", 9}}, got)
+	})
+
+	t.Run("a container a patch adds in a list the source lacks is reported on the patch", func(t *testing.T) {
+		files := map[string]string{
+			"app/kustomization.yaml": "resources:\n  - deploy.yaml\npatches:\n  - path: fix.yaml\n",
+			"app/deploy.yaml":        strings.Replace(privilegedDeployment, "image: nginx", "image: nginx\n          resources: {limits: {cpu: 1}}", 1),
+			"app/fix.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n" +
+				"      initContainers:\n        - name: setup\n          image: busybox\n",
+		}
+		got, _ := scanKustomize(t, files, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}},
+			"k8s_container")
+		// The source holds no initContainers: the patch writes the list, so the
+		// key's last selector picks its element, named on line 9 of the patch.
+		require.Equal(t, []kustomizeFinding{{"app/fix.yaml", "app", 9}}, got)
+	})
+
+	t.Run("an object no name match maps stays in its own document of a multi-document file", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n",
+			"app/cfg.yaml":           "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n",
+			"app/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||dev-web"}})
+		// The configurations may rename anything, so the Deployment is matched
+		// to no document by name: it is the file's only one, starting on line 6.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 6}}, got)
+	})
+
 	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"app/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
@@ -2087,8 +2123,9 @@ func Test_E2EKustomize(t *testing.T) {
 				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
 		// A replacement may rename or rewrite anything, so no name or kind proves which document
-		// the object came from: the finding is reported at the start of the file Kustomize names.
-		require.Equal(t, []kustomizeFinding{{"replaced/all.yaml", "replaced", 1}}, got)
+		// the object came from: the finding is reported at the root entry that loads the file
+		// Kustomize names, since the file's first line is the ConfigMap's.
+		require.Equal(t, []kustomizeFinding{{"replaced/kustomization.yaml", "replaced", 2}}, got)
 	})
 
 	t.Run("an overlay's finding keeps its source line while it is reported at the entry", func(t *testing.T) {

@@ -2,6 +2,7 @@ package detector
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,25 +24,29 @@ import (
 // reports on its parent. Otherwise, or when the source does not hold the field,
 // the finding is reported at the start of the object's document: the right
 // object, with no excerpt and no inline suppression, since that line is not the
-// field. An object not mapped to a source document is reported on its file.
+// field. An object not mapped to a source document is reported at the start
+// of the one it provably comes from, else on its file.
 func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMetadata, searchKey string) model.VulnerabilityLines {
 	d.source.mu.Lock()
 	defer d.source.mu.Unlock()
 	a := file.Kustomize
 	index := file.SourceDocumentIndex
-	if a == nil || index < 0 {
+	if a == nil {
 		return sourceFallback(file, 1)
 	}
 	documents, err := d.source.load(ctx, file)
-	if err != nil || index >= len(documents) {
+	if err != nil {
 		return sourceFallback(file, 1)
+	}
+	if index < 0 || index >= len(documents) {
+		return sourceFallback(file, unmappedStart(file, documents))
 	}
 	start := documents[index].Line
 	fallback := sourceFallback(file, start)
 	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
-	verdict, node := a.Patches.Locate(searchKeySteps(searchKey))
+	verdict, node := a.Patches.Locate(d.source.patchSteps(ctx, documents[index], a.Patches, searchKey))
 	switch verdict {
 	case model.PatchWritten:
 		return d.patchedOr(file, node, &fallback)
@@ -58,6 +63,16 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 		return fallback
 	}
 	return d.patchedOr(file, node, &fallback)
+}
+
+// unmappedStart is the line a finding on an object not mapped to its source
+// document is reported at: the start of the document the object provably
+// comes from all the same, else the file's first line.
+func unmappedStart(file *model.FileMetadata, documents []*yaml.Node) int {
+	if n := file.Kustomize.ObjectDocument; n > 0 && n <= len(documents) {
+		return documents[n-1].Line
+	}
+	return 1
 }
 
 // sourceKeyLines locates searchKey in the source document at index. found is
@@ -158,6 +173,96 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		}
 	}
 	return steps
+}
+
+// patchSteps reads searchKey as searchKeySteps does, but for a key ending in a
+// name selector under a list (containers.name={{web}}), which picks the
+// element and points at its name: a list of the source document, or one a
+// patch writes that element of. Under a mapping (roleRef.name={{admin}}), the
+// selector names the field it holds a value of.
+func (cache *sourceDocumentCache) patchSteps(ctx context.Context, document *yaml.Node, patches *model.KustomizePatches,
+	searchKey string,
+) []model.KustomizePatchStep {
+	steps := searchKeySteps(searchKey)
+	name, ok := lastNameSelector(searchKey)
+	if !ok || len(steps) == 0 {
+		return steps
+	}
+	parent := steps[: len(steps)-1 : len(steps)-1]
+	if !cache.holdsList(ctx, document, parent) && !patches.WritesElement(parent, name) {
+		return steps
+	}
+	return append(parent, model.KustomizePatchStep{Kind: model.PatchName, Key: name}, model.KustomizePatchStep{Key: nameKey})
+}
+
+// nameKey is the key an element of a list is picked by.
+const nameKey = "name"
+
+// lastNameSelector returns the value of the name selector a search key ends
+// in, when it ends in one whose value is known.
+func lastNameSelector(searchKey string) (string, bool) {
+	segments, values := splitLegacySearchKey(searchKey, splitLiteralDots)
+	if len(segments) == 0 {
+		return "", false
+	}
+	key, value, selector := strings.Cut(segments[len(segments)-1], "=")
+	if !selector || key != nameKey {
+		return "", false
+	}
+	if name, ok := placeholderValue(value, values); ok {
+		return name, true
+	}
+	// A last value written without braces holds no dot.
+	return value, !strings.Contains(value, "{{")
+}
+
+// holdsList reports whether the node steps reach from document, as written,
+// is a list: every key is written, and every element picked by name or
+// position is the only one.
+func (cache *sourceDocumentCache) holdsList(ctx context.Context, document *yaml.Node, steps []model.KustomizePatchStep) bool {
+	node := document
+	for _, step := range steps {
+		var err error
+		switch step.Kind {
+		case model.PatchName:
+			node, err = cache.namedElement(ctx, node, step.Key)
+		case model.PatchIndex:
+			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Index: step.Index, IsIndex: true})
+		case model.PatchKey:
+			node, _, err = cache.writtenNodeChild(ctx, node, model.PathSegment{Key: step.Key})
+		default:
+			return false
+		}
+		if err != nil || node == nil {
+			return false
+		}
+	}
+	return node.Kind == yaml.SequenceNode
+}
+
+// namedElement returns the only element of the list node whose name is name.
+func (cache *sourceDocumentCache) namedElement(ctx context.Context, node *yaml.Node, name string) (*yaml.Node, error) {
+	if node.Kind != yaml.SequenceNode {
+		return nil, errors.New("not a list")
+	}
+	var found *yaml.Node
+	for _, element := range node.Content {
+		if element.Kind != yaml.MappingNode {
+			continue
+		}
+		value, _, err := cache.writtenMappingChild(ctx, element, nameKey)
+		if err != nil || value == nil || value.Kind != yaml.ScalarNode || value.Value != name {
+			continue
+		}
+		if found != nil {
+			return nil, errors.New("several elements of that name")
+		}
+		found = element
+	}
+	if found == nil {
+		return nil, errors.New("no element of that name")
+	}
+	return found, nil
 }
 
 // placeholderValue returns the value a split search key holds in place of

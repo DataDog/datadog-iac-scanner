@@ -336,6 +336,22 @@ func TestKustomizePatchesLocate(t *testing.T) {
 	require.Nil(t, node)
 }
 
+// TestKustomizePatchesWritesElement: a patch writes an element under a list
+// when it records that element, by name, at the list's path.
+func TestKustomizePatchesWritesElement(t *testing.T) {
+	key := func(k string) KustomizePatchStep { return KustomizePatchStep{Key: k} }
+	list := []KustomizePatchStep{key("spec"), key("initContainers")}
+	setup := KustomizePatchStep{Kind: PatchElement, Index: 0, Key: "setup"}
+	p := &KustomizePatches{Nodes: []KustomizePatchNode{
+		{Path: append(append([]KustomizePatchStep(nil), list...), setup, key("image")), Kind: PatchSet, Line: 10},
+		{Path: []KustomizePatchStep{key("roleRef"), key("name")}, Kind: PatchSet, Line: 7},
+	}}
+	require.True(t, p.WritesElement(list, "setup"))
+	require.False(t, p.WritesElement(list, "other"), "another element")
+	require.False(t, p.WritesElement([]KustomizePatchStep{key("roleRef")}, "name"), "a field, not an element")
+	require.False(t, (*KustomizePatches)(nil).WritesElement(list, "setup"))
+}
+
 func TestKustomizeWritersMayWrite(t *testing.T) {
 	privileged := append(keys("spec", "template", "spec", "containers"),
 		PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "securityContext"}, PathSegment{Key: "privileged"})
@@ -376,11 +392,20 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 	require.False(t, KustomizeWriters{Names: true}.MayWrite(privileged))
 	// Kustomize's name references: fields that hold another object's name under
 	// other keys, and annotations that name one.
-	for _, field := range []string{"serviceAccountName", "secretName", "claimName", "storageClassName", "priorityClassName",
-		"serviceName", "volumeName", "ingressClassName", "resourceNames"} {
-		require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("spec", "template", "spec", field)), field)
+	for _, path := range [][]string{{"spec", "template", "spec", "serviceAccountName"},
+		{"spec", "template", "spec", "volumes", "secret", "secretName"},
+		{"spec", "volumes", "persistentVolumeClaim", "claimName"}, {"spec", "storageClassName"},
+		{"spec", "priorityClassName"}, {"spec", "serviceName"}, {"spec", "volumeName"}, {"spec", "ingressClassName"},
+		{"rules", "resourceNames"}} {
+		require.True(t, KustomizeWriters{Names: true}.MayWrite(keys(path...)), path)
 		require.False(t, KustomizeWriters{Images: true, Replicas: true, Namespaces: true, Metadata: true}.MayWrite(
-			keys("spec", "template", "spec", field)), field)
+			keys(path...)), path)
+	}
+	// A container's name picks the container: no rename writes it, nor a field
+	// that merely ends in a name.
+	for _, path := range [][]string{{"spec", "template", "spec", "containers", "name"},
+		{"spec", "template", "spec", "containers", "env", "name"}, {"spec", "template", "spec", "hostname"}} {
+		require.False(t, KustomizeWriters{Names: true}.MayWrite(keys(path...)), path)
 	}
 	require.True(t, KustomizeWriters{Names: true}.MayWrite(keys("metadata", "annotations", "nginx.ingress.kubernetes.io/auth-secret")))
 	// References whose key does not end in a name.
