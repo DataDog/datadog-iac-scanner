@@ -2120,3 +2120,29 @@ func TestCalledModuleDirsFromDocuments_OverrideOnlyCall(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []string{filepath.Join(root, "modules", "a")}, dirs)
 }
+
+// A file with no document adds no call when its source parses without a module block.
+func TestCalledModuleDirsFromDocuments_EmptyDocument(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "stack")
+	main := &model.FileMetadata{FilePath: filepath.Join(stack, "main.tf"), Document: model.Document{
+		"module": map[string]interface{}{"m": map[string]interface{}{"source": "../modules/a"}},
+	}}
+	for name, tc := range map[string]struct {
+		file *model.FileMetadata
+		ok   bool
+	}{
+		"comment only":   {file: &model.FileMetadata{FilePath: filepath.Join(stack, "providers.tf"), OriginalData: "# set by the caller\n"}, ok: true},
+		"empty JSON":     {file: &model.FileMetadata{FilePath: filepath.Join(stack, "x.tf.json"), OriginalData: "{}"}, ok: true},
+		"unparsable":     {file: &model.FileMetadata{FilePath: filepath.Join(stack, "bad.tf"), OriginalData: "module \"x\" {"}},
+		"module, no doc": {file: &model.FileMetadata{FilePath: filepath.Join(stack, "m.tf"), OriginalData: "module \"x\" {\n  source = \"../b\"\n}\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{main, tc.file}, root, nil)
+			require.Equal(t, tc.ok, ok)
+			if ok {
+				require.Equal(t, []string{filepath.Join(root, "modules", "a")}, dirs)
+			}
+		})
+	}
+}

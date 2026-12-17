@@ -626,6 +626,14 @@ func Test_E2EGlobalPathFiltersExcludedOnlyCaller(t *testing.T) {
 			},
 			only: []string{"modules"}, uris: []string{"modules/bucket/main.tf"},
 		},
+		"comment-only file in scope": {
+			files: map[string]string{
+				"modules/bucket/main.tf": bucket,
+				"envs/prod/main.tf":      "module \"m\" {\n  source = \"../../modules/bucket\"\n}\n",
+				"other/providers.tf":     "# providers are configured by the caller\n",
+			},
+			only: []string{"modules", "other"}, uris: []string{"modules/bucket/main.tf"},
+		},
 		"inputs of an ignored example": {
 			files: map[string]string{
 				"main.tf": "variable \"create\" {\n  default = false\n}\n" +

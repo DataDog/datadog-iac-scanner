@@ -1708,7 +1708,7 @@ func calledModuleDirsFromDocuments(
 	repoPath string,
 	resolver tfeval.RemoteResolver,
 ) ([]string, bool) {
-	calls, ok := moduleCallsFromDocuments(files)
+	calls, ok := moduleCallsFromDocuments(fsys, files, repoPath)
 	if !ok {
 		return nil, false
 	}
@@ -1728,11 +1728,17 @@ type documentModuleCall struct {
 
 // moduleCallsFromDocuments lists a folder's module calls, with override files applied in name order
 // as Terraform does. ok is false when a file has no document.
-func moduleCallsFromDocuments(files []*model.FileMetadata) (calls []*documentModuleCall, ok bool) {
+func moduleCallsFromDocuments(fsys vfs.FS, files []*model.FileMetadata, repoPath string) (calls []*documentModuleCall, ok bool) {
 	byName := make(map[string]*documentModuleCall)
 	var overrides []*model.FileMetadata
 	for _, file := range files {
-		if file == nil || len(file.Document) == 0 {
+		if file == nil {
+			return nil, false
+		}
+		if len(file.Document) == 0 {
+			if declaresNoModule(fsys, file, repoPath) {
+				continue
+			}
 			return nil, false
 		}
 		if tfpath.IsOverrideFile(file.FilePath) {
@@ -1770,6 +1776,35 @@ func moduleCallsFromDocuments(files []*model.FileMetadata) (calls []*documentMod
 		}
 	}
 	return slices.DeleteFunc(calls, func(c *documentModuleCall) bool { return c.source == "" }), true
+}
+
+// declaresNoModule reports a file whose source parses and holds no module block, such as a
+// comment-only file, which has no document.
+func declaresNoModule(fsys vfs.FS, file *model.FileMetadata, repoPath string) bool {
+	src := []byte(file.OriginalData)
+	if len(src) == 0 {
+		if fsys == nil {
+			fsys = vfs.Default()
+		}
+		var err error
+		if src, err = fsys.ReadFile(absPath(file.FilePath, repoPath)); err != nil {
+			return false
+		}
+	}
+	var f *hcl.File
+	var diags hcl.Diagnostics
+	if tfpath.IsJSONConfig(file.FilePath) {
+		f, diags = hcljson.Parse(src, file.FilePath)
+	} else {
+		f, diags = hclsyntax.ParseConfig(src, file.FilePath, hcl.InitialPos)
+	}
+	if diags.HasErrors() || f == nil || f.Body == nil {
+		return false
+	}
+	content, _, diags := f.Body.PartialContent(&hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "module", LabelNames: []string{"name"}}},
+	})
+	return !diags.HasErrors() && len(content.Blocks) == 0
 }
 
 func resolveModuleTargetDir(
