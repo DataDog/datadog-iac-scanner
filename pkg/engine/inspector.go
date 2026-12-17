@@ -1267,14 +1267,14 @@ func (c *Inspector) sliceToPayloadValue(
 	return array, nil
 }
 
-// mapToPayloadValue converts a map node, hash-consing the result: children are
-// converted first so the content key can mix their canonical keys.
 type payloadChildPair struct {
 	key  string
 	term *ast.Term
 	hash hashConsKey
 }
 
+// mapToPayloadValue converts a map node, hash-consing the result: children are
+// converted first so the content key can mix their canonical keys.
 func (c *Inspector) mapToPayloadValue(
 	ctx context.Context,
 	v map[string]interface{},
@@ -2301,7 +2301,7 @@ func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 		prebuilt, hasBaseStore := baseStores[query.Platform]
 
 		// The compiled query is cacheable only when the caller enabled the cache
-		// (server mode via --use-rules-cache) AND it uses the shared per-platform
+		// (server mode via --x-use-rules-cache) AND it uses the shared per-platform
 		// base store (no custom per-query InputData, and a base store exists for
 		// the platform). The cache key folds in the base data hash so a cached
 		// query is reused only by a scan with identical base data — the store it
@@ -2368,18 +2368,6 @@ func (q *QueryLoader) LoadQuery(ctx context.Context, query *model.QueryMetadata,
 // rule, so it can be rewritten to a unique per-rule package for shared compilation.
 var pkgDatadogDecl = regexp.MustCompile(`(?m)^(\s*)package\s+datadog\b`)
 
-// loadSharedQueries compiles all given queries together with their libraries in
-// a SINGLE ast.Compiler per platform, instead of compiling each rule in its own
-// isolated compiler. Every rule is rewritten from `package datadog` to a unique
-// `package datadog.q<i>` so the rules no longer collide and can co-exist in one
-// compiler; the shared common+platform library AST then exists once instead of
-// being copied into every compiled query (the dominant retained-heap cost).
-//
-// It returns a map from the caller's query index to the prepared query. A rule
-// that fails to parse or whose platform has no base store is skipped (logged),
-// preserving the isolated path's "skip and continue" behavior. Rule identity,
-// findings, and SARIF are unaffected: the package rename is internal to
-// compilation and never reaches QueryMetadata or the emitted result payload.
 // ruleExecPlan holds the pre-parsed AST (for shared compilation) and the
 // sound prefilter decision for one query in a scan.
 type ruleExecPlan struct {
@@ -2426,6 +2414,18 @@ func (q *QueryLoader) planQueries(
 	return plans
 }
 
+// loadSharedQueries compiles all given queries together with their libraries in
+// a SINGLE ast.Compiler per platform, instead of compiling each rule in its own
+// isolated compiler. Every rule is rewritten from `package datadog` to a unique
+// `package datadog.q<i>` so the rules no longer collide and can co-exist in one
+// compiler; the shared common+platform library AST then exists once instead of
+// being copied into every compiled query (the dominant retained-heap cost).
+//
+// It returns a map from the caller's query index to the prepared query. A rule
+// that fails to parse or whose platform has no base store is skipped (logged),
+// preserving the isolated path's "skip and continue" behavior. Rule identity,
+// findings, and SARIF are unaffected: the package rename is internal to
+// compilation and never reaches QueryMetadata or the emitted result payload.
 func (q *QueryLoader) loadSharedQueries(ctx context.Context, queries []model.QueryMetadata,
 	baseStores map[string]storage.Store) map[int]*rego.PreparedEvalQuery {
 	prepared, _ := q.loadSharedQueriesWithBatches(ctx, queries, baseStores, nil, platformPayloads{}, nil, 1)

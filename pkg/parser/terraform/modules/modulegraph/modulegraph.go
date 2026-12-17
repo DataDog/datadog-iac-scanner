@@ -109,7 +109,7 @@ type ResolutionFailure struct {
 
 // Terminal outcomes for ModuleStat. One sample is recorded per unique module
 // identity: a module declared by several callers, or reached again in a deeper
-// frontier, is counted exactly once (K9CODESEC-5303).
+// frontier, is counted exactly once.
 const (
 	ModuleOutcomeResolved   = "resolved"
 	ModuleOutcomeUnresolved = "unresolved"
@@ -377,7 +377,7 @@ func Resolve(ctx context.Context, request *Request) Result {
 
 // sortResult imposes the deterministic ordering Resolve guarantees: paths,
 // then each per-module collection, under a fixed comparison key so concurrent
-// walkers always produce byte-identical results (K9CODESEC-5292).
+// walkers always produce byte-identical results.
 func sortResult(result *Result) {
 	sort.Strings(result.ScanPaths)
 	sort.Slice(result.Modules, func(i, j int) bool {

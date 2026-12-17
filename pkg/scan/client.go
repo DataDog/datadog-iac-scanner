@@ -124,11 +124,9 @@ type Client struct {
 	Storage       *storage.MemoryStorage
 	Printer       *consolePrinter.Printer
 	FlagEvaluator featureflags.FlagEvaluator
-	// querySourceFactory overrides createQuerySource; set in tests and custom scans.
+	// querySourceFactory overrides createQuerySource; set by tests, custom scans and the server.
 	querySourceFactory func(ctx context.Context, platforms []string) (source.QueriesSource, error)
-	// analyzerOverride skips the file-extension analyzer and returns a pre-known platform list.
-	// Set when the platform is already known (e.g. RunCustomRegoQuery) so the temp file name
-	// does not need to encode platform information.
+	// analyzerOverride replaces the analyzer's result; set by tests.
 	analyzerOverride func(ctx context.Context) (model.AnalyzedPaths, error)
 	// fsys is the filesystem used for cross-file resolution. Defaults to the real
 	// disk (CLI); the HTTP server injects an in-memory FS built from pushed
@@ -260,8 +258,8 @@ func NewClient(ctx context.Context, params *Parameters, customPrint *consolePrin
 }
 
 // Scan runs the scan pipeline in memory and returns the results without writing
-// SARIF, reading git, or calling the network. It is the entry point used by the
-// HTTP server; the CLI uses PerformScan (which additionally produces reports).
+// reports or reading git. It is the entry point used by the HTTP server; the CLI
+// uses PerformScan (which additionally produces reports).
 func (c *Client) Scan(ctx context.Context) (*Results, error) {
 	c.ScanStartTime = time.Now()
 	return c.executeScan(ctx)

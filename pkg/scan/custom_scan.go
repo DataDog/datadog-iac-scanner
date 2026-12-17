@@ -26,7 +26,7 @@ import (
 
 const scanTargetJSON = "scan-target.json"
 
-// Temp-file names for all supported platforms.
+// In-memory file names for all supported platforms.
 var platformExtensions = map[string]string{
 	"Terraform":      "scan-target.tf",
 	"CloudFormation": scanTargetJSON,
@@ -37,7 +37,7 @@ var platformExtensions = map[string]string{
 	"Dockerfile":     "Dockerfile",
 }
 
-// Returns a temp filename for all supported platforms.
+// platformTempFileName returns the in-memory file name for platform.
 func platformTempFileName(platform string) string {
 	for _, supported := range platforms.Supported {
 		if strings.EqualFold(supported, platform) {
@@ -68,8 +68,7 @@ func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileC
 	scanTargetPath := platformTempFileName(platform)
 	memfs := vfs.NewMemFS(map[string][]byte{scanTargetPath: fileContent})
 
-	// LibrariesDefaultBasePath ("./assets/libraries") is CWD-relative; the CLI is
-	// always invoked from the repo root so this resolves correctly.
+	// The query source factory supplies the libraries, so LibrariesPath is never read.
 	params := &Parameters{
 		Path:                    memfs.Paths(),
 		QueriesPath:             []string{"."},

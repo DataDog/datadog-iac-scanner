@@ -229,12 +229,12 @@ func constantString(expr hclsyntax.Expression) (string, bool) {
 	return ctyutil.ConcreteString(val)
 }
 
+var emptyFileExtract = &fileExtract{}
+
 // extractForContent returns the extract for content, parsing it only the first
 // time a given content hash is seen: repositories commonly hold byte-identical
 // .tf files in many directories. Caching the extract instead of the parsed body
 // keeps the cache small enough to live for the whole scan.
-var emptyFileExtract = &fileExtract{}
-
 func extractForContent(cache *sync.Map, content, filePath string) (*fileExtract, hcl.Diagnostics) {
 	if !tfpath.IsJSONConfig(filePath) &&
 		!strings.Contains(content, "module") &&
@@ -937,8 +937,6 @@ func DetectModuleSourceType(source string) (sourceType, registryScope string) {
 	return stringUnknown, ""
 }
 
-// resolveModuleToLocalPath maps mod to a local directory, or returns ("", nil) when the module
-// should be silently skipped (no resolver, or remote with nil resolver).
 // ParseTerraformModulesFromFiles is a variant of ParseTerraformModules that accepts an
 // optional allowedFiles set to restrict which files contribute module blocks (all files
 // still contribute locals/vars for correct resolution). fsys is used for local-source

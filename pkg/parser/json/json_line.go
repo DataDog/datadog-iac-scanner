@@ -37,7 +37,7 @@ type fifo struct {
 	Value []int
 }
 
-// initiateJSONLine will create a map, containing line information for every key present in the JSON
+// initializeJSONLine will create a map, containing line information for every key present in the JSON
 func initializeJSONLine(doc []byte) *jsonLine {
 	return initializeJSONLineAt(doc, 1)
 }

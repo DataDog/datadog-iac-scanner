@@ -189,7 +189,7 @@ func (c *CITracker) TrackFileIgnoreCountLines(countLines int) {
 	c.IgnoreCountLines += countLines
 }
 
-// TrackResourceFoundCountLines - information about the resources of the scanned files
+// TrackFileFoundCountResources - information about the resources of the scanned files
 func (c *CITracker) TrackFileFoundCountResources(countResources int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -23,7 +23,7 @@ const (
 	dataTypePrefix          = "data."
 )
 
-// asStringMap accepts either shape a parsed document uses for an object.
+// AsStringMap accepts either shape a parsed document uses for an object.
 func AsStringMap(v interface{}) (map[string]interface{}, bool) {
 	switch m := v.(type) {
 	case map[string]interface{}:
