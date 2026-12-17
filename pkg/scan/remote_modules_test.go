@@ -25,7 +25,7 @@ import (
 )
 
 func TestLogModuleResolutionFailuresWarnsOncePerReason(t *testing.T) {
-	const allowlist = `module host "registry.example.com" is not in --module-host-allowlist`
+	const allowlist = `module host "registry.example.com" is not in --module-allowed-hosts`
 	const denied = "Permission denied (publickey)."
 	var failures []modulegraph.ResolutionFailure
 	for i := 0; i < 7; i++ {

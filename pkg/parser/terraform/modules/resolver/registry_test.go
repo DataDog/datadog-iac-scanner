@@ -90,7 +90,7 @@ func TestRegistryClientAppliesHostAllowlist(t *testing.T) {
 		"https://example.com",
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "not in --module-host-allowlist") {
+	if err == nil || !strings.Contains(err.Error(), "not in --module-allowed-hosts") {
 		t.Fatalf("expected registry host outside allowlist to be rejected, got %v", err)
 	}
 }
@@ -737,7 +737,7 @@ func TestAllowlistRejectsTranslatedGetterHost(t *testing.T) {
 
 	err := r.checkAllowlist("git::https://github.com/org/mod.git?ref=v1.0.0")
 
-	if err == nil || !strings.Contains(err.Error(), `module host "github.com" is not in --module-host-allowlist`) {
+	if err == nil || !strings.Contains(err.Error(), `module host "github.com" is not in --module-allowed-hosts`) {
 		t.Fatalf("expected final getter host allowlist error, got %v", err)
 	}
 }

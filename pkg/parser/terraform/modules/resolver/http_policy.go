@@ -179,7 +179,7 @@ func (p *httpDestinationPolicy) resolveHost(ctx context.Context, host string) ([
 		return nil, errors.New("HTTP destination host is missing")
 	}
 	if !hostMatchesAllowlist(host, p.hostAllowlist) {
-		return nil, &destinationDeniedError{fmt.Errorf("HTTP destination host %q is not in --module-host-allowlist", host)}
+		return nil, &destinationDeniedError{fmt.Errorf("HTTP destination host %q is not in --module-allowed-hosts", host)}
 	}
 
 	if literal, err := netip.ParseAddr(host); err == nil {

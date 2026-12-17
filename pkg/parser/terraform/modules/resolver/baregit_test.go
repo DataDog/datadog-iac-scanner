@@ -292,7 +292,7 @@ func TestBareGitResolverRejectsDisallowedHost(t *testing.T) {
 	_, err := r.Resolve(context.Background(), &tfmodules.ParsedModule{
 		Source: "git::https://disallowed.example/org/repo.git?ref=main",
 	})
-	if err == nil || !strings.Contains(err.Error(), `module host "disallowed.example" is not in --module-host-allowlist`) {
+	if err == nil || !strings.Contains(err.Error(), `module host "disallowed.example" is not in --module-allowed-hosts`) {
 		t.Fatalf("expected host allowlist error, got %v", err)
 	}
 }
@@ -688,7 +688,7 @@ func TestBareGitResolverAppliesHostPolicyToPrefixedSCPSource(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			denied := NewBareGitResolver(t.TempDir(), "allowed.example")
 			_, err := denied.Resolve(t.Context(), &tfmodules.ParsedModule{Source: source})
-			if err == nil || !strings.Contains(err.Error(), `module host "modules.example" is not in --module-host-allowlist`) {
+			if err == nil || !strings.Contains(err.Error(), `module host "modules.example" is not in --module-allowed-hosts`) {
 				t.Fatalf("expected host allowlist error, got %v", err)
 			}
 
@@ -748,7 +748,7 @@ func TestBareGitResolverChecksAllowlistAgainstFetchedHost(t *testing.T) {
 	err := r.Screen(t.Context(), &tfmodules.ParsedModule{
 		Source: "git::https://evil.example/x@github.com:org/repo.git?ref=v1",
 	})
-	if err == nil || !strings.Contains(err.Error(), `module host "evil.example" is not in --module-host-allowlist`) {
+	if err == nil || !strings.Contains(err.Error(), `module host "evil.example" is not in --module-allowed-hosts`) {
 		t.Fatalf("expected the allowlist to check the host the remote is fetched from, got %v", err)
 	}
 }
