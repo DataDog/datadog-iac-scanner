@@ -83,15 +83,18 @@ func TestExcludesFindingPlanDir(t *testing.T) {
 	require.True(t, s.ExcludesFinding(other, v))
 }
 
-// A chart or overlay renders unless the filters exclude its folder.
-func TestRenders(t *testing.T) {
+// An overlay renders unless the filters exclude its folder.
+func TestRendersOverlay(t *testing.T) {
 	root := t.TempDir()
 	var none *Scope
-	require.True(t, none.Renders("apps/web"))
+	require.True(t, none.RendersOverlay("apps/web"))
 	s := New(nil, nil, nil, nil, root)
-	require.True(t, s.Renders("apps/web"), "no render filter renders all")
+	require.True(t, s.RendersOverlay("apps/web"), "no render filter renders all")
 	s.SetRenderFilter(provider.NewPathFilter([]string{filepath.Join(root, "legacy")}, []string{filepath.Join(root, "apps", "web", "templates")}))
-	require.True(t, s.Renders("apps/web"), "an only path inside the chart")
-	require.False(t, s.Renders("apps/api"), "outside every only path")
-	require.False(t, s.Renders("legacy/web"), "ignored")
+	require.True(t, s.RendersOverlay("apps/web"), "an only path inside the chart")
+	require.False(t, s.RendersOverlay("apps/api"), "outside every only path")
+	require.False(t, s.RendersOverlay("legacy/web"), "ignored")
+
+	s.SetRenderFilter(provider.NewLexicalPathFilter([]string{"**/Chart.yaml"}, nil))
+	require.True(t, s.RendersOverlay(filepath.Join(root, "overlays", "prod")), "an ignored Chart.yaml is not an overlay's")
 }

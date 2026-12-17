@@ -474,7 +474,7 @@ func (c *Client) getFileSystemSourceProvider(
 }
 
 func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourceProvider, paths []string) error {
-	roots := slices.DeleteFunc(slices.Clone(c.kustomizeRoots), func(root string) bool { return !c.scope.Renders(root) })
+	roots := slices.DeleteFunc(slices.Clone(c.kustomizeRoots), func(root string) bool { return !c.scope.RendersOverlay(root) })
 	if len(roots) == 0 {
 		return nil
 	}

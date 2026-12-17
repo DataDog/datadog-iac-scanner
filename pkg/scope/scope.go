@@ -58,10 +58,10 @@ func (s *Scope) RenderFilter() *provider.PathFilter {
 	return s.render
 }
 
-// Renders reports whether the chart or overlay at root renders: one the filters exclude
-// gives no context to the files in scope, since an in-scope one renders its own dependencies.
-func (s *Scope) Renders(root string) bool {
-	return s == nil || s.render.ChartInScope(s.resolve(root))
+// RendersOverlay reports whether the Kustomize overlay at root renders: one the filters exclude
+// gives no context to the files in scope, since an in-scope one renders its own bases.
+func (s *Scope) RendersOverlay(root string) bool {
+	return s == nil || s.render.DirInScope(s.resolve(root))
 }
 
 // SetExternalPaths sets the fetched remote modules, once they are known and before the scope is
