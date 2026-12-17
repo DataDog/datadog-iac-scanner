@@ -2106,3 +2106,17 @@ func TestCalledModuleDirsFromDocuments_OverrideFile(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []string{filepath.Join(root, "modules", "b")}, dirs)
 }
+
+// A call only an override file declares is kept, as the evaluator does.
+func TestCalledModuleDirsFromDocuments_OverrideOnlyCall(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "infra")
+	dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{
+		{FilePath: filepath.Join(stack, "main.tf"), Document: model.Document{"resource": map[string]interface{}{}}},
+		{FilePath: filepath.Join(stack, "override.tf"), Document: model.Document{
+			"module": map[string]interface{}{"m": map[string]interface{}{"source": "../modules/a"}},
+		}},
+	}, root, nil)
+	require.True(t, ok)
+	require.Equal(t, []string{filepath.Join(root, "modules", "a")}, dirs)
+}

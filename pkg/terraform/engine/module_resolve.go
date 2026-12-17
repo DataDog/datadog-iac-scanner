@@ -1755,7 +1755,10 @@ func moduleCallsFromDocuments(files []*model.FileMetadata) (calls []*documentMod
 		for name, callRaw := range docAsMap(file.Document["module"]) {
 			c := byName[name]
 			if c == nil {
-				continue
+				// Terraform rejects it, but the evaluator keeps such a call.
+				c = &documentModuleCall{name: name, file: file.FilePath}
+				byName[name] = c
+				calls = append(calls, c)
 			}
 			call := docAsMap(callRaw)
 			if source, ok := call["source"].(string); ok {
