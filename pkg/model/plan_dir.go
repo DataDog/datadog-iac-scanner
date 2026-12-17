@@ -222,6 +222,19 @@ func pathWithin(base, path string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
+// Contains reports whether the absolute path lies in the plan directory, or in the target
+// it is walked at. It reads nothing from disk.
+func (d *PlanDir) Contains(path string) bool {
+	return d != nil && (pathWithin(d.abs, path) || (d.walked != "" && pathWithin(d.walked, path)))
+}
+
+// HoldsPlan reports whether the absolute path lies in the plan directory with the
+// extension of a Terraform plan: .json, not .tf.json or .tofu.json.
+func (d *PlanDir) HoldsPlan(path string) bool {
+	return d.Contains(path) && strings.HasSuffix(path, ".json") &&
+		!strings.HasSuffix(path, ".tf.json") && !strings.HasSuffix(path, ".tofu.json")
+}
+
 // ReportedPath strips the plan directory, or the target it is walked at, from a
 // repository-relative slash path inside it. Other paths, and every path when the plan
 // directory is unset or the root, come back unchanged.

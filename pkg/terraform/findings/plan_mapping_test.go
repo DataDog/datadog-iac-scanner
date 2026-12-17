@@ -79,3 +79,25 @@ func TestAlignWithHCLIdentity(t *testing.T) {
 	require.NotEqual(t, model.FindingIdentity(&a), model.FindingIdentity(&b))
 }
 
+// A plan finding keeps its resource's instance address and root, mapped to HCL or not.
+func TestApplyPlanMappingKeepsPlanAddress(t *testing.T) {
+	plan := &model.FileMetadata{FilePath: "/repo/plan.json", Kind: model.KindTerraformPlan}
+	for name, resource := range map[string]*model.TFPlanResource{
+		"unmapped": {Address: `module.vpc.aws_s3_bucket.logs["a"]`, RootDir: "/repo/env"},
+		"mapped": {
+			Address: "aws_s3_bucket.logs[0]", DocumentKey: "logs[0]", Name: "logs", DeclarationFile: "/repo/env/main.tf",
+			RootDir: "/repo/env",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := model.Vulnerability{Platform: "Terraform", FileName: plan.FilePath}
+			ApplyPlanMapping(&v, plan, &model.VulnerabilityLines{TFPlanResource: resource}, "/repo")
+			require.Equal(t, resource.Address, v.PlanAddress)
+			require.Equal(t, "/repo/env", v.PlanRootDir)
+		})
+	}
+
+	hcl := model.Vulnerability{Platform: "Terraform"}
+	ApplyPlanMapping(&hcl, &model.FileMetadata{FilePath: "/repo/env/main.tf", Kind: model.KindTerraform}, &model.VulnerabilityLines{}, "/repo")
+	require.Empty(t, hcl.PlanAddress)
+}

@@ -14,6 +14,7 @@ import (
 	"maps"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -592,6 +593,7 @@ func (o *Orchestrator) resolveModulesSafely(
 	externalModuleFile := o.IsExternalPath
 	lookup := o.buildModuleProvenanceLookup()
 	inv = o.newTerraformInventory(sink, repoPath, lookup, externalModuleFile, occurrences)
+	files = withoutExcludedRoots(ctx, files, repoPath, fsys, resolver, o.scope)
 	return resolveModuleDocuments(
 		ctx, files, repoPath, resolver, targets, lookup, o.mergeAllow, fsys,
 		externalModuleFile, inv, o.rootVars,
@@ -978,6 +980,8 @@ func newModuleEvaluator(
 	evaluator := tfeval.NewWithFS(fsys)
 	evaluator.SetMergeAllow(mergeAllow)
 	evaluator.SetExplicitRootVars(rootVars)
+	// The inventory and the resource index cover the root resources no rule
+	// targets by name, which a generic rule can still report.
 	if inv == nil && targets != nil {
 		evaluator.SetRootResourceFilter(targets.Matches)
 	}
@@ -1706,26 +1710,103 @@ func calledModuleDirsFromDocuments(
 	repoPath string,
 	resolver tfeval.RemoteResolver,
 ) ([]string, bool) {
+	calls, ok := moduleCallsFromDocuments(fsys, files, repoPath)
+	if !ok {
+		return nil, false
+	}
 	var dirs []string
-	for _, file := range files {
-		if file == nil || len(file.Document) == 0 || tfpath.IsOverrideFile(file.FilePath) {
-			return nil, false
-		}
-		modules := docAsMap(file.Document["module"])
-		fileDir := filepath.Dir(absPath(file.FilePath, repoPath))
-		for name, callRaw := range modules {
-			call := docAsMap(callRaw)
-			source, _ := call["source"].(string)
-			if source == "" {
-				continue
-			}
-			version, _ := call["version"].(string)
-			if dir, ok := resolveModuleTargetDir(ctx, fsys, fileDir, repoPath, source, version, file.FilePath, name, resolver); ok {
-				dirs = append(dirs, dir)
-			}
+	for _, c := range calls {
+		fileDir := filepath.Dir(absPath(c.file, repoPath))
+		if dir, ok := resolveModuleTargetDir(ctx, fsys, fileDir, repoPath, c.source, c.version, c.file, c.name, resolver); ok {
+			dirs = append(dirs, dir)
 		}
 	}
 	return dirs, true
+}
+
+type documentModuleCall struct {
+	name, source, version, file string
+}
+
+// moduleCallsFromDocuments lists a folder's module calls, with override files applied in name order
+// as Terraform does. ok is false when a file has no document.
+func moduleCallsFromDocuments(fsys vfs.FS, files []*model.FileMetadata, repoPath string) (calls []*documentModuleCall, ok bool) {
+	byName := make(map[string]*documentModuleCall)
+	var overrides []*model.FileMetadata
+	for _, file := range files {
+		if file == nil {
+			return nil, false
+		}
+		if len(file.Document) == 0 {
+			if declaresNoModule(fsys, file, repoPath) {
+				continue
+			}
+			return nil, false
+		}
+		if tfpath.IsOverrideFile(file.FilePath) {
+			overrides = append(overrides, file)
+			continue
+		}
+		for name, callRaw := range docAsMap(file.Document["module"]) {
+			call := docAsMap(callRaw)
+			source, _ := call["source"].(string)
+			version, _ := call["version"].(string)
+			c := &documentModuleCall{name: name, source: source, version: version, file: file.FilePath}
+			byName[name] = c
+			calls = append(calls, c)
+		}
+	}
+	slices.SortFunc(overrides, func(a, b *model.FileMetadata) int {
+		return strings.Compare(filepath.Base(a.FilePath), filepath.Base(b.FilePath))
+	})
+	for _, file := range overrides {
+		for name, callRaw := range docAsMap(file.Document["module"]) {
+			c := byName[name]
+			if c == nil {
+				// Terraform rejects it, but the evaluator keeps such a call.
+				c = &documentModuleCall{name: name, file: file.FilePath}
+				byName[name] = c
+				calls = append(calls, c)
+			}
+			call := docAsMap(callRaw)
+			if source, ok := call["source"].(string); ok {
+				c.source = source
+			}
+			if version, ok := call["version"].(string); ok {
+				c.version = version
+			}
+		}
+	}
+	return slices.DeleteFunc(calls, func(c *documentModuleCall) bool { return c.source == "" }), true
+}
+
+// declaresNoModule reports a file whose source parses and holds no module block, such as a
+// comment-only file, which has no document.
+func declaresNoModule(fsys vfs.FS, file *model.FileMetadata, repoPath string) bool {
+	src := []byte(file.OriginalData)
+	if len(src) == 0 {
+		if fsys == nil {
+			fsys = vfs.Default()
+		}
+		var err error
+		if src, err = fsys.ReadFile(absPath(file.FilePath, repoPath)); err != nil {
+			return false
+		}
+	}
+	var f *hcl.File
+	var diags hcl.Diagnostics
+	if tfpath.IsJSONConfig(file.FilePath) {
+		f, diags = hcljson.Parse(src, file.FilePath)
+	} else {
+		f, diags = hclsyntax.ParseConfig(src, file.FilePath, hcl.InitialPos)
+	}
+	if diags.HasErrors() || f == nil || f.Body == nil {
+		return false
+	}
+	content, _, diags := f.Body.PartialContent(&hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "module", LabelNames: []string{"name"}}},
+	})
+	return !diags.HasErrors() && len(content.Blocks) == 0
 }
 
 func resolveModuleTargetDir(

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1242,6 +1243,52 @@ func TestAnalyze_ConfigIgnorePaths(t *testing.T) {
 	})
 	if len(out.Findings) != 0 {
 		t.Errorf("ignore-paths should have skipped infra/main.tf, got findings: %+v", out.Findings)
+	}
+}
+
+// TestAnalyze_ConfigIgnorePathsMissingFiles verifies that a folder only an excluded file calls is
+// not asked for: an excluded root is not evaluated.
+func TestAnalyze_ConfigIgnorePathsMissingFiles(t *testing.T) {
+	s := newTestServer(t)
+	req := analyzeRequest{
+		Files: []analyzeFile{
+			{Path: "infra/main.tf", Content: `resource "aws_s3_bucket" "b" { bucket = "x" }`},
+			{Path: "ignored/main.tf", Content: "module \"m\" {\n  source = \"../shared/mod\"\n}\n"},
+		},
+		Ruleset:  ruleset(syntheticRule()),
+		Platform: []string{"terraform"},
+	}
+	base, _ := postAnalyze(t, s, req)
+	if !slices.Contains(base.MissingFiles, "shared/mod") {
+		t.Fatalf("baseline missing files = %v, want shared/mod", base.MissingFiles)
+	}
+	req.Config = "schema-version: v1.3\niac:\n  global-config:\n    ignore-paths:\n      - \"ignored/**\"\n"
+	out, _ := postAnalyze(t, s, req)
+	if len(out.MissingFiles) != 0 {
+		t.Errorf("missing files = %v, want none", out.MissingFiles)
+	}
+}
+
+// TestAnalyze_ConfigIgnorePathsChartNotEscalated verifies that a chart ignore-paths excludes is not
+// asked for when it fails to render.
+func TestAnalyze_ConfigIgnorePathsChartNotEscalated(t *testing.T) {
+	s := newTestServer(t)
+	req := analyzeRequest{
+		Files: []analyzeFile{
+			{Path: "chart/Chart.yaml", Content: "apiVersion: v2\nname: e2e\nversion: 0.1.0\n"},
+			{Path: "chart/templates/deployment.yaml", Content: "metadata:\n  labels:\n    {{- include \"e2e.labels\" . | nindent 4 }}\n"},
+		},
+		Ruleset:  ruleset(syntheticK8sRule()),
+		Platform: []string{"kubernetes"},
+	}
+	base, _ := postAnalyzeK8s(t, s, req)
+	if !slices.Contains(base.MissingFiles, "chart") {
+		t.Fatalf("baseline missing files = %v, want chart", base.MissingFiles)
+	}
+	req.Config = "schema-version: v1.3\niac:\n  global-config:\n    ignore-paths:\n      - \"chart/**\"\n"
+	out, _ := postAnalyzeK8s(t, s, req)
+	if slices.Contains(out.MissingFiles, "chart") {
+		t.Errorf("missing files = %v, want no chart", out.MissingFiles)
 	}
 }
 

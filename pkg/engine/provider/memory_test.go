@@ -197,3 +197,19 @@ func overlayOf(t *testing.T, base vfs.FS, files map[string][]byte) *vfs.Overlay 
 	}
 	return o
 }
+
+// A chart filter decides which charts render while the file filters stay empty.
+func TestMemoryWalkInventoryChartFilter(t *testing.T) {
+	pushed := []string{"app/Chart.yaml", "app/templates/cm.yaml", "lib/Chart.yaml", "lib/templates/cm.yaml", "main.yaml"}
+	m := NewMemorySourceProvider(nil, pushed, nil, nil)
+	m.SetChartFilter(NewLexicalPathFilter([]string{"lib"}, nil))
+	var rendered []string
+	files, err := m.WalkInventory(context.Background(), model.Extensions{".yaml": {}}, utils.PoolOptions{Workers: 1},
+		func(_ context.Context, root string) bool {
+			rendered = append(rendered, root)
+			return true
+		})
+	require.NoError(t, err)
+	require.Equal(t, []string{"app"}, rendered)
+	require.Equal(t, []InventoryFile{{Path: "main.yaml", Ext: ".yaml"}}, files, "files are still all listed")
+}

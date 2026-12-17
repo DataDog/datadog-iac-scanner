@@ -16,7 +16,7 @@ import (
 // were located: the Terraform source of the finding and, for a plan finding mapped to HCL, the HCL
 // file it is reported in, the search key an HCL rule would give it, that file's dd-iac-scan
 // comments and the identity of the HCL finding (see alignWithHCLIdentity), and for any plan finding
-// located on a plan resource the resource's change action and import. It may be applied again.
+// located on a plan resource the resource's change action, import and address. It may be applied again.
 func ApplyPlanMapping(v *model.Vulnerability, file *model.FileMetadata, lines *model.VulnerabilityLines, repoPath string) {
 	v.TerraformSource = TerraformSource(file, v.Platform)
 	if lines.ResolvedFile != "" {
@@ -31,6 +31,7 @@ func ApplyPlanMapping(v *model.Vulnerability, file *model.FileMetadata, lines *m
 	if lines.TFPlanResource != nil {
 		// A plan finding keeps the change action of its resource, mapped or not.
 		v.ChangeAction, v.ChangeImporting = lines.TFPlanResource.PlanAction, lines.TFPlanResource.PlanImporting
+		v.PlanAddress, v.PlanRootDir = lines.TFPlanResource.Address, lines.TFPlanResource.RootDir
 		alignWithHCLIdentity(v, lines.TFPlanResource, repoPath)
 	}
 }

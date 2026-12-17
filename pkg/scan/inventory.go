@@ -23,6 +23,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/modulegraph"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/google/uuid"
 )
 
@@ -78,14 +79,36 @@ func (run *inventoryRun) writes() bool {
 	return run != nil && run.failure == nil
 }
 
-// sink is where the engine reports resources, nil without an inventory.
-func (run *inventoryRun) sink() engine.InventorySink {
+// sink is where the engine reports resources, nil without an inventory. It drops the
+// Terraform resources of out-of-scope files unless their call site is in scope; the
+// inspector filters document resources by every path of their document.
+func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
 	// or listed for it.
 	if !run.writes() {
 		return nil
 	}
-	return run.collector
+	if s == nil {
+		return run.collector
+	}
+	return &scopedSink{InventorySink: run.collector, scope: s}
+}
+
+// scopedSink drops the Terraform resources the configuration's path filters exclude, by the rule
+// their findings follow: the file declaring a resource, unless a fetched module's, and the root
+// call site reaching it must both be in scope.
+type scopedSink struct {
+	engine.InventorySink
+	scope *scope.Scope
+}
+
+func (s *scopedSink) AddResource(r *inventory.Resource) {
+	if r.Platform == platforms.Terraform {
+		if s.scope.Excludes(r.File) || (r.CallSiteFile != "" && s.scope.Excludes(r.CallSiteFile)) {
+			return
+		}
+	}
+	s.InventorySink.AddResource(r)
 }
 
 // noteModuleFailures records the remote modules the scan could not resolve.

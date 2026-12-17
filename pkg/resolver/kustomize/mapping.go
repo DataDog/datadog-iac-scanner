@@ -200,7 +200,7 @@ func rejectCollisions(res *Result) {
 			if d.Kustomize.Generator != nil {
 				d.Kustomize.Generator.Name = ""
 			}
-			res.MappingFailures++
+			res.unmapped(UnmappedSharedDocument)
 		}
 	}
 }
@@ -368,7 +368,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 
 	r.attributeSource(res, origin, attr, &doc, g, mode)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
-		res.MappingFailures++
+		res.unmapped(UnmappedNoDocument)
 	}
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
@@ -393,7 +393,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		// namespace comes from the matched entry.
 		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
 		if entry == nil {
-			res.MappingFailures++
+			res.unmapped(UnmappedNoEntry)
 			entry = &types.GeneratorArgs{}
 		}
 		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
@@ -420,7 +420,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 			attr.SourceName, attr.SourceNamespace = src.name, src.namespace
 		}
 	default:
-		res.MappingFailures++
+		res.unmapped(UnmappedNoOrigin)
 		doc.FileName = rootKust
 		attr.SourcePaths = []string{rootKust}
 	}

@@ -6,6 +6,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
+	"github.com/rs/zerolog"
 )
 
 // contentCacheMu guards concurrent deletes from the shared contentCache map
@@ -215,9 +217,15 @@ func reportRenderFailure(ctx context.Context, services []*Service, kind model.Fi
 		}
 		// The render failed even if the chart's files parse elsewhere, such
 		// as a dependency rendered on its own.
-		if len(services) > 0 && services[0].Tracker != nil {
+		if len(services) > 0 && services[0].Tracker != nil && !services[0].chartOutOfScope(chartPath) {
 			services[0].Tracker.TrackRenderFailed(chartPath)
 		}
+	}
+	if len(services) > 0 && services[0].chartOutOfScope(chartPath) {
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
+			Msgf("skipping unrenderable chart excluded by the path filters: %s", chartPath)
+		return
 	}
 	logResolveError(ctx, kind, chartPath, err)
 }
@@ -302,7 +310,8 @@ func resolveChart(
 		reportRenderFailure(ctx, services, kind, chartPath, err)
 		// A missing deploy-time value is not a file the IDE can push. Re-requesting
 		// the chart directory cannot supply it; the raw templates are still scanned.
-		if kind != model.KindHELM || !helmRenderNeedsNoFiles(err) {
+		// Nor is a chart ignore-paths excludes asked for: its failure is not reported.
+		if (kind != model.KindHELM || !helmRenderNeedsNoFiles(err)) && !services[0].chartOutOfScope(chartPath) {
 			src.chartFailed(chartPath)
 		}
 		return resolvedChart{}, false
@@ -331,31 +340,6 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 	}
 }
 
-// withoutExcludedFiles drops the rendered files that ignore-paths or only-paths
-// leave out of the scan. A chart renders its dependencies with it, and those may
-// come from anywhere in the scan, so being in scope is decided per file, where
-// its findings are reported, rather than once for the chart.
-func withoutExcludedFiles(
-	ctx context.Context, filter provider.FileFilter, chartPath string, resFiles model.ResolvedFiles,
-) model.ResolvedFiles {
-	kept := make([]model.ResolvedHelm, 0, len(resFiles.File))
-	for i := range resFiles.File {
-		// A packaged dependency is reported at its parent's declaration, and its
-		// filters apply to its archive and both paths, as they do to a rule's.
-		if filter.ExcludesAny(resFiles.File[i].KnownPaths()...) {
-			continue
-		}
-		kept = append(kept, resFiles.File[i])
-	}
-	if dropped := len(resFiles.File) - len(kept); dropped > 0 {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Debug().Msgf("Dropped %d rendered files of chart '%s' excluded by the scan's path filters",
-			dropped, chartPath)
-	}
-	resFiles.File = kept
-	return resFiles
-}
-
 // dispatchFile feeds one listed file's content to the services whose parser
 // supports its extension, narrowed to the parsers for its platform.
 func dispatchFile(ctx context.Context,
@@ -367,6 +351,13 @@ func dispatchFile(ctx context.Context,
 		return nil
 	}
 	c, contentErr, err := src.readContent(ctx, filePath, services[0].PlanDir.MaxFileSize(filePath, services[0].MaxFileSize))
+	if readErr := cmp.Or(err, contentErr); readErr != nil && services[0].outOfScope(filePath) {
+		// Read for context only: an excluded file that cannot be read does not fail the scan.
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(readErr)).
+			Msgf("skipping unreadable file excluded by the path filters: %s", filePath)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

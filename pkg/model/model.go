@@ -156,6 +156,8 @@ type TFPlanResource struct {
 	PlanAction string
 	// PlanImporting is whether the plan's change also imports the resource into the state.
 	PlanImporting bool
+	// RootDir is the directory of the root module the plan was made from, empty when unresolved.
+	RootDir string
 }
 
 // CommentCommand represents a command given from a comment
@@ -1280,6 +1282,11 @@ type Vulnerability struct {
 	// without instance keys: the one the HCL scan gives the instance when it cannot resolve the
 	// module's count or for_each (see FirstFindingPerIdentity).
 	ConfigModuleCallChain string `json:"-" db:"-"`
+	// PlanAddress is, for a Terraform plan finding located on a plan resource, the full instance
+	// address of that resource (e.g. module.vpc.aws_s3_bucket.logs[0]), mapped to HCL or not, and
+	// PlanRootDir the directory of the root module the plan was made from, when resolved.
+	PlanAddress string `json:"-" db:"-"`
+	PlanRootDir string `json:"-" db:"-"`
 }
 
 // Identity returns the file and line text that tell v apart from other

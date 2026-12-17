@@ -9,6 +9,7 @@ package scan
 
 import (
 	"context"
+	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
 	"github.com/DataDog/datadog-iac-scanner/internal/metrics"
@@ -26,6 +27,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -74,6 +76,11 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		// derive them from the pushed paths so the Helm resolver also resolves
 		// cross-chart dependencies in server mode.
 		c.chartRoots = provider.ChartRoots(c.inMemoryPaths)
+		// Pushed files are not on disk: patterns match them as text.
+		filter := provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+		c.scope = scope.New(filter, provider.NewPatternFilter(c.ScanParams.Config.IgnorePaths, nil), filter,
+			model.PlanDirFromContext(ctx), "")
+		c.scope.SetRenderFilter(provider.NewLexicalPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths))
 	} else {
 		paths, fp, err := c.prepareAndAnalyzePaths(ctx)
 		memwatch.Sample(ctx, memwatch.PhaseAnalyzePaths)
@@ -109,6 +116,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		ctx, paramsPlatforms, &extractedPaths, baselinePaths,
 	)
 	c.inventory.noteFiles(filePlatform, tfModules.scanPaths)
+	c.scope.SetExternalPaths(tfModules.scanPaths)
 	metrics.Metric.Stop()
 	memwatch.Sample(ctx, memwatch.PhaseModuleResolve)
 	if err != nil {
@@ -149,7 +157,9 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		FS:            c.fsys,
 		UseRulesCache: c.ScanParams.UseRulesCache,
 		PlatformHook:  c.buildTerraformHook(ctx, tfModules),
-		Inventory:     c.inventory.sink(),
+		Inventory:     c.inventory.sink(c.scope),
+		// The ignore-resources and only-resources settings match findings on the resources they stand for.
+		IndexResourceOccurrences: c.ScanParams.Config.HasResourceEntries(),
 		// Drop document maps after the OPA payload is built except for a JSON
 		// payload export that is not in line-info mode. Line-info export reparses
 		// from OriginalData even when Document has been released.
@@ -357,13 +367,12 @@ func (c *Client) createService(
 	filePlatform map[string]string,
 	pathExtractionMap map[string]model.ExtractedPathObject) ([]*runner.Service, error) {
 	var filesSource provider.SourceProvider
-	var renderedFileFilter, reportFilter provider.FileFilter
 	if c.inMemory {
 		allPaths := append([]string{}, paths...)
 		allPaths = append(allPaths, remoteModulePaths...)
-		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths,
-			c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
-		filesSource, renderedFileFilter = memSource, memSource
+		memSource := provider.NewMemorySourceProvider(c.fsys, allPaths, nil, nil)
+		memSource.SetChartFilter(c.scope.RenderFilter())
+		filesSource = memSource
 	} else {
 		fsSource, err := c.getFileSystemSourceProvider(ctx, paths)
 		if err != nil {
@@ -372,25 +381,19 @@ func (c *Client) createService(
 		if len(c.walkInventory) > 0 {
 			fsSource.SetPrebuiltWalk(c.walkInventory, c.chartRoots, c.contentCache)
 		}
-		if c.chartFilter != nil {
-			fsSource.SetChartFilter(c.chartFilter)
-		}
+		// The user's filters decide which charts render. The walk's excludes list raw
+		// templates, whose rendered documents are scanned.
+		fsSource.SetChartFilter(c.scope.RenderFilter())
 		if err := c.configureKustomizeSource(fsSource, paths); err != nil {
 			return nil, err
 		}
 
 		fsSource.AddUnfilteredPaths(remoteModulePaths)
 		fsSource.SetUnfilteredFiles(c.planDirFiles)
-		filesSource, renderedFileFilter = fsSource, fsSource.ChartFilter()
-		if c.reportFilter != nil {
-			reportFilter = c.reportFilter
-		}
-	}
-	if reportFilter == nil {
-		reportFilter = renderedFileFilter
+		filesSource = fsSource
 	}
 	if inspector != nil {
-		inspector.SetPathFilter(reportFilter)
+		inspector.SetScope(c.scope)
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
@@ -423,20 +426,20 @@ func (c *Client) createService(
 		services = append(
 			services,
 			&runner.Service{
-				SourceProvider:     filesSource,
-				Storage:            store,
-				Parser:             p,
-				Inspector:          inspector,
-				Tracker:            t,
-				Resolver:           combinedResolver,
-				RenderedFileFilter: renderedFileFilter,
-				MaxFileSize:        c.ScanParams.MaxFileSizeFlag,
-				PlanDir:            model.PlanDirFromContext(ctx),
-				ScanRoot:           c.ScanParams.RepoPath,
-				Platforms:          types,
-				FilePlatform:       filePlatform,
-				PathExtractionMap:  pathExtractionMap,
-				LineInfoPayload:    c.ScanParams.LineInfoPayload,
+				SourceProvider:    filesSource,
+				Storage:           store,
+				Parser:            p,
+				Inspector:         inspector,
+				Tracker:           t,
+				Resolver:          combinedResolver,
+				Scope:             c.scope,
+				MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
+				PlanDir:           model.PlanDirFromContext(ctx),
+				ScanRoot:          c.ScanParams.RepoPath,
+				Platforms:         types,
+				FilePlatform:      filePlatform,
+				PathExtractionMap: pathExtractionMap,
+				LineInfoPayload:   c.ScanParams.LineInfoPayload,
 			},
 		)
 	}
@@ -465,7 +468,7 @@ func (c *Client) getFileSystemSourceProvider(
 		excludePaths = append(excludePaths, c.ScanParams.Config.IgnorePaths...)
 	}
 
-	filesSource, err := provider.NewFileSystemSourceProvider(ctx, paths, excludePaths, c.ScanParams.Config.OnlyPaths)
+	filesSource, err := provider.NewFileSystemSourceProvider(ctx, paths, excludePaths, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -473,7 +476,8 @@ func (c *Client) getFileSystemSourceProvider(
 }
 
 func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourceProvider, paths []string) error {
-	if len(c.kustomizeRoots) == 0 {
+	roots := slices.DeleteFunc(slices.Clone(c.kustomizeRoots), func(root string) bool { return !c.scope.RendersOverlay(root) })
+	if len(roots) == 0 {
 		return nil
 	}
 
@@ -482,23 +486,24 @@ func (c *Client) configureKustomizeSource(fsSource *provider.FileSystemSourcePro
 		repo = paths[0]
 	}
 	maxFile := utils.MaxFileBytes(c.ScanParams.MaxFileSizeFlag)
-	// Built after the walk's excludes are known: Config.IgnorePaths
-	// carries the gitignore and exclude paths by now.
-	scope, scopeErr := provider.ExpandPathFilter(c.walkScopeExcludes, c.ScanParams.Config.OnlyPaths)
+	// The walk's excludes, plus the configuration's path filters: a source they exclude
+	// gives no location, as on findings.
+	excludes := append(slices.Clone(c.walkScopeExcludes), c.ScanParams.PreAnalysisExcludePaths...)
+	sourceScope, scopeErr := provider.ExpandPathFilter(excludes, c.ScanParams.Config.OnlyPaths)
 	if scopeErr != nil {
 		return scopeErr
 	}
 	// A scan may start below the repository root, so the walk's excludes do
 	// not cover a gitignored sibling a root reads: apply the repository's
 	// gitignore to every source path as well.
-	scope = scope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
+	sourceScope = sourceScope.WithAdditionalIgnore(analyzer.NewGitIgnoreSourceFilter(repo, ".gitignore", c.ScanParams.ExcludeGitIgnore))
 	// Pointed at files, the scan reports those files and what they sit in,
 	// not whatever a sibling kustomization also lists.
 	if c.kustomizeFileTargets {
-		scope = scope.WithTargets(paths)
+		sourceScope = sourceScope.WithTargets(paths)
 	}
 	fsSource.SetKustomize(&provider.KustomizeSettings{
-		Roots: c.kustomizeRoots, RepoPath: repo, MaxFileBytes: maxFile, Scope: scope,
+		Roots: roots, RepoPath: repo, MaxFileBytes: maxFile, Scope: sourceScope,
 	})
 	return nil
 }

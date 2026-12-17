@@ -8,6 +8,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -291,25 +292,17 @@ func buildServices(
 	combinedResolver, err := resolver.NewBuilder().Add(ctx, helm.NewResolver(fsys).WithChartRoots(chartRoots)).Build(ctx)
 	require.NoError(t, err)
 
-	var filter provider.FileFilter
-	switch s := src.(type) {
-	case *provider.FileSystemSourceProvider:
-		filter = s.ChartFilter()
-	case *provider.MemorySourceProvider:
-		filter = s
-	}
 	store := storage.NewMemoryStorage()
 	services := make([]*Service, 0, len(combinedParser))
 	for _, p := range combinedParser {
 		services = append(services, &Service{
-			SourceProvider:     src,
-			Storage:            store,
-			Parser:             p,
-			Tracker:            trk,
-			Resolver:           combinedResolver,
-			RenderedFileFilter: filter,
-			MaxFileSize:        100,
-			Platforms:          []string{""},
+			SourceProvider: src,
+			Storage:        store,
+			Parser:         p,
+			Tracker:        trk,
+			Resolver:       combinedResolver,
+			MaxFileSize:    100,
+			Platforms:      []string{""},
 		})
 	}
 	return services, store
@@ -699,9 +692,9 @@ func storedFiles(t *testing.T, services []*Service, dir string) map[string]int {
 	return stored
 }
 
-// A chart renders with its dependency wherever the dependency lies, but the
-// dependency's files are reported only when the scan's path filters keep them,
-// and once even when the dependency is also scanned as a chart of its own.
+// A chart renders with its dependency wherever the dependency lies, and the
+// dependency's files are stored once even when the dependency is also scanned as
+// a chart of its own. The path filters apply to findings, not here.
 func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -712,9 +705,9 @@ func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 		{name: "both in scope",
 			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 		{name: "dependency outside only-paths", only: []string{"app"},
-			want: map[string]int{"app/templates/cm.yaml": 1}},
+			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 		{name: "dependency in an ignored directory", ignore: []string{"lib"},
-			want: map[string]int{"app/templates/cm.yaml": 1}},
+			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -741,26 +734,9 @@ func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 	}
 }
 
-// The server renders a pushed chart with the pushed dependencies it declares,
-// and drops the rendered files that the request's ignore-paths remove.
-func TestPrepareMemorySources_DependencyInIgnorePathsIsNotReported(t *testing.T) {
-	ctx := context.Background()
-	pushed := make(map[string][]byte, len(libAppCharts))
-	for rel, body := range libAppCharts {
-		pushed[rel] = []byte(body)
-	}
-	memfs := vfs.NewMemFS(pushed)
-	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), []string{"lib/**"}, nil)
-	services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
-	shared, ok := MemorySourceProvider(services)
-	require.True(t, ok)
-	require.NoError(t, PrepareMemorySources(ctx, shared, services, "ignore-paths", 5))
-	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
-}
-
-// The analyzer leaves JSON templates and gitignored files out of the raw scan,
-// but their rendered documents are scanned: only the user's filters drop
-// rendered files.
+// The analyzer leaves JSON templates, gitignored and ignored files out of the
+// raw scan, but their rendered documents are scanned: the user's filters apply
+// to findings.
 func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -791,9 +767,7 @@ func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	fsp, err := provider.NewFileSystemSourceProvider(ctx, []string{dir}, append(a.Exc, analyzed.Exc...), a.Only)
 	require.NoError(t, err)
 	fsp.SetPrebuiltWalk(analyzed.Inventory, analyzed.ChartRoots, analyzed.ContentCache)
-	chartFilter, err := provider.ExpandPathFilter(userIgnores, nil)
-	require.NoError(t, err)
-	fsp.SetChartFilter(chartFilter)
+	fsp.SetChartFilter(provider.NewPathFilter(nil, nil))
 	services, _ := buildServices(t, ctx, vfs.DiskFS{}, fsp, analyzed.ChartRoots...)
 	for _, s := range services {
 		s.FilePlatform = analyzed.FilePlatform
@@ -804,6 +778,7 @@ func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	require.Equal(t, map[string]int{
 		"app/templates/pod.json":            1,
 		"app/templates/pod.yaml":            1,
+		"app/templates/ignored.yaml":        1,
 		"app/charts/sub/templates/pod.yaml": 1,
 	}, storedFiles(t, services, dir))
 }
@@ -823,11 +798,13 @@ func TestPrepareMemorySources_OnlyPathsTemplateRendersItsChart(t *testing.T) {
 	shared, ok := MemorySourceProvider(services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "only-paths", 5))
-	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
+	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}, storedFiles(t, services, "."))
 	for _, service := range services {
 		for _, file := range service.files {
 			require.Equal(t, model.KindHELM, file.Kind, "the template is rendered, not scanned raw")
-			require.Contains(t, file.OriginalData, "lib.labels")
+			if strings.HasSuffix(file.FilePath, "app/templates/cm.yaml") {
+				require.Contains(t, file.OriginalData, "lib.labels")
+			}
 		}
 	}
 }
@@ -922,30 +899,6 @@ func (p excludesPath) ExcludesAny(paths ...string) bool {
 	return false
 }
 
-// An ignore-paths entry naming the archive of a packaged dependency drops the
-// files rendered from it, even though neither their names nor the declaration
-// they are reported at are inside the ignored path.
-func TestWithoutExcludedFiles_PackagedDependencyArchivePath(t *testing.T) {
-	const archive = "app/charts/lib-1.0.0.tgz"
-	packaged := model.ResolvedHelm{
-		FileName: "app/charts/lib/templates/pod.yaml",
-		Reported: &model.ReportedLocation{Path: "app/Chart.yaml", Line: 5},
-		Archive:  archive,
-	}
-	own := model.ResolvedHelm{FileName: "app/templates/cm.yaml"}
-
-	got := withoutExcludedFiles(context.Background(), excludesPath(archive), "app",
-		model.ResolvedFiles{File: []model.ResolvedHelm{packaged, own}})
-	require.Len(t, got.File, 1)
-	require.Equal(t, own.FileName, got.File[0].FileName)
-
-	withoutArchive := packaged
-	withoutArchive.Archive = ""
-	got = withoutExcludedFiles(context.Background(), excludesPath(archive), "app",
-		model.ResolvedFiles{File: []model.ResolvedHelm{withoutArchive}})
-	require.Len(t, got.File, 1, "a file without an archive is not dropped for the archive's path")
-}
-
 const kustomizeDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
 
 // kustomizeRun is the outcome of one renderKustomizeRoots call over files.
@@ -981,6 +934,8 @@ type kustomizeOptions struct {
 	Settings func(root string, s *provider.KustomizeSettings)
 	// Inventory narrows the files listed for the scan, given the repository root.
 	Inventory func(root string, all []provider.InventoryFile) []provider.InventoryFile
+	// Logs, when set, receives the render's logs, down to debug, as JSON lines.
+	Logs *bytes.Buffer
 }
 
 func without(root string, names ...string) func(string, []provider.InventoryFile) []provider.InventoryFile {
@@ -1047,16 +1002,14 @@ func runKustomize(t *testing.T, files map[string]string, roots []string, opts ku
 	if opts.Settings != nil {
 		opts.Settings(root, settings)
 	}
-	// A scan applies the same path filters to the services' rendered files.
-	if settings.Scope != nil {
-		for _, s := range services {
-			s.RenderedFileFilter = settings.Scope
-		}
-	}
 	if opts.Inventory != nil {
 		inventory = opts.Inventory(root, inventory)
 	}
-	kept := renderKustomizeRoots(t.Context(), settings, nil, services, inventory, "kustomize", 15)
+	ctx := t.Context()
+	if opts.Logs != nil {
+		ctx = zerolog.New(opts.Logs).Level(zerolog.DebugLevel).WithContext(ctx)
+	}
+	kept := renderKustomizeRoots(ctx, settings, nil, services, inventory, "kustomize", 15)
 	stored, err := store.GetFiles(t.Context(), "kustomize")
 	require.NoError(t, err)
 	return kustomizeRun{root: root, stored: stored, kept: kept}
@@ -1259,6 +1212,127 @@ func TestKustomizeBadKustomizationDoesNotStopOtherRoots(t *testing.T) {
 	}
 	require.Equal(t, []string{"bad/deploy.yaml", "bad/kustomization.yaml"}, run.keptPaths(),
 		"the bad root's files are scanned as written")
+}
+
+// TestKustomizeLogsAMappingPanic: a root whose mapping panicked is logged at
+// warn with its root, reason and redacted detail, and its stack at debug.
+func TestKustomizeLogsAMappingPanic(t *testing.T) {
+	var logs bytes.Buffer
+	ctx := zerolog.New(&logs).Level(zerolog.DebugLevel).WithContext(t.Context())
+	logUnrendered(ctx, "boom", kustomize.ReasonPanic,
+		&kustomize.RenderError{Reason: kustomize.ReasonPanic, Detail: "string", Stack: []byte("goroutine 1 [running]:\nmapRecovered")})
+	warn := logLine(t, &logs, "Kustomize root not rendered; its files are scanned as written")
+	require.Equal(t, map[string]any{"level": "warn", "root": "boom", "reason": "panic", "detail": "string"},
+		pick(warn, "level", "root", "reason", "detail"))
+	stack := logLine(t, &logs, "Kustomize mapping panic")
+	require.Equal(t, "debug", stack["level"])
+	require.Contains(t, stack["stack"], "mapRecovered")
+}
+
+// TestKustomizeLogsWhyARootDidNotRender: the debug line of a root that did not
+// render gives the start of Kustomize's error, never what it quotes of the
+// input.
+func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
+	for root, tc := range map[string]struct {
+		kustomization, detail string
+	}{
+		"missing": {"resources: [nope.yaml]\n", "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
+		// Kustomize prints the value of the source field, unquoted.
+		"replacement": {
+			"resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYREPLACED]\n  options: {disableNameSuffixHash: true}\n" +
+				"replacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P, options: {delimiter: \"-\", index: 3}}\n" +
+				"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n",
+			"out of bounds (*errors.errorString)",
+		},
+		"literal": {
+			"secretGenerator:\n- name: s\n  literals: [CANARYLITERAL]\n", "loading KV pairs (*errors.Error, *errors.errorString)",
+		},
+		"patch": {
+			"resources: [deploy.yaml]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n" +
+				"      path: /spec/template/spec/containers/0/image\n      value: CANARYPATCH\n",
+			"test failed (*errors.Error, *fmt.wrapError, *errors.errorString)",
+		},
+	} {
+		var logs bytes.Buffer
+		runKustomize(t, map[string]string{root + "/kustomization.yaml": tc.kustomization, root + "/deploy.yaml": kustomizeDeployment},
+			[]string{root}, kustomizeOptions{Logs: &logs})
+		line := logLine(t, &logs, "Kustomize root '"+root+"' not rendered: render_error")
+		require.Equal(t, map[string]any{"level": "debug", "detail": tc.detail}, pick(line, "level", "detail"), root)
+		require.NotContains(t, logs.String(), "CANARY", root)
+	}
+}
+
+// TestKustomizeLogsUnmappedObjects: each object not mapped to its source
+// document gets a debug line with why, never its kind, name or namespace,
+// which may come from data.
+func TestKustomizeLogsUnmappedObjects(t *testing.T) {
+	unmappedLines := func(files map[string]string) ([]map[string]any, string) {
+		var logs bytes.Buffer
+		runKustomize(t, files, []string{"app"}, kustomizeOptions{Logs: &logs})
+		var got []map[string]any
+		for _, line := range logLines(t, &logs) {
+			if line["message"] == "Kustomize object not mapped to its source" {
+				got = append(got, line)
+			}
+		}
+		return got, logs.String()
+	}
+	line := func(reason string) map[string]any {
+		return map[string]any{"level": "debug", "root": "app", "reason": reason,
+			"message": "Kustomize object not mapped to its source"}
+	}
+	got, _ := unmappedLines(map[string]string{
+		"app/kustomization.yaml": "namespace: prod\nresources: [list.yaml]\n",
+		"app/list.yaml": "apiVersion: v1\nkind: ConfigMapList\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: one\n" +
+			"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: two\n",
+	})
+	require.Equal(t, []map[string]any{line("no_source_document"), line("no_source_document")}, got)
+
+	// A replacement copies a value into a kind and a name.
+	got, logs := unmappedLines(map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYNAME]\n" +
+			"  options: {disableNameSuffixHash: true}\nreplacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P}\n" +
+			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name, kind]\n",
+		"app/deploy.yaml": kustomizeDeployment,
+	})
+	require.ElementsMatch(t, []map[string]any{line("no_source_document"), line("generator_entry_not_matched")}, got)
+	require.NotContains(t, logs, "CANARY")
+}
+
+// logLines decodes the JSON log lines in logs.
+func logLines(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, raw := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &line), raw)
+		out = append(out, line)
+	}
+	return out
+}
+
+// logLine returns the only log line with message.
+func logLine(t *testing.T, logs *bytes.Buffer, message string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, line := range logLines(t, logs) {
+		if line["message"] == message {
+			found = append(found, line)
+		}
+	}
+	require.Len(t, found, 1, "log lines %q in %s", message, logs.String())
+	return found[0]
+}
+
+// pick returns the fields of line named by keys.
+func pick(line map[string]any, keys ...string) map[string]any {
+	out := map[string]any{}
+	for _, k := range keys {
+		if v, ok := line[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // TestKustomizeConsumesOnlyWhatTheRenderDelivered: a file is dropped from the raw

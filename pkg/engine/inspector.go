@@ -29,12 +29,12 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/docker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector/terraform"
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/hclexpr"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/cespare/xxhash/v2"
@@ -235,6 +235,9 @@ type InspectorOptions struct {
 	// Inventory makes the inspector report every Terraform resource and data
 	// source it evaluates to the sink. Reporting changes nothing in the scan.
 	Inventory InventorySink
+	// IndexResourceOccurrences resolves the Terraform resource instances each finding
+	// stands for (Vulnerability.ResourceOccurrences) without an inventory.
+	IndexResourceOccurrences bool
 	// ReleaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built. Set unless the report later consumes Combine output
 	// with lineInfo=false (JSON payload export without line info).
@@ -277,9 +280,9 @@ type Inspector struct {
 	// vulnerability-build error)
 	failedQueriesMu sync.Mutex
 	ruleConfigs     map[string]config.IacRuleConfig
-	// pathFilter holds the scan's global ignore-paths and only-paths; nil means none.
-	pathFilter provider.FileFilter
-	detector   *detector.DetectLine
+	// scope is the scan's global path filters; nil keeps every finding.
+	scope    *scope.Scope
+	detector *detector.DetectLine
 
 	repoPath             string
 	enableCoverageReport bool
@@ -289,10 +292,12 @@ type Inspector struct {
 	useRulesCache        bool
 	// fsys is the filesystem used by platform hooks. Defaults to the real disk;
 	// the HTTP server injects an in-memory FS built from pushed content.
-	fsys          vfs.FS
-	platformHook  PlatformHook
-	inventory     InventorySink
-	queriesSource source.QueriesSource
+	fsys         vfs.FS
+	platformHook PlatformHook
+	inventory    InventorySink
+	// indexOccurrences resolves the Terraform resources of findings without an inventory.
+	indexOccurrences bool
+	queriesSource    source.QueriesSource
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
 	// afterwards (see InspectorOptions.ReleaseDocumentsAfterPayload).
@@ -313,10 +318,9 @@ type Inspector struct {
 	compactFindingsAtDecode bool
 }
 
-// SetPathFilter supplies the scan's global path filters, which also apply to the
-// file a Terragrunt unit's finding is reported on.
-func (c *Inspector) SetPathFilter(f provider.FileFilter) {
-	c.pathFilter = f
+// SetScope supplies the scan's global path filters, which apply to every finding.
+func (c *Inspector) SetScope(s *scope.Scope) {
+	c.scope = s
 }
 
 // SetPlatformHook registers a platform-specific pre-/post-eval hook (such as
@@ -476,6 +480,7 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		useRulesCache:                opts.UseRulesCache,
 		platformHook:                 opts.PlatformHook,
 		inventory:                    opts.Inventory,
+		indexOccurrences:             opts.IndexResourceOccurrences,
 		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
@@ -1037,7 +1042,7 @@ func (c *Inspector) GetFailedQueries() map[string]error {
 	return maps.Clone(c.failedQueries)
 }
 
-func ruleArgumentsValue(rc config.IacRuleConfig) (ast.Value, bool, error) {
+func ruleArgumentsValue(rc *config.IacRuleConfig) (ast.Value, bool, error) {
 	if rc.Arguments == nil {
 		return nil, false, nil
 	}
@@ -1092,7 +1097,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	payload := *qCtx.payload
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, &qCtx.Query.Metadata)
 	if rc, found := LookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
-		if args, ok, err := ruleArgumentsValue(rc); err != nil {
+		if args, ok, err := ruleArgumentsValue(&rc); err != nil {
 			return nil, 0, "", errors.Wrap(err, "Failed to prepare rule arguments for query "+queryID)
 		} else if ok {
 			payload, err = withRuleArguments(payload, args)
@@ -1841,7 +1846,7 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 		if rc.Severity != nil {
 			v.Severity = model.Severity(strings.ToUpper(*rc.Severity))
 		}
-		if c.rulePathsExcluded(findingPaths(file, v), rc.IgnorePaths, rc.OnlyPaths) {
+		if c.rulePathsExcluded(scope.FindingPaths(file, v), rc.IgnorePaths, rc.OnlyPaths) {
 			contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (rule path filter)",
 				file.Reported.PathOr(file.FilePath), v.QueryID)
 			return true
@@ -1853,38 +1858,11 @@ func (c *Inspector) droppedByPathFilters(ctx context.Context, file *model.FileMe
 			return true
 		}
 	}
-	if c.reportedFileExcluded(file, v) {
+	if c.scope.ExcludesFinding(file, v) {
 		contextLogger.Debug().Msgf("Dropping finding in %s for rule %s (global path filter)", v.FileName, v.QueryID)
 		return true
 	}
 	return false
-}
-
-// reportedFileExcluded reports that a Terragrunt unit's finding sits on a file
-// the global path filters exclude. Terraform still reads that file, so its values
-// are evaluated, but the scan does not report on it.
-func (c *Inspector) reportedFileExcluded(file *model.FileMetadata, v *model.Vulnerability) bool {
-	if c.pathFilter == nil || file.TerragruntTranslation == nil || v.FileName == "" || v.FileName == file.FilePath {
-		return false
-	}
-	return c.pathFilter.ExcludesAny(v.FileName)
-}
-
-// findingPaths lists the paths a rule's path filters match a finding against: the
-// file's, plus the file a Terragrunt unit reports the finding on when it differs. A plan finding
-// mapped to HCL is reported in, and filtered by, the HCL file it was mapped to rather than the
-// plan file; one left in the plan keeps the plan's paths.
-func findingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
-	if v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath {
-		return []string{v.FileName}
-	}
-	paths := file.KnownPaths()
-	// A Terragrunt unit's finding on a file it reads, and a Kustomize finding
-	// in a patch, answer to the file they are reported in too.
-	if (file.TerragruntTranslation != nil || file.Kustomize != nil) && v.FileName != "" && !slices.Contains(paths, v.FileName) {
-		paths = append(paths, v.FileName)
-	}
-	return paths
 }
 
 // LookupRuleConfig returns the rule config matching the queryID, legacyQueryID or one of the legacyQueryIDs.

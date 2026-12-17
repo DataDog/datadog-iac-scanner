@@ -18,6 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 )
 
@@ -43,8 +44,6 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 		RepoPath:          c.ScanParams.RepoPath,
 		Paths:             allPaths.Path,
 		Types:             scanPlatforms,
-		Exc:               c.ScanParams.Config.IgnorePaths,
-		Only:              c.ScanParams.Config.OnlyPaths,
 		GitIgnoreFileName: ".gitignore",
 		ExcludeGitIgnore:  c.ScanParams.ExcludeGitIgnore,
 		MaxFileSize:       c.ScanParams.MaxFileSizeFlag,
@@ -87,13 +86,23 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 
 	contextLogger.Info().Msgf("Total files in the project: %d", pathTypes.TotalFiles)
 
-	chartFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
+	// The configuration's path filters apply to findings: every file is parsed for context.
+	pathFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, c.ScanParams.Config.OnlyPaths)
 	if err != nil {
 		return provider.ExtractedPath{}, nil, err
 	}
+	ignoreFilter, err := provider.ExpandPathFilter(c.ScanParams.Config.IgnorePaths, nil)
+	if err != nil {
+		return provider.ExtractedPath{}, nil, err
+	}
+	skipped := pathFilter.WithIgnored(pathTypes.Ignored)
+	if pathTypes.GitIgnored != nil {
+		skipped = skipped.WithIgnoredFunc(pathTypes.GitIgnored)
+	}
+	c.scope = scope.New(pathFilter, ignoreFilter, skipped, model.PlanDirFromContext(ctx), c.ScanParams.RepoPath)
+	c.scope.SetRenderFilter(pathFilter)
 
 	c.ScanParams.Platform = pathTypes.Types
-	c.inventory.noteTooLarge(pathTypes.TooLarge)
 	c.ScanParams.PreAnalysisExcludePaths = c.ScanParams.Config.IgnorePaths
 	c.ScanParams.Config.IgnorePaths = pathTypes.Exc
 	c.walkInventory = pathTypes.Inventory
@@ -101,11 +110,7 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 	c.chartRoots = pathTypes.ChartRoots
 	c.kustomizeRoots = pathTypes.KustomizeRoots
 	c.kustomizeFileTargets = pathTypes.KustomizeFileTargets
-	c.chartFilter = chartFilter
-	c.reportFilter = chartFilter.WithIgnored(pathTypes.Ignored)
-	if pathTypes.GitIgnored != nil {
-		c.reportFilter = c.reportFilter.WithIgnoredFunc(pathTypes.GitIgnored)
-	}
+	c.inventory.noteTooLarge(inScope(pathTypes.TooLarge, c.scope))
 	c.contentCache = pathTypes.ContentCache
 
 	return allPaths, pathTypes.FilePlatform, nil
@@ -284,4 +289,18 @@ func defaultQueryPath(queriesPath string) string {
 		return queriesPath
 	}
 	return filepath.Join(filepath.Dir(execPath), queriesPath)
+}
+
+// inScope returns the entries of files whose path s keeps; files when it is nil.
+func inScope(files map[string]string, s *scope.Scope) map[string]string {
+	if s == nil {
+		return files
+	}
+	kept := make(map[string]string, len(files))
+	for path, v := range files {
+		if !s.Excludes(path) {
+			kept[path] = v
+		}
+	}
+	return kept
 }

@@ -226,7 +226,20 @@ func (f *PathFilter) ChartInScope(root string) bool {
 	if !ok {
 		return true
 	}
-	if f.ignoredPath(abs) || f.ignoredPath(filepath.Join(abs, "Chart.yaml")) {
+	return !f.ignoredPath(filepath.Join(abs, "Chart.yaml")) && f.DirInScope(abs)
+}
+
+// DirInScope reports whether a rendered directory, such as a Kustomize overlay, is in scope by
+// ChartInScope's rule without its Chart.yaml check.
+func (f *PathFilter) DirInScope(root string) bool {
+	if f == nil {
+		return true
+	}
+	abs, ok := absPath(root)
+	if !ok {
+		return true
+	}
+	if f.ignoredPath(abs) {
 		return false
 	}
 	if f.only == nil {

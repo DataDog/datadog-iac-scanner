@@ -15,7 +15,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/storage"
 	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
-	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
@@ -25,6 +24,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
 	"github.com/DataDog/datadog-iac-scanner/pkg/report"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/rs/zerolog/log"
 )
@@ -144,16 +144,11 @@ type Client struct {
 	kustomizeRoots []string
 	// kustomizeFileTargets is whether the scan was pointed at files.
 	kustomizeFileTargets bool
-	// walkScopeExcludes are the scan scope's own exclusions (gitignore,
-	// exclude, only), without parser-ineligible content.
+	// walkScopeExcludes are the scan scope's own exclusions (gitignore), without
+	// parser-ineligible content.
 	walkScopeExcludes []string
-	// chartFilter holds the user's own path filters. The analyzer's exclusions
-	// also list raw templates it does not classify and gitignored files, whose
-	// rendered documents are still scanned.
-	chartFilter *provider.PathFilter
-	// reportFilter is chartFilter plus the files discovery skipped by .gitignore;
-	// it drops findings reported on such files.
-	reportFilter *provider.PathFilter
+	// scope is the configuration's global path filters; nil until the scan's files are known.
+	scope *scope.Scope
 	// planDirFiles are the files under --plan-dir, which no path filter or .gitignore drops.
 	planDirFiles []string
 	contentCache map[string][]byte

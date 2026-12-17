@@ -23,7 +23,10 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
-// terraformInventory turns evaluated Terraform resources into inventory rows.
+// terraformInventory turns evaluated Terraform resources into inventory rows,
+// and associates them with the documents findings are raised on. Without a
+// sink it only associates them: findings then know the resources they stand
+// for, for instance to be filtered by address, and no row is built.
 type terraformInventory struct {
 	sink      engine.InventorySink
 	repoPath  string
@@ -39,12 +42,13 @@ type terraformInventory struct {
 	modulePaths map[string]string
 }
 
-// newTerraformInventory returns nil when the scan has no inventory.
+// newTerraformInventory returns nil when the scan neither has an inventory nor
+// indexes the resources of its findings.
 func (o *Orchestrator) newTerraformInventory(
 	sink engine.InventorySink, repoPath string,
 	lookup moduleProvenanceLookup, external func(string) bool, documents engine.DocumentOccurrenceIndex,
 ) *terraformInventory {
-	if sink == nil {
+	if sink == nil && documents == nil {
 		return nil
 	}
 	return &terraformInventory{
@@ -55,13 +59,14 @@ func (o *Orchestrator) newTerraformInventory(
 
 // fail marks the inventory as unusable.
 func (inv *terraformInventory) fail(reason string) {
-	if inv != nil {
+	if inv != nil && inv.sink != nil {
 		inv.sink.Fail(reason)
 	}
 }
 
-// evaluateAllRoots evaluates every root module for the inventory only, when
-// the scan evaluates none because no rule can match what they declare.
+// evaluateAllRoots evaluates every root module for the inventory or the
+// resource index only, when the scan evaluates none because no rule can match
+// what they declare by name: a generic rule can still report their resources.
 func (inv *terraformInventory) evaluateAllRoots(
 	ctx context.Context, fsys vfs.FS, mergeAllow map[string]struct{}, resolver tfeval.RemoteResolver,
 	filesByDir map[string][]*model.FileMetadata, dirsWithTf map[string]bool,
@@ -75,8 +80,9 @@ func (inv *terraformInventory) evaluateAllRoots(
 	})
 }
 
-// evaluateSkippedRoots evaluates for the inventory only the roots the scan
-// did not evaluate, because no rule can match what they declare.
+// evaluateSkippedRoots evaluates for the inventory or the resource index only
+// the roots the scan did not evaluate, because no rule can match what they
+// declare by name.
 func (inv *terraformInventory) evaluateSkippedRoots(
 	ctx context.Context, fsys vfs.FS, mergeAllow map[string]struct{}, resolver tfeval.RemoteResolver,
 	roots, evaluated []string,
@@ -155,9 +161,11 @@ func (inv *terraformInventory) addRoot(
 		}
 		seen[address] = true
 		occurrence, siblingPackage := inv.occurrence(dir, r, moduleCall, address, complete, attributions)
-		row := engine.ProjectInventoryResource(occurrence)
-		inv.addModuleFields(&row, occurrence.Terraform.Attribution, &siblingPackage)
-		inv.sink.AddResource(&row)
+		if inv.sink != nil {
+			row := engine.ProjectInventoryResource(occurrence)
+			inv.addModuleFields(&row, occurrence.Terraform.Attribution, &siblingPackage)
+			inv.sink.AddResource(&row)
+		}
 		if inv.documents == nil {
 			continue
 		}

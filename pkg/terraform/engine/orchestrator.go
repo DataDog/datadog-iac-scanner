@@ -13,11 +13,13 @@ import (
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	tfmodules "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/registry"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/planmap"
 	"github.com/DataDog/datadog-iac-scanner/pkg/tfpath"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -37,6 +39,10 @@ type Orchestrator struct {
 	addressRegistry *registry.AddressRegistry
 	mapperOnce      sync.Once
 	mapper          *planmap.Mapper
+	// scope is the scan's global path filters; nil excludes nothing.
+	scope *scope.Scope
+	// resources holds the global ignore-resources and only-resources entries.
+	resources *resourceFilter
 }
 
 // NewOrchestrator creates a Terraform PlatformHook ready to be configured and
@@ -63,6 +69,12 @@ func (o *Orchestrator) SetExternalModulePaths(paths []string) {
 	o.externalPathRoots = roots
 }
 
+// SetScope sets the scan's global path filters. A folder of only excluded files that no other
+// folder reaches is not evaluated, and module findings at an excluded caller are dropped.
+func (o *Orchestrator) SetScope(s *scope.Scope) {
+	o.scope = s
+}
+
 // SetMergeAllow restricts OpenTofu twin-shadowing to inventory paths.
 func (o *Orchestrator) SetMergeAllow(paths []string) {
 	o.mergeAllow = tfpath.AllowSet(paths)
@@ -72,6 +84,12 @@ func (o *Orchestrator) SetMergeAllow(paths []string) {
 // which the scan's Terraform parser registers.
 func (o *Orchestrator) SetAddressRegistry(reg *registry.AddressRegistry) {
 	o.addressRegistry = reg
+}
+
+// SetResourceSettings drops the findings of the Terraform resources ignore lists, and of those only does
+// not, as the global ignore-resources and only-resources settings do. Rule entries come with the rule configs.
+func (o *Orchestrator) SetResourceSettings(ignore, only []config.IacResourceEntry) {
+	o.resources = &resourceFilter{ignore: ignore, only: only}
 }
 
 // selectedConfigFiles returns the configuration files of dir the evaluation reads through fsys,
@@ -160,6 +178,8 @@ func (o *Orchestrator) PrepareEval(ctx context.Context, req *engine.PlatformEval
 
 	routing := newFindingRouting(moduleExtras, moduleFiles, req.Files, req.RepoPath, o.IsExternalPath)
 	routing.occurrences = req.Occurrences
+	routing.scope = o.scope
+	routing.resources = o.resources
 
 	plan := &engine.PlatformEvalPlan{
 		ExtraDocs:      moduleDocs,

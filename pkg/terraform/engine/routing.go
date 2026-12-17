@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
@@ -24,9 +25,13 @@ type findingRouting struct {
 	moduleFiles map[string]*moduleFileCalls
 	callers     map[string]*model.FileMetadata
 	occurrences engine.DocumentOccurrenceIndex
+	// resources holds the global ignore-resources and only-resources entries.
+	resources *resourceFilter
 	// external includes both fetched paths and files outside the repository.
 	// Every routing instance has this predicate, including scans without a cache.
 	external func(string) bool
+	// scope is the scan's global path filters: a module finding at a caller it excludes is dropped.
+	scope *scope.Scope
 }
 
 // newFindingRouting indexes the caller files once for the whole scan. The
@@ -78,6 +83,19 @@ func (r *findingRouting) Route(
 					caller.FilePath, v.QueryID)
 				continue
 			}
+			if r.scope.Excludes(caller.FilePath) {
+				contextLogger := logger.FromContext(ctx)
+				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (global path filter)",
+					caller.FilePath, v.QueryID)
+				continue
+			}
+		}
+		// After routing, each copy stands for its own caller's resources, and before
+		// identity reduction, so a dropped copy is never merged into a kept one.
+		if r.resources.dropped(ctx, ruleConfigs, v, caller, r.occurrences) {
+			continue
+		}
+		if caller != nil {
 			suppressAtCallSite(v, v.ModuleAttribution, caller)
 		}
 		kept = append(kept, *v)
