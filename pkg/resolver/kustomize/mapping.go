@@ -290,13 +290,15 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
 // replicas, inputs, generators and inflated charts with their options (the hash is matched apart),
-// and metadata of the build itself. Any other field, including one added to
-// the schema later, may rename: namespace renames Namespace objects.
+// variables, whose built-in field specs name no identity field (a
+// configuration that adds one is not safe), and metadata of the build
+// itself. Any other field, including one added to the schema later, may
+// rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
 	"TypeMeta": true, "MetaData": true, "CommonLabels": true, "CommonAnnotations": true,
 	"Labels": true, "Images": true, "ImageTags": true, "Replicas": true, "Resources": true, "Components": true,
 	"Bases": true, "ConfigMapGenerator": true, "SecretGenerator": true, "GeneratorOptions": true,
-	"SortOptions": true, "BuildMetadata": true,
+	"SortOptions": true, "BuildMetadata": true, "Vars": true,
 	// Inflated charts add objects of their own and rename none.
 	"HelmCharts": true, "HelmGlobals": true, "HelmChartInflationGenerator": true,
 }
@@ -583,6 +585,9 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	if patchesApart {
 		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields
 	}
+	// A variable writes its value in place of a $(NAME) reference, at the line
+	// that holds it.
+	rest.Vars = nil //nolint:staticcheck // legacy vars still render
 	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
 	return w
 }

@@ -85,8 +85,8 @@ func (r *Renderer) onlyOfKind(file, kind string) int {
 }
 
 // keepsKinds reports whether nothing the render read can change the kind of
-// an object: no kustomization sets transformers, replacements or variables,
-// which can write any field, a kind included, no file it read names the patch
+// an object: no kustomization sets transformers or replacements, which can
+// write any field, a kind included, no file it read names the patch
 // option or annotation that lets a strategic merge patch change one, and no
 // JSON patch, inline or read, writes a kind or a whole object.
 func (r *Renderer) keepsKinds(reads []string) bool {
@@ -102,7 +102,7 @@ func (r *Renderer) keepsKinds(reads []string) bool {
 			continue
 		}
 		k, ok := r.Kustomization(p)
-		if !ok || len(k.Transformers) > 0 || len(k.Replacements) > 0 || len(k.Vars) > 0 { //nolint:staticcheck // legacy vars still render
+		if !ok || len(k.Transformers) > 0 || len(k.Replacements) > 0 {
 			return false
 		}
 		for _, patch := range slices.Concat(k.Patches, k.PatchesJson6902) { //nolint:staticcheck // legacy JSON patches still render
