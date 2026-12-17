@@ -43,6 +43,12 @@ type loadGraph struct {
 	steps int
 	// renames is what may rename across the render: see renderRenames.
 	renames model.KustomizeWriters
+	// configured are the kinds a transformer configuration names a field of:
+	// see configuredKinds.
+	configured map[string]bool
+	// ambiguousGenerators reports generator entries renameMode could not
+	// prove unambiguous.
+	ambiguousGenerators bool
 	// listed are the files and directories each kustomization's entries name,
 	// and entryOf maps every kustomization and file the walk reaches past the
 	// root's entries to the only root entry, as written, it is reached

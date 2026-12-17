@@ -1561,7 +1561,8 @@ func TestRenderAffixSameKind(t *testing.T) {
 // can change a kind, else at the root entry that loads the file, never on the
 // file's first line, which is another object's.
 func TestRenderUnmappedObjectDocument(t *testing.T) {
-	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n"
+	// A configuration naming a name as a field may rename.
+	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n        kind: Deployment\n"
 	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
 	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
 	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
@@ -1804,8 +1805,9 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r0.renameMode(res.Reads, res.LoadedDirs) == renameNone {
-		t.Fatal("a merging generator proved no renaming")
+	if mode, ambiguous := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
+		generatedMode(mode, ambiguous, false, "ConfigMap") == renameNone {
+		t.Fatal("a merging generator proved no renaming of what generators make")
 	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
@@ -1826,7 +1828,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil) == renameNone {
+	if mode, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
 		t.Fatal("a symlinked kustomization with an affix proved no renaming")
 	}
 }

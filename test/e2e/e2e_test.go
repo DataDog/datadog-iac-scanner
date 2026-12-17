@@ -1693,12 +1693,37 @@ func Test_E2EKustomize(t *testing.T) {
 	t.Run("an object no name match maps stays in its own document of a multi-document file", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"app/kustomization.yaml": "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n",
-			"app/cfg.yaml":           "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: spec/config\n        kind: Deployment\n",
+			"app/cfg.yaml":           "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n        kind: Deployment\n",
 			"app/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
 		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||dev-web"}})
-		// The configurations may rename anything, so the Deployment is matched
-		// to no document by name: it is the file's only one, starting on line 6.
+		// The configuration names a name as a field, so it may rename anything:
+		// the Deployment is matched to no document by name. It is the file's
+		// only one, starting on line 6.
 		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 6}}, got)
+	})
+
+	t.Run("a configuration of another kind's fields keeps the finding's line", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"app/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../crd\n  - all.yaml\n",
+			"crd/kustomization.yaml": "configurations:\n  - cfg.yaml\n",
+			"crd/cfg.yaml":           "nameReference:\n  - kind: Service\n    fieldSpecs:\n      - path: spec/conversion/webhook/clientConfig/service/name\n        kind: CustomResourceDefinition\n",
+			"app/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||dev-web"}})
+		// The configuration writes no name and no Deployment field, wherever it
+		// is: the Deployment maps, and the privileged flag keeps its line.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 17}}, got)
+	})
+
+	t.Run("a merging generator keeps another kind's finding line", func(t *testing.T) {
+		got, _ := scanKustomize(t, map[string]string{
+			"base/kustomization.yaml": "configMapGenerator:\n  - name: gen\n    literals: [A=b]\n",
+			"app/kustomization.yaml": "resources:\n  - ../base\n  - all.yaml\n" +
+				"configMapGenerator:\n  - name: gen\n    behavior: merge\n    literals: [C=d]\n",
+			"app/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+		}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||web"}})
+		// A generator merges only into what generators make: the Deployment
+		// maps, and the privileged flag keeps its line.
+		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 17}}, got)
 	})
 
 	t.Run("a patch that cannot rename keeps the finding in its own document", func(t *testing.T) {
