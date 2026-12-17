@@ -980,6 +980,8 @@ func newModuleEvaluator(
 	evaluator := tfeval.NewWithFS(fsys)
 	evaluator.SetMergeAllow(mergeAllow)
 	evaluator.SetExplicitRootVars(rootVars)
+	// The inventory and the resource index cover the root resources no rule
+	// targets by name, which a generic rule can still report.
 	if inv == nil && targets != nil {
 		evaluator.SetRootResourceFilter(targets.Matches)
 	}

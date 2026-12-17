@@ -235,6 +235,9 @@ type InspectorOptions struct {
 	// Inventory makes the inspector report every Terraform resource and data
 	// source it evaluates to the sink. Reporting changes nothing in the scan.
 	Inventory InventorySink
+	// IndexResourceOccurrences resolves the Terraform resource instances each finding
+	// stands for (Vulnerability.ResourceOccurrences) without an inventory.
+	IndexResourceOccurrences bool
 	// ReleaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built. Set unless the report later consumes Combine output
 	// with lineInfo=false (JSON payload export without line info).
@@ -289,10 +292,12 @@ type Inspector struct {
 	useRulesCache        bool
 	// fsys is the filesystem used by platform hooks. Defaults to the real disk;
 	// the HTTP server injects an in-memory FS built from pushed content.
-	fsys          vfs.FS
-	platformHook  PlatformHook
-	inventory     InventorySink
-	queriesSource source.QueriesSource
+	fsys         vfs.FS
+	platformHook PlatformHook
+	inventory    InventorySink
+	// indexOccurrences resolves the Terraform resources of findings without an inventory.
+	indexOccurrences bool
+	queriesSource    source.QueriesSource
 	// releaseDocumentsAfterPayload drops each file's Document map once the OPA
 	// payload is built; only a JSON payload export without line-info mode reads it
 	// afterwards (see InspectorOptions.ReleaseDocumentsAfterPayload).
@@ -475,6 +480,7 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		useRulesCache:                opts.UseRulesCache,
 		platformHook:                 opts.PlatformHook,
 		inventory:                    opts.Inventory,
+		indexOccurrences:             opts.IndexResourceOccurrences,
 		releaseDocumentsAfterPayload: opts.ReleaseDocumentsAfterPayload,
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
@@ -1036,7 +1042,7 @@ func (c *Inspector) GetFailedQueries() map[string]error {
 	return maps.Clone(c.failedQueries)
 }
 
-func ruleArgumentsValue(rc config.IacRuleConfig) (ast.Value, bool, error) {
+func ruleArgumentsValue(rc *config.IacRuleConfig) (ast.Value, bool, error) {
 	if rc.Arguments == nil {
 		return nil, false, nil
 	}
@@ -1091,7 +1097,7 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 	payload := *qCtx.payload
 	queryID, legacyQueryID, legacyQueryIDs := queryIDsFromMetadata(ctx, &qCtx.Query.Metadata)
 	if rc, found := LookupRuleConfig(c.ruleConfigs, queryID, legacyQueryID, legacyQueryIDs); found {
-		if args, ok, err := ruleArgumentsValue(rc); err != nil {
+		if args, ok, err := ruleArgumentsValue(&rc); err != nil {
 			return nil, 0, "", errors.Wrap(err, "Failed to prepare rule arguments for query "+queryID)
 		} else if ok {
 			payload, err = withRuleArguments(payload, args)

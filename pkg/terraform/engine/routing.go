@@ -25,6 +25,8 @@ type findingRouting struct {
 	moduleFiles map[string]*moduleFileCalls
 	callers     map[string]*model.FileMetadata
 	occurrences engine.DocumentOccurrenceIndex
+	// resources holds the global ignore-resources and only-resources entries.
+	resources *resourceFilter
 	// external includes both fetched paths and files outside the repository.
 	// Every routing instance has this predicate, including scans without a cache.
 	external func(string) bool
@@ -87,6 +89,13 @@ func (r *findingRouting) Route(
 					caller.FilePath, v.QueryID)
 				continue
 			}
+		}
+		// After routing, each copy stands for its own caller's resources, and before
+		// identity reduction, so a dropped copy is never merged into a kept one.
+		if r.resources.dropped(ctx, ruleConfigs, v, caller, r.occurrences) {
+			continue
+		}
+		if caller != nil {
 			suppressAtCallSite(v, v.ModuleAttribution, caller)
 		}
 		kept = append(kept, *v)

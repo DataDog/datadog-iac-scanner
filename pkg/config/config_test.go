@@ -1,10 +1,14 @@
 package config
 
 import (
+	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/test"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -199,4 +203,248 @@ func TestDetectLegacyConfigFormat(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestParseIgnoreResources(t *testing.T) {
+	const cfg = `schema-version: v1.9
+iac:
+  global-config:
+    ignore-resources:
+      terraform:
+        - aws_s3_bucket.logs["prod"]
+        - module.network
+        - resource-id: aws_s3_bucket.*
+          paths: ["infra/prod/**"]
+        - "*.public"
+  rule-configs:
+    my-rule:
+      ignore-resources:
+        - aws_s3_bucket.public_assets
+        - resource-id: data.aws_iam_policy_document.x
+`
+	parsed, err := ParseConfig([]byte(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, []IacResourceEntry{
+		{ResourceID: `aws_s3_bucket.logs["prod"]`},
+		{ResourceID: "module.network"},
+		{ResourceID: "aws_s3_bucket.*", Paths: []string{"infra/prod/**"}},
+		{ResourceID: "*.public"},
+	}, withoutPatterns(parsed.IgnoreResources.Terraform))
+	assert.Equal(t, []IacResourceEntry{
+		{ResourceID: "aws_s3_bucket.public_assets"},
+		{ResourceID: "data.aws_iam_policy_document.x"},
+	}, withoutPatterns(parsed.RuleConfigs["my-rule"].IgnoreResources))
+
+}
+
+func TestParseIgnoreResourcesRejects(t *testing.T) {
+	for name, tc := range map[string]struct{ cfg, msg string }{
+		"unknown platform": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      kubernetes: [x]\n",
+			"field `kubernetes` is not valid in the `iac.global-config.ignore-resources` section",
+		},
+		"flat global list": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources: [aws_s3_bucket.logs]\n",
+			"the content of the `iac.global-config.ignore-resources` section was expected",
+		},
+		"empty entry": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform: [\"\"]\n",
+			"must have a non-empty `resource-id`",
+		},
+		"missing resource-id": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform:\n        - paths: [a]\n",
+			"must have a non-empty `resource-id`",
+		},
+		"unknown entry field": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform:\n        - resource-id: a.b\n          pathz: [a]\n",
+			"field `pathz` is not valid in a resource entry",
+		},
+		"list entry": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform:\n        - [a.b]\n",
+			"must be a resource pattern or an object",
+		},
+		"paths not a list": {
+			"schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform:\n        - resource-id: a.b\n          paths: {x: 1}\n",
+			"line 7",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tc.cfg))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.msg)
+		})
+	}
+}
+
+// v1.9 is v1.8 plus ignore-resources: a v1.8 configuration stays valid.
+func TestParseV19AcceptsV18Configuration(t *testing.T) {
+	for _, version := range []string{"v1.8", "v1.9"} {
+		cfg, err := ParseConfig([]byte("schema-version: " + version +
+			"\niac:\n  ignore-rules: [abc]\n  global-config:\n    plan-scanning:\n      enabled: true\n"))
+		require.NoError(t, err, version)
+		assert.Equal(t, IacConfig{IgnoreRules: []string{"abc"}}, *cfg, version)
+	}
+}
+
+func TestParseOnlyResources(t *testing.T) {
+	const cfg = `schema-version: v1.9
+iac:
+  global-config:
+    ignore-resources:
+      terraform: [module.payments.aws_s3_bucket.tmp]
+    only-resources:
+      terraform:
+        - module.payments
+        - resource-id: aws_s3_bucket.*
+          paths: ["infra/prod/**"]
+  rule-configs:
+    my-rule:
+      only-resources:
+        - aws_s3_bucket.public_assets
+`
+	parsed, err := ParseConfig([]byte(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, []IacResourceEntry{
+		{ResourceID: "module.payments"},
+		{ResourceID: "aws_s3_bucket.*", Paths: []string{"infra/prod/**"}},
+	}, withoutPatterns(parsed.OnlyResources.Terraform))
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "module.payments.aws_s3_bucket.tmp"}}, withoutPatterns(parsed.IgnoreResources.Terraform))
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.public_assets"}}, withoutPatterns(parsed.RuleConfigs["my-rule"].OnlyResources))
+
+}
+
+func TestParseOnlyResourcesRejects(t *testing.T) {
+	for name, tc := range map[string]struct{ cfg, msg string }{
+		"unknown platform": {
+			"schema-version: v1.9\niac:\n  global-config:\n    only-resources:\n      kubernetes: [x]\n",
+			"field `kubernetes` is not valid in the `iac.global-config.only-resources` section",
+		},
+		"unknown entry field": {
+			"schema-version: v1.9\niac:\n  global-config:\n    only-resources:\n      terraform:\n        - resource-id: a.b\n          pathz: [a]\n",
+			"field `pathz` is not valid in a resource entry",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseConfig([]byte(tc.cfg))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.msg)
+		})
+	}
+}
+
+// Like other settings, ignore-resources and only-resources are accepted under any supported
+// schema version, though v1.9 introduced them.
+func TestParseResourceSettingsUnderOlderSchemaVersion(t *testing.T) {
+	for _, version := range []string{"v1.0", "v1.4", "v1.8"} {
+		cfg, err := ParseConfig([]byte("schema-version: " + version + `
+iac:
+  global-config:
+    ignore-resources:
+      terraform: [aws_s3_bucket.logs]
+    only-resources:
+      terraform: [module.payments]
+  rule-configs:
+    r:
+      ignore-resources: [aws_s3_bucket.a]
+      only-resources: [aws_s3_bucket.b]
+`))
+		require.NoError(t, err, version)
+		assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.logs"}}, withoutPatterns(cfg.IgnoreResources.Terraform), version)
+		assert.Equal(t, []IacResourceEntry{{ResourceID: "module.payments"}}, withoutPatterns(cfg.OnlyResources.Terraform), version)
+		assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.a"}}, withoutPatterns(cfg.RuleConfigs["r"].IgnoreResources), version)
+		assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.b"}}, withoutPatterns(cfg.RuleConfigs["r"].OnlyResources), version)
+	}
+}
+
+// Wildcard patterns are valid with their usual meaning: `*.*` covers the resources of the root module, `**`
+// stands for module calls at any depth.
+func TestParseWildcardResourceEntries(t *testing.T) {
+	cfg, err := ParseConfig([]byte("schema-version: v1.9\niac:\n  global-config:\n    ignore-resources:\n      terraform: [\"*.*\"]\n" +
+		"    only-resources:\n      terraform: [\"**.aws_s3_bucket.*\"]\n  rule-configs:\n    r:\n      only-resources: [\"*.*[*]\"]\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "*.*"}}, withoutPatterns(cfg.IgnoreResources.Terraform))
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "**.aws_s3_bucket.*"}}, withoutPatterns(cfg.OnlyResources.Terraform))
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "*.*[*]"}}, withoutPatterns(cfg.RuleConfigs["r"].OnlyResources))
+}
+
+// As an unusable path in ignore-paths, an entry whose pattern does not parse is left out with a warning naming it and
+// where it is configured; the configuration stays valid. An only-resources list of such entries alone restricts
+// nothing.
+func TestParseInvalidResourcePatternsAreIgnored(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = previous })
+
+	cfg, err := ParseConfig([]byte(`schema-version: v1.9
+iac:
+  global-config:
+    ignore-resources:
+      terraform:
+        - aws_s3_bucket
+        - aws_s3_bucket.logs
+    only-resources:
+      terraform:
+        - resource-id: aws_s3_bucket.logs[x]
+          paths: [infra]
+  rule-configs:
+    r:
+      only-resources: [module]
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.logs"}}, withoutPatterns(cfg.IgnoreResources.Terraform))
+	assert.Empty(t, cfg.OnlyResources.Terraform)
+	assert.Empty(t, cfg.RuleConfigs["r"].OnlyResources)
+	for _, warning := range []string{
+		`Ignoring entry \"aws_s3_bucket\" of iac.global-config.ignore-resources.terraform (line 6)`,
+		`Ignoring entry \"aws_s3_bucket.logs[x]\" of iac.global-config.only-resources.terraform (line 10)`,
+		`Ignoring entry \"module\" of iac.rule-configs.r.only-resources (line 14)`,
+	} {
+		assert.Contains(t, logs.String(), warning)
+	}
+	assert.Equal(t, 3, strings.Count(logs.String(), "Ignoring entry"))
+}
+
+// withoutPatterns returns entries without their parsed patterns, checking that each was parsed from its resource ID.
+func withoutPatterns(entries []IacResourceEntry) []IacResourceEntry {
+	out := make([]IacResourceEntry, len(entries))
+	for i, e := range entries {
+		if e.Pattern == nil || e.Pattern.String() != e.ResourceID {
+			panic("entry " + e.ResourceID + " was not parsed")
+		}
+		e.Pattern = nil
+		out[i] = e
+	}
+	return out
+}
+
+// An entry whose paths are all empty is scoped to no path: it is left out with a warning rather than applied
+// everywhere.
+func TestParseResourceEntryWithEmptyPathsIsIgnored(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = previous })
+
+	cfg, err := ParseConfig([]byte(`schema-version: v1.9
+iac:
+  global-config:
+    ignore-resources:
+      terraform:
+        - resource-id: "**"
+          paths: [""]
+        - resource-id: aws_s3_bucket.logs
+          paths: ["", infra]
+  rule-configs:
+    r:
+      only-resources:
+        - resource-id: "**"
+          paths: ["", ""]
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []IacResourceEntry{{ResourceID: "aws_s3_bucket.logs", Paths: []string{"", "infra"}}},
+		withoutPatterns(cfg.IgnoreResources.Terraform))
+	assert.Empty(t, cfg.RuleConfigs["r"].OnlyResources)
+	assert.Contains(t, logs.String(), `Ignoring entry \"**\" of iac.global-config.ignore-resources.terraform (line 6): all of its paths are empty`)
+	assert.Contains(t, logs.String(), `Ignoring entry \"**\" of iac.rule-configs.r.only-resources (line 13): all of its paths are empty`)
 }

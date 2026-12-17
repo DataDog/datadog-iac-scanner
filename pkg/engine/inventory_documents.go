@@ -31,7 +31,8 @@ func (c *Inspector) SetInventory(sink InventorySink) {
 }
 
 // DocumentOccurrenceIndex belongs to one Inspect call. It is only allocated
-// for inventory scans and becomes read-only before query decoding starts.
+// for inventory scans, or when findings need their resources, and becomes
+// read-only before query decoding starts.
 type DocumentOccurrenceIndex map[string][]*model.ResourceOccurrence
 
 // ProjectInventoryResource projects a resource occurrence into an inventory row.
@@ -40,9 +41,14 @@ func ProjectInventoryResource(o *model.ResourceOccurrence) inventory.Resource {
 }
 
 // inventoryDocuments indexes parsed non-Terraform occurrences before anything
-// rewrites or releases the documents. A panic fails the inventory.
+// rewrites or releases the documents. A panic fails the inventory. Without an
+// inventory, an inspector indexing resource occurrences gets an empty index
+// for the Terraform evaluation to fill.
 func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMetadatas) (index DocumentOccurrenceIndex) {
 	if c.inventory == nil {
+		if c.indexOccurrences {
+			return make(DocumentOccurrenceIndex)
+		}
 		return nil
 	}
 	defer func() {

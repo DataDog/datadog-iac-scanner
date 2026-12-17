@@ -245,6 +245,7 @@ func (m *Mapper) mapResource(
 	}
 	lines.TFPlanResource = m.planResourceIdentity(ctx, scope, res)
 	setPlanChange(lines.TFPlanResource, scope, file, res)
+	lines.TFPlanResource.RootDir = filepath.FromSlash(scope.RootDir())
 	return lines, true
 }
 
@@ -1100,6 +1101,7 @@ func (m *Mapper) unmappedLines(
 	}
 	lines.TFPlanResource = &model.TFPlanResource{Address: res.Address}
 	setPlanChange(lines.TFPlanResource, scope, file, res)
+	lines.TFPlanResource.RootDir = filepath.FromSlash(scope.RootDir())
 	return lines
 }
 

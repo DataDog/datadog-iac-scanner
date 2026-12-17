@@ -59,6 +59,7 @@ func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSe
 	tfHook.SetExternalModulePaths(setup.scanPaths)
 	tfHook.SetAddressRegistry(c.addressRegistry)
 	tfHook.SetScope(c.scope)
+	tfHook.SetResourceSettings(c.ScanParams.Config.IgnoreResources.Terraform, c.ScanParams.Config.OnlyResources.Terraform)
 	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
 	if c.inMemory {
 		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), setup.scanPaths...))

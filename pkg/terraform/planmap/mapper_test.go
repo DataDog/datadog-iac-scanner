@@ -295,6 +295,7 @@ func TestMapper_PlanResource(t *testing.T) {
 		ModuleConfig:    "module.network.module.subnets",
 		ModuleCallFile:  filepath.FromSlash("/repo/env/prod/main.tf"),
 		ModuleCallLine:  6,
+		RootDir:         filepath.FromSlash("/repo/env/prod"),
 	}, got.TFPlanResource)
 
 	got = tfplan.locate(context.Background(), file, "aws_instance[web[1]].ami")
@@ -303,6 +304,7 @@ func TestMapper_PlanResource(t *testing.T) {
 		DocumentKey:     "web[1]",
 		Name:            "web",
 		DeclarationFile: filepath.FromSlash("/repo/env/prod/main.tf"),
+		RootDir:         filepath.FromSlash("/repo/env/prod"),
 	}, got.TFPlanResource)
 }
 
