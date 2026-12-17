@@ -139,7 +139,7 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 		ResourcePath: "Dockerfile",
 		Platform:     "dockerfile",
 		ResourceType: "dockerfile_container",
-		ResourceName: "Dockerfile",
+		ResourceName: "dockerfile_container",
 		File:         "services/api/Dockerfile",
 		LineStart:    1,
 		LineEnd:      lineOf(t, inventoryDockerfile, "ENTRYPOINT"),
