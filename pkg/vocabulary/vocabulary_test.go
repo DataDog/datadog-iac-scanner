@@ -79,3 +79,22 @@ func TestClassifyResultType(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectCICDInventory(t *testing.T) {
+	for _, tc := range []struct {
+		input, wantType, wantProvider string
+	}{
+		{"github_job", "github_job", "github"},
+		{"github_actions_job", "github_job", "github"},
+		{"gitlab_ci_job", "gitlab_ci_job", "gitlab"},
+		{"azure_pipelines_stage", "azure_pipelines_stage", "azure_pipelines"},
+		{"azure_pipelines_step", "azure_pipelines_step", "azure_pipelines"},
+		{"github_step", "github_step", ""},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			resourceType, provider := vocabulary.ProjectInventory(platforms.CICD, tc.input, "")
+			require.Equal(t, tc.wantType, resourceType)
+			require.Equal(t, tc.wantProvider, provider)
+		})
+	}
+}

@@ -96,22 +96,30 @@ func ProjectInventory(platform, resourceType, provider string) (projectedType, p
 	case platforms.Kubernetes:
 		return resourceType, platforms.Kubernetes
 	case platforms.CICD:
-		for _, entry := range fixedTypes {
-			if entry.Platform == platform && entry.InventoryAlias != "" && entry.InventoryAlias == resourceType {
-				return entry.Type, entry.Provider
-			}
-		}
-		// Keep assigning providers to other occurrences in these CI/CD families.
-		switch {
-		case strings.HasPrefix(resourceType, "github_actions_"):
-			return resourceType, github
-		case strings.HasPrefix(resourceType, "gitlab_ci_"):
-			return resourceType, gitlab
-		case strings.HasPrefix(resourceType, "azure_pipelines_"):
-			return resourceType, azurePipelines
-		}
+		return projectCICDInventory(resourceType, provider)
 	case platforms.Dockerfile:
 		return dockerfileType, provider
+	}
+	return resourceType, provider
+}
+
+func projectCICDInventory(resourceType, provider string) (projectedType, projectedProvider string) {
+	for _, entry := range fixedTypes {
+		if entry.Platform != platforms.CICD || entry.SubjectOnly {
+			continue
+		}
+		if entry.Type == resourceType || (entry.InventoryAlias != "" && entry.InventoryAlias == resourceType) {
+			return entry.Type, entry.Provider
+		}
+	}
+	// Keep assigning providers to other occurrences in these CI/CD families.
+	switch {
+	case strings.HasPrefix(resourceType, "github_actions_"):
+		return resourceType, github
+	case strings.HasPrefix(resourceType, "gitlab_ci_"):
+		return resourceType, gitlab
+	case strings.HasPrefix(resourceType, "azure_pipelines_"):
+		return resourceType, azurePipelines
 	}
 	return resourceType, provider
 }
