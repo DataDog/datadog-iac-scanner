@@ -68,19 +68,15 @@ func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileC
 	scanTargetPath := platformTempFileName(platform)
 	memfs := vfs.NewMemFS(map[string][]byte{scanTargetPath: fileContent})
 
-	// The query source factory supplies the libraries, so LibrariesPath is never read.
 	params := &Parameters{
-		Path:                    memfs.Paths(),
-		QueriesPath:             []string{"."},
-		LibrariesPath:           source.LibrariesDefaultBasePath,
-		PreviewLines:            3,
-		Platform:                []string{platform},
-		ChangedDefaultQueryPath: true,
-		MaxFileSizeFlag:         5,
-		ScanID:                  "console",
-		MaxResolverDepth:        15,
-		FlagEvaluator:           featureflags.NewLocalEvaluator(),
-		ExcludeGitIgnore:        true,
+		Path:             memfs.Paths(),
+		PreviewLines:     3,
+		Platform:         []string{platform},
+		MaxFileSizeFlag:  5,
+		ScanID:           "console",
+		MaxResolverDepth: 15,
+		FlagEvaluator:    featureflags.NewLocalEvaluator(),
+		ExcludeGitIgnore: true,
 	}
 
 	c, err := NewClient(ctx, params, (*printer.Printer)(nil),
