@@ -202,9 +202,27 @@ func rejectCollisions(res *Result) {
 			if d.Kustomize.Generator != nil {
 				d.Kustomize.Generator.Name = ""
 			}
-			res.unmapped(UnmappedSharedDocument)
+			res.unmapped(UnmappedSharedDocument, sharedKind(d), d.FileName)
 		}
 	}
+}
+
+// sharedKind is the kind of an object attributed to a source document or
+// generator entry: one the source declares, which the match compared.
+func sharedKind(d *model.ResolvedHelm) string {
+	if g := d.Kustomize.Generator; g != nil {
+		return g.Kind
+	}
+	return d.Kustomize.Kind
+}
+
+// declaredKind returns kind when a document of file declares it, else "": a
+// rendered kind may hold data a replacement copied there.
+func (r *Renderer) declaredKind(file, kind string) string {
+	if slices.ContainsFunc(r.sourceDocuments(file), func(d sourceDoc) bool { return d.kind == kind }) {
+		return kind
+	}
+	return ""
 }
 
 // renameMode is how far the render graph can rename an object.
@@ -391,7 +409,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 
 	r.attributeSource(res, origin, attr, &doc, g, mode)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
-		res.unmapped(UnmappedNoDocument)
+		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), doc.FileName)
 	}
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
@@ -420,7 +438,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		// namespace comes from the matched entry.
 		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
 		if entry == nil {
-			res.unmapped(UnmappedNoEntry)
+			res.unmapped(UnmappedNoEntry, origin.ConfiguredBy.Kind, doc.FileName)
 			entry = &types.GeneratorArgs{}
 		}
 		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
@@ -447,7 +465,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 			attr.SourceName, attr.SourceNamespace = src.name, src.namespace
 		}
 	default:
-		res.unmapped(UnmappedNoOrigin)
+		res.unmapped(UnmappedNoOrigin, "", "")
 		doc.FileName = rootKust
 		attr.SourcePaths = []string{rootKust}
 	}

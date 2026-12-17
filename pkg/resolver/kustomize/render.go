@@ -132,11 +132,13 @@ type Result struct {
 }
 
 // UnmappedObject is a rendered object not mapped to its source, by why: one
-// of the Unmapped reasons. Its identity is not kept: a replacement may copy
-// data into its kind, name or namespace, and a chart may template them from
-// its values.
+// of the Unmapped reasons, and the file it comes from, when known. Its
+// identity is not kept: a replacement may copy data into its kind, name or
+// namespace, and a chart may template them from its values. Kind is kept only
+// when a document of File declares it, or for a generated object, the
+// generator's kind.
 type UnmappedObject struct {
-	Reason string
+	Reason, Kind, File string
 }
 
 // Reasons an object is not mapped to its source.
@@ -148,9 +150,9 @@ const (
 )
 
 // unmapped records that an object is not mapped to its source.
-func (res *Result) unmapped(reason string) {
+func (res *Result) unmapped(reason, kind, file string) {
 	res.MappingFailures++
-	res.Unmapped = append(res.Unmapped, UnmappedObject{Reason: reason})
+	res.Unmapped = append(res.Unmapped, UnmappedObject{Reason: reason, Kind: kind, File: file})
 }
 
 // Renderer renders the kustomizations of one scan. Its methods are safe for

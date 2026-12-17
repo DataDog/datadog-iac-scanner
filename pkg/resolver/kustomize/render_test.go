@@ -1452,7 +1452,9 @@ func TestRenderGeneratorTieFails(t *testing.T) {
 	if len(res.Documents) != 2 || res.MappingFailures != 2 {
 		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
 	}
-	require.Equal(t, []UnmappedObject{{Reason: UnmappedNoEntry}, {Reason: UnmappedNoEntry}}, res.Unmapped)
+	kust := filepath.Join(dir, "o", "kustomization.yaml")
+	entry := UnmappedObject{Reason: UnmappedNoEntry, Kind: configMapGeneratorID, File: kust}
+	require.Equal(t, []UnmappedObject{entry, entry}, res.Unmapped)
 }
 
 // TestRejectCollisionsRecordsUnmapped: two objects attributed to one source
@@ -1467,7 +1469,7 @@ func TestRejectCollisionsRecordsUnmapped(t *testing.T) {
 	rejectCollisions(res)
 	require.Equal(t, 2, res.MappingFailures)
 	require.Equal(t, []UnmappedObject{
-		{Reason: UnmappedSharedDocument}, {Reason: UnmappedSharedDocument},
+		{Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"}, {Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"},
 	}, res.Unmapped)
 }
 
