@@ -34,9 +34,6 @@ const (
 	QueryFileName = "query.rego"
 	// MetadataFileName The default metadata file name
 	MetadataFileName = "metadata.json"
-	// LibrariesDefaultBasePath is the conventional local path for Rego libraries.
-	// It is used as the default value for --libraries-path when that flag is provided.
-	LibrariesDefaultBasePath = "./assets/libraries"
 
 	emptyInputData = "{}"
 
