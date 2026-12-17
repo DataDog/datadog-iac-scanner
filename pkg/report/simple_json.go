@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	reportModel "github.com/DataDog/datadog-iac-scanner/pkg/report/model"
 )
 
 // SimpleJSONFinding represents one finding in the simple-json report.
@@ -40,7 +41,7 @@ func printSimpleJSONReport(ctx context.Context, path, filename string, summary *
 			q := &summary.Queries[i]
 			for j := range q.Files {
 				// The finding is placed as in SARIF; SARIF logs the ones it skips.
-				fileName, location, err := q.Files[j].ReportedPlace(planDir)
+				fileName, location, err := reportModel.ReportedPlace(&q.Files[j], planDir)
 				if err != nil {
 					continue
 				}

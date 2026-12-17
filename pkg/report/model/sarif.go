@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
@@ -298,6 +299,45 @@ func (sr *sarifReport) buildSarifRule(queryMetadata *ruleMetadata) int {
 	return index
 }
 
+// ErrNoReportLocation and ErrNonRepositoryPath say why a finding has no place
+// in a report.
+var (
+	ErrNoReportLocation  = errors.New("finding without a repository report location")
+	ErrNonRepositoryPath = errors.New("finding with a non-repository artifact URI")
+)
+
+// ReportedPlace returns the repository file the finding v is reported in, as a
+// slash path, and the location there when routing moved the finding (a
+// Terraform module caller, a Kustomize call site). Every report format places
+// a finding through it, so that they all report it at the same place.
+//
+// Routing owns the reported location: a module finding without a resolved
+// location is rejected rather than reported at its fetched body path. Only the
+// finding's own file is renamed by planDir; a routed location keeps its path.
+func ReportedPlace(v *model.VulnerableFile, planDir *model.PlanDir) (string, *model.SourceLocation, error) {
+	artifactPath := v.FileName
+	if artifactPath == "." {
+		artifactPath = ""
+	}
+	location := v.ReportLocation
+	if (v.ModuleAttribution != nil && location == nil) ||
+		(location != nil && !model.IsRepositoryFile(location.Filename)) {
+		return "", nil, ErrNoReportLocation
+	}
+	file := artifactPath
+	if location != nil {
+		file = location.Filename
+	}
+	file = filepath.ToSlash(file)
+	if file == filepath.ToSlash(artifactPath) {
+		file = planDir.ReportedPath(file)
+	}
+	if file != "" && !model.IsRepositoryFile(file) {
+		return "", nil, ErrNonRepositoryPath
+	}
+	return file, location, nil
+}
+
 // BuildSarifIssue creates a new entries in Results (one for each file) and new entry in Rules and Taxonomy if necessary
 // nolint:gocritic,gocyclo
 func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryResult, sciInfo model.SCIInfo) error {
@@ -405,7 +445,7 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 				vulnerability.Line,
 			)
 
-			primaryURI, location, err := vulnerability.ReportedPlace(sciInfo.PlanDir)
+			primaryURI, location, err := ReportedPlace(&vulnerability, sciInfo.PlanDir)
 			if err != nil {
 				contextLogger.Error().Str("query_name", issue.QueryName).Msg("Skipping " + err.Error())
 				continue

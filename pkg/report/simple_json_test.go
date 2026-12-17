@@ -100,6 +100,34 @@ func TestPrintSimpleJSONReport(t *testing.T) {
 		require.Equal(t, "Terraform", findings[0].Platform)
 	})
 
+	t.Run("routed finding reported where SARIF reports it", func(t *testing.T) {
+		// A Kustomize base object's finding, routed to the overlay's entry.
+		summary := model.Summary{
+			Queries: []model.QueryResult{
+				{
+					QueryID: "test-query-id",
+					Files: []model.VulnerableFile{
+						{
+							FileName: "bases/cache/deployment.yaml", Line: 15,
+							ReportLocation: &model.SourceLocation{Filename: "overlay/kustomization.yaml", LineStart: 6},
+						},
+						{
+							FileName: "bases/cache/deployment.yaml", Line: 15,
+							ReportLocation: &model.SourceLocation{Filename: "../outside.yaml", LineStart: 1},
+						},
+					},
+				},
+			},
+		}
+		dir := t.TempDir()
+		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", &summary, &model.SCIInfo{}))
+
+		findings := readFindings(t, dir, "output.simple.json")
+		require.Len(t, findings, 1)
+		require.Equal(t, "overlay/kustomization.yaml", findings[0].FileName)
+		require.Equal(t, 6, findings[0].Line)
+	})
+
 	t.Run("nil summary produces empty array", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, printSimpleJSONReport(ctx, dir, "output", nil, &model.SCIInfo{}))
