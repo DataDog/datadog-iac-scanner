@@ -473,7 +473,10 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 		}
 		kw := kustomizationWriters(k, patchesApart)
 		kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
-		kw.Metadata = kw.Metadata && !followed.metadata
+		// Kustomize fills variables once patches have selected: a reference in
+		// a label or an annotation is not what a selector saw, whatever the
+		// labels entries replayed.
+		kw.Metadata = kw.Metadata && !followed.metadata || len(k.Vars) > 0 //nolint:staticcheck // legacy vars still render
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas

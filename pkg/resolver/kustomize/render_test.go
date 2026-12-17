@@ -4711,6 +4711,12 @@ func TestRenderPatchWrites(t *testing.T) {
 			files: tree("commonLabels: {tier: web}\npatches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
 				map[string]string{"base/deploy.yaml": labeled}),
 		},
+		// Kustomize fills $(APP) after the patch selected, and skips it.
+		"a label selector on a label a variable fills": {
+			files: tree("vars:\n- name: APP\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n"+
+				"patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(labeled, "{app: web}", "{app: $(APP)}", 1)}),
+		},
 		"a label selector once a patch writes labels": {
 			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /metadata/labels/tier\n      value: web\n",
