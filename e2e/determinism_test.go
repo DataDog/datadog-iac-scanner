@@ -183,7 +183,7 @@ func requireDeterminismFindings(t *testing.T, sarif []byte) {
 	for _, result := range report.Runs[0].Results {
 		suffix, expected := want[result.RuleID]
 		if result.RuleID == dockerfileFinding {
-			require.Contains(t, result.Properties.Tags, "IAC_RESOURCE_NAME:Dockerfile")
+			require.Contains(t, result.Properties.Tags, "IAC_RESOURCE_NAME:1000")
 		}
 		for _, location := range result.Locations {
 			if expected && strings.HasSuffix(location.PhysicalLocation.ArtifactLocation.URI, suffix) {

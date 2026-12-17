@@ -72,13 +72,16 @@ Run `datadog-iac-scanner scan --help` to see all available flags.
 
 ### Dockerfile finding names
 
-For both default and custom Dockerfile rules, findings report the file's base name
-(for example, `Dockerfile` or `Dockerfile.prod`) as `IAC_RESOURCE_NAME` in SARIF.
-The resource inventory uses the same name.
+Default Dockerfile rules return `dockerfile_container`, so their findings use
+the file's base name (for example, `Dockerfile` or `Dockerfile.prod`) as
+`IAC_RESOURCE_NAME` in SARIF, matching the name in the inventory.
+Custom rules use the same fallback when they return `dockerfile_container` or
+leave `resourceName` missing, empty or whitespace-only. A custom rule that
+supplies any other name has that name reported as written.
 
-The scanner uses the rule result's `resourceName` to compute
-`DATADOG_FINGERPRINT` and deduplicate findings within a scan. Using the base name
-for display preserves existing fingerprints. Changing the `resourceName` value
+The scanner uses the original rule result's `resourceName` to compute
+`DATADOG_FINGERPRINT` and deduplicate findings within a scan. The display
+fallback preserves existing fingerprints. Changing the `resourceName` value
 returned by a rule changes the fingerprints of its findings.
 
 ### Configuring the scan
