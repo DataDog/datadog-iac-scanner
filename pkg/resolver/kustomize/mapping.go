@@ -429,7 +429,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // may have written, and what the patches among them write in rs. Patches are
 // followed only where nothing renames but namespaces and name affixes: each
 // then selects the object under the identities those leave (see
-// chainTargets). A generated object has no source file to write.
+// sourceTarget). A generated object has no source file to write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
 	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, object sourceRef) {
 	if attr.Generator != nil {
