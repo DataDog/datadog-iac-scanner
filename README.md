@@ -70,6 +70,17 @@ datadog-iac-scanner scan -p REPODIR -o OUTPUTDIR -q QUERYDIR1 -q QUERYDIR2
 
 Run `datadog-iac-scanner scan --help` to see all available flags.
 
+### Dockerfile finding names
+
+For both default and custom Dockerfile rules, findings report the file's base name
+(for example, `Dockerfile` or `Dockerfile.prod`) as `IAC_RESOURCE_NAME` in SARIF.
+The resource inventory uses the same name.
+
+The scanner uses the rule result's `resourceName` to compute
+`DATADOG_FINGERPRINT` and deduplicate findings within a scan. Using the base name
+for display preserves existing fingerprints. Changing the `resourceName` value
+returned by a rule changes the fingerprints of its findings.
+
 ### Configuring the scan
 
 Create a file named `code-security.datadog.yaml` at the root of your repository to customize scanner behavior. Use this file to choose which rules run, restrict scanning to specific paths, or filter findings by severity and category.
