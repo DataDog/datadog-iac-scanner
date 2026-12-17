@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -269,6 +270,45 @@ func RedactURLCredentials(s string) string {
 
 func removeURLCredentials(url string) string {
 	return RedactURLCredentials(url)
+}
+
+// ErrNoReportLocation and ErrNonRepositoryPath say why a finding has no place
+// in a report.
+var (
+	ErrNoReportLocation  = errors.New("finding without a repository report location")
+	ErrNonRepositoryPath = errors.New("finding with a non-repository artifact URI")
+)
+
+// ReportedPlace returns the repository file a finding is reported in, as a
+// slash path, and the location there when routing moved the finding (a
+// Terraform module caller, a Kustomize call site). Every report format places
+// a finding through it, so that they all report it at the same place.
+//
+// Routing owns the reported location: a module finding without a resolved
+// location is rejected rather than reported at its fetched body path. Only the
+// finding's own file is renamed by planDir; a routed location keeps its path.
+func (v *VulnerableFile) ReportedPlace(planDir *PlanDir) (string, *SourceLocation, error) {
+	artifactPath := v.FileName
+	if artifactPath == "." {
+		artifactPath = ""
+	}
+	location := v.ReportLocation
+	if (v.ModuleAttribution != nil && location == nil) ||
+		(location != nil && !IsRepositoryFile(location.Filename)) {
+		return "", nil, ErrNoReportLocation
+	}
+	file := artifactPath
+	if location != nil {
+		file = location.Filename
+	}
+	file = filepath.ToSlash(file)
+	if file == filepath.ToSlash(artifactPath) {
+		file = planDir.ReportedPath(file)
+	}
+	if file != "" && !IsRepositoryFile(file) {
+		return "", nil, ErrNonRepositoryPath
+	}
+	return file, location, nil
 }
 
 func cloneModuleAttributionSummary(attr *ModuleAttribution) *ModuleAttribution {

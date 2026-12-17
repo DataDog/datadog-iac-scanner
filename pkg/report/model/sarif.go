@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/constants"
@@ -406,30 +405,19 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 				vulnerability.Line,
 			)
 
-			artifactPath := issue.Files[idx].FileName
-			if artifactPath == "." {
-				artifactPath = ""
+			primaryURI, location, err := vulnerability.ReportedPlace(sciInfo.PlanDir)
+			if err != nil {
+				contextLogger.Error().Str("query_name", issue.QueryName).Msg("Skipping " + err.Error())
+				continue
 			}
-
-			primaryURI := artifactPath
 			primaryStart := resourceStartLocation
 			primaryEnd := resourceEndLocation
 			resultProperties := sarifProperties{"tags": resultTags}
-			moduleAttribution := vulnerability.ModuleAttribution
-			// Routing owns the reported location. Reject an unresolved module
-			// finding rather than falling back to its fetched body path.
-			location := vulnerability.ReportLocation
-			if (moduleAttribution != nil && location == nil) ||
-				(location != nil && !model.IsRepositoryFile(location.Filename)) {
-				contextLogger.Error().Str("query_name", issue.QueryName).
-					Msg("Skipping finding without a repository report location")
-				continue
-			}
 			if location != nil {
-				primaryURI = location.Filename
 				primaryStart = model.SarifResourceLocation{Line: location.LineStart, Col: location.ColumnStart}
 				primaryEnd = model.SarifResourceLocation{Line: location.LineEnd, Col: location.ColumnEnd}
 			}
+			moduleAttribution := vulnerability.ModuleAttribution
 			if modulePayload := model.ModuleAttributionForSARIF(moduleAttribution); modulePayload != nil {
 				resultProperties["module"] = modulePayload
 			}
@@ -437,17 +425,6 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 				vulnerability.ChangeAction, vulnerability.ChangeImporting, vulnerability.TerraformSource,
 			); resourcePayload != nil {
 				resultProperties["iac_resource"] = resourcePayload
-			}
-
-			primaryURI = filepath.ToSlash(primaryURI)
-			// Only the finding's own file is renamed; a routed HCL location keeps its path.
-			if primaryURI == filepath.ToSlash(artifactPath) {
-				primaryURI = sciInfo.PlanDir.ReportedPath(primaryURI)
-			}
-			if primaryURI != "" && !model.IsRepositoryFile(primaryURI) {
-				contextLogger.Error().Str("query_name", issue.QueryName).
-					Msg("Skipping finding with a non-repository artifact URI")
-				continue
 			}
 
 			result := sarifResult{

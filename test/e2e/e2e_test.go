@@ -1219,16 +1219,10 @@ func scanKustomizeTweaked(t *testing.T, files map[string]string, enable bool, ex
 	return out, raw, metadata
 }
 
-// detectedFinding is a reported finding and where it was detected: the file
-// and line its identity and fixes keep, which the simple JSON report shows.
-type detectedFinding struct {
-	reported kustomizeFinding
-	detected string
-}
-
 // scanKustomizeDetected scans files with rendering on and returns each
-// finding's reported and detected locations.
-func scanKustomizeDetected(t *testing.T, files map[string]string, expected []model.KustomizeIdentity) []detectedFinding {
+// finding's reported location, after checking that the simple JSON report
+// places every finding where SARIF does.
+func scanKustomizeDetected(t *testing.T, files map[string]string, expected []model.KustomizeIdentity) []kustomizeFinding {
 	t.Helper()
 	return scanKustomizeDetectedTweaked(t, files, expected, nil)
 }
@@ -1236,7 +1230,7 @@ func scanKustomizeDetected(t *testing.T, files map[string]string, expected []mod
 // scanKustomizeDetectedTweaked is scanKustomizeDetected with tweak applied to
 // the scan parameters.
 func scanKustomizeDetectedTweaked(t *testing.T, files map[string]string, expected []model.KustomizeIdentity,
-	tweak func(*scan.Parameters)) []detectedFinding {
+	tweak func(*scan.Parameters)) []kustomizeFinding {
 	t.Helper()
 	_, raw, _, simple := scanKustomizeReports(t, files, true, expected, tweak)
 	var sarif struct {
@@ -1263,20 +1257,19 @@ func scanKustomizeDetectedTweaked(t *testing.T, files map[string]string, expecte
 		FingerPrint string `json:"fingerPrint"`
 	}
 	require.NoError(t, json.Unmarshal(simple, &listed))
-	detected := map[string]string{}
+	listedAt := map[string]kustomizeFinding{}
 	for _, f := range listed {
-		detected[f.FingerPrint] = fmt.Sprintf("%s:%d", filepath.ToSlash(f.FileName), f.Line)
+		listedAt[f.FingerPrint] = kustomizeFinding{file: filepath.ToSlash(f.FileName), line: f.Line}
 	}
-	var out []detectedFinding
+	var out []kustomizeFinding
 	for _, run := range sarif.Runs {
 		for _, result := range run.Results {
 			location := result.Locations[0].PhysicalLocation
+			reported := kustomizeFinding{file: location.ArtifactLocation.URI, line: location.Region.StartLine}
 			fingerprint := result.PartialFingerprints.DatadogFingerprint
-			require.Contains(t, detected, fingerprint)
-			out = append(out, detectedFinding{
-				reported: kustomizeFinding{file: location.ArtifactLocation.URI, line: location.Region.StartLine},
-				detected: detected[fingerprint],
-			})
+			require.Contains(t, listedAt, fingerprint)
+			require.Equal(t, reported, listedAt[fingerprint], "simple JSON places the finding where SARIF does")
+			out = append(out, reported)
 		}
 	}
 	return out
@@ -1738,15 +1731,14 @@ func Test_E2EKustomize(t *testing.T) {
 			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - path: fix.yaml\n",
 			"overlays/dev/fix.yaml":           fix,
 		}), identity)
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/fix.yaml", line: 11}}, got)
 
 		// So is an inline patch written as a literal block.
 		got = scanKustomizeDetected(t, with(map[string]string{
 			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\npatches:\n  - target: {kind: Deployment, name: web}\n" +
 				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/securityContext/privileged\n        value: true\n",
 		}), identity)
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 8},
-			"overlays/dev/kustomization.yaml:8"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 8}}, got)
 
 		// A base's patch is detected in its file and reported at the overlay's
 		// entry, as the base's own fields are.
@@ -1756,7 +1748,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"base/fix.yaml":                   fix,
 			"overlays/dev/kustomization.yaml": "resources:\n  - ../../base\n",
 		}, identity)
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/fix.yaml:11"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}}, got)
 
 		// Two patches writing the flag: which one applies last is not followed,
 		// so the finding is at the start of the object's document.
@@ -1765,7 +1757,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"overlays/dev/fix.yaml":           fix,
 			"overlays/dev/again.yaml":         fix,
 		}), identity)
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}}, got)
 
 		// A patch that renames elements: the source's element of a name is no
 		// longer the rendered one.
@@ -1777,7 +1769,7 @@ func Test_E2EKustomize(t *testing.T) {
 				"    patch: |-\n      - op: replace\n        path: /spec/template/spec/containers/0/name\n        value: other\n" +
 				"      - op: replace\n        path: /spec/template/spec/containers/1/name\n        value: third\n",
 		}, identity)
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}}, got)
 
 		// A patch file out of the scan's scope gives no location either.
 		scoped, _, _ := scanKustomizeTweaked(t, with(map[string]string{
@@ -1797,7 +1789,7 @@ func Test_E2EKustomize(t *testing.T) {
 		}, identity, func(p *scan.Parameters) {
 			p.Config.IgnorePaths = []string{filepath.Join(p.RepoPath, "base", "kustomization.yaml")}
 		})
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:1"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}}, got)
 	})
 
 	t.Run("an overlay's namespace and name affixes keep its patches located", func(t *testing.T) {
@@ -1819,16 +1811,16 @@ func Test_E2EKustomize(t *testing.T) {
 
 		// The patch writes the flag: it is reported on the patch's line, under
 		// a namespace as under a prefix.
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/fix.yaml", line: 11}},
 			scanKustomizeDetected(t, files(unprivileged, "namespace: prod\n", fix("web", "privileged")), namespaced))
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/fix.yaml", line: 11}, "overlays/dev/fix.yaml:11"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/fix.yaml", line: 11}},
 			scanKustomizeDetected(t, files(unprivileged, "namePrefix: prod-\n", fix("web", "privileged")), prefixed))
 		// A field the patch leaves keeps the source's line.
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}},
 			scanKustomizeDetected(t, files(privilegedDeployment, "namespace: prod\n", fix("web", "readOnlyRootFilesystem")), namespaced))
 		// A patch naming the object by the name the overlay's own prefix gives
 		// it selects nothing: Kustomize applies patches before the prefix.
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 2}, "base/deployment.yaml:12"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 2}},
 			scanKustomizeDetected(t, map[string]string{
 				"base/kustomization.yaml": "resources:\n  - deployment.yaml\n",
 				"base/deployment.yaml":    privilegedDeployment,
@@ -1905,7 +1897,7 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{dev, "overlays/dev", 4}}, got)
 		// An entry of another label leaves the label at the base's line, not at
 		// the object's start.
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: dev, line: 2}, "base/deployment.yaml:9"}},
+		require.Equal(t, []kustomizeFinding{{file: dev, line: 2}},
 			scanKustomizeDetectedTweaked(t, files(labeled, "labels:\n- pairs: {team: a}\n  includeTemplates: true\n"), identity, rules))
 	})
 
@@ -1928,7 +1920,7 @@ func Test_E2EKustomize(t *testing.T) {
 		patched := chain("patches:\n  - path: fix.yaml\n", map[string]string{"overlays/common/fix.yaml": fix})
 		prod := []model.KustomizeIdentity{{RenderRoot: "overlays/prod", ResourceID: "apps/Deployment||web"}}
 
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/common/fix.yaml", line: 11}, "overlays/common/fix.yaml:11"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/common/fix.yaml", line: 11}},
 			scanKustomizeDetected(t, patched, prod))
 
 		// Its images and replicas entries, on the lines that set the tag and
@@ -1941,7 +1933,7 @@ func Test_E2EKustomize(t *testing.T) {
 		}, got)
 		// The base's own entry is where the tag is detected; the finding is
 		// reported at the root's entry, as the base's fields are.
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/prod/kustomization.yaml", line: 2}, "base/kustomization.yaml:5"}},
+		require.Equal(t, []kustomizeFinding{{file: "overlays/prod/kustomization.yaml", line: 2}},
 			scanKustomizeDetectedTweaked(t, chain("", map[string]string{
 				"base/deployment.yaml":    noFlag,
 				"base/kustomization.yaml": "resources:\n  - deployment.yaml\nimages:\n  - name: nginx\n    newTag: latest\n",
@@ -2148,7 +2140,7 @@ func Test_E2EKustomize(t *testing.T) {
 		got := scanKustomizeDetected(t, with(map[string]string{
 			"overlays/dev/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../../base\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||dev-web"}})
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 3}, "base/all.yaml:17"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/dev/kustomization.yaml", line: 3}}, got)
 		// A replacement may rename anything, so the finding is detected at the
 		// start of the file Kustomize names.
 		got = scanKustomizeDetected(t, with(map[string]string{
@@ -2156,7 +2148,7 @@ func Test_E2EKustomize(t *testing.T) {
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
 				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/replaced/kustomization.yaml", line: 2}, "base/all.yaml:1"}}, got)
+		require.Equal(t, []kustomizeFinding{{file: "overlays/replaced/kustomization.yaml", line: 2}}, got)
 	})
 
 	// the size limit means one thing in the analyzer and the renderer:
