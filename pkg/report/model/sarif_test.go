@@ -72,6 +72,33 @@ func baseQueryResult(files ...model.VulnerableFile) model.QueryResult {
 	}
 }
 
+func TestBuildSarifIssueResourceID(t *testing.T) {
+	finding := model.VulnerableFile{
+		FileName:     "Dockerfile.prod",
+		ResourceType: "dockerfile_container",
+		ResourceName: "Dockerfile.prod",
+		ResourceLocation: model.ResourceLocation{
+			Start: model.ResourceLine{Line: 1, Col: 1},
+			End:   model.ResourceLine{Line: 1, Col: 10},
+		},
+	}
+	for _, id := range []string{"dockerfile_container.dockerfile_container", "dockerfile_container.null", "dockerfile_container. \t\n"} {
+		finding.SARIFResourceID = id
+		report := buildTestSarifReport(t, baseQueryResult(finding))
+		tags := report.Runs[0].Results[0].ResultProperties["tags"]
+		require.Contains(t, tags, "IAC_RESOURCE_NAME:Dockerfile.prod")
+		require.Contains(t, tags, "IAC_RESOURCE_ID:"+id)
+	}
+
+	finding.SARIFResourceID = ""
+	finding.ResourceName = "deployment-name"
+	report := buildTestSarifReport(t, baseQueryResult(finding))
+	require.Equal(t,
+		[]string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:dockerfile_container", "IAC_RESOURCE_NAME:deployment-name"},
+		report.Runs[0].Results[0].ResultProperties["tags"],
+	)
+}
+
 func TestBuildSarifIssue(t *testing.T) {
 	t.Run("Should not create any rule when files are empty", func(t *testing.T) {
 		report := buildTestSarifReport(t, baseQueryResult())

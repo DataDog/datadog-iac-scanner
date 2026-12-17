@@ -339,6 +339,9 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 
 			// nolint:gocritic
 			resultTags := slices.Concat(tags, []string{resourceTypeTag, resourceNameTag})
+			if vulnerability.SARIFResourceID != "" {
+				resultTags = append(resultTags, "IAC_RESOURCE_ID:"+vulnerability.SARIFResourceID)
+			}
 			if vulnerability.TerraformSource != "" {
 				resultTags = append(resultTags, fmt.Sprintf(terraformSourceTag, vulnerability.TerraformSource))
 			}

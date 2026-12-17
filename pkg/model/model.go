@@ -1183,6 +1183,8 @@ type Vulnerability struct {
 	IdentityResourceName string `json:"-"`
 	// IdentityResourceNameSet allows an empty original name to be retained.
 	IdentityResourceNameSet bool `json:"-"`
+	// SARIFResourceID is an optional override for the persisted resource ID.
+	SARIFResourceID string `json:"-"`
 
 	SearchKey             string           `db:"search_key" json:"searchKey"`
 	SearchLine            int              `db:"search_line" json:"searchLine"`

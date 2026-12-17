@@ -32,6 +32,7 @@ type VulnerableFile struct {
 	VulnLines             *[]CodeLine      `json:"-"`
 	ResourceType          string           `json:"resource_type,omitempty"`
 	ResourceName          string           `json:"resource_name,omitempty"`
+	SARIFResourceID       string           `json:"-"`
 	SearchKey             string           `json:"search_key"`
 	SearchLine            int              `json:"search_line"`
 	SearchValue           string           `json:"search_value"`
@@ -401,6 +402,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			VulnLines:                item.VulnLines,
 			ResourceType:             item.ResourceType,
 			ResourceName:             item.ResourceName,
+			SARIFResourceID:          item.SARIFResourceID,
 			SearchKey:                item.SearchKey,
 			SearchValue:              item.SearchValue,
 			SearchLine:               item.SearchLine,
