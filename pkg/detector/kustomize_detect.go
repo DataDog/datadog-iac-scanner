@@ -46,7 +46,7 @@ func (d *DetectLine) detectKustomizeKey(ctx context.Context, file *model.FileMet
 	if a.Writers.MayWrite(searchKeyFields(searchKey)) {
 		return fallback
 	}
-	verdict, node := a.Patches.Locate(d.source.patchSteps(ctx, documents[index], searchKey))
+	verdict, node := a.Patches.Locate(d.source.patchSteps(ctx, documents[index], a.Patches, searchKey))
 	switch verdict {
 	case model.PatchWritten:
 		return d.patchedOr(file, node, &fallback)
@@ -176,16 +176,22 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 }
 
 // patchSteps reads searchKey as searchKeySteps does, but for a key ending in a
-// name selector under a list of the source document (containers.name={{web}}),
-// which picks the element and points at its name: under a mapping
-// (roleRef.name={{admin}}), the selector names the field it holds a value of.
-func (cache *sourceDocumentCache) patchSteps(ctx context.Context, document *yaml.Node, searchKey string) []model.KustomizePatchStep {
+// name selector under a list (containers.name={{web}}), which picks the
+// element and points at its name: a list of the source document, or one a
+// patch writes that element of. Under a mapping (roleRef.name={{admin}}), the
+// selector names the field it holds a value of.
+func (cache *sourceDocumentCache) patchSteps(ctx context.Context, document *yaml.Node, patches *model.KustomizePatches,
+	searchKey string,
+) []model.KustomizePatchStep {
 	steps := searchKeySteps(searchKey)
 	name, ok := lastNameSelector(searchKey)
-	if !ok || len(steps) == 0 || !cache.holdsList(ctx, document, steps[:len(steps)-1]) {
+	if !ok || len(steps) == 0 {
 		return steps
 	}
 	parent := steps[: len(steps)-1 : len(steps)-1]
+	if !cache.holdsList(ctx, document, parent) && !patches.WritesElement(parent, name) {
+		return steps
+	}
 	return append(parent, model.KustomizePatchStep{Kind: model.PatchName, Key: name}, model.KustomizePatchStep{Key: nameKey})
 }
 

@@ -336,6 +336,22 @@ func TestKustomizePatchesLocate(t *testing.T) {
 	require.Nil(t, node)
 }
 
+// TestKustomizePatchesWritesElement: a patch writes an element under a list
+// when it records that element, by name, at the list's path.
+func TestKustomizePatchesWritesElement(t *testing.T) {
+	key := func(k string) KustomizePatchStep { return KustomizePatchStep{Key: k} }
+	list := []KustomizePatchStep{key("spec"), key("initContainers")}
+	setup := KustomizePatchStep{Kind: PatchElement, Index: 0, Key: "setup"}
+	p := &KustomizePatches{Nodes: []KustomizePatchNode{
+		{Path: append(append([]KustomizePatchStep(nil), list...), setup, key("image")), Kind: PatchSet, Line: 10},
+		{Path: []KustomizePatchStep{key("roleRef"), key("name")}, Kind: PatchSet, Line: 7},
+	}}
+	require.True(t, p.WritesElement(list, "setup"))
+	require.False(t, p.WritesElement(list, "other"), "another element")
+	require.False(t, p.WritesElement([]KustomizePatchStep{key("roleRef")}, "name"), "a field, not an element")
+	require.False(t, (*KustomizePatches)(nil).WritesElement(list, "setup"))
+}
+
 func TestKustomizeWritersMayWrite(t *testing.T) {
 	privileged := append(keys("spec", "template", "spec", "containers"),
 		PathSegment{Index: 0, IsIndex: true}, PathSegment{Key: "securityContext"}, PathSegment{Key: "privileged"})

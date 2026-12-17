@@ -1,6 +1,9 @@
 package model
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // KustomizePatchStepKind is what a step of a patched path picks.
 type KustomizePatchStepKind int
@@ -182,6 +185,21 @@ func (p *KustomizePatches) Locate(q []KustomizePatchStep) (KustomizePatchVerdict
 		return PatchBelow, merges[0]
 	}
 	return PatchBelow, nil
+}
+
+// WritesElement reports whether a patch writes, in the list at parent, an
+// element named name: a list the source document may not hold.
+func (p *KustomizePatches) WritesElement(parent []KustomizePatchStep, name string) bool {
+	if p == nil {
+		return false
+	}
+	return slices.ContainsFunc(p.Nodes, func(n KustomizePatchNode) bool {
+		if len(n.Path) <= len(parent) || relate(parent, n.Path[:len(parent)]) != relEqual {
+			return false
+		}
+		step := n.Path[len(parent)]
+		return (step.Kind == PatchElement || step.Kind == PatchName) && step.Key == name
+	})
 }
 
 // touching returns the nodes that touch q: those that set it or a value
