@@ -523,7 +523,7 @@ func Test_E2EGlobalPathFiltersOnFindings(t *testing.T) {
 			require.Equal(t, tc.files, metadata.Inventory.Files, "the inventory lists the files in scope")
 			require.Equal(t, tc.failed, metadata.Inventory.FilesFailed, "an excluded file failing to parse is not reported")
 
-			raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+			raw, err := os.ReadFile(filepath.Join(params.OutputPath, "datadog-iac-scanner-result.sarif"))
 			require.NoError(t, err)
 			var report struct {
 				Runs []struct {
@@ -945,7 +945,7 @@ func Test_E2EUnreadableExcludedFile(t *testing.T) {
 // sarifURIs returns the sorted, distinct URIs of the results of the scan written to outputPath.
 func sarifURIs(t *testing.T, outputPath string) []string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(outputPath, "kics-result.sarif"))
+	raw, err := os.ReadFile(filepath.Join(outputPath, "datadog-iac-scanner-result.sarif"))
 	require.NoError(t, err)
 	var report struct {
 		Runs []struct {
@@ -1035,7 +1035,7 @@ func Test_E2EPlanDirSARIFURI(t *testing.T) {
 		_, err := executeScan(ctx, params, rules)
 		require.NoError(t, err)
 
-		raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+		raw, err := os.ReadFile(filepath.Join(params.OutputPath, "datadog-iac-scanner-result.sarif"))
 		require.NoError(t, err)
 		var report struct {
 			Runs []struct {

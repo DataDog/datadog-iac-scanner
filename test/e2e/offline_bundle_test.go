@@ -403,7 +403,7 @@ DatadogPolicy contains result if {
 					ID: "yaml-alias-test", Name: "Alias test", ShortDescription: "Alias test", Platform: tc.platform,
 					Type: "rego", RegoQuery: []byte(tc.query), Severity: "HIGH", IsPublished: true,
 				})
-				report, err := os.ReadFile(filepath.Join(output, "kics-result.sarif"))
+				report, err := os.ReadFile(filepath.Join(output, "datadog-iac-scanner-result.sarif"))
 				require.NoError(t, err)
 				results := gjson.GetBytes(report, "runs.0.results").Array()
 				if safe {
@@ -467,7 +467,7 @@ DatadogPolicy contains result if {
 				_, output := scanWithOfflineBundleOutput(t, "pod.yaml", "Kubernetes", "k8s", &datadog.Rule{
 					ID: "yaml-alias-partial-analysis", Name: "Alias partial analysis", ShortDescription: "Offline scanner test", Platform: "Kubernetes", Type: "rego", Severity: "HIGH", RegoQuery: []byte(query), IsPublished: true,
 				})
-				raw, err := os.ReadFile(filepath.Join(output, "kics-result.sarif"))
+				raw, err := os.ReadFile(filepath.Join(output, "datadog-iac-scanner-result.sarif"))
 				require.NoError(t, err)
 				report := gjson.ParseBytes(raw)
 				results := report.Get("runs.0.results").Array()

@@ -202,7 +202,7 @@ func GetDefaultParameters(ctx context.Context, rootPath string) (*Parameters, co
 	return &Parameters{
 		Config:                      *configParams,
 		InputData:                   "",
-		OutputName:                  "kics-result.sarif",
+		OutputName:                  "datadog-iac-scanner-result.sarif",
 		PayloadPath:                 "",
 		PreviewLines:                3,
 		QueriesPath:                 []string{"./assets/queries"},
