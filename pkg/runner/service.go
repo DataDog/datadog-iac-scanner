@@ -29,6 +29,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/jsonfilter"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/pkg/errors"
 )
 
@@ -90,13 +91,13 @@ type Service struct {
 	Inspector      *engine.Inspector
 	Tracker        Tracker
 	Resolver       *resolver.Resolver
-	// RenderedFileFilter applies the scan's path filters to rendered Helm
-	// files; nil keeps them all.
-	RenderedFileFilter provider.FileFilter
-	files              model.FileMetadatas
-	filesMu            sync.Mutex
-	ScanRoot           string
-	MaxFileSize        int
+	// Scope is the scan's global path filters: a file out of scope is parsed for context, but not
+	// counted and its parse failures are not reported. nil keeps them all.
+	Scope       *scope.Scope
+	files       model.FileMetadatas
+	filesMu     sync.Mutex
+	ScanRoot    string
+	MaxFileSize int
 	// PlanDir holds the files MaxFileSize does not apply to.
 	PlanDir *model.PlanDir
 	// Platforms is the scan's effective platform set, used to classify each

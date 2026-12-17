@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
 
@@ -27,6 +28,8 @@ type findingRouting struct {
 	// external includes both fetched paths and files outside the repository.
 	// Every routing instance has this predicate, including scans without a cache.
 	external func(string) bool
+	// scope is the scan's global path filters: a module finding at a caller it excludes is dropped.
+	scope *scope.Scope
 }
 
 // newFindingRouting indexes the caller files once for the whole scan. The
@@ -75,6 +78,12 @@ func (r *findingRouting) Route(
 				engine.RulePathExcluded(caller.FilePath, rc.IgnorePaths, rc.OnlyPaths) {
 				contextLogger := logger.FromContext(ctx)
 				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (rule path filter)",
+					caller.FilePath, v.QueryID)
+				continue
+			}
+			if r.scope.Excludes(caller.FilePath) {
+				contextLogger := logger.FromContext(ctx)
+				contextLogger.Debug().Msgf("Dropping module finding called from %s for rule %s (global path filter)",
 					caller.FilePath, v.QueryID)
 				continue
 			}

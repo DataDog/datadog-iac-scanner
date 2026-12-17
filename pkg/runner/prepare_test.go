@@ -292,25 +292,17 @@ func buildServices(
 	combinedResolver, err := resolver.NewBuilder().Add(ctx, helm.NewResolver(fsys).WithChartRoots(chartRoots)).Build(ctx)
 	require.NoError(t, err)
 
-	var filter provider.FileFilter
-	switch s := src.(type) {
-	case *provider.FileSystemSourceProvider:
-		filter = s.ChartFilter()
-	case *provider.MemorySourceProvider:
-		filter = s
-	}
 	store := storage.NewMemoryStorage()
 	services := make([]*Service, 0, len(combinedParser))
 	for _, p := range combinedParser {
 		services = append(services, &Service{
-			SourceProvider:     src,
-			Storage:            store,
-			Parser:             p,
-			Tracker:            trk,
-			Resolver:           combinedResolver,
-			RenderedFileFilter: filter,
-			MaxFileSize:        100,
-			Platforms:          []string{""},
+			SourceProvider: src,
+			Storage:        store,
+			Parser:         p,
+			Tracker:        trk,
+			Resolver:       combinedResolver,
+			MaxFileSize:    100,
+			Platforms:      []string{""},
 		})
 	}
 	return services, store
@@ -700,9 +692,9 @@ func storedFiles(t *testing.T, services []*Service, dir string) map[string]int {
 	return stored
 }
 
-// A chart renders with its dependency wherever the dependency lies, but the
-// dependency's files are reported only when the scan's path filters keep them,
-// and once even when the dependency is also scanned as a chart of its own.
+// A chart renders with its dependency wherever the dependency lies, and the
+// dependency's files are stored once even when the dependency is also scanned as
+// a chart of its own. The path filters apply to findings, not here.
 func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -713,9 +705,9 @@ func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 		{name: "both in scope",
 			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 		{name: "dependency outside only-paths", only: []string{"app"},
-			want: map[string]int{"app/templates/cm.yaml": 1}},
+			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 		{name: "dependency in an ignored directory", ignore: []string{"lib"},
-			want: map[string]int{"app/templates/cm.yaml": 1}},
+			want: map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -742,26 +734,9 @@ func TestPrepareDiskSources_DependencyChartFiles(t *testing.T) {
 	}
 }
 
-// The server renders a pushed chart with the pushed dependencies it declares,
-// and drops the rendered files that the request's ignore-paths remove.
-func TestPrepareMemorySources_DependencyInIgnorePathsIsNotReported(t *testing.T) {
-	ctx := context.Background()
-	pushed := make(map[string][]byte, len(libAppCharts))
-	for rel, body := range libAppCharts {
-		pushed[rel] = []byte(body)
-	}
-	memfs := vfs.NewMemFS(pushed)
-	mp := provider.NewMemorySourceProvider(memfs, memfs.Paths(), []string{"lib/**"}, nil)
-	services, _ := buildServices(t, ctx, memfs, mp, provider.ChartRoots(memfs.Paths())...)
-	shared, ok := MemorySourceProvider(services)
-	require.True(t, ok)
-	require.NoError(t, PrepareMemorySources(ctx, shared, services, "ignore-paths", 5))
-	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
-}
-
-// The analyzer leaves JSON templates and gitignored files out of the raw scan,
-// but their rendered documents are scanned: only the user's filters drop
-// rendered files.
+// The analyzer leaves JSON templates, gitignored and ignored files out of the
+// raw scan, but their rendered documents are scanned: the user's filters apply
+// to findings.
 func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -792,9 +767,7 @@ func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	fsp, err := provider.NewFileSystemSourceProvider(ctx, []string{dir}, append(a.Exc, analyzed.Exc...), a.Only)
 	require.NoError(t, err)
 	fsp.SetPrebuiltWalk(analyzed.Inventory, analyzed.ChartRoots, analyzed.ContentCache)
-	chartFilter, err := provider.ExpandPathFilter(userIgnores, nil)
-	require.NoError(t, err)
-	fsp.SetChartFilter(chartFilter)
+	fsp.SetChartFilter(provider.NewPathFilter(nil, nil))
 	services, _ := buildServices(t, ctx, vfs.DiskFS{}, fsp, analyzed.ChartRoots...)
 	for _, s := range services {
 		s.FilePlatform = analyzed.FilePlatform
@@ -805,6 +778,7 @@ func TestPrepareDiskSources_AnalyzerExclusionsKeepRenderedFiles(t *testing.T) {
 	require.Equal(t, map[string]int{
 		"app/templates/pod.json":            1,
 		"app/templates/pod.yaml":            1,
+		"app/templates/ignored.yaml":        1,
 		"app/charts/sub/templates/pod.yaml": 1,
 	}, storedFiles(t, services, dir))
 }
@@ -824,11 +798,13 @@ func TestPrepareMemorySources_OnlyPathsTemplateRendersItsChart(t *testing.T) {
 	shared, ok := MemorySourceProvider(services)
 	require.True(t, ok)
 	require.NoError(t, PrepareMemorySources(ctx, shared, services, "only-paths", 5))
-	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1}, storedFiles(t, services, "."))
+	require.Equal(t, map[string]int{"app/templates/cm.yaml": 1, "lib/templates/cm.yaml": 1}, storedFiles(t, services, "."))
 	for _, service := range services {
 		for _, file := range service.files {
 			require.Equal(t, model.KindHELM, file.Kind, "the template is rendered, not scanned raw")
-			require.Contains(t, file.OriginalData, "lib.labels")
+			if strings.HasSuffix(file.FilePath, "app/templates/cm.yaml") {
+				require.Contains(t, file.OriginalData, "lib.labels")
+			}
 		}
 	}
 }
@@ -921,30 +897,6 @@ func (p excludesPath) ExcludesAny(paths ...string) bool {
 		}
 	}
 	return false
-}
-
-// An ignore-paths entry naming the archive of a packaged dependency drops the
-// files rendered from it, even though neither their names nor the declaration
-// they are reported at are inside the ignored path.
-func TestWithoutExcludedFiles_PackagedDependencyArchivePath(t *testing.T) {
-	const archive = "app/charts/lib-1.0.0.tgz"
-	packaged := model.ResolvedHelm{
-		FileName: "app/charts/lib/templates/pod.yaml",
-		Reported: &model.ReportedLocation{Path: "app/Chart.yaml", Line: 5},
-		Archive:  archive,
-	}
-	own := model.ResolvedHelm{FileName: "app/templates/cm.yaml"}
-
-	got := withoutExcludedFiles(context.Background(), excludesPath(archive), "app",
-		model.ResolvedFiles{File: []model.ResolvedHelm{packaged, own}})
-	require.Len(t, got.File, 1)
-	require.Equal(t, own.FileName, got.File[0].FileName)
-
-	withoutArchive := packaged
-	withoutArchive.Archive = ""
-	got = withoutExcludedFiles(context.Background(), excludesPath(archive), "app",
-		model.ResolvedFiles{File: []model.ResolvedHelm{withoutArchive}})
-	require.Len(t, got.File, 1, "a file without an archive is not dropped for the archive's path")
 }
 
 const kustomizeDeployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      containers:\n      - name: c\n        image: nginx\n"
@@ -1049,12 +1001,6 @@ func runKustomize(t *testing.T, files map[string]string, roots []string, opts ku
 	}
 	if opts.Settings != nil {
 		opts.Settings(root, settings)
-	}
-	// A scan applies the same path filters to the services' rendered files.
-	if settings.Scope != nil {
-		for _, s := range services {
-			s.RenderedFileFilter = settings.Scope
-		}
 	}
 	if opts.Inventory != nil {
 		inventory = opts.Inventory(root, inventory)

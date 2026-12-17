@@ -58,6 +58,10 @@ func (c *Inspector) inventoryDocuments(ctx context.Context, files model.FileMeta
 	})
 	occurrence.Documents(ctx, files, func(file *model.FileMetadata, resource *model.ResourceOccurrence) {
 		index[file.ID] = append(index[file.ID], resource)
+		// Matched on every path of the document, as its findings: a rendered overlay's base.
+		if c.scope.Excludes(file.KnownPaths()...) {
+			return
+		}
 		var ansible ansibleInventoryModules
 		if resource.Platform == platforms.Ansible {
 			ansible = loadAnsibleModules()

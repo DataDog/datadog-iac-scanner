@@ -2090,3 +2090,59 @@ DatadogPolicy contains r if {
 	require.Contains(t, policyStr, `"Action":"s3:GetObject"`, "duplicate actions must collapse to scalar string")
 	require.Contains(t, policyStr, `"Principal":"*"`, "duplicate wildcard principal identifiers must collapse to scalar wildcard")
 }
+
+// An override file replaces the source of a call its folder declares.
+func TestCalledModuleDirsFromDocuments_OverrideFile(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "stack")
+	call := func(source string) model.Document {
+		return model.Document{"module": map[string]interface{}{"m": map[string]interface{}{"source": source}}}
+	}
+	dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{
+		{FilePath: filepath.Join(stack, "main.tf"), Document: call("../modules/a")},
+		{FilePath: filepath.Join(stack, "override.tf"), Document: call("../modules/b")},
+		{FilePath: filepath.Join(stack, "extra_override.tf"), Document: model.Document{"locals": map[string]interface{}{"x": 1}}},
+	}, root, nil)
+	require.True(t, ok)
+	require.Equal(t, []string{filepath.Join(root, "modules", "b")}, dirs)
+}
+
+// A call only an override file declares is kept, as the evaluator does.
+func TestCalledModuleDirsFromDocuments_OverrideOnlyCall(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "infra")
+	dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{
+		{FilePath: filepath.Join(stack, "main.tf"), Document: model.Document{"resource": map[string]interface{}{}}},
+		{FilePath: filepath.Join(stack, "override.tf"), Document: model.Document{
+			"module": map[string]interface{}{"m": map[string]interface{}{"source": "../modules/a"}},
+		}},
+	}, root, nil)
+	require.True(t, ok)
+	require.Equal(t, []string{filepath.Join(root, "modules", "a")}, dirs)
+}
+
+// A file with no document adds no call when its source parses without a module block.
+func TestCalledModuleDirsFromDocuments_EmptyDocument(t *testing.T) {
+	root := t.TempDir()
+	stack := filepath.Join(root, "stack")
+	main := &model.FileMetadata{FilePath: filepath.Join(stack, "main.tf"), Document: model.Document{
+		"module": map[string]interface{}{"m": map[string]interface{}{"source": "../modules/a"}},
+	}}
+	for name, tc := range map[string]struct {
+		file *model.FileMetadata
+		ok   bool
+	}{
+		"comment only":   {file: &model.FileMetadata{FilePath: filepath.Join(stack, "providers.tf"), OriginalData: "# set by the caller\n"}, ok: true},
+		"empty JSON":     {file: &model.FileMetadata{FilePath: filepath.Join(stack, "x.tf.json"), OriginalData: "{}"}, ok: true},
+		"unparsable":     {file: &model.FileMetadata{FilePath: filepath.Join(stack, "bad.tf"), OriginalData: "module \"x\" {"}},
+		"module, no doc": {file: &model.FileMetadata{FilePath: filepath.Join(stack, "m.tf"), OriginalData: "module \"x\" {\n  source = \"../b\"\n}\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dirs, ok := calledModuleDirsFromDocuments(t.Context(), nil, model.FileMetadatas{main, tc.file}, root, nil)
+			require.Equal(t, tc.ok, ok)
+			if ok {
+				require.Equal(t, []string{filepath.Join(root, "modules", "a")}, dirs)
+			}
+		})
+	}
+}

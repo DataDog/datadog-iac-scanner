@@ -39,9 +39,6 @@ func (s *Service) resolveOnly(ctx context.Context, filename string) (model.Resol
 	if err != nil {
 		return model.ResolvedFiles{}, kind, err
 	}
-	if kind == model.KindHELM && s.RenderedFileFilter != nil {
-		resFiles = withoutExcludedFiles(ctx, s.RenderedFileFilter, filename, resFiles)
-	}
 	return resFiles, kind, nil
 }
 
@@ -60,7 +57,7 @@ func (s *Service) storeResolvedFiles(
 		if !s.supportsResolvedFile(kind, rfile.FileName) {
 			continue
 		}
-		tracked := s.trackResolvedFileFound(kind, rfile.FileName)
+		tracked := s.trackResolvedFileFound(kind, rfile.FileName, rfile.KnownPaths()...)
 
 		isMinified := minified.IsMinified(rfile.FileName, rfile.Content)
 		documents, err := s.parseResolvedFile(
@@ -73,7 +70,12 @@ func (s *Service) storeResolvedFiles(
 			// conditionally skipped (e.g. a service disabled in prod). That's expected;
 			// skip silently rather than logging a spurious error.
 			if kind == model.KindHELM && isCommentOnlyContent(rfile.Content) {
-				s.Tracker.TrackFileEmpty(rfile.FileName)
+				s.tracker(rfile.KnownPaths()...).TrackFileEmpty(rfile.FileName)
+				continue
+			}
+			if s.outOfScope(rfile.KnownPaths()...) {
+				contextLogger.Debug().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
+					Msgf("skipping unparseable file excluded by the path filters: %s", rfile.FileName)
 				continue
 			}
 			contextLogger.Error().Str(zerolog.ErrorFieldName, redactErrorForLog(err)).
@@ -110,14 +112,14 @@ func (s *Service) storeResolvedFiles(
 		if !tracked {
 			continue
 		}
-		s.Tracker.TrackFileParse(rfile.FileName)
-		s.Tracker.TrackFileFoundCountLines(documents.CountLines)
-		s.Tracker.TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
-		s.Tracker.TrackFileIgnoreCountLines(len(documents.IgnoreLines))
+		s.tracker(rfile.KnownPaths()...).TrackFileParse(rfile.FileName)
+		s.tracker(rfile.KnownPaths()...).TrackFileFoundCountLines(documents.CountLines)
+		s.tracker(rfile.KnownPaths()...).TrackFileParseCountLines(documents.CountLines - len(documents.IgnoreLines))
+		s.tracker(rfile.KnownPaths()...).TrackFileIgnoreCountLines(len(documents.IgnoreLines))
 
 		if kind == model.KindTerraform {
 			resourceCount := GetCountTerraformResources(rfile.Content)
-			s.Tracker.TrackFileFoundCountResources(resourceCount)
+			s.tracker(rfile.KnownPaths()...).TrackFileFoundCountResources(resourceCount)
 		}
 	}
 	return storedPaths
@@ -560,9 +562,9 @@ func (s *Service) resolvedSourceCache(kind model.FileKind) map[string]*resolvedS
 	return s.kustomizeSources
 }
 
-// trackResolvedFileFound counts path as found and reports whether it was
+// trackResolvedFileFound counts path, known by knownPaths, as found and reports whether it was
 // counted: a Kustomize base rendered by several roots is one file.
-func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool {
+func (s *Service) trackResolvedFileFound(kind model.FileKind, path string, knownPaths ...string) bool {
 	if kind == model.KindKUSTOMIZE {
 		if s.kustomizeTracked == nil {
 			s.kustomizeTracked = map[string]struct{}{}
@@ -572,7 +574,7 @@ func (s *Service) trackResolvedFileFound(kind model.FileKind, path string) bool 
 		}
 		s.kustomizeTracked[path] = struct{}{}
 	}
-	s.Tracker.TrackFileFound(path)
+	s.tracker(knownPaths...).TrackFileFound(path)
 	return true
 }
 

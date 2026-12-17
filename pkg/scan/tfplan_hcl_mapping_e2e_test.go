@@ -562,6 +562,32 @@ func TestTFPlanHCLMapping_RulePathFilters(t *testing.T) {
 	}
 }
 
+// The global path filters drop a mapped plan finding by its HCL file, as the rule ones do: the
+// plan is parsed whatever they say.
+func TestTFPlanHCLMapping_GlobalPathFilters(t *testing.T) {
+	root := tfplanMappingCaseRoot(t, "rule_path_filters")
+	abs := func(p string) []string { return []string{filepath.Join(root, filepath.FromSlash(p))} }
+	all := []string{
+		"Review s3_custom_dotted infra/app/main.tf:4 TFPLAN - [plan] create",
+		"Review s3_custom_text infra/app/main.tf:2 TFPLAN - [plan] create",
+		"Review s3_public_acl infra/app/main.tf:4 TFPLAN - [plan] create",
+	}
+	tests := map[string]struct {
+		cfg  *config.IacConfig
+		want []string
+	}{
+		"ignore-paths matching the mapped HCL file": {cfg: &config.IacConfig{IgnorePaths: abs("infra")}, want: []string{}},
+		"ignore-paths matching only the plan file":  {cfg: &config.IacConfig{IgnorePaths: abs("plans")}, want: all},
+		"only-paths matching the mapped HCL file":   {cfg: &config.IacConfig{OnlyPaths: abs("infra")}, want: all},
+		"only-paths matching only the plan file":    {cfg: &config.IacConfig{OnlyPaths: abs("plans")}, want: []string{}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, describeTFPlanMappingScan(t, root, tc.cfg))
+		})
+	}
+}
+
 // A rule path filter excluding the caller drops a plan finding mapped into the module it calls,
 // as it drops the HCL scan's findings of that module.
 func TestTFPlanHCLMapping_ModuleCallerPathFilter(t *testing.T) {
@@ -571,6 +597,15 @@ func TestTFPlanHCLMapping_ModuleCallerPathFilter(t *testing.T) {
 	require.Empty(t, scanTFPlanMappingCaseWithConfig(t, "module_call_suppression", cfg))
 	cfg.RuleConfigs["review-db_encryption"] = config.IacRuleConfig{IgnorePaths: []string{"**/elsewhere/**"}}
 	require.Len(t, scanTFPlanMappingCaseWithConfig(t, "module_call_suppression", cfg), 2)
+}
+
+// A global ignore-path excluding the caller drops a plan finding mapped into the module it calls.
+func TestTFPlanHCLMapping_ModuleCallerGlobalPathFilter(t *testing.T) {
+	root := tfplanMappingCaseRoot(t, "module_call_suppression")
+	cfg := &config.IacConfig{IgnorePaths: []string{filepath.Join(root, "main.tf")}}
+	require.Empty(t, describeTFPlanMappingScan(t, root, cfg))
+	cfg.IgnorePaths = []string{filepath.Join(root, "elsewhere")}
+	require.Len(t, describeTFPlanMappingScan(t, root, cfg), 2)
 }
 
 // A plan finding merged with its HCL finding is reported with the fingerprint the scan reports for

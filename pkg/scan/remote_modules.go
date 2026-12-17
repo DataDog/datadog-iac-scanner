@@ -9,6 +9,8 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -56,6 +58,7 @@ func (c *Client) buildTerraformHook(ctx context.Context, setup terraformModuleSe
 	}
 	tfHook.SetExternalModulePaths(setup.scanPaths)
 	tfHook.SetAddressRegistry(c.addressRegistry)
+	tfHook.SetScope(c.scope)
 	tfHook.SetTerraformRootVars(terraformParser.ReadExplicitVariables(ctx, c.fsys, c.ScanParams.TerraformVarsPath))
 	if c.inMemory {
 		tfHook.SetMergeAllow(append(append([]string{}, c.inMemoryPaths...), setup.scanPaths...))
@@ -83,6 +86,11 @@ func (c *Client) resolveTerraformModulesForScan(
 	moduleDiscoveryPaths, err := filteredFilesSource.TerraformFiles(ctx)
 	if err != nil {
 		return terraformModuleSetup{}, err
+	}
+	moduleDiscoveryPaths = c.inScopeFolders(moduleDiscoveryPaths)
+	if len(moduleDiscoveryPaths) == 0 {
+		// Empty discovery paths would mean every folder.
+		return terraformModuleSetup{}, nil
 	}
 	resolveCtx, cancel := c.moduleResolutionContext(ctx)
 	defer cancel()
@@ -399,4 +407,19 @@ func platformsIncludeTerraform(platforms []string) bool {
 		}
 	}
 	return false
+}
+
+// inScopeFolders keeps the files of the folders holding a file the global path filters keep: a
+// folder of excluded files is not evaluated, so its module calls are not resolved.
+func (c *Client) inScopeFolders(files []string) []string {
+	if c.scope == nil {
+		return files
+	}
+	live := make(map[string]bool)
+	for _, f := range files {
+		if !c.scope.Excludes(f) {
+			live[filepath.Dir(f)] = true
+		}
+	}
+	return slices.DeleteFunc(files, func(f string) bool { return !live[filepath.Dir(f)] })
 }
