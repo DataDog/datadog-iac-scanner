@@ -688,27 +688,44 @@ func Test_E2EGlobalPathFiltersExcludedOnlyCaller(t *testing.T) {
 	}
 }
 
-// Test_E2EGlobalPathFiltersInventoryMatchesFindings checks that a Terraform resource is listed in
-// the inventory exactly when its findings are reported, for each module layout.
-func Test_E2EGlobalPathFiltersInventoryMatchesFindings(t *testing.T) {
+// Test_E2EGlobalPathFiltersInventoryKeepsDeployedModules checks that either the
+// module file or its root call site can keep resources in the inventory, and
+// that the resources have no finding links when their findings are filtered out.
+func Test_E2EGlobalPathFiltersInventoryKeepsDeployedModules(t *testing.T) {
 	rules := planDirRules(t)
 	bucket := "resource \"aws_s3_bucket\" \"b\" {\n  bucket = \"b\"\n}\n"
 	call := func(source string) string { return "module \"m\" {\n  source = \"" + source + "\"\n}\n" }
 	for name, tc := range map[string]struct {
 		files  map[string]string
 		ignore string
+		only   string
 		uris   []string
 		rows   []string // resource_path@file, call site after a ">"
 	}{
 		"ignored module, in-scope caller": {
 			files:  map[string]string{"modules/bucket/main.tf": bucket, "app/main.tf": call("../modules/bucket")},
 			ignore: "modules",
+			rows:   []string{"module.m.aws_s3_bucket.b@modules/bucket/main.tf>app/main.tf"},
+		},
+		"only-paths selecting the caller": {
+			files: map[string]string{"modules/bucket/main.tf": bucket, "app/main.tf": call("../modules/bucket")},
+			only:  "app",
+			rows:  []string{"module.m.aws_s3_bucket.b@modules/bucket/main.tf>app/main.tf"},
 		},
 		"ignored only caller": {
 			files:  map[string]string{"main.tf": bucket, "examples/complete/main.tf": call("../../")},
 			ignore: "examples",
 			uris:   []string{"main.tf"},
 			rows:   []string{"aws_s3_bucket.b@main.tf"},
+		},
+		"ignored call site in an evaluated root": {
+			files: map[string]string{
+				"modules/bucket/main.tf": bucket,
+				"app/main.tf":            call("../modules/bucket"),
+				"app/context.tf":         "# Keeps this root in scope.\n",
+			},
+			ignore: "app/main.tf",
+			rows:   []string{"module.m.aws_s3_bucket.b@modules/bucket/main.tf>app/main.tf"},
 		},
 		"ignored and in-scope callers": {
 			files: map[string]string{
@@ -730,7 +747,12 @@ func Test_E2EGlobalPathFiltersInventoryMatchesFindings(t *testing.T) {
 			params.RepoPath = repo
 			params.OutputPath = t.TempDir()
 			params.InventoryPath = filepath.Join(t.TempDir(), "inventory.json")
-			params.Config.IgnorePaths = []string{filepath.Join(repo, tc.ignore)}
+			if tc.ignore != "" {
+				params.Config.IgnorePaths = []string{filepath.Join(repo, tc.ignore)}
+			}
+			if tc.only != "" {
+				params.Config.OnlyPaths = []string{filepath.Join(repo, tc.only)}
+			}
 			params.Platform = []string{"terraform"}
 			params.FlagEvaluator = featureflags.NewLocalEvaluator()
 			params.SCIInfo = model.SCIInfo{
@@ -752,6 +774,9 @@ func Test_E2EGlobalPathFiltersInventoryMatchesFindings(t *testing.T) {
 				rows = append(rows, row)
 			}
 			require.Equal(t, tc.rows, rows)
+			if len(tc.uris) == 0 {
+				require.Empty(t, inv.FindingLinks)
+			}
 		})
 	}
 }
