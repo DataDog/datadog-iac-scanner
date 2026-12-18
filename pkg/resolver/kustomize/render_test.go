@@ -1646,6 +1646,23 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 	}
 }
 
+// TestRenderLabelsAsAnnotationsUnmapped leaves unmapped the object of a root
+// whose configuration writes labels as annotations: a label may then set the
+// origin, here to a document of a generator's input.
+func TestRenderLabelsAsAnnotationsUnmapped(t *testing.T) {
+	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+	dir := writeTree(t, map[string]string{
+		"o/kustomization.yaml": "commonLabels: {config.kubernetes.io/origin: 'path: other.yaml'}\n" +
+			"configurations: [cfg.yaml]\nresources: [all.yaml]\nconfigMapGenerator: [{name: input, files: [other.yaml]}]\n",
+		"o/cfg.yaml": "commonLabels:\n  - path: metadata/annotations\n    create: true\n",
+		"o/all.yaml": deploy, "o/other.yaml": deploy})
+	res, err := render(t, dir, "o")
+	require.NoError(t, err)
+	for _, d := range res.Documents {
+		require.Negative(t, d.SourceDocumentIndex, d.Kustomize.RenderedName)
+	}
+}
+
 // TestRenderVarsKeepMapping maps the objects of a root with variables to their
 // documents: a variable writes only where a $(NAME) reference is, on its
 // built-in field specs, none of which is a name. A configuration that adds

@@ -15,6 +15,13 @@ import (
 var identityPaths = map[string]bool{"": true, kindField: true, metadataField: true,
 	metadataField + "/name": true, metadataField + "/namespace": true}
 
+// annotationsPath is the field spec path of an object's annotations.
+const annotationsPath = metadataField + "/annotations"
+
+// mapSections are the configuration sections whose field specs receive a map
+// of keys, which may hold the origin: labels and annotations.
+var mapSections = map[string]bool{"commonLabels": true, "labels": true, "templateLabels": true, "commonAnnotations": true}
+
 // configurationsField is the kustomization field of the transformer
 // configurations.
 const configurationsField = "Configurations"
@@ -106,11 +113,20 @@ func (r *Renderer) configurationsKeepIdentity(dirs []string, k *types.Kustomizat
 		return false
 	}
 	for _, s := range specs {
-		if identityPaths[s.path] {
+		if s.writesIdentity() {
 			return false
 		}
 	}
 	return true
+}
+
+// writesIdentity reports whether a field spec may write an object's identity:
+// its path is one of identityPaths or an annotation that steersIdentity, or
+// it adds a map to the annotations, which may set the origin by which the
+// object is mapped. Other sections only write values already there.
+func (s fieldSpec) writesIdentity() bool {
+	key, annotation := strings.CutPrefix(s.path, annotationsPath+"/")
+	return identityPaths[s.path] || annotation && steersIdentity(key) || mapSections[s.section] && s.path == annotationsPath
 }
 
 // configuredKinds returns the kinds of the objects in which a transformer
