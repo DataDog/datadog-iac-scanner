@@ -121,6 +121,22 @@ func TestDroppedByResourceFiltersDeclarationFallback(t *testing.T) {
 	require.False(t, filterInspector([]string{"module.m"}, nil).droppedByResourceFilters(ctx, finding("aws_iam_role"), index))
 }
 
+func TestResourceFiltersUseOriginalEmptyName(t *testing.T) {
+	const typ = "aws_s3_bucket"
+	const address = "aws_s3_bucket.aws_s3_bucket"
+	occurrence := tfOccurrence("/repo", address, true)
+	occurrence.StructuralPath = model.SourcePath{{Key: "resource"}, {Key: typ}, {Key: typ}}
+	index := engine.DocumentOccurrenceIndex{"doc": {occurrence}}
+	finding := &model.Vulnerability{Platform: "Terraform", FileID: "doc", ResourceType: typ, ResourceName: typ}
+
+	filter := filterInspector([]string{address}, nil)
+	require.True(t, filter.droppedByResourceFilters(t.Context(), finding, index))
+	finding.IdentityResourceNameSet = true
+	require.False(t, filter.droppedByResourceFilters(t.Context(), finding, index))
+	finding.ResourceOccurrences = []*model.ResourceOccurrence{occurrence}
+	require.True(t, filter.droppedByResourceFilters(t.Context(), finding, index))
+}
+
 // Rule entries are looked up as the rule's other settings are: by its
 // canonical ID first, then its legacy IDs.
 func TestDroppedByResourceFiltersRuleLookup(t *testing.T) {
