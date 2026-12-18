@@ -606,15 +606,19 @@ func configWriters(c *resource.Resource) (model.KustomizeWriters, bool) {
 		return model.KustomizeWriters{}, true
 	}
 	for _, spec := range specs {
-		// The field spec's path, split as Kustomize's field spec filter does;
-		// its flag must cover it, and so everything below it.
-		var path model.SourcePath
-		for _, key := range kyamlutils.PathSplitter(spec.Path, "/") {
-			path = append(path, model.PathSegment{Key: strings.TrimSuffix(key, "[]")})
-		}
-		if len(path) == 0 || !flag.MayWrite(path) {
+		if !specCovered(flag, spec.Path) {
 			return model.KustomizeWriters{}, false
 		}
 	}
 	return flag, true
+}
+
+// specCovered reports whether flag covers the field spec path, split as
+// Kustomize's field spec filter does, and so everything below it.
+func specCovered(flag model.KustomizeWriters, specPath string) bool {
+	var path model.SourcePath
+	for _, key := range kyamlutils.PathSplitter(specPath, "/") {
+		path = append(path, model.PathSegment{Key: strings.TrimSuffix(key, "[]")})
+	}
+	return len(path) > 0 && flag.MayWrite(path)
 }
