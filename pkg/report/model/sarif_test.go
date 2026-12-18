@@ -82,7 +82,7 @@ func TestBuildSarifIssueResourceID(t *testing.T) {
 			End:   model.ResourceLine{Line: 1, Col: 10},
 		},
 	}
-	for _, id := range []string{"dockerfile_container.dockerfile_container", "dockerfile_container.null", "dockerfile_container. \t\n"} {
+	for _, id := range []string{"dockerfile_container.dockerfile_container", "dockerfile_container. \t\n"} {
 		finding.SARIFResourceID = id
 		report := buildTestSarifReport(t, baseQueryResult(finding))
 		tags := report.Runs[0].Results[0].ResultProperties["tags"]
@@ -91,10 +91,9 @@ func TestBuildSarifIssueResourceID(t *testing.T) {
 	}
 
 	finding.SARIFResourceID = ""
-	finding.ResourceName = "deployment-name"
 	report := buildTestSarifReport(t, baseQueryResult(finding))
 	require.Equal(t,
-		[]string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:dockerfile_container", "IAC_RESOURCE_NAME:deployment-name"},
+		[]string{"DATADOG_CATEGORY:", "DATADOG_SEVERITY:HIGH", "IAC_RESOURCE_TYPE:dockerfile_container", "IAC_RESOURCE_NAME:Dockerfile.prod"},
 		report.Runs[0].Results[0].ResultProperties["tags"],
 	)
 }

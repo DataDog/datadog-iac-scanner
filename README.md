@@ -84,12 +84,16 @@ The scanner uses the original rule result's `resourceName` to compute
 fallback preserves existing fingerprints. Changing the `resourceName` value
 returned by a rule changes the fingerprints of its findings.
 
-When the fallback changes a finding's displayed name, SARIF also carries
-`IAC_RESOURCE_ID` with the historical resource ID used by Datadog. Datadog
-uses the resource ID with the vulnerability key to identify the stored
-finding. For a missing or empty name, the historical ID uses `null` as
-the name part, for example `dockerfile_container.null`. Whitespace-only
-names retain the original whitespace in the resource ID.
+When the fallback replaces `dockerfile_container` or a whitespace-only name,
+SARIF carries the historical resource ID in `IAC_RESOURCE_ID`. Whitespace-only
+names retain the original whitespace in that ID. Datadog combines the
+resource ID with the vulnerability key to identify a stored finding.
+
+Datadog previously dropped custom-rule results with a missing or exactly
+empty name. These results now appear as new findings named after the file.
+SARIF omits `IAC_RESOURCE_ID` for those results, and Datadog derives the
+resource ID from the reported type and file name, such as
+`dockerfile_container.Dockerfile.prod`.
 
 ### Configuring the scan
 
