@@ -70,6 +70,18 @@ datadog-iac-scanner scan -p REPODIR -o OUTPUTDIR -q QUERYDIR1 -q QUERYDIR2
 
 Run `datadog-iac-scanner scan --help` to see all available flags.
 
+### Dockerfile inventory names
+
+Dockerfile inventory rows use `dockerfile_container` as the resource name,
+matching default Dockerfile findings. Each row's file path identifies its
+Dockerfile, including when the repository contains several Dockerfiles.
+
+Custom Dockerfile rule results with a missing or empty `resourceName` also
+report `dockerfile_container`. Datadog previously dropped these results
+during ingestion. They now appear as findings with the same scanner
+fingerprint as before. Custom names, including whitespace-only names, are
+reported as written.
+
 ### Configuring the scan
 
 Create a file named `code-security.datadog.yaml` at the root of your repository to customize scanner behavior. Use this file to choose which rules run, restrict scanning to specific paths, or filter findings by severity and category.

@@ -1180,11 +1180,12 @@ type Vulnerability struct {
 	VulnLines             *[]CodeLine      `json:"vulnLines"`
 	ResourceType          string           `db:"resource_type" json:"resourceType"`
 	ResourceName          string           `db:"resource_name" json:"resourceName"`
-	// IdentityResourceName holds the original resource name expression when
-	// ResourceName was rewritten to a display placeholder (for example, on an
-	// unrendered Helm template). Used for deduplication and report fingerprints
-	// so distinct expressions that share a display placeholder never collide.
-	IdentityResourceName  string           `json:"-"`
+	// IdentityResourceName holds the original rule value when ResourceName
+	// was rewritten for display. Used for deduplication and fingerprints.
+	IdentityResourceName string `json:"-"`
+	// IdentityResourceNameSet allows an empty original name to be retained.
+	IdentityResourceNameSet bool `json:"-"`
+
 	SearchKey             string           `db:"search_key" json:"searchKey"`
 	SearchLine            int              `db:"search_line" json:"searchLine"`
 	SearchValue           string           `db:"search_value" json:"searchValue"`

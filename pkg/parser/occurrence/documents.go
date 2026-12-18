@@ -18,6 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/cicd/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
@@ -591,7 +592,7 @@ func dockerfileOccurrence(f *model.FileMetadata) model.ResourceOccurrence {
 		ResourcePath: "Dockerfile",
 		Platform:     platforms.Dockerfile,
 		ResourceType: "dockerfile",
-		ResourceName: filepath.Base(f.FilePath),
+		ResourceName: docker.InventoryResourceType,
 		File:         f.FilePath,
 		Source:       lineSource(start, end),
 	}
