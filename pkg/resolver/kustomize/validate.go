@@ -68,12 +68,21 @@ func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error
 // the compile error, so matching then dereferences a nil *regexp.Regexp. A
 // recovered hardware fault corrupts the heap on windows/amd64 hosts with a
 // large exception context (https://go.dev/issue/81238), so the name is checked
-// before Kustomize runs. The pattern is the one of image.IsImageMatched.
+// before Kustomize runs.
 func validateImages(k *types.Kustomization) error {
 	for i := range k.Images {
-		if _, err := regexp.Compile("^" + k.Images[i].Name + "(:[a-zA-Z0-9_.{}-]*)?(@sha256:[a-zA-Z0-9_.{}-]*)?$"); err != nil {
-			return errRefused
+		if err := validImageName(k.Images[i].Name); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// validImageName refuses an image name image.IsImageMatched cannot compile
+// into its pattern.
+func validImageName(name string) error {
+	if _, err := regexp.Compile("^" + name + "(:[a-zA-Z0-9_.{}-]*)?(@sha256:[a-zA-Z0-9_.{}-]*)?$"); err != nil {
+		return errRefused
 	}
 	return nil
 }
