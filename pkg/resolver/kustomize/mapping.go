@@ -290,13 +290,15 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 // identitySafe are the kustomization fields that cannot change an object's
 // name: labels and annotations on their built-in field specs, images,
 // replicas, inputs, generators and inflated charts with their options (the hash is matched apart),
-// and metadata of the build itself. Any other field, including one added to
-// the schema later, may rename: namespace renames Namespace objects.
+// variables, whose built-in field specs name no identity field (a
+// configuration that adds one is not safe), and metadata of the build
+// itself. Any other field, including one added to the schema later, may
+// rename: namespace renames Namespace objects.
 var identitySafe = map[string]bool{
 	"TypeMeta": true, "MetaData": true, "CommonLabels": true, "CommonAnnotations": true,
 	"Labels": true, "Images": true, "ImageTags": true, "Replicas": true, "Resources": true, "Components": true,
 	"Bases": true, "ConfigMapGenerator": true, "SecretGenerator": true, "GeneratorOptions": true,
-	"SortOptions": true, "BuildMetadata": true,
+	"SortOptions": true, "BuildMetadata": true, "Vars": true,
 	// Inflated charts add objects of their own and rename none.
 	"HelmCharts": true, "HelmGlobals": true, "HelmChartInflationGenerator": true,
 }
@@ -479,6 +481,10 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 	}
 	w.Any = w.Any || g.renames.Any
 	w.Names, w.Namespaces = g.renames.Names, g.renames.Namespaces
+	// Kustomize fills variables once patches have selected, from any
+	// kustomization of the render: a reference in a label or an annotation is
+	// not what a selector saw, whatever the labels entries replayed.
+	w.Metadata = w.Metadata || g.renames.Metadata
 	return w
 }
 
@@ -515,7 +521,9 @@ func (r *Renderer) renderRenames(g *loadGraph, res *Result, mode renameMode, exp
 	return w, err
 }
 
-// kustomizationRenames is what the kustomizations of the render may rename.
+// kustomizationRenames is what the kustomizations of the render may rename,
+// and Metadata when one declares variables, which fill labels and annotations
+// anywhere in the build.
 func (r *Renderer) kustomizationRenames(g *loadGraph) model.KustomizeWriters {
 	var w model.KustomizeWriters
 	for p := range g.kusts {
@@ -528,6 +536,7 @@ func (r *Renderer) kustomizationRenames(g *loadGraph) model.KustomizeWriters {
 		w.Names = w.Names || k.NamePrefix != "" || k.NameSuffix != "" || generatorsHash(k) ||
 			k.CommonAnnotations[needsHashAnnotation] == hashEnabled
 		w.Namespaces = w.Namespaces || k.Namespace != ""
+		w.Metadata = w.Metadata || len(k.Vars) > 0 //nolint:staticcheck // legacy vars still render
 	}
 	return w
 }
@@ -583,6 +592,9 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	if patchesApart {
 		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields
 	}
+	// A variable writes its value in place of a $(NAME) reference, at the line
+	// that holds it.
+	rest.Vars = nil //nolint:staticcheck // legacy vars still render
 	w.Any = w.Any || !reflect.ValueOf(rest).IsZero()
 	return w
 }
