@@ -148,7 +148,7 @@ type Resource struct {
 	// Provider uses the inventory vocabulary. Terraform derives it from the type
 	// prefix, mapping awscc to aws, Azure prefixes to azure and Google prefixes to gcp.
 	// Kubernetes manifests, including rendered Helm and Kustomize resources, use
-	// kubernetes even though native Kubernetes rules have an empty cloudProvider.
+	// kubernetes.
 	// Finding links use occurrence identity and fingerprints, not provider equality.
 	Provider string `json:"provider,omitempty"`
 
