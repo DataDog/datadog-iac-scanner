@@ -9,6 +9,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -102,7 +103,7 @@ func TestFindingResourceNames(t *testing.T) {
 					require.Len(t, results, 1)
 					result := results[0]
 					wantFingerprint := model.GetDatadogFingerprintHash(
-						params.SCIInfo, platform.file, platform.name, reportedType, tc.ruleName, ruleID, platform.vulnLine, "",
+						params.SCIInfo, filepath.FromSlash(platform.file), platform.name, reportedType, tc.ruleName, ruleID, platform.vulnLine, "",
 					)
 					require.Equal(t, wantFingerprint, result.PartialFingerprints.DatadogFingerprint)
 					tags := result.ResultProperties["tags"]
