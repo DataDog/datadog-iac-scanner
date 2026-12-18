@@ -11,7 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // the builtin plugins' own config decoding
 	"sigs.k8s.io/kustomize/api/filters/imagetag"
-	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/resid"
@@ -537,9 +536,10 @@ func splitImage(image string) (name, tag, digest string) {
 // each configuration stands for: labels and annotations as Metadata, an image
 // tag as Images, a replica count as Replicas. ok is false when one may write
 // anything else, a name, a namespace or a kind included: a prefix, suffix or
-// namespace configuration, a field spec its flag does not cover, an
-// annotation of Kustomize's own, or a file the render did not read. The
-// writes are not followed to an entry (see transformers).
+// namespace configuration, a field spec its flag does not cover, or a file
+// the render did not read. The planner refuses labels and annotations that
+// steer identity (validTransformerConfig). The writes are not followed to an
+// entry (see transformers).
 func (r *Renderer) transformersWriters(dirs []string, k *types.Kustomization) (model.KustomizeWriters, bool) {
 	var w model.KustomizeWriters
 	for _, entry := range k.Transformers {
@@ -579,21 +579,15 @@ func configWriters(c *resource.Resource) (model.KustomizeWriters, bool) {
 	var specs types.FsSlice
 	var writes bool
 	switch c.GetKind() {
-	case "LabelTransformer":
+	case labelTransformerKind:
 		p := &builtins.LabelTransformerPlugin{}
 		err = p.Config(nil, content)
 		flag.Metadata, specs, writes = true, p.FieldSpecs, len(p.Labels) > 0
-	case "AnnotationsTransformer":
+	case annotationsTransformerKind:
 		p := &builtins.AnnotationsTransformerPlugin{}
 		err = p.Config(nil, content)
-		// Kustomize's own annotations may rename or hash the object.
-		for key := range p.Annotations {
-			if strings.HasPrefix(key, konfig.ConfigAnnoDomain+"/") {
-				return model.KustomizeWriters{}, false
-			}
-		}
 		flag.Metadata, specs, writes = true, p.FieldSpecs, len(p.Annotations) > 0
-	case "ImageTagTransformer":
+	case imageTagTransformerKind:
 		p := &builtins.ImageTagTransformerPlugin{}
 		err = p.Config(nil, content)
 		// Every container image is written, whatever the field specs.

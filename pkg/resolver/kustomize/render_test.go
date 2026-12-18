@@ -2170,6 +2170,16 @@ func TestPlan(t *testing.T) {
 		"generator": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata:\n  name: l\n",
 		"loads":     "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: l\npath: p.yaml\n",
 		"mixed":     builtin + "---\napiVersion: builtin\nkind: HashTransformer\nmetadata:\n  name: h\n",
+		// The origin picks the file findings and suppressions are read from;
+		// field specs may write labels into the annotations.
+		"origin": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		"label origin": "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\n" +
+			"labels: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		"renaming annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {internal.config.kubernetes.io/previousNames: x}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		// Kustomize drops the compile error and matches with a nil pattern.
+		"image pattern": "apiVersion: builtin\nkind: ImageTagTransformer\nmetadata:\n  name: i\nimageTag: {name: 'nginx(', newTag: v2}\n",
 	}
 	for name, config := range transformers {
 		files["tf-"+name+"/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
@@ -2195,7 +2205,8 @@ func TestPlan(t *testing.T) {
 		"chart-base": ReasonPlanSkip,
 		"tf-builtin": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
 		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
-		"tf-remote": ReasonPlanSkip,
+		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
+		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
@@ -5975,12 +5986,11 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 	}{
 		"labels": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n    create: true\n" +
 			"  - path: spec/template/metadata/labels\n    kind: Deployment\n", "", model.KustomizeWriters{Metadata: true}},
-		"labels, none":            {"kind: LabelTransformer\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{}},
-		"labels elsewhere":        {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: spec/strategy\n    create: true\n", "", model.KustomizeWriters{Any: true}},
-		"annotation of Kustomize": {"kind: AnnotationsTransformer\nannotations: {internal.config.kubernetes.io/previousNames: x}\nfieldSpecs:\n  - path: metadata/annotations\n", "", model.KustomizeWriters{Any: true}},
-		"image tag":               {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\n", "", model.KustomizeWriters{Images: true}},
-		"replicas":                {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/replicas\n", "", model.KustomizeWriters{Replicas: true}},
-		"replicas elsewhere":      {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/paused\n", "", model.KustomizeWriters{Any: true}},
+		"labels, none":       {"kind: LabelTransformer\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{}},
+		"labels elsewhere":   {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: spec/strategy\n    create: true\n", "", model.KustomizeWriters{Any: true}},
+		"image tag":          {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\n", "", model.KustomizeWriters{Images: true}},
+		"replicas":           {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/replicas\n", "", model.KustomizeWriters{Replicas: true}},
+		"replicas elsewhere": {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/paused\n", "", model.KustomizeWriters{Any: true}},
 		// The labels entry set the value too, but is not the last writer.
 		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
 			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},

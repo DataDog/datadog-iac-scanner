@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // the builtin plugins' own config decoding
 	"sigs.k8s.io/kustomize/api/konfig"
+	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
 )
@@ -425,17 +428,25 @@ func runsPlugins(k *types.Kustomization) bool {
 // value-add kinds load files the planner does not follow, and HashTransformer
 // hashes names no generator entry accounts for.
 var builtinTransformerKinds = map[string]bool{
-	"AnnotationsTransformer": true, "ImageTagTransformer": true, "LabelTransformer": true,
+	annotationsTransformerKind: true, imageTagTransformerKind: true, labelTransformerKind: true,
 	"NamespaceTransformer": true, "PrefixSuffixTransformer": true, "PrefixTransformer": true,
 	"SuffixTransformer": true, "ReplicaCountTransformer": true,
 }
+
+// The builtin transformer kinds whose writes mapping proves.
+const (
+	annotationsTransformerKind = "AnnotationsTransformer"
+	imageTagTransformerKind    = "ImageTagTransformer"
+	labelTransformerKind       = "LabelTransformer"
+)
 
 // builtinTransformerFiles reports whether every transformers entry of the
 // kustomization in dir is a file whose documents, decoded as Kustomize decodes
 // them, all configure a kind of builtinTransformerKinds under the builtin
 // apiVersion: Kustomize runs those statically linked, and refuses any other
 // kind under the disabled plugin config (see run). A directory, a missing
-// file or one that does not decode is refused. Mapping proves what the label,
+// file or one that does not decode is refused, as is a configuration Kustomize
+// cannot run safely (validTransformerConfig). Mapping proves what the label,
 // annotation, image tag and replica count kinds write (transformersWriters);
 // the renaming kinds leave the render's names and fields unproven.
 func builtinTransformerFiles(dir string, entries []string, read func(string) ([]byte, error)) bool {
@@ -449,12 +460,51 @@ func builtinTransformerFiles(dir string, entries []string, read func(string) ([]
 			return false
 		}
 		for _, c := range configs {
-			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] {
+			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] ||
+				!validTransformerConfig(c) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// validTransformerConfig reports whether a builtin transformer configuration,
+// decoded by the transformer's own Config, writes no label or annotation of
+// Kustomize's (kustomizeKey), which could rename the object or point its
+// origin at another file, and has no image tag name that is not a pattern
+// (see validateImages). Labels count whatever their field specs name, as they
+// may name the annotations.
+func validTransformerConfig(c *resource.Resource) bool {
+	content, err := c.AsYAML()
+	if err != nil {
+		return false
+	}
+	var keys []string
+	switch c.GetKind() {
+	case labelTransformerKind:
+		p := &builtins.LabelTransformerPlugin{}
+		err = p.Config(nil, content)
+		keys = slices.Collect(maps.Keys(p.Labels))
+	case annotationsTransformerKind:
+		p := &builtins.AnnotationsTransformerPlugin{}
+		err = p.Config(nil, content)
+		keys = slices.Collect(maps.Keys(p.Annotations))
+	case imageTagTransformerKind:
+		p := &builtins.ImageTagTransformerPlugin{}
+		err = p.Config(nil, content)
+		if err == nil && validImageName(p.ImageTag.Name) != nil {
+			return false
+		}
+	}
+	return err == nil && !slices.ContainsFunc(keys, kustomizeKey)
+}
+
+// kustomizeKey reports whether an annotation is one Kustomize or kyaml reads
+// back: the origin and the others of config.kubernetes.io, or one that
+// steersIdentity.
+func kustomizeKey(key string) bool {
+	return strings.HasPrefix(key, "config.kubernetes.io/") || steersIdentity(key)
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that
