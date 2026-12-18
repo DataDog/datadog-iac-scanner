@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
+	"sigs.k8s.io/kustomize/api/konfig"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
 )
@@ -34,8 +36,8 @@ type kustomizationRefs struct {
 	// follows, and so the graph edges.
 	dependencies []string
 	// fragments are the entries loaded only into transformers: patches,
-	// replacements, configurations, and patchesStrategicMerge entries that are
-	// not patch content.
+	// replacements, configurations, transformer configuration files, and
+	// patchesStrategicMerge entries that are not patch content.
 	fragments []string
 	// generated are the files handed to a configMapGenerator or secretGenerator,
 	// and the env files of one: their contents become data of a generated object.
@@ -63,6 +65,11 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	}
 	for _, r := range k.Replacements {
 		refs.fragments = append(refs.fragments, r.Path)
+	}
+	for _, t := range k.Transformers {
+		if !IsInlinePatch(t) {
+			refs.fragments = append(refs.fragments, t)
+		}
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, kind)
@@ -349,6 +356,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		}
 		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
+			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read)
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
@@ -400,11 +408,53 @@ func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
 	return &k, true
 }
 
-// runsPlugins reports whether k runs generators, transformers or validators:
-// their configurations can load any file and make objects of it. Helm charts
-// are not plugins here: the renderer inflates them itself (see inflate).
+// runsPlugins reports whether k runs generators, validators or inline
+// transformers: their configurations can load any file and make objects of it.
+// A transformers entry that is a file is a fragment, which the planner admits
+// only when it configures builtin transformers (builtinTransformerFiles). Helm
+// charts are not plugins here: the renderer inflates them itself (see inflate).
 func runsPlugins(k *types.Kustomization) bool {
-	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0
+	// Kustomize reads a transformers entry as inline configuration when it
+	// decodes as resources, as it reads a patchesStrategicMerge entry.
+	return len(k.Generators) > 0 || len(k.Validators) > 0 || slices.ContainsFunc(k.Transformers, IsInlinePatch)
+}
+
+// builtinTransformerKinds are the builtin transformers a transformers entry
+// may configure: those that load no file and keep names unhashed. Kustomize
+// keeps its list internal (builtinhelpers). The patch, replacement and
+// value-add kinds load files the planner does not follow, and HashTransformer
+// hashes names no generator entry accounts for.
+var builtinTransformerKinds = map[string]bool{
+	"AnnotationsTransformer": true, "ImageTagTransformer": true, "LabelTransformer": true,
+	"NamespaceTransformer": true, "PrefixSuffixTransformer": true, "PrefixTransformer": true,
+	"SuffixTransformer": true, "ReplicaCountTransformer": true,
+}
+
+// builtinTransformerFiles reports whether every transformers entry of the
+// kustomization in dir is a file whose documents, decoded as Kustomize decodes
+// them, all configure a kind of builtinTransformerKinds under the builtin
+// apiVersion: Kustomize runs those statically linked, and refuses any other
+// kind under the disabled plugin config (see run). A directory, a missing
+// file or one that does not decode is refused. Mapping takes the writes of
+// any transformer as unproven: the render's names and every field fall back
+// (renameMode, kustomizationWriters).
+func builtinTransformerFiles(dir string, entries []string, read func(string) ([]byte, error)) bool {
+	for _, entry := range entries {
+		content, err := read(filepath.Join(dir, filepath.FromSlash(entry)))
+		if err != nil {
+			return false
+		}
+		configs, err := resourceFactory.SliceFromBytes(content)
+		if err != nil || len(configs) == 0 {
+			return false
+		}
+		for _, c := range configs {
+			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that

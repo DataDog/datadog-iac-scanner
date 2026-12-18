@@ -319,7 +319,13 @@ func TestRenderRefusals(t *testing.T) {
 			"o/big.yaml":           "a: " + strings.Repeat("x", 2<<20) + "\n",
 		}, ReasonSizeLimit},
 		"no kustomization": {map[string]string{"o/x.yaml": "a: b\n"}, ReasonMissingFile},
-		"broken":           {map[string]string{"o/kustomization.yaml": "resources:\n  - missing.yaml\n"}, ReasonRenderError},
+		"missing file":     {map[string]string{"o/kustomization.yaml": "resources:\n  - missing.yaml\n"}, ReasonMissingFile},
+		"missing base": {map[string]string{
+			"o/kustomization.yaml": "resources:\n  - ../b\n",
+			"b/kustomization.yaml": "patches:\n  - path: missing.yaml\n",
+		}, ReasonMissingFile},
+		"broken": {map[string]string{"o/kustomization.yaml": "resources:\n  - bad.yaml\n", "o/bad.yaml": "a: [\n"},
+			ReasonRenderError},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1598,13 +1604,18 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 		"JSON patch files swapping kinds": {root + "patches:\n  - target: {kind: ConfigMap}\n    path: to-deployment.yaml\n" +
 			"  - target: {kind: Deployment, name: web}\n    path: to-configmap.yaml\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// A builtin transformer runs, and its field specs may name the kind.
+		"a builtin transformer prefixing the kind": {root + "transformers:\n  - prefix.yaml\n", cm + deploy,
+			map[string]int{"x-ConfigMap": 0, "x-Deployment": 0}},
 		"replacements, which may write a kind": {root + "replacements:\n  - source: {kind: ConfigMap, fieldPath: metadata.name}\n" +
 			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.cm]\n        options: {create: true}\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
-				"o/kind.yaml":          "namePrefix:\n  - path: kind\n",
+				"o/kind.yaml": "namePrefix:\n  - path: kind\n",
+				"o/prefix.yaml": "apiVersion: builtin\nkind: PrefixSuffixTransformer\nmetadata:\n  name: p\nprefix: x-\n" +
+					"fieldSpecs:\n  - path: kind\n",
 				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
 				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
 			res, err := render(t, dir, "o")
@@ -2117,6 +2128,24 @@ func TestPlan(t *testing.T) {
 	files["cycle-b/kustomization.yaml"] = "resources:\n  - ../cycle-a\n"
 	files["selfcycle/kustomization.yaml"] = "resources:\n  - ../selfcycle-x\n"
 	files["selfcycle-x/kustomization.yaml"] = "resources:\n  - ../selfcycle-x\n"
+	// Only files configuring builtin transformers that load no file are run.
+	builtin := "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\nlabels:\n  a: b\n" +
+		"fieldSpecs:\n  - path: metadata/labels\n    create: true\n"
+	transformers := map[string]string{
+		"builtin": builtin, "plugin": "apiVersion: example.com/v1\nkind: LabelTransformer\nmetadata:\n  name: l\n",
+		"generator": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata:\n  name: l\n",
+		"loads":     "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: l\npath: p.yaml\n",
+		"mixed":     builtin + "---\napiVersion: builtin\nkind: HashTransformer\nmetadata:\n  name: h\n",
+	}
+	for name, config := range transformers {
+		files["tf-"+name+"/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
+		files["tf-"+name+"/t.yaml"] = config
+	}
+	files["tf-inline/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - |\n" +
+		strings.ReplaceAll("    "+strings.TrimSuffix(builtin, "\n"), "\n", "\n    ") + "\n"
+	files["tf-dir/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - ../tf-builtin\n"
+	files["tf-missing/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - nope.yaml\n"
+	files["tf-remote/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - https://example.invalid/t.yaml\n"
 	dir, roots := planTree(t, files, "chart")
 	got := map[string]string{}
 	for _, r := range roots {
@@ -2130,6 +2159,9 @@ func TestPlan(t *testing.T) {
 		"cycle-a": ReasonPlanSkip,
 		// Only a chart references it, and no render reaches it.
 		"chart-base": ReasonPlanSkip,
+		"tf-builtin": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
+		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
+		"tf-remote": ReasonPlanSkip,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)

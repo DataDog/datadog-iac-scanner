@@ -220,6 +220,30 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	return content, nil
 }
 
+// listsMissingFile reports whether a kustomization the render loaded lists a
+// local entry that does not exist from a directory it was loaded from, which
+// fails the render whatever Kustomize reports.
+func (a *adapter) listsMissingFile() bool {
+	for kust, dirs := range a.loaded {
+		k, ok := a.cache.kustomization(kust)
+		if !ok {
+			continue
+		}
+		refs := refsOf(k)
+		for _, entry := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
+			if entry == "" {
+				continue
+			}
+			for _, dir := range dirs {
+				if _, _, ok := a.stat(filepath.Join(dir, filepath.FromSlash(entry))); !ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (a *adapter) recordLoadedDir(kustomization, dir string) {
 	if a.loaded == nil {
 		a.loaded = map[string][]string{}
