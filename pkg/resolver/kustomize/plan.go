@@ -359,7 +359,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		}
 		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
-			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read)
+			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read) || writesKustomizeKeys(dir, k, read)
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
@@ -474,10 +474,15 @@ func builtinTransformerFiles(dir string, entries []string, read func(string) ([]
 // Kustomize's (kustomizeKey), which could rename the object or point its
 // origin at another file, and has no image tag name that is not a pattern
 // (see validateImages). Labels count whatever their field specs name, as they
-// may name the annotations.
+// may name the annotations, and no field spec may name one of Kustomize's
+// annotations (fieldSpecsWriteKustomizeKeys): a prefix or a namespace written
+// there rewrites the origin.
 func validTransformerConfig(c *resource.Resource) bool {
 	content, err := c.AsYAML()
 	if err != nil {
+		return false
+	}
+	if tree, err := c.Map(); err != nil || fieldSpecsWriteKustomizeKeys(tree) {
 		return false
 	}
 	var keys []string
