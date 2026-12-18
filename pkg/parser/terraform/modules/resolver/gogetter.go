@@ -825,7 +825,7 @@ func checkHostnameAllowlist(host string, allowlist []string) error {
 		}
 	}
 	return &tfmodules.UnresolvedError{
-		Reason: fmt.Sprintf("module host %q is not in --module-host-allowlist", host),
+		Reason: fmt.Sprintf("module host %q is not in --module-allowed-hosts", host),
 	}
 }
 

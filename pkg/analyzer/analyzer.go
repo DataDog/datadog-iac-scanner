@@ -33,15 +33,12 @@ import (
 	"github.com/pkg/errors"
 )
 
-// move the openApi regex to public to be used on file.go
-// openAPIRegex - Regex that finds OpenAPI defining property "openapi" or "swagger"
-// openAPIRegexInfo - Regex that finds OpenAPI defining property "info"
-// openAPIRegexPath - Regex that finds OpenAPI defining property "paths", "components", or "webhooks" (from 3.1.0)
+// OpenAPIRegex - Regex that finds OpenAPI defining property "openapi" or "swagger"
+// OpenAPIRegexInfo - Regex that finds OpenAPI defining property "info"
+// OpenAPIRegexPath - Regex that finds OpenAPI defining property "paths", "components", or "webhooks" (from 3.1.0)
 // cloudRegex - Regex that finds CloudFormation defining property "Resources"
 // k8sRegex - Regex that finds Kubernetes defining property "apiVersion"
 // k8sRegexKind - Regex that finds Kubernetes defining property "kind"
-// k8sRegexMetadata - Regex that finds Kubernetes defining property "metadata"
-// k8sRegexSpec - Regex that finds Kubernetes defining property "spec"
 var (
 	OpenAPIRegex                                    = regexp.MustCompile(`("(openapi|swagger)"|(openapi|swagger))\s*:`)
 	OpenAPIRegexInfo                                = regexp.MustCompile(`("info"|info)\s*:`)

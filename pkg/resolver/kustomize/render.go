@@ -422,7 +422,11 @@ func (r *Renderer) completeRender(
 	}
 	if out.err != nil {
 		reason := a.reason
-		if reason == "" {
+		switch {
+		case reason != "":
+		case a.listsMissingFile():
+			reason = ReasonMissingFile
+		default:
 			reason = ReasonRenderError
 		}
 		if reason == ReasonTimeout {

@@ -148,6 +148,107 @@ func decodeSARIFModule(t *testing.T, module any) model.ModuleAttributionSARIF {
 	return attr
 }
 
+func TestInventoryLinksDockerfileFindings(t *testing.T) {
+	const ruleID = "test-dockerfile-name"
+	const resourceName = "dockerfile_container"
+	rule := syntheticQuery(ruleID, platforms.Dockerfile, "Dockerfile", `
+	some i
+	input.document[i].command["alpine:3.23"]
+	typ := "dockerfile_container"
+	name := "dockerfile_container"
+	key := "FROM={{alpine:3.23}}.{{RUN echo hello}}"`)
+	const dockerfile = "FROM alpine:3.23\nRUN echo hello\n"
+	files := map[string]string{
+		"Dockerfile":              dockerfile,
+		"Dockerfile.prod":         dockerfile,
+		"services/api/Dockerfile": dockerfile,
+	}
+	params := documentParams(writeRepo(t, files))
+	inv, fingerprints := scanLinks(t, params, rule)
+	require.Len(t, inv.Resources, len(files))
+	require.Zero(t, inv.Stats.FindingsUnlinked)
+
+	wantRefs := make([]string, 0, len(files))
+	wantFingerprints := make([]string, 0, len(files))
+	wantLinks := make([]inventory.FindingLink, 0, len(files))
+	for file := range files {
+		ref := file + "|Dockerfile"
+		fingerprint := model.GetDatadogFingerprintHash(
+			params.SCIInfo, filepath.FromSlash(file), "Dockerfile", resourceName, resourceName, ruleID, "RUN echo hello", "",
+		)
+		wantRefs = append(wantRefs, ref)
+		wantFingerprints = append(wantFingerprints, fingerprint)
+		wantLinks = append(wantLinks, inventory.FindingLink{FindingFingerprint: fingerprint, ResourceRef: ref})
+	}
+
+	refs := make([]string, 0, len(inv.Resources))
+	for _, row := range inv.Resources {
+		require.Equal(t, resourceName, row.ResourceName)
+		require.Equal(t, resourceName, row.ResourceType)
+		refs = append(refs, row.ResourceRef)
+	}
+	require.ElementsMatch(t, wantRefs, refs)
+	require.ElementsMatch(t, wantFingerprints, fingerprints)
+	require.ElementsMatch(t, wantLinks, inv.FindingLinks)
+	for _, result := range readSARIFRun(t, params).Results {
+		require.Contains(t, result.ResultProperties["tags"], "IAC_RESOURCE_NAME:"+resourceName)
+	}
+}
+
+func TestDockerfileFindingNames(t *testing.T) {
+	const ruleID = "test-dockerfile-custom-name"
+	const resourceType = "dockerfile_container"
+	const file = "Dockerfile.prod"
+	root := writeRepo(t, map[string]string{file: "FROM alpine:3.23\nRUN echo hello\n"})
+
+	for _, tc := range []struct {
+		name     string
+		ruleName string
+		omitName bool
+		wantName string
+	}{
+		{name: "missing", omitName: true, wantName: resourceType},
+		{name: "empty", wantName: resourceType},
+		{name: "whitespace only", ruleName: " \t", wantName: " \t"},
+		{name: "custom", ruleName: "node:latest", wantName: "node:latest"},
+		{name: "legacy literal", ruleName: resourceType, wantName: resourceType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `
+	some i
+	input.document[i].command["alpine:3.23"]
+	typ := "dockerfile_container"
+	key := "FROM={{alpine:3.23}}.{{RUN echo hello}}"`
+			if !tc.omitName {
+				body += fmt.Sprintf("\n\tname := %q", tc.ruleName)
+			}
+			rule := syntheticQuery(ruleID, platforms.Dockerfile, "Dockerfile", body)
+			if tc.omitName {
+				rule.Content = strings.Replace(rule.Content, "\t\t\"resourceName\": name,\n", "", 1)
+			}
+
+			params := documentParams(root)
+			inv, fingerprints := scanLinks(t, params, rule)
+			wantFingerprint := model.GetDatadogFingerprintHash(
+				params.SCIInfo, file, "Dockerfile", resourceType, tc.ruleName, ruleID, "RUN echo hello", "",
+			)
+			require.Equal(t, []string{wantFingerprint}, fingerprints)
+			require.Len(t, inv.Resources, 1)
+			require.Equal(t, resourceType, inv.Resources[0].ResourceName)
+			require.Equal(t, file+"|Dockerfile", inv.Resources[0].ResourceRef)
+			require.Equal(t, []inventory.FindingLink{{
+				FindingFingerprint: wantFingerprint, ResourceRef: file + "|Dockerfile",
+			}}, inv.FindingLinks)
+
+			results := readSARIFRun(t, params).Results
+			require.Len(t, results, 1)
+			tags := results[0].ResultProperties["tags"]
+			require.Contains(t, tags, "IAC_RESOURCE_NAME:"+tc.wantName)
+			require.NotContains(t, fmt.Sprint(tags), "IAC_RESOURCE_ID:")
+		})
+	}
+}
+
 func TestInventoryLinksTerraformFindings(t *testing.T) {
 	rootTF := inventoryRootTF + "\nresource \"aws_s3_bucket\" \"pair\" {\n  count  = 2\n  bucket = \"pair-${count.index}\"\n}\n"
 	root := writeRepo(t, map[string]string{

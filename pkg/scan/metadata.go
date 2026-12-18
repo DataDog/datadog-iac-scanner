@@ -53,20 +53,18 @@ type ScanStats struct {
 	Rules int
 	// Duration contains the time it took to complete the analysis.
 	Duration time.Duration
-	// ViolationBreakdowns contains a breakdown of the violations by severity.
+	// ViolationBreakdowns counts the violations by severity, then by rule ID.
 	ViolationBreakdowns map[string]map[string]int
-	// ResourcesFound contains the number of resources that were analyzed.
+	// ResourcesScanned contains the number of resources that were analyzed.
 	ResourcesScanned int
 	// DuplicateDocumentIDs counts documents rejected for ID reuse.
 	DuplicateDocumentIDs int
 }
 
 type RuleStats struct {
-	// TimedOut contains a list of rules that timed out.
-	TimedOut []string
-	// MostExpensiveRule contains the rule that spent the most time executing during the analysis.
+	// MostExpensiveRule is the longest single rule evaluation among rules that raised a finding.
 	MostExpensiveRule RuleTiming
-	// SlowestRule contains the rule that spent the most time executing per file.
+	// SlowestRule currently holds the same value as MostExpensiveRule.
 	SlowestRule RuleTiming
 }
 

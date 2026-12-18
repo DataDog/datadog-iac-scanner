@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // the builtin plugins' own config decoding
+	"sigs.k8s.io/kustomize/api/konfig"
+	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/yaml"
 )
@@ -34,8 +39,8 @@ type kustomizationRefs struct {
 	// follows, and so the graph edges.
 	dependencies []string
 	// fragments are the entries loaded only into transformers: patches,
-	// replacements, configurations, and patchesStrategicMerge entries that are
-	// not patch content.
+	// replacements, configurations, transformer configuration files, and
+	// patchesStrategicMerge entries that are not patch content.
 	fragments []string
 	// generated are the files handed to a configMapGenerator or secretGenerator,
 	// and the env files of one: their contents become data of a generated object.
@@ -63,6 +68,11 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	}
 	for _, r := range k.Replacements {
 		refs.fragments = append(refs.fragments, r.Path)
+	}
+	for _, t := range k.Transformers {
+		if !IsInlinePatch(t) {
+			refs.fragments = append(refs.fragments, t)
+		}
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
 		args := generatorArgs(k, kind)
@@ -349,6 +359,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		}
 		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
+			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read)
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
@@ -400,11 +411,100 @@ func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
 	return &k, true
 }
 
-// runsPlugins reports whether k runs generators, transformers or validators:
-// their configurations can load any file and make objects of it. Helm charts
-// are not plugins here: the renderer inflates them itself (see inflate).
+// runsPlugins reports whether k runs generators, validators or inline
+// transformers: their configurations can load any file and make objects of it.
+// A transformers entry that is a file is a fragment, which the planner admits
+// only when it configures builtin transformers (builtinTransformerFiles). Helm
+// charts are not plugins here: the renderer inflates them itself (see inflate).
 func runsPlugins(k *types.Kustomization) bool {
-	return len(k.Generators) > 0 || len(k.Transformers) > 0 || len(k.Validators) > 0
+	// Kustomize reads a transformers entry as inline configuration when it
+	// decodes as resources, as it reads a patchesStrategicMerge entry.
+	return len(k.Generators) > 0 || len(k.Validators) > 0 || slices.ContainsFunc(k.Transformers, IsInlinePatch)
+}
+
+// builtinTransformerKinds are the builtin transformers a transformers entry
+// may configure: those that load no file and keep names unhashed. Kustomize
+// keeps its list internal (builtinhelpers). The patch, replacement and
+// value-add kinds load files the planner does not follow, and HashTransformer
+// hashes names no generator entry accounts for.
+var builtinTransformerKinds = map[string]bool{
+	annotationsTransformerKind: true, imageTagTransformerKind: true, labelTransformerKind: true,
+	"NamespaceTransformer": true, "PrefixSuffixTransformer": true, "PrefixTransformer": true,
+	"SuffixTransformer": true, "ReplicaCountTransformer": true,
+}
+
+// The builtin transformer kinds whose writes mapping proves.
+const (
+	annotationsTransformerKind = "AnnotationsTransformer"
+	imageTagTransformerKind    = "ImageTagTransformer"
+	labelTransformerKind       = "LabelTransformer"
+)
+
+// builtinTransformerFiles reports whether every transformers entry of the
+// kustomization in dir is a file whose documents, decoded as Kustomize decodes
+// them, all configure a kind of builtinTransformerKinds under the builtin
+// apiVersion: Kustomize runs those statically linked, and refuses any other
+// kind under the disabled plugin config (see run). A directory, a missing
+// file or one that does not decode is refused, as is a configuration Kustomize
+// cannot run safely (validTransformerConfig). Mapping proves what the label,
+// annotation, image tag and replica count kinds write (transformersWriters);
+// the renaming kinds leave the render's names and fields unproven.
+func builtinTransformerFiles(dir string, entries []string, read func(string) ([]byte, error)) bool {
+	for _, entry := range entries {
+		content, err := read(filepath.Join(dir, filepath.FromSlash(entry)))
+		if err != nil {
+			return false
+		}
+		configs, err := resourceFactory.SliceFromBytes(content)
+		if err != nil || len(configs) == 0 {
+			return false
+		}
+		for _, c := range configs {
+			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] ||
+				!validTransformerConfig(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// validTransformerConfig reports whether a builtin transformer configuration,
+// decoded by the transformer's own Config, writes no label or annotation of
+// Kustomize's (kustomizeKey), which could rename the object or point its
+// origin at another file, and has no image tag name that is not a pattern
+// (see validateImages). Labels count whatever their field specs name, as they
+// may name the annotations.
+func validTransformerConfig(c *resource.Resource) bool {
+	content, err := c.AsYAML()
+	if err != nil {
+		return false
+	}
+	var keys []string
+	switch c.GetKind() {
+	case labelTransformerKind:
+		p := &builtins.LabelTransformerPlugin{}
+		err = p.Config(nil, content)
+		keys = slices.Collect(maps.Keys(p.Labels))
+	case annotationsTransformerKind:
+		p := &builtins.AnnotationsTransformerPlugin{}
+		err = p.Config(nil, content)
+		keys = slices.Collect(maps.Keys(p.Annotations))
+	case imageTagTransformerKind:
+		p := &builtins.ImageTagTransformerPlugin{}
+		err = p.Config(nil, content)
+		if err == nil && validImageName(p.ImageTag.Name) != nil {
+			return false
+		}
+	}
+	return err == nil && !slices.ContainsFunc(keys, kustomizeKey)
+}
+
+// kustomizeKey reports whether an annotation is one Kustomize or kyaml reads
+// back: the origin and the others of config.kubernetes.io, or one that
+// steersIdentity.
+func kustomizeKey(key string) bool {
+	return strings.HasPrefix(key, "config.kubernetes.io/") || steersIdentity(key)
 }
 
 // decodePlanDependencies reads the local graph edges of a kustomization that

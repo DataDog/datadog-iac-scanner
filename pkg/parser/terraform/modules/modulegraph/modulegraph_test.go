@@ -1247,7 +1247,7 @@ func (r *screeningResolver) Resolve(_ context.Context, mod *tfmodules.ParsedModu
 }
 
 func (r *screeningResolver) Screen(context.Context, *tfmodules.ParsedModule) error {
-	return &tfmodules.UnresolvedError{Reason: `module host "denied.example.org" is not in --module-host-allowlist`}
+	return &tfmodules.UnresolvedError{Reason: `module host "denied.example.org" is not in --module-allowed-hosts`}
 }
 
 func TestResolveScreensOutModulesBeforeAcquisition(t *testing.T) {
@@ -1275,7 +1275,7 @@ module "b" {
 	require.Empty(t, result.BudgetEvents)
 	require.Len(t, result.Failures, 2)
 	for _, failure := range result.Failures {
-		require.Contains(t, failure.Reason, "is not in --module-host-allowlist")
+		require.Contains(t, failure.Reason, "is not in --module-allowed-hosts")
 	}
 	require.Len(t, result.Stats, 1, "one sample per module identity")
 	require.Equal(t, resolver.FailureAllowlistDenied, result.Stats[0].FailureCode)

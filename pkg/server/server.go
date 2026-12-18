@@ -89,7 +89,7 @@ type Config struct {
 	MaxConcurrentAnalyze int
 	// UseRulesCache enables the process-global compiled-query cache so repeated
 	// /analyze scans reuse compiled rules (warm scans skip recompilation, at the
-	// cost of retained memory). Maps to the --use-rules-cache server flag.
+	// cost of retained memory). Maps to the --x-use-rules-cache server flag.
 	UseRulesCache bool
 	// WriteTimeout bounds how long writing a response may take, so a client that
 	// stops reading cannot hold a handler goroutine indefinitely. Zero applies

@@ -81,7 +81,6 @@ func writtenCertificate(attr *hclsyntax.Attribute, sources map[string][]byte) st
 	return written
 }
 
-// newRenderer renders r's attributes in the context they were evaluated in.
 type documentRenderer struct {
 	*partial.Renderer
 	references   *documentReferenceRenderer
@@ -113,6 +112,7 @@ func (s *ModuleScope) documentPresentation() *documentPresentation {
 	return s.presentation
 }
 
+// newRenderer renders r's attributes in the context they were evaluated in.
 func newRenderer(scanCtx context.Context, r *ResolvedResource) *documentRenderer {
 	if r == nil || r.Scope == nil || r.Scope.evalCtx == nil {
 		return &documentRenderer{Renderer: &partial.Renderer{}}

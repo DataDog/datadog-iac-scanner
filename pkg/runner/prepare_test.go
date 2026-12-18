@@ -1234,29 +1234,29 @@ func TestKustomizeLogsAMappingPanic(t *testing.T) {
 // input.
 func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
 	for root, tc := range map[string]struct {
-		kustomization, detail string
+		kustomization, reason, detail string
 	}{
-		"missing": {"resources: [nope.yaml]\n", "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
+		"missing": {"resources: [nope.yaml]\n", kustomize.ReasonMissingFile, "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
 		// Kustomize prints the value of the source field, unquoted.
 		"replacement": {
 			"resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYREPLACED]\n  options: {disableNameSuffixHash: true}\n" +
 				"replacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P, options: {delimiter: \"-\", index: 3}}\n" +
 				"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n",
-			"out of bounds (*errors.errorString)",
+			kustomize.ReasonRenderError, "out of bounds (*errors.errorString)",
 		},
 		"literal": {
-			"secretGenerator:\n- name: s\n  literals: [CANARYLITERAL]\n", "loading KV pairs (*errors.Error, *errors.errorString)",
+			"secretGenerator:\n- name: s\n  literals: [CANARYLITERAL]\n", kustomize.ReasonRenderError, "loading KV pairs (*errors.Error, *errors.errorString)",
 		},
 		"patch": {
 			"resources: [deploy.yaml]\npatches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: test\n" +
 				"      path: /spec/template/spec/containers/0/image\n      value: CANARYPATCH\n",
-			"test failed (*errors.Error, *fmt.wrapError, *errors.errorString)",
+			kustomize.ReasonRenderError, "test failed (*errors.Error, *fmt.wrapError, *errors.errorString)",
 		},
 	} {
 		var logs bytes.Buffer
 		runKustomize(t, map[string]string{root + "/kustomization.yaml": tc.kustomization, root + "/deploy.yaml": kustomizeDeployment},
 			[]string{root}, kustomizeOptions{Logs: &logs})
-		line := logLine(t, &logs, "Kustomize root '"+root+"' not rendered: render_error")
+		line := logLine(t, &logs, "Kustomize root '"+root+"' not rendered: "+tc.reason)
 		require.Equal(t, map[string]any{"level": "debug", "detail": tc.detail}, pick(line, "level", "detail"), root)
 		require.NotContains(t, logs.String(), "CANARY", root)
 	}

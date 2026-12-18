@@ -16,6 +16,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/inventory"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -57,7 +58,7 @@ func projectInventoryResource(o *model.ResourceOccurrence, ansible ansibleInvent
 			row.Provider = ansibleInventoryProvider(o.ResourceType)
 		}
 	case platforms.Dockerfile:
-		row.ResourceType = "dockerfile_container"
+		row.ResourceType = docker.InventoryResourceType
 	}
 	return row
 }

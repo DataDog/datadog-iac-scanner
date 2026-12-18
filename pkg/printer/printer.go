@@ -16,14 +16,7 @@ import (
 	"github.com/gookit/color"
 )
 
-// Printer wil print console output with colors
-// Medium is for medium sevevity results
-// High is for high sevevity results
-// Low is for low sevevity results
-// Info is for info sevevity results
-// Success is for successful prints
-// Line is the color to print the line with the vulnerability
-// minVersion is a bool that if true will print the results output in a minimum version
+// Printer holds the console colors for each severity and for successful prints.
 type Printer struct {
 	Critical color.RGBColor
 	Medium   color.RGBColor

@@ -472,7 +472,8 @@ func (r *Resolver) yamlWalk(
 	}
 }
 
-// isPath returns true if the value is a valid path
+// resolveYamlPath resolves value, a file path or a #/ fragment reference, to the node it
+// points to. It returns v unchanged when the reference cannot be resolved.
 func (r *Resolver) resolveYamlPath(
 	ctx context.Context,
 	originalFileContent []byte,
@@ -633,7 +634,8 @@ func getPathFromString(path string) string {
 	return path[:fragmentIndex]
 }
 
-// isPath returns true if the value is a valid path
+// resolvePath resolves value, a file path or a #/ fragment reference, to the object it
+// points to. It returns value unchanged when the reference cannot be resolved.
 func (r *Resolver) resolvePath(
 	ctx context.Context,
 	originalFileContent []byte,

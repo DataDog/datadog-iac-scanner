@@ -119,15 +119,15 @@ func (id ChainedIdentity) AppendWithChain(dst []byte, chain string) []byte {
 // identify a finding. FindingIdentity, IdentityBeforeLine, CompareFindings and
 // CreateSummary's fingerprint must group findings on exactly the same fields,
 // or storage could keep one finding where the report still shows two, or the
-// reverse. The resource name is the original expression when ResourceName was
-// replaced with a display placeholder.
+// reverse. The resource name is the original rule value when ResourceName was
+// replaced for display.
 func fingerprintFields(v *Vulnerability) (file, line, resourceName, ruleID string) {
 	file, line = v.Identity()
 	return file, line, identityResourceName(v), utils.ChooseQueryID(v.QueryID, v.LegacyQueryID)
 }
 
 func identityResourceName(v *Vulnerability) string {
-	if v.IdentityResourceName != "" {
+	if v.IdentityResourceNameSet || v.IdentityResourceName != "" {
 		return v.IdentityResourceName
 	}
 	return v.ResourceName

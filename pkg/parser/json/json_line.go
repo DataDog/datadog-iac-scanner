@@ -37,7 +37,7 @@ type fifo struct {
 	Value []int
 }
 
-// initiateJSONLine will create a map, containing line information for every key present in the JSON
+// initializeJSONLine will create a map, containing line information for every key present in the JSON
 func initializeJSONLine(doc []byte) *jsonLine {
 	return initializeJSONLineAt(doc, 1)
 }
@@ -137,7 +137,7 @@ func (j *jsonLineStruct) delimSetup(v json.Delim) {
 		if !j.lastWasRune {
 			j.pathArr = append(j.pathArr, j.tmpParent)
 		} else {
-			// check if temporary parent is in path array, if not last element must be the tempParent
+			// check if temporary parent is in path array, if not last element must be the tmpParent
 			// and added to noremoveidx
 			// the next close delimiter should not remove the last element from the pathArr
 			if j.tmpParent != j.pathArr[lenPathArr] {

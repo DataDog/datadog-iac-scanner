@@ -319,7 +319,13 @@ func TestRenderRefusals(t *testing.T) {
 			"o/big.yaml":           "a: " + strings.Repeat("x", 2<<20) + "\n",
 		}, ReasonSizeLimit},
 		"no kustomization": {map[string]string{"o/x.yaml": "a: b\n"}, ReasonMissingFile},
-		"broken":           {map[string]string{"o/kustomization.yaml": "resources:\n  - missing.yaml\n"}, ReasonRenderError},
+		"missing file":     {map[string]string{"o/kustomization.yaml": "resources:\n  - missing.yaml\n"}, ReasonMissingFile},
+		"missing base": {map[string]string{
+			"o/kustomization.yaml": "resources:\n  - ../b\n",
+			"b/kustomization.yaml": "patches:\n  - path: missing.yaml\n",
+		}, ReasonMissingFile},
+		"broken": {map[string]string{"o/kustomization.yaml": "resources:\n  - bad.yaml\n", "o/bad.yaml": "a: [\n"},
+			ReasonRenderError},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1606,14 +1612,19 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 		"JSON patch files swapping kinds": {root + "patches:\n  - target: {kind: ConfigMap}\n    path: to-deployment.yaml\n" +
 			"  - target: {kind: Deployment, name: web}\n    path: to-configmap.yaml\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
+		// A builtin transformer runs, and its field specs may name the kind.
+		"a builtin transformer prefixing the kind": {root + "transformers:\n  - prefix.yaml\n", cm + deploy,
+			map[string]int{"x-ConfigMap": 0, "x-Deployment": 0}},
 		"replacements, which may write a kind": {root + "replacements:\n  - source: {kind: ConfigMap, fieldPath: metadata.name}\n" +
 			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.cm]\n        options: {create: true}\n",
 			cm + deploy, map[string]int{"ConfigMap": 0, "Deployment": 0}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
-				"o/kind.yaml":          "namePrefix:\n  - path: kind\n",
-				"o/kind2.yaml":         "namePrefix:\n  - Path: /kind[]\n",
+				"o/kind.yaml":  "namePrefix:\n  - path: kind\n",
+				"o/kind2.yaml": "namePrefix:\n  - Path: /kind[]\n",
+				"o/prefix.yaml": "apiVersion: builtin\nkind: PrefixSuffixTransformer\nmetadata:\n  name: p\nprefix: x-\n" +
+					"fieldSpecs:\n  - path: kind\n",
 				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
 				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
 			res, err := render(t, dir, "o")
@@ -2164,6 +2175,34 @@ func TestPlan(t *testing.T) {
 	files["cycle-b/kustomization.yaml"] = "resources:\n  - ../cycle-a\n"
 	files["selfcycle/kustomization.yaml"] = "resources:\n  - ../selfcycle-x\n"
 	files["selfcycle-x/kustomization.yaml"] = "resources:\n  - ../selfcycle-x\n"
+	// Only files configuring builtin transformers that load no file are run.
+	builtin := "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\nlabels:\n  a: b\n" +
+		"fieldSpecs:\n  - path: metadata/labels\n    create: true\n"
+	transformers := map[string]string{
+		"builtin": builtin, "plugin": "apiVersion: example.com/v1\nkind: LabelTransformer\nmetadata:\n  name: l\n",
+		"generator": "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata:\n  name: l\n",
+		"loads":     "apiVersion: builtin\nkind: PatchTransformer\nmetadata:\n  name: l\npath: p.yaml\n",
+		"mixed":     builtin + "---\napiVersion: builtin\nkind: HashTransformer\nmetadata:\n  name: h\n",
+		// The origin picks the file findings and suppressions are read from;
+		// field specs may write labels into the annotations.
+		"origin": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		"label origin": "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\n" +
+			"labels: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		"renaming annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {internal.config.kubernetes.io/previousNames: x}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		// Kustomize drops the compile error and matches with a nil pattern.
+		"image pattern": "apiVersion: builtin\nkind: ImageTagTransformer\nmetadata:\n  name: i\nimageTag: {name: 'nginx(', newTag: v2}\n",
+	}
+	for name, config := range transformers {
+		files["tf-"+name+"/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
+		files["tf-"+name+"/t.yaml"] = config
+	}
+	files["tf-inline/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - |\n" +
+		strings.ReplaceAll("    "+strings.TrimSuffix(builtin, "\n"), "\n", "\n    ") + "\n"
+	files["tf-dir/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - ../tf-builtin\n"
+	files["tf-missing/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - nope.yaml\n"
+	files["tf-remote/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - https://example.invalid/t.yaml\n"
 	dir, roots := planTree(t, files, "chart")
 	got := map[string]string{}
 	for _, r := range roots {
@@ -2177,6 +2216,10 @@ func TestPlan(t *testing.T) {
 		"cycle-a": ReasonPlanSkip,
 		// Only a chart references it, and no render reaches it.
 		"chart-base": ReasonPlanSkip,
+		"tf-builtin": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
+		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
+		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
+		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
@@ -5942,4 +5985,41 @@ func TestRenderHelmChartsIgnoredLink(t *testing.T) {
 	res, err := render(t, dir, "o")
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 1)
+}
+
+// TestRenderBuiltinTransformerWriters maps an object under a builtin
+// transformer configuration by the flag of the field it stands for: labels
+// and annotations, images, replicas. One that may rename, or write a field its
+// flag does not cover, may write anything.
+func TestRenderBuiltinTransformerWriters(t *testing.T) {
+	const head = "apiVersion: builtin\nmetadata:\n  name: t\n"
+	for name, tc := range map[string]struct {
+		config, kustomization string
+		want                  model.KustomizeWriters
+	}{
+		"labels": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n    create: true\n" +
+			"  - path: spec/template/metadata/labels\n    kind: Deployment\n", "", model.KustomizeWriters{Metadata: true}},
+		"labels, none":       {"kind: LabelTransformer\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{}},
+		"labels elsewhere":   {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: spec/strategy\n    create: true\n", "", model.KustomizeWriters{Any: true}},
+		"image tag":          {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\n", "", model.KustomizeWriters{Images: true}},
+		"replicas":           {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/replicas\n", "", model.KustomizeWriters{Replicas: true}},
+		"replicas elsewhere": {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/paused\n", "", model.KustomizeWriters{Any: true}},
+		// The labels entry set the value too, but is not the last writer.
+		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
+			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},
+		"prefix": {"kind: PrefixTransformer\nprefix: x-\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{Any: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := objectOf(t, map[string]string{
+				"o/kustomization.yaml": "resources:\n  - deploy.yaml\ntransformers:\n  - t.yaml\n" + tc.kustomization,
+				"o/t.yaml":             head + tc.config, "o/deploy.yaml": deployment,
+			}, "Deployment")
+			if tc.want.Any {
+				require.True(t, a.Writers.Any)
+				return
+			}
+			require.Equal(t, tc.want, a.Writers)
+			require.Empty(t, a.Patches.Nodes, "no entry is followed under a transformer")
+		})
+	}
 }

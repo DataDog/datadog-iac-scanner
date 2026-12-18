@@ -246,7 +246,7 @@ func IsSkippedDocument(doc *yaml.Node, emptyMappingSkipped bool) bool {
 	return false
 }
 
-// convertKeysToString goes through every document to convert map[interface{}]interface{}
+// ConvertKeysToString goes through every document to convert map[interface{}]interface{}
 // to map[string]interface{}
 func ConvertKeysToString(docs []model.Document) []model.Document {
 	documents := make([]model.Document, 0, len(docs))

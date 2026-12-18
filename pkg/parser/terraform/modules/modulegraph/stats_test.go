@@ -73,7 +73,7 @@ func TestResolveCollectsFailureModuleStat(t *testing.T) {
 		RootPaths:      []string{root},
 		DiscoveryPaths: []string{filepath.Join(root, "main.tf")},
 		Resolver: errorResolver{err: &tfmodules.UnresolvedError{
-			Reason: "module host \"example.com\" is not in --module-host-allowlist",
+			Reason: "module host \"example.com\" is not in --module-allowed-hosts",
 		}},
 		MaxDepth: 2,
 	})

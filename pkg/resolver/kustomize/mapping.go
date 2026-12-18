@@ -85,6 +85,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	mode, ambiguous := r.renameMode(res.Reads, res.LoadedDirs)
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	g.ambiguousGenerators = ambiguous
+	g.loadedDirs = res.LoadedDirs
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
 	renames, err := r.renderRenames(g, res, generatedMode(mode, ambiguous, true, ""), expired)
@@ -372,8 +373,9 @@ func kustomizationDirs(path string, loadedDirs map[string][]string) []string {
 // renames reports whether k, loaded from dirs, sets a field that can rename an
 // object: one outside identitySafe and also, patches and replacements unless
 // keepsIdentity proves they cannot from each of dirs, transformer
-// configurations unless configurationsKeepIdentity does, and labels with their
-// own field specs, which can target metadata/name.
+// configurations unless configurationsKeepIdentity does, transformers unless
+// transformersWriters proves what they write, and labels with their own field
+// specs, which can target metadata/name.
 func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[string]bool) bool {
 	v := reflect.ValueOf(k).Elem()
 	patchesSafe := -1
@@ -382,6 +384,12 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 		if v.Field(i).IsZero() || identitySafe[n] || also[n] ||
 			n == configurationsField && r.configurationsKeepIdentity(dirs, k) {
 			continue
+		}
+		if n == "Transformers" {
+			if _, ok := r.transformersWriters(dirs, k); ok {
+				continue
+			}
+			return true
 		}
 		if !patchFields[n] {
 			return true
@@ -495,7 +503,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // may have written, and what the patches among them write in rs. Patches are
 // followed only where nothing renames but namespaces and name affixes: each
 // then selects the object under the identities those leave (see
-// chainTargets). A generated object has no source file to write.
+// sourceTarget). A generated object has no source file to write.
 func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resource.Resource,
 	loadedDirs map[string][]string, g *loadGraph, chain []string, proven bool, mode renameMode, object sourceRef) {
 	if attr.Generator != nil {
@@ -534,9 +542,7 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 		if !ok {
 			return model.KustomizeWriters{Any: true}
 		}
-		kw := kustomizationWriters(k, patchesApart)
-		kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
-		kw.Metadata = kw.Metadata && !followed.metadata
+		kw := r.levelWriters(g, p, k, patchesApart, followed)
 		w.Any = w.Any || kw.Any
 		w.Images = w.Images || kw.Images
 		w.Replicas = w.Replicas || kw.Replicas
@@ -549,6 +555,22 @@ func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApa
 	// not what a selector saw, whatever the labels entries replayed.
 	w.Metadata = w.Metadata || g.renames.Metadata
 	return w
+}
+
+// levelWriters is what the kustomization k at p may write in the objects
+// below it, its fields' writes aside as fieldWriters says, and its
+// transformers entries' added.
+func (r *Renderer) levelWriters(g *loadGraph, p string, k *types.Kustomization, patchesApart bool,
+	followed chainFollowed) model.KustomizeWriters {
+	kw := kustomizationWriters(k, patchesApart)
+	kw.Images, kw.Replicas = kw.Images && !followed.images, kw.Replicas && !followed.replicas
+	kw.Metadata = kw.Metadata && !followed.metadata
+	if len(k.Transformers) > 0 {
+		tw, ok := r.transformersWriters(kustomizationDirs(p, g.loadedDirs), k)
+		kw.Any = kw.Any || !ok
+		kw.Images, kw.Replicas, kw.Metadata = kw.Images || tw.Images, kw.Replicas || tw.Replicas, kw.Metadata || tw.Metadata
+	}
+	return kw
 }
 
 // renderRenames returns what may rename across the whole render, read once
@@ -651,6 +673,8 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	rest.Images, rest.ImageTags, rest.Replicas = nil, nil, nil                          //nolint:staticcheck // legacy imageTags
 	rest.NamePrefix, rest.NameSuffix, rest.Namespace = "", "", ""
 	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
+	// What transformers write is added by fieldWriters, which reads them.
+	rest.Transformers = nil
 	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
 	if patchesApart {
 		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields

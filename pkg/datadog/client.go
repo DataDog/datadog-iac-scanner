@@ -144,8 +144,7 @@ func WithHostnameFromEnv() DatadogClientOption {
 
 type DatadogClientOption func(source *datadogClient)
 
-// DatadogSource is a QueriesSource that reads queries from the Datadog API.
-// Libraries are fetched via another QueriesSource.
+// datadogClient calls the Datadog API for rulesets and libraries.
 type datadogClient struct {
 	hostname   string
 	apiKey     string

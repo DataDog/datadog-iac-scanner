@@ -14,6 +14,9 @@ import (
 	"github.com/pkg/errors"
 )
 
+// InventoryResourceType is the type and name used for Dockerfile inventory rows.
+const InventoryResourceType = "dockerfile_container"
+
 // Parser is a Dockerfile parser
 type Parser struct {
 }

@@ -250,9 +250,7 @@ func (c *Client) GetQueryPath(ctx context.Context) error {
 	return nil
 }
 
-// analyzePaths will analyze the paths to scan to determine which type of queries to load
-// and which files should be ignored, it then updates the types and exclude flags variables
-// with the results found
+// analyzePaths runs the analyzer and adds the configured excludes to the paths it excluded.
 func analyzePaths(ctx context.Context, a *analyzer.Analyzer) (model.AnalyzedPaths, error) {
 	contextLogger := logger.FromContext(ctx)
 	var err error

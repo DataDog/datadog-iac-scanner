@@ -628,8 +628,6 @@ func isInSlice(value int, slice []int) bool {
 func getLastElementLine(v interface{}, parentLine int) int {
 	position := 0
 	switch t := v.(type) {
-	// case proto.Proto:
-	// 	position = getLastElement(t.Elements[len(t.Elements)-1], t.Position.Line)
 	case *proto.Message:
 		if len(t.Elements) > 0 {
 			position = getLastElementLine(t.Elements[len(t.Elements)-1], t.Position.Line)

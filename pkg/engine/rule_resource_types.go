@@ -93,7 +93,7 @@ func hasKnownTerraformProviderPrefix(typ string) bool {
 	return false
 }
 
-// ruleTargets decides whether a resource type can be matched by name by any of
+// RuleTargets decides whether a resource type can be matched by name by any of
 // the loaded rules.
 type RuleTargets struct {
 	types    map[string]bool
@@ -117,7 +117,7 @@ func (t *RuleTargets) Matches(resourceType string) bool {
 	return false
 }
 
-// ruleTargetedResourceTypes collects every Terraform resource type the given
+// RuleTargetedResourceTypes collects every Terraform resource type the given
 // rules can match by name, either individually or by provider prefix.
 //
 // Resolving a module's variables only changes a finding if some rule reads the

@@ -426,10 +426,6 @@ func (e *Evaluator) SetSkipRootResources(skip bool) { e.skipRootResources = skip
 // evaluate, for TakeModuleInstances. Forks inherit the setting.
 func (e *Evaluator) SetTrackModuleInstances(track bool) { e.trackInstances = track }
 
-// ResourceDeclarations returns the effective resource and data declarations in
-// dir using the evaluator's parse cache. After successful root evaluation, this
-// also accounts for declarations that expanded to zero instances. Files skipped
-// by the parser contribute no declarations. Call before ForgetRootParse.
 // ResolvedModuleCall holds the evaluated non-meta input arguments of a root
 // module call block so retained uninstantiated/registry module calls still
 // expose resolved variable and local values to call-site rules. Disabled marks
@@ -442,7 +438,7 @@ type ResolvedModuleCall struct {
 	Disabled  bool
 }
 
-// RootModuleCalls returns the evaluated root module call arguments from
+// TakeRootModuleCalls returns the evaluated root module call arguments from
 // the last EvaluateModule and forgets them.
 func (e *Evaluator) TakeRootModuleCalls() []ResolvedModuleCall {
 	calls := e.rootModuleCalls
@@ -701,6 +697,10 @@ func declaredBlocksOf(resources, dataBlocks []*hclsyntax.Block) []DeclaredBlock 
 	return declared
 }
 
+// ResourceDeclarations returns the effective resource and data declarations in
+// dir using the evaluator's parse cache. After successful root evaluation, this
+// also accounts for declarations that expanded to zero instances. Files skipped
+// by the parser contribute no declarations. Call before ForgetRootParse.
 func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hclsyntax.Block {
 	parsed := e.parseDir(ctx, dir, "")
 	return append(slices.Clone(parsed.resources), collectDataBlocks(parsed.bodies)...)

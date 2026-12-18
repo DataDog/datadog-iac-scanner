@@ -17,7 +17,7 @@ import (
 //
 // A compacting set keeps the first finding of each identity in
 // model.CompareFindings order, the same finding storage reports (see
-// Inspector.SetCompactFindingsAtDecode). The scan reports the first finding
+// InspectorOptions.CompactFindingsAtDecode). The scan reports the first finding
 // of each identity (see model.FindingIdentity), and a module instantiated per
 // count or for_each instance raises the same finding once per instance: one
 // rule can raise hundreds of thousands of findings that the report then
