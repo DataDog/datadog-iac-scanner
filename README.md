@@ -100,9 +100,11 @@ iac:
       - "Best Practices"
 ```
 
-`only-paths` and `ignore-paths` filter findings, not files: every file is still parsed, so the files they exclude still provide values and modules to the files in scope. Helm charts and Kustomize overlays they exclude are not rendered: an ignored folder, or one that neither holds nor sits inside an only path. They are not counted in the scan statistics or listed in the inventory, and their parse failures are not reported. A finding in a Terraform plan mapped to its HCL source is filtered by that source.
+`only-paths` and `ignore-paths` filter findings, not files: every file is still parsed, so the files they exclude still provide values and modules to the files in scope. Helm charts and Kustomize overlays they exclude are not rendered: an ignored folder, or one that neither holds nor sits inside an only path. Excluded files are omitted from the scan statistics and the inventory's file list, even when the inventory lists resources they declare. Their parse failures are not reported. A finding in a Terraform plan mapped to its HCL source is filtered by that source.
 
-A Terraform module's findings and inventory resources are kept when both the module's file and the root that calls it are in scope; a Terragrunt unit is such a caller. A folder whose Terraform files are all excluded is not evaluated, unless an in-scope folder calls it: a module that only excluded folders call is evaluated on its own, as if they were not there.
+A Terraform module's findings are reported when both the module's file and the root call site are in scope. The inventory lists a resource when either its declaring file or its root call site is in scope. This shows what in-scope roots deploy even when the path filters suppress findings in shared modules. A Terragrunt unit counts as a caller. For fetched modules, scope is determined by the root call site.
+
+A folder whose Terraform files are all excluded is not evaluated unless it is reached by an in-scope folder. A module that only excluded folders call is evaluated on its own.
 
 A rendered Helm chart that fails marks the inventory partial unless `ignore-paths` excludes the chart's folder: the files it would have rendered are unknown, so `only-paths` does not hide the failure.
 
