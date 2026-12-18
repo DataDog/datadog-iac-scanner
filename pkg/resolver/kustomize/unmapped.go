@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
-	"sigs.k8s.io/yaml"
 )
 
 // allowKindChange names the patch option, and the annotation, under which a
@@ -127,33 +125,8 @@ func (r *Renderer) keepsKinds(reads []string, loadedDirs map[string][]string) bo
 // which a prefix, a namespace or an image then rewrites. A file the render
 // did not read, or that does not decode, may.
 func (r *Renderer) configurationsKeepKinds(dir string, files []string) bool {
-	for _, f := range files {
-		content, ok := r.Source(filepath.Join(dir, f))
-		var config any
-		if !ok || yaml.Unmarshal(content, &config) != nil || namesKindField(config) {
-			return false
-		}
-	}
-	return true
-}
-
-// namesKindField reports whether a decoded configuration holds a field spec
-// whose path is the kind of an object.
-func namesKindField(v any) bool {
-	switch v := v.(type) {
-	case map[string]any:
-		if path, ok := v["path"].(string); ok && strings.Trim(path, "/") == kindField {
-			return true
-		}
-		for _, child := range v {
-			if namesKindField(child) {
-				return true
-			}
-		}
-	case []any:
-		return slices.ContainsFunc(v, namesKindField)
-	}
-	return false
+	specs, ok := r.configurationSpecs([]string{dir}, files)
+	return ok && !slices.ContainsFunc(specs, func(s fieldSpec) bool { return s.path == kindField })
 }
 
 // writesKind reports whether content is a JSON patch, decoded as Kustomize
