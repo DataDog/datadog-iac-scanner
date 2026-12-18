@@ -44,9 +44,9 @@ type loadGraph struct {
 	// renames is what may rename across the render, and Metadata when a
 	// variable may fill a label or an annotation: see renderRenames.
 	renames model.KustomizeWriters
-	// configured are the kinds a transformer configuration names a field of:
-	// see configuredKinds.
-	configured map[string]bool
+	// configured is what a transformer configuration may write in the objects
+	// of each kind: see configuredWriters.
+	configured map[string]model.KustomizeWriters
 	// ambiguousGenerators reports generator entries renameMode could not
 	// prove unambiguous.
 	ambiguousGenerators bool
