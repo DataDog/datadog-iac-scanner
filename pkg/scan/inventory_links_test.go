@@ -195,6 +195,60 @@ func TestInventoryLinksDockerfileFindings(t *testing.T) {
 	}
 }
 
+func TestDockerfileFindingNames(t *testing.T) {
+	const ruleID = "test-dockerfile-custom-name"
+	const resourceType = "dockerfile_container"
+	const file = "Dockerfile.prod"
+	root := writeRepo(t, map[string]string{file: "FROM alpine:3.23\nRUN echo hello\n"})
+
+	for _, tc := range []struct {
+		name     string
+		ruleName string
+		omitName bool
+		wantName string
+	}{
+		{name: "missing", omitName: true, wantName: resourceType},
+		{name: "empty", wantName: resourceType},
+		{name: "whitespace only", ruleName: " \t", wantName: " \t"},
+		{name: "custom", ruleName: "node:latest", wantName: "node:latest"},
+		{name: "legacy literal", ruleName: resourceType, wantName: resourceType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `
+	some i
+	input.document[i].command["alpine:3.23"]
+	typ := "dockerfile_container"
+	key := "FROM={{alpine:3.23}}.{{RUN echo hello}}"`
+			if !tc.omitName {
+				body += fmt.Sprintf("\n\tname := %q", tc.ruleName)
+			}
+			rule := syntheticQuery(ruleID, platforms.Dockerfile, "Dockerfile", body)
+			if tc.omitName {
+				rule.Content = strings.Replace(rule.Content, "\t\t\"resourceName\": name,\n", "", 1)
+			}
+
+			params := documentParams(root)
+			inv, fingerprints := scanLinks(t, params, rule)
+			wantFingerprint := model.GetDatadogFingerprintHash(
+				params.SCIInfo, file, "Dockerfile", resourceType, tc.ruleName, ruleID, "RUN echo hello", "",
+			)
+			require.Equal(t, []string{wantFingerprint}, fingerprints)
+			require.Len(t, inv.Resources, 1)
+			require.Equal(t, resourceType, inv.Resources[0].ResourceName)
+			require.Equal(t, file+"|Dockerfile", inv.Resources[0].ResourceRef)
+			require.Equal(t, []inventory.FindingLink{{
+				FindingFingerprint: wantFingerprint, ResourceRef: file + "|Dockerfile",
+			}}, inv.FindingLinks)
+
+			results := readSARIFRun(t, params).Results
+			require.Len(t, results, 1)
+			tags := results[0].ResultProperties["tags"]
+			require.Contains(t, tags, "IAC_RESOURCE_NAME:"+tc.wantName)
+			require.NotContains(t, fmt.Sprint(tags), "IAC_RESOURCE_ID:")
+		})
+	}
+}
+
 func TestInventoryLinksTerraformFindings(t *testing.T) {
 	rootTF := inventoryRootTF + "\nresource \"aws_s3_bucket\" \"pair\" {\n  count  = 2\n  bucket = \"pair-${count.index}\"\n}\n"
 	root := writeRepo(t, map[string]string{
