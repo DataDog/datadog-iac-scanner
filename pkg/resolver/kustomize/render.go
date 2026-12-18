@@ -132,11 +132,11 @@ type Result struct {
 }
 
 // UnmappedObject is a rendered object not mapped to its source, by why: one
-// of the Unmapped reasons, and the file it comes from, when known. Its
-// identity is not kept: a replacement may copy data into its kind, name or
-// namespace, and a chart may template them from its values. Kind is kept only
-// when a document of File declares it, or for a generated object, the
-// generator's kind.
+// of the Unmapped reasons, and the file it comes from, when the render read
+// it. Its identity is not kept: a replacement may copy data into its kind,
+// name, namespace or origin annotation, and a chart may template them from
+// its values. Kind is kept only when a document of File declares it, or for a
+// generated object, the built-in generator's kind.
 type UnmappedObject struct {
 	Reason, Kind, File string
 }

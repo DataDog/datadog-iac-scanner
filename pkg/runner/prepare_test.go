@@ -1305,6 +1305,20 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 	require.ElementsMatch(t, []map[string]any{line("no_source_document", "", "app/deploy.yaml"),
 		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
 	require.NotContains(t, logs, "CANARY")
+
+	// A replacement copies a value into the origin annotation.
+	got, logs = unmappedLines(map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n" +
+			"  literals: ['P=path: CANARY.yaml']\n  options: {disableNameSuffixHash: true}\n" +
+			"replacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P}\n" +
+			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: ['metadata.annotations.[config.kubernetes.io/origin]']\n",
+		"app/deploy.yaml": kustomizeDeployment,
+	})
+	noFile := line("no_source_document", "", "")
+	delete(noFile, "file")
+	require.ElementsMatch(t, []map[string]any{noFile,
+		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
+	require.NotContains(t, logs, "CANARY")
 }
 
 // logLines decodes the JSON log lines in logs.

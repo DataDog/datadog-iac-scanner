@@ -1590,6 +1590,11 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
 				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
 			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
+		// Kustomize matches keys in any case and drops a sequence hint.
+		"a configuration naming the kind as a field, spelled otherwise": {strings.Replace(root, "cfg.yaml", "kind2.yaml", 1),
+			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
+				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
+			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
 		// Each object lands in the other's kind, without any option, by
 		// pointers and members Kustomize's JSON patch library accepts: it
 		// drops a path's first segment, slash or not, and a member's last
@@ -1608,6 +1613,7 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/cfg.yaml": cfg, "o/all.yaml": tc.all,
 				"o/kind.yaml":          "namePrefix:\n  - path: kind\n",
+				"o/kind2.yaml":         "namePrefix:\n  - Path: /kind[]\n",
 				"o/to-configmap.yaml":  `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "ConfigMap"}]`,
 				"o/to-deployment.yaml": `[{"op": "replace", "path": "/kind", "value": "Secret", "value": "Deployment"}]`})
 			res, err := render(t, dir, "o")
@@ -1644,10 +1650,13 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 	}{
 		"built-in field specs":          {root, true},
 		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", false},
+		// Kustomize matches keys in any case and drops a sequence hint.
+		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/all.yaml": all,
-				"o/cfg.yaml": "varReference:\n  - path: metadata/name\n    kind: Pod\n"})
+				"o/cfg.yaml":  "varReference:\n  - path: metadata/name\n    kind: Pod\n",
+				"o/cfg2.yaml": "varReference:\n  - Path: /metadata[]/name\n    Kind: Pod\n"})
 			res, err := render(t, dir, "o")
 			require.NoError(t, err)
 			require.Len(t, res.Documents, 2)

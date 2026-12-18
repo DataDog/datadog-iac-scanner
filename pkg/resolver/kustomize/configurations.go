@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/resid"
+	"sigs.k8s.io/kustomize/kyaml/utils"
 	"sigs.k8s.io/yaml"
 )
 
@@ -22,9 +24,29 @@ const configurationsField = "Configurations"
 const varReferenceSection = "varReference"
 
 // fieldSpec is a field a transformer configuration names: the kind it
-// applies to, every kind when empty, and its path.
+// applies to, every kind when empty, and its path as Kustomize walks it.
 type fieldSpec struct {
 	section, kind, path string
+}
+
+// transformerConfig is a transformer configuration file as Kustomize decodes
+// one: strictly, with keys matched in any case. Kustomize's own type is
+// internal.
+type transformerConfig struct {
+	NamePrefix        types.FsSlice `json:"namePrefix,omitempty"`
+	NameSuffix        types.FsSlice `json:"nameSuffix,omitempty"`
+	NameSpace         types.FsSlice `json:"namespace,omitempty"`
+	CommonLabels      types.FsSlice `json:"commonLabels,omitempty"`
+	Labels            types.FsSlice `json:"labels,omitempty"`
+	TemplateLabels    types.FsSlice `json:"templateLabels,omitempty"`
+	CommonAnnotations types.FsSlice `json:"commonAnnotations,omitempty"`
+	NameReference     []struct {
+		resid.Gvk `json:",inline,omitempty"`
+		Referrers types.FsSlice `json:"fieldSpecs,omitempty"`
+	} `json:"nameReference,omitempty"`
+	VarReference types.FsSlice `json:"varReference,omitempty"`
+	Images       types.FsSlice `json:"images,omitempty"`
+	Replicas     types.FsSlice `json:"replicas,omitempty"`
 }
 
 // configurationSpecs returns the field specs of the transformer configuration
@@ -35,36 +57,43 @@ func (r *Renderer) configurationSpecs(dirs, files []string) ([]fieldSpec, bool) 
 	for _, dir := range dirs {
 		for _, f := range files {
 			content, ok := r.Source(filepath.Join(dir, f))
-			var config map[string]any
-			if !ok || yaml.Unmarshal(content, &config) != nil {
+			var c transformerConfig
+			if !ok || yaml.UnmarshalStrict(content, &c) != nil {
 				return nil, false
 			}
-			for section, v := range config {
-				specs = collectFieldSpecs(section, v, specs)
+			for _, sec := range []struct {
+				name  string
+				specs types.FsSlice
+			}{{"namePrefix", c.NamePrefix}, {"nameSuffix", c.NameSuffix}, {"namespace", c.NameSpace},
+				{"commonLabels", c.CommonLabels}, {"labels", c.Labels}, {"templateLabels", c.TemplateLabels},
+				{"commonAnnotations", c.CommonAnnotations}, {varReferenceSection, c.VarReference},
+				{"images", c.Images}, {"replicas", c.Replicas}} {
+				specs = appendFieldSpecs(specs, sec.name, sec.specs)
+			}
+			for _, ref := range c.NameReference {
+				specs = appendFieldSpecs(specs, "nameReference", ref.Referrers)
 			}
 		}
 	}
 	return specs, true
 }
 
-// collectFieldSpecs appends the field specs held in v, a section of a
-// decoded configuration: every map that names a path.
-func collectFieldSpecs(section string, v any, specs []fieldSpec) []fieldSpec {
-	switch v := v.(type) {
-	case map[string]any:
-		if path, ok := v["path"].(string); ok {
-			kind, _ := v["kind"].(string)
-			specs = append(specs, fieldSpec{section: section, kind: kind, path: strings.Trim(path, "/")})
-		}
-		for _, child := range v {
-			specs = collectFieldSpecs(section, child, specs)
-		}
-	case []any:
-		for _, child := range v {
-			specs = collectFieldSpecs(section, child, specs)
-		}
+// appendFieldSpecs appends the field specs of a configuration section.
+func appendFieldSpecs(specs []fieldSpec, section string, fss types.FsSlice) []fieldSpec {
+	for _, fs := range fss {
+		specs = append(specs, fieldSpec{section: section, kind: fs.Kind, path: fieldPath(fs.Path)})
 	}
 	return specs
+}
+
+// fieldPath is a field spec path as Kustomize walks it: split on the slashes
+// not escaped, a leading one dropped, each segment without its sequence hint.
+func fieldPath(path string) string {
+	segments := utils.PathSplitter(path, "/")
+	for i, s := range segments {
+		segments[i] = strings.TrimSuffix(s, "[]")
+	}
+	return strings.Join(segments, "/")
 }
 
 // configurationsKeepIdentity reports whether the transformer configurations

@@ -207,6 +207,24 @@ func rejectCollisions(res *Result) {
 	}
 }
 
+// readFile returns file when the render read it, else "": an origin
+// annotation a transformer or a variable wrote may hold data.
+func (r *Renderer) readFile(file string) string {
+	if _, ok := r.Source(file); ok {
+		return file
+	}
+	return ""
+}
+
+// generatorKind returns kind when it is a built-in generator's, else "": the
+// origin annotation that records it may hold data.
+func generatorKind(kind string) string {
+	if kind == configMapGeneratorID || kind == secretGeneratorID {
+		return kind
+	}
+	return ""
+}
+
 // sharedKind is the kind of an object attributed to a source document or
 // generator entry: one the source declares, which the match compared.
 func sharedKind(d *model.ResolvedHelm) string {
@@ -411,7 +429,7 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 
 	r.attributeSource(res, origin, attr, &doc, g, mode)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
-		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), doc.FileName)
+		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), r.readFile(doc.FileName))
 	}
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
@@ -440,7 +458,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		// namespace comes from the matched entry.
 		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
 		if entry == nil {
-			res.unmapped(UnmappedNoEntry, origin.ConfiguredBy.Kind, doc.FileName)
+			res.unmapped(UnmappedNoEntry, generatorKind(origin.ConfiguredBy.Kind), r.readFile(doc.FileName))
 			entry = &types.GeneratorArgs{}
 		}
 		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
