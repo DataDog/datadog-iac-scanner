@@ -1629,6 +1629,40 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 	}
 }
 
+// TestRenderVarsKeepMapping maps the objects of a root with variables to their
+// documents: a variable writes only where a $(NAME) reference is, on its
+// built-in field specs, none of which is a name. A configuration that adds
+// one may rename, and the objects stay unmapped.
+func TestRenderVarsKeepMapping(t *testing.T) {
+	const all = "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n---\n" +
+		"apiVersion: v1\nkind: Pod\nmetadata:\n  name: $(DB)\nspec:\n  containers:\n    - name: c\n      image: busybox\n" +
+		"      args: [$(DB)]\n"
+	const root = "namePrefix: dev-\nresources:\n  - all.yaml\nvars:\n  - name: DB\n    objref: {kind: Service, name: db, apiVersion: v1}\n"
+	for name, tc := range map[string]struct {
+		kustomization string
+		mapped        bool
+	}{
+		"built-in field specs":          {root, true},
+		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/all.yaml": all,
+				"o/cfg.yaml": "varReference:\n  - path: metadata/name\n    kind: Pod\n"})
+			res, err := render(t, dir, "o")
+			require.NoError(t, err)
+			require.Len(t, res.Documents, 2)
+			for _, d := range res.Documents {
+				if !tc.mapped {
+					require.Negative(t, d.SourceDocumentIndex, d.Kustomize.RenderedName)
+					continue
+				}
+				require.Equal(t, map[string]int{"Service": 0, "Pod": 1}[d.Kustomize.Kind], d.SourceDocumentIndex, d.Kustomize.RenderedName)
+			}
+			require.Equal(t, !tc.mapped, res.MappingFailures > 0)
+		})
+	}
+}
+
 // TestRenderAffixCollisionDisambiguates attributes the documents of a file
 // holding several of their kind under a name prefix: the affix chain names
 // one document per rendered name (app rendered as dev-app, dev-app as
@@ -3765,12 +3799,11 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	})
 
 	t.Run("transformers that write any field", func(t *testing.T) {
-		for name, overlay := range map[string]string{
-			"vars":             "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n",
-			"labels fieldSpec": "labels:\n- pairs: {a: b}\n  fields:\n  - path: spec/template/spec/containers/securityContext\n    create: true\n",
-		} {
-			require.True(t, writersOf(t, with(overlay, nil)).Any, name)
-		}
+		overlay := "labels:\n- pairs: {a: b}\n  fields:\n  - path: spec/template/spec/containers/securityContext\n    create: true\n"
+		require.True(t, writersOf(t, with(overlay, nil)).Any, "labels fieldSpec")
+		// A variable writes at its $(NAME) reference.
+		vars := "vars:\n- name: V\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n"
+		require.False(t, writersOf(t, with(vars, nil)).Any, "vars")
 	})
 	t.Run("build metadata writes labels and annotations", func(t *testing.T) {
 		w := writersOf(t, with("buildMetadata: [managedByLabel]\n", nil))
@@ -4681,6 +4714,24 @@ func TestRenderPatchWrites(t *testing.T) {
 		"a label selector once a transformer changes labels": {
 			files: tree("commonLabels: {tier: web}\npatches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
 				map[string]string{"base/deploy.yaml": labeled}),
+		},
+		// Kustomize fills $(APP) after the patch selected, and skips it.
+		"a label selector on a label a variable fills": {
+			files: tree("vars:\n- name: APP\n  objref: {kind: Deployment, name: web, apiVersion: apps/v1}\n"+
+				"patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(labeled, "{app: web}", "{app: $(APP)}", 1)}),
+		},
+		// Variables resolve across the whole build: one a sibling declares
+		// fills a label here too.
+		"a label selector on a label a sibling's variable fills": {
+			files: tree("", map[string]string{
+				"o/kustomization.yaml": "resources: [../base, ../vars]\n" +
+					"patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n",
+				"vars/kustomization.yaml": "resources: [cm.yaml]\nvars:\n- name: APP\n  objref: {kind: ConfigMap, name: app, apiVersion: v1}\n" +
+					"  fieldref: {fieldpath: data.app}\n",
+				"vars/cm.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  app: web\n",
+				"base/deploy.yaml": strings.Replace(labeled, "{app: web}", "{app: $(APP)}", 1),
+			}),
 		},
 		"a label selector once a patch writes labels": {
 			files: tree("patches:\n- target: {labelSelector: app=web}\n  patch: |-\n    - op: replace\n      path: /spec/replicas\n      value: 2\n"+

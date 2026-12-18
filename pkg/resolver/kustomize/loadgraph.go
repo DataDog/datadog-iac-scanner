@@ -41,7 +41,8 @@ type loadGraph struct {
 	children    map[string][]string
 	// steps counts the entries, kustomization probes and walks taken.
 	steps int
-	// renames is what may rename across the render: see renderRenames.
+	// renames is what may rename across the render, and Metadata when a
+	// variable may fill a label or an annotation: see renderRenames.
 	renames model.KustomizeWriters
 	// configured are the kinds a transformer configuration names a field of:
 	// see configuredKinds.
