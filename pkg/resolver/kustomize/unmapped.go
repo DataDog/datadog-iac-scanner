@@ -85,9 +85,9 @@ func (r *Renderer) onlyOfKind(file, kind string) int {
 }
 
 // keepsKinds reports whether nothing the render read can change the kind of
-// an object: no kustomization sets replacements, variables or transformers
-// beyond what transformersWriters proves, which can write any field, a kind
-// included, no file it read names the patch
+// an object: no kustomization sets replacements or transformers beyond what
+// transformersWriters proves, which can write any field, a kind included, no
+// file it read names the patch
 // option or annotation that lets a strategic merge patch change one, and no
 // JSON patch, inline or read, writes a kind or a whole object.
 func (r *Renderer) keepsKinds(reads []string, loadedDirs map[string][]string) bool {
@@ -103,7 +103,7 @@ func (r *Renderer) keepsKinds(reads []string, loadedDirs map[string][]string) bo
 			continue
 		}
 		k, ok := r.Kustomization(p)
-		if !ok || len(k.Replacements) > 0 || len(k.Vars) > 0 { //nolint:staticcheck // legacy vars still render
+		if !ok || len(k.Replacements) > 0 {
 			return false
 		}
 		if _, ok := r.transformersWriters(kustomizationDirs(p, loadedDirs), k); !ok {
