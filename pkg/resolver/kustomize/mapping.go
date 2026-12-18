@@ -34,6 +34,8 @@ const (
 	opAdd         = "add"
 	opTest        = "test"
 	opMove        = "move"
+	opReplace     = "replace"
+	opRemove      = "remove"
 )
 
 type sourceDoc struct {
