@@ -2174,6 +2174,9 @@ func TestPlan(t *testing.T) {
 		// field specs may write labels into the annotations.
 		"origin": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
 			"annotations: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		// A key named path in the annotations is not a field spec.
+		"path annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {path: metadata}\nfieldSpecs:\n  - path: metadata/annotations\n    create: true\n",
 		"label origin": "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\n" +
 			"labels: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
 		"renaming annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
@@ -2210,6 +2213,9 @@ func TestPlan(t *testing.T) {
 		"replacement": "replacements:\n  - source: {kind: Deployment, fieldPath: metadata.name}\n    targets:\n" +
 			"      - select: {kind: Deployment}\n        fieldPaths: ['metadata.annotations.[config.kubernetes.io/origin]']\n",
 		"configurations": "namePrefix: x\nconfigurations: [c.yaml]\n",
+		// Kustomize refuses a patch whose annotations are not a map.
+		"malformed patch": "patches:\n  - patch: |\n      kind: Deployment\n      metadata:\n        name: web\n" +
+			"        annotations: [bad]\n",
 		// Kubebuilder's: vars substitute inside the annotations' values.
 		"var annotations": "commonAnnotations: {a: b}\nconfigurations: [c.yaml]\n",
 	}
@@ -2231,7 +2237,7 @@ func TestPlan(t *testing.T) {
 		"cycle-a": ReasonPlanSkip,
 		// Only a chart references it, and no render reaches it.
 		"chart-base": ReasonPlanSkip,
-		"tf-builtin": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
+		"tf-builtin": "", "tf-path annotation": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
 		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
 		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
 		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip, "tf-prefix origin": ReasonPlanSkip,

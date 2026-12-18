@@ -476,14 +476,22 @@ func builtinTransformerFiles(dir string, entries []string, read func(string) ([]
 // (see validateImages). Labels count whatever their field specs name, as they
 // may name the annotations, and no field spec may name one of Kustomize's
 // annotations (fieldSpecsWriteKustomizeKeys): a prefix or a namespace written
-// there rewrites the origin.
+// there rewrites the origin. Only its fieldSpecs are field specs; a path key
+// among its annotations or labels is data.
 func validTransformerConfig(c *resource.Resource) bool {
 	content, err := c.AsYAML()
 	if err != nil {
 		return false
 	}
-	if tree, err := c.Map(); err != nil || fieldSpecsWriteKustomizeKeys(tree) {
+	tree, err := c.Map()
+	if err != nil {
 		return false
+	}
+	for key, specs := range tree {
+		// Kustomize decodes keys as JSON does: any case of the name is the field.
+		if strings.EqualFold(key, "fieldSpecs") && fieldSpecsWriteKustomizeKeys(specs) {
+			return false
+		}
 	}
 	var keys []string
 	switch c.GetKind() {

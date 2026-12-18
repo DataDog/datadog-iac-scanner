@@ -135,14 +135,34 @@ func patchWritesKustomizeKeys(content []byte) bool {
 }
 
 // mergePatchWritesKustomizeKeys reports whether strategic merge patches set
-// one of Kustomize's annotations, or do not decode.
+// one of Kustomize's annotations, or do not decode. Metadata or annotations
+// that are not a map count: GetAnnotations panics on them, and the planner
+// runs outside the render's recovery.
 func mergePatchWritesKustomizeKeys(content []byte) bool {
 	patches, err := resourceFactory.SliceFromBytes(content)
 	if err != nil {
 		return true
 	}
 	for _, p := range patches {
-		if slices.ContainsFunc(slices.Collect(maps.Keys(p.GetAnnotations())), kustomizeKey) {
+		m, err := p.Map()
+		if err != nil {
+			return true
+		}
+		var annotations any
+		switch metadata := m[metadataField].(type) {
+		case nil:
+		case map[string]any:
+			annotations = metadata["annotations"]
+		default:
+			return true
+		}
+		switch annotations := annotations.(type) {
+		case nil:
+		case map[string]any:
+			if slices.ContainsFunc(slices.Collect(maps.Keys(annotations)), kustomizeKey) {
+				return true
+			}
+		default:
 			return true
 		}
 	}
