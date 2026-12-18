@@ -17,10 +17,9 @@ import (
 // rather than of a rule author. The functions here rewrite those diagnostics into
 // terms an author can act on.
 //
-// Everything below works from the parsed module or from OPA's own error codes. The one
-// exception is findMissingObjectFieldSeparators: OPA's location for a missing comma
-// between object fields is often wrong (it may highlight `input` on an earlier line),
-// so that case uses a line-structure scan that never inspects string contents.
+// Everything below works from the parsed module or from OPA's own errors, except
+// findMissingObjectFieldSeparators and findUnclosedParentheses: OPA's location for a
+// non-terminated object is often wrong, so those scan the source lines instead.
 
 const (
 	datadogPackage    = "package datadog"

@@ -599,7 +599,7 @@ func updateName(
 	return template
 }
 
-// getIdMap will construct a map with ids with the corresponding lines as keys
+// getIDMap will construct a map with ids with the corresponding lines as keys
 // for use in detector
 func getIDMap(originalData []byte) map[int]interface{} {
 	ids := make(map[int]interface{})

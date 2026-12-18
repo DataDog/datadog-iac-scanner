@@ -218,7 +218,7 @@ func (f fakeScreener) Screen(context.Context, *tfmodules.ParsedModule) error {
 func TestChainResolverScreen(t *testing.T) {
 	ctx := context.Background()
 	mod := &tfmodules.ParsedModule{Name: "network", Source: "registry.example.com/network/aws"}
-	denied := &tfmodules.UnresolvedError{Reason: `module host "registry.example.com" is not in --module-host-allowlist`}
+	denied := &tfmodules.UnresolvedError{Reason: `module host "registry.example.com" is not in --module-allowed-hosts`}
 
 	t.Run("screens a module out only when every resolver rules it out", func(t *testing.T) {
 		err := NewChainResolver(

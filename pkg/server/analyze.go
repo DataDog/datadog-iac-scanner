@@ -293,7 +293,7 @@ func ruleLibraryKey(platform string) (string, error) {
 // Under only-paths that means excluded, not exempt, and an unscanned file is
 // indistinguishable from a clean one in the response. Accepted for now because
 // it needs a filter that no longer matches an out-of-workspace file against the
-// config of a workspace it does not belong to. Tracked in K9CODESEC-4940.
+// config of a workspace it does not belong to.
 func validateFilePath(p string) error {
 	if p == "" {
 		return errors.New("empty file path")

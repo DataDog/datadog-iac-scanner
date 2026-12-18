@@ -18,7 +18,7 @@ import (
 
 // Failure codes for module resolution telemetry. The set is intentionally
 // bounded: consumers turn these into metric tags, so raw error strings must
-// never be used. Keep in sync with the taxonomy in K9CODESEC-5303.
+// never be used.
 const (
 	FailureTimeout         = "timeout"
 	FailureBudgetExceeded  = "budget_exceeded"
@@ -65,11 +65,8 @@ var failureSubstrings = []struct {
 	code  string
 	match []string
 }{
-	// "allowlist" alone: every host-policy denial names --module-host-allowlist.
-	// Do not also match "destination" — DNS/connection failures for allowed
-	// hosts are wrapped as "resolving HTTP destination host ..." and must
-	// fall through to the network rule.
-	{FailureAllowlistDenied, []string{"allowlist"}},
+	// Every host-policy denial names the flag; not "destination", which also wraps network errors.
+	{FailureAllowlistDenied, []string{"--module-allowed-hosts"}},
 	{FailureTimeout, []string{"deadline", "timeout"}},
 	{FailureNotFound, []string{"http 404", "no versions published", "no parseable versions"}},
 	{FailureNetwork, []string{"no such host", "connection refused", "connection reset", "eof", "dial"}},

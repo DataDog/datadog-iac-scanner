@@ -39,7 +39,7 @@ const (
 
 var ghactionsLang = sitter.NewLanguage(ghactions.Language())
 
-// ParseExpression parses a GitHub Actions expression and returns structured information
+// parseExpression parses a GitHub Actions expression and returns structured information
 func parseExpression(ctx context.Context, expr ExpressionMatch) *ParsedExpression {
 	contextLogger := logger.FromContext(ctx)
 	result := &ParsedExpression{

@@ -51,7 +51,7 @@ func TestGoGetterConfigAppliesAllowlistToRegistryClient(t *testing.T) {
 		"https://example.com",
 	)
 
-	if err == nil || !strings.Contains(err.Error(), "not in --module-host-allowlist") {
+	if err == nil || !strings.Contains(err.Error(), "not in --module-allowed-hosts") {
 		t.Fatalf("expected registry client to use resolver allowlist, got %v", err)
 	}
 }

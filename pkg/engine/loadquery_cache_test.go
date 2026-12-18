@@ -97,7 +97,7 @@ func TestBuildMergedInputData_PropagatesLibraryErrors(t *testing.T) {
 	}
 }
 
-// TestLoadQuery_CacheGate is the core of the --use-rules-cache wiring: with the
+// TestLoadQuery_CacheGate is the core of the --x-use-rules-cache wiring: with the
 // cache disabled, two loads of the same query must compile fresh each time; with
 // it enabled, the second load must return the cached pointer.
 func TestLoadQuery_CacheGate(t *testing.T) {

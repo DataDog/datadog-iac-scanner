@@ -19,9 +19,8 @@ const customRuleFileName = "query.rego"
 // RegoValidationError is a single diagnostic about a custom rule. Every diagnostic means
 // the rule is broken, so there is no severity to carry.
 //
-// Messages and locations come straight from OPA or Regal and are never rewritten: those
-// tools already produce accurate diagnostics, and second-guessing them by inspecting
-// source text drifts out of sync with the language.
+// Diagnostics start as OPA or Regal report them; rego_messages.go rewrites some of them
+// for rule authors.
 type RegoValidationError struct {
 	Code      string `json:"code"`
 	Message   string `json:"message"`

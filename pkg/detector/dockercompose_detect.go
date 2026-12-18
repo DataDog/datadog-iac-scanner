@@ -12,7 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
-// dockerComposeDetectLine resolves compose findings structurally from the
+// DockerComposeDetectLine resolves compose findings structurally from the
 // document's _dd_lines first: text matching walks the file lines in order and
 // misattributes values merged in from sibling files (e.g. an image inherited
 // via extends). Text matching stays as the fallback for other YAML platforms

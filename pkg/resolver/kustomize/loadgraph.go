@@ -47,7 +47,7 @@ type loadGraph struct {
 	// listed are the files and directories each kustomization's entries name,
 	// and entryOf maps every kustomization and file the walk reaches past the
 	// root's entries to the only root entry, as written, it is reached
-	// through, or severalEntries.
+	// through, or to an entryRef with several set.
 	listed  map[string][]string
 	entryOf map[string]entryRef
 	// rootListed indexes listed[rootKust], once needed; see rootLists.

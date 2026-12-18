@@ -120,7 +120,7 @@ func scanSARIF(t *testing.T, testPath string, queriesPaths []string, workers int
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
 	_, err := executeScan(ctx, params)
 	require.NoError(t, err)
-	sarif, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+	sarif, err := os.ReadFile(filepath.Join(params.OutputPath, "datadog-iac-scanner-result.sarif"))
 	require.NoError(t, err)
 	return sarif
 }

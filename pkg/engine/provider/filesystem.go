@@ -116,7 +116,7 @@ func (s *FileSystemSourceProvider) ChartFilter() *PathFilter {
 	return s.chartFilter
 }
 
-// AddExcluded add new excluded files to the File System Source Provider
+// addExcluded add new excluded files to the File System Source Provider
 // Hold a mutex before calling this function
 func (s *FileSystemSourceProvider) addExcluded(ctx context.Context, excludePaths []string) error {
 	contextLogger := logger.FromContext(ctx)

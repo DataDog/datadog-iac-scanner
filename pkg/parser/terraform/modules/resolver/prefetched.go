@@ -486,7 +486,7 @@ func (m *Manifest) validate(ctx context.Context) error {
 	return nil
 }
 
-// PrefetchedResolver resolves modules from a --modules-manifest.
+// PrefetchedResolver resolves modules from a --terraform-modules-manifest.
 type PrefetchedResolver struct {
 	manifest *Manifest
 }
