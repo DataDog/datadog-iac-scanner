@@ -2,15 +2,20 @@ package kustomize
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/builtins" //nolint:staticcheck // the builtin plugins' own config decoding
 	"sigs.k8s.io/kustomize/api/filters/imagetag"
+	"sigs.k8s.io/kustomize/api/konfig"
+	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/resid"
+	kyamlutils "sigs.k8s.io/kustomize/kyaml/utils"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -76,6 +81,11 @@ func (w *patchWriter) level(path string, k *types.Kustomization, overlay bool) {
 // reported on the entry that wrote it, as one a patch writes is reported on
 // the patch. What is not followed stays among the object's writers.
 func (w *patchWriter) transformers() chainFollowed {
+	// A transformers entry runs after its kustomization's fields and may write
+	// what an entry did: no entry is the last writer.
+	if slices.ContainsFunc(w.levels, func(at chainLevel) bool { return len(at.k.Transformers) > 0 }) {
+		return chainFollowed{}
+	}
 	// The patches' nodes alone, which an entry's write must not overlap.
 	patched := &model.KustomizePatches{Nodes: slices.Clone(w.out.Nodes), Reordered: w.out.Reordered}
 	return chainFollowed{replicas: w.replicas(), images: w.images(patched), metadata: w.metadata(patched)}
@@ -520,4 +530,97 @@ func splitImage(image string) (name, tag, digest string) {
 		return image[:i], image[i:], digest
 	}
 	return image, "", digest
+}
+
+// transformersWriters returns what the transformers entries of k, loaded from
+// dirs, may write in an object, under the flag of the kustomization field
+// each configuration stands for: labels and annotations as Metadata, an image
+// tag as Images, a replica count as Replicas. ok is false when one may write
+// anything else, a name, a namespace or a kind included: a prefix, suffix or
+// namespace configuration, a field spec its flag does not cover, an
+// annotation of Kustomize's own, or a file the render did not read. The
+// writes are not followed to an entry (see transformers).
+func (r *Renderer) transformersWriters(dirs []string, k *types.Kustomization) (model.KustomizeWriters, bool) {
+	var w model.KustomizeWriters
+	for _, entry := range k.Transformers {
+		for _, dir := range dirs {
+			path := filepath.Join(dir, filepath.FromSlash(entry))
+			if canonical, ok := r.Canonical(path); ok {
+				path = canonical
+			}
+			content, ok := r.Source(path)
+			if !ok {
+				return w, false
+			}
+			configs, err := resourceFactory.SliceFromBytes(content)
+			if err != nil {
+				return w, false
+			}
+			for _, c := range configs {
+				cw, ok := configWriters(c)
+				if !ok {
+					return w, false
+				}
+				w.Images, w.Replicas, w.Metadata = w.Images || cw.Images, w.Replicas || cw.Replicas, w.Metadata || cw.Metadata
+			}
+		}
+	}
+	return w, true
+}
+
+// configWriters returns what a builtin transformer configuration writes,
+// decoded by the transformer's own Config, which reads nothing else.
+func configWriters(c *resource.Resource) (model.KustomizeWriters, bool) {
+	content, err := c.AsYAML()
+	if err != nil {
+		return model.KustomizeWriters{}, false
+	}
+	var flag model.KustomizeWriters
+	var specs types.FsSlice
+	var writes bool
+	switch c.GetKind() {
+	case "LabelTransformer":
+		p := &builtins.LabelTransformerPlugin{}
+		err = p.Config(nil, content)
+		flag.Metadata, specs, writes = true, p.FieldSpecs, len(p.Labels) > 0
+	case "AnnotationsTransformer":
+		p := &builtins.AnnotationsTransformerPlugin{}
+		err = p.Config(nil, content)
+		// Kustomize's own annotations may rename or hash the object.
+		for key := range p.Annotations {
+			if strings.HasPrefix(key, konfig.ConfigAnnoDomain+"/") {
+				return model.KustomizeWriters{}, false
+			}
+		}
+		flag.Metadata, specs, writes = true, p.FieldSpecs, len(p.Annotations) > 0
+	case "ImageTagTransformer":
+		p := &builtins.ImageTagTransformerPlugin{}
+		err = p.Config(nil, content)
+		// Every container image is written, whatever the field specs.
+		flag.Images, specs, writes = true, p.FieldSpecs, true
+	case "ReplicaCountTransformer":
+		p := &builtins.ReplicaCountTransformerPlugin{}
+		err = p.Config(nil, content)
+		flag.Replicas, specs, writes = true, p.FieldSpecs, len(p.FieldSpecs) > 0
+	default:
+		return model.KustomizeWriters{}, false
+	}
+	if err != nil {
+		return model.KustomizeWriters{}, false
+	}
+	if !writes {
+		return model.KustomizeWriters{}, true
+	}
+	for _, spec := range specs {
+		// The field spec's path, split as Kustomize's field spec filter does;
+		// its flag must cover it, and so everything below it.
+		var path model.SourcePath
+		for _, key := range kyamlutils.PathSplitter(spec.Path, "/") {
+			path = append(path, model.PathSegment{Key: strings.TrimSuffix(key, "[]")})
+		}
+		if len(path) == 0 || !flag.MayWrite(path) {
+			return model.KustomizeWriters{}, false
+		}
+	}
+	return flag, true
 }

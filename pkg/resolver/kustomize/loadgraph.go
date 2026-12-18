@@ -43,6 +43,9 @@ type loadGraph struct {
 	steps int
 	// renames is what may rename across the render: see renderRenames.
 	renames model.KustomizeWriters
+	// loadedDirs are the directories each kustomization was loaded from (see
+	// Result.LoadedDirs), which its transformers entries are relative to.
+	loadedDirs map[string][]string
 	// listed are the files and directories each kustomization's entries name,
 	// and entryOf maps every kustomization and file the walk reaches past the
 	// root's entries to the only root entry, as written, it is reached

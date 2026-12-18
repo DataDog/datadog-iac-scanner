@@ -5911,3 +5911,41 @@ func TestRenderHelmChartsIgnoredLink(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 1)
 }
+
+// TestRenderBuiltinTransformerWriters maps an object under a builtin
+// transformer configuration by the flag of the field it stands for: labels
+// and annotations, images, replicas. One that may rename, or write a field its
+// flag does not cover, may write anything.
+func TestRenderBuiltinTransformerWriters(t *testing.T) {
+	const head = "apiVersion: builtin\nmetadata:\n  name: t\n"
+	for name, tc := range map[string]struct {
+		config, kustomization string
+		want                  model.KustomizeWriters
+	}{
+		"labels": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n    create: true\n" +
+			"  - path: spec/template/metadata/labels\n    kind: Deployment\n", "", model.KustomizeWriters{Metadata: true}},
+		"labels, none":            {"kind: LabelTransformer\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{}},
+		"labels elsewhere":        {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: spec/strategy\n    create: true\n", "", model.KustomizeWriters{Any: true}},
+		"annotation of Kustomize": {"kind: AnnotationsTransformer\nannotations: {internal.config.kubernetes.io/previousNames: x}\nfieldSpecs:\n  - path: metadata/annotations\n", "", model.KustomizeWriters{Any: true}},
+		"image tag":               {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\n", "", model.KustomizeWriters{Images: true}},
+		"replicas":                {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/replicas\n", "", model.KustomizeWriters{Replicas: true}},
+		"replicas elsewhere":      {"kind: ReplicaCountTransformer\nreplica: {name: web, count: 3}\nfieldSpecs:\n  - path: spec/paused\n", "", model.KustomizeWriters{Any: true}},
+		// The labels entry set the value too, but is not the last writer.
+		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
+			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},
+		"prefix": {"kind: PrefixTransformer\nprefix: x-\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{Any: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := objectOf(t, map[string]string{
+				"o/kustomization.yaml": "resources:\n  - deploy.yaml\ntransformers:\n  - t.yaml\n" + tc.kustomization,
+				"o/t.yaml":             head + tc.config, "o/deploy.yaml": deployment,
+			}, "Deployment")
+			if tc.want.Any {
+				require.True(t, a.Writers.Any)
+				return
+			}
+			require.Equal(t, tc.want, a.Writers)
+			require.Empty(t, a.Patches.Nodes, "no entry is followed under a transformer")
+		})
+	}
+}

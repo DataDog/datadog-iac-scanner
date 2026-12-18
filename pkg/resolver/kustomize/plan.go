@@ -435,9 +435,9 @@ var builtinTransformerKinds = map[string]bool{
 // them, all configure a kind of builtinTransformerKinds under the builtin
 // apiVersion: Kustomize runs those statically linked, and refuses any other
 // kind under the disabled plugin config (see run). A directory, a missing
-// file or one that does not decode is refused. Mapping takes the writes of
-// any transformer as unproven: the render's names and every field fall back
-// (renameMode, kustomizationWriters).
+// file or one that does not decode is refused. Mapping proves what the label,
+// annotation, image tag and replica count kinds write (transformersWriters);
+// the renaming kinds leave the render's names and fields unproven.
 func builtinTransformerFiles(dir string, entries []string, read func(string) ([]byte, error)) bool {
 	for _, entry := range entries {
 		content, err := read(filepath.Join(dir, filepath.FromSlash(entry)))
