@@ -69,7 +69,14 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		}
 		stats.rendered++
 		for _, u := range res.Unmapped {
-			contextLogger.Debug().Str("root", rel).Str("reason", u.Reason).Msg("Kustomize object not mapped to its source")
+			event := contextLogger.Debug().Str("root", rel).Str("reason", u.Reason)
+			if u.Kind != "" {
+				event = event.Str("kind", u.Kind)
+			}
+			if u.File != "" {
+				event = event.Str("file", renderRootPath(repo, u.File))
+			}
+			event.Msg("Kustomize object not mapped to its source")
 		}
 		setCallSiteCommands(ctx, k8s[0], renderer, res.Documents)
 		setPatchSources(ctx, k8s[0], res.Documents, listed, settings.Scope, maxResolverDepth,

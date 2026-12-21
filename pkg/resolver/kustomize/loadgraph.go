@@ -44,6 +44,12 @@ type loadGraph struct {
 	// renames is what may rename across the render, and Metadata when a
 	// variable may fill a label or an annotation: see renderRenames.
 	renames model.KustomizeWriters
+	// configured are the kinds a transformer configuration names a field of:
+	// see configuredKinds.
+	configured map[string]bool
+	// ambiguousGenerators reports generator entries renameMode could not
+	// prove unambiguous.
+	ambiguousGenerators bool
 	// loadedDirs are the directories each kustomization was loaded from (see
 	// Result.LoadedDirs), which its transformers entries are relative to.
 	loadedDirs map[string][]string

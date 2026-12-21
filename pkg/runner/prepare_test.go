@@ -1263,7 +1263,8 @@ func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
 }
 
 // TestKustomizeLogsUnmappedObjects: each object not mapped to its source
-// document gets a debug line with why, never its kind, name or namespace,
+// document gets a debug line with why and its source file, and its kind only
+// when the source declares it: never a name, a namespace or a rendered kind,
 // which may come from data.
 func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 	unmappedLines := func(files map[string]string) ([]map[string]any, string) {
@@ -1277,16 +1278,22 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 		}
 		return got, logs.String()
 	}
-	line := func(reason string) map[string]any {
-		return map[string]any{"level": "debug", "root": "app", "reason": reason,
+	line := func(reason, kind, file string) map[string]any {
+		l := map[string]any{"level": "debug", "root": "app", "reason": reason, "file": file,
 			"message": "Kustomize object not mapped to its source"}
+		if kind != "" {
+			l["kind"] = kind
+		}
+		return l
 	}
 	got, _ := unmappedLines(map[string]string{
 		"app/kustomization.yaml": "namespace: prod\nresources: [list.yaml]\n",
 		"app/list.yaml": "apiVersion: v1\nkind: ConfigMapList\nitems:\n- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: one\n" +
 			"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: two\n",
 	})
-	require.Equal(t, []map[string]any{line("no_source_document"), line("no_source_document")}, got)
+	// The list declares no ConfigMap document.
+	listed := line("no_source_document", "", "app/list.yaml")
+	require.Equal(t, []map[string]any{listed, listed}, got)
 
 	// A replacement copies a value into a kind and a name.
 	got, logs := unmappedLines(map[string]string{
@@ -1295,7 +1302,22 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name, kind]\n",
 		"app/deploy.yaml": kustomizeDeployment,
 	})
-	require.ElementsMatch(t, []map[string]any{line("no_source_document"), line("generator_entry_not_matched")}, got)
+	require.ElementsMatch(t, []map[string]any{line("no_source_document", "", "app/deploy.yaml"),
+		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
+	require.NotContains(t, logs, "CANARY")
+
+	// A replacement copies a value into the origin annotation.
+	got, logs = unmappedLines(map[string]string{
+		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n" +
+			"  literals: ['P=path: CANARY.yaml']\n  options: {disableNameSuffixHash: true}\n" +
+			"replacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P}\n" +
+			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: ['metadata.annotations.[config.kubernetes.io/origin]']\n",
+		"app/deploy.yaml": kustomizeDeployment,
+	})
+	noFile := line("no_source_document", "", "")
+	delete(noFile, "file")
+	require.ElementsMatch(t, []map[string]any{noFile,
+		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
 	require.NotContains(t, logs, "CANARY")
 }
 
