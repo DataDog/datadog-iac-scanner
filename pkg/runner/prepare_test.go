@@ -1306,7 +1306,8 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
 	require.NotContains(t, logs, "CANARY")
 
-	// A replacement copies a value into the origin annotation.
+	// A replacement that writes the origin annotation gets its root refused
+	// before rendering, so nothing is mapped and the files are scanned raw.
 	got, logs = unmappedLines(map[string]string{
 		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n" +
 			"  literals: ['P=path: CANARY.yaml']\n  options: {disableNameSuffixHash: true}\n" +
@@ -1314,10 +1315,8 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: ['metadata.annotations.[config.kubernetes.io/origin]']\n",
 		"app/deploy.yaml": kustomizeDeployment,
 	})
-	noFile := line("no_source_document", "", "")
-	delete(noFile, "file")
-	require.ElementsMatch(t, []map[string]any{noFile,
-		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
+	require.Empty(t, got)
+	require.Contains(t, logs, "Kustomize root 'app' not rendered: plan_skip")
 	require.NotContains(t, logs, "CANARY")
 }
 
