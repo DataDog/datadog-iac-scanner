@@ -359,7 +359,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		}
 		k, refs, refused := decodeKustomizationForPlan(content)
 		if k != nil {
-			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read)
+			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read) || writesKustomizeKeys(dir, k, read)
 			files = append(files, plannedKustomization{
 				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
 			})
@@ -429,8 +429,8 @@ func runsPlugins(k *types.Kustomization) bool {
 // hashes names no generator entry accounts for.
 var builtinTransformerKinds = map[string]bool{
 	annotationsTransformerKind: true, imageTagTransformerKind: true, labelTransformerKind: true,
-	"NamespaceTransformer": true, "PrefixSuffixTransformer": true, "PrefixTransformer": true,
-	"SuffixTransformer": true, "ReplicaCountTransformer": true,
+	namespaceTransformerKind: true, prefixSuffixTransformerKind: true, prefixTransformerKind: true,
+	suffixTransformerKind: true, replicaCountTransformerKind: true,
 }
 
 // The builtin transformer kinds whose writes mapping proves.
@@ -438,6 +438,15 @@ const (
 	annotationsTransformerKind = "AnnotationsTransformer"
 	imageTagTransformerKind    = "ImageTagTransformer"
 	labelTransformerKind       = "LabelTransformer"
+)
+
+// The other builtin transformer kinds a transformers entry may configure.
+const (
+	namespaceTransformerKind    = "NamespaceTransformer"
+	prefixSuffixTransformerKind = "PrefixSuffixTransformer"
+	prefixTransformerKind       = "PrefixTransformer"
+	suffixTransformerKind       = "SuffixTransformer"
+	replicaCountTransformerKind = "ReplicaCountTransformer"
 )
 
 // builtinTransformerFiles reports whether every transformers entry of the
@@ -474,30 +483,65 @@ func builtinTransformerFiles(dir string, entries []string, read func(string) ([]
 // Kustomize's (kustomizeKey), which could rename the object or point its
 // origin at another file, and has no image tag name that is not a pattern
 // (see validateImages). Labels count whatever their field specs name, as they
-// may name the annotations.
+// may name the annotations, and no field spec may name one of Kustomize's
+// annotations (fieldSpecWritesKustomizeKeys): a prefix or a namespace written
+// there rewrites the origin.
 func validTransformerConfig(c *resource.Resource) bool {
 	content, err := c.AsYAML()
 	if err != nil {
 		return false
 	}
-	var keys []string
-	switch c.GetKind() {
+	specs, keys, err := transformerConfig(c.GetKind(), content)
+	return err == nil && !slices.ContainsFunc(keys, kustomizeKey) &&
+		!slices.ContainsFunc(specs, func(spec types.FieldSpec) bool { return fieldSpecWritesKustomizeKeys(spec.Path) })
+}
+
+// transformerConfig decodes a builtin transformer configuration with the
+// transformer's own Config, and returns its field specs and the labels or
+// annotations it adds. Kustomize runs a PrefixSuffixTransformer as a prefix
+// and a suffix transformer configured from the same bytes.
+func transformerConfig(kind string, content []byte) ([]types.FieldSpec, []string, error) {
+	switch kind {
 	case labelTransformerKind:
 		p := &builtins.LabelTransformerPlugin{}
-		err = p.Config(nil, content)
-		keys = slices.Collect(maps.Keys(p.Labels))
+		err := p.Config(nil, content)
+		return p.FieldSpecs, slices.Collect(maps.Keys(p.Labels)), err
 	case annotationsTransformerKind:
 		p := &builtins.AnnotationsTransformerPlugin{}
-		err = p.Config(nil, content)
-		keys = slices.Collect(maps.Keys(p.Annotations))
+		err := p.Config(nil, content)
+		return p.FieldSpecs, slices.Collect(maps.Keys(p.Annotations)), err
 	case imageTagTransformerKind:
 		p := &builtins.ImageTagTransformerPlugin{}
-		err = p.Config(nil, content)
-		if err == nil && validImageName(p.ImageTag.Name) != nil {
-			return false
+		err := p.Config(nil, content)
+		if err == nil {
+			err = validImageName(p.ImageTag.Name)
 		}
+		return p.FieldSpecs, nil, err
+	case namespaceTransformerKind:
+		p := &builtins.NamespaceTransformerPlugin{}
+		err := p.Config(nil, content)
+		return p.FieldSpecs, nil, err
+	case replicaCountTransformerKind:
+		p := &builtins.ReplicaCountTransformerPlugin{}
+		err := p.Config(nil, content)
+		return p.FieldSpecs, nil, err
+	case prefixTransformerKind:
+		p := &builtins.PrefixTransformerPlugin{}
+		err := p.Config(nil, content)
+		return p.FieldSpecs, nil, err
+	case suffixTransformerKind:
+		p := &builtins.SuffixTransformerPlugin{}
+		err := p.Config(nil, content)
+		return p.FieldSpecs, nil, err
+	case prefixSuffixTransformerKind:
+		prefix, _, err := transformerConfig(prefixTransformerKind, content)
+		if err != nil {
+			return nil, nil, err
+		}
+		suffix, _, err := transformerConfig(suffixTransformerKind, content)
+		return slices.Concat(prefix, suffix), nil, err
 	}
-	return err == nil && !slices.ContainsFunc(keys, kustomizeKey)
+	return nil, nil, errRefused
 }
 
 // kustomizeKey reports whether an annotation is one Kustomize or kyaml reads

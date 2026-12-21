@@ -592,7 +592,7 @@ func configWriters(c *resource.Resource) (model.KustomizeWriters, bool) {
 		err = p.Config(nil, content)
 		// Every container image is written, whatever the field specs.
 		flag.Images, specs, writes = true, p.FieldSpecs, true
-	case "ReplicaCountTransformer":
+	case replicaCountTransformerKind:
 		p := &builtins.ReplicaCountTransformerPlugin{}
 		err = p.Config(nil, content)
 		flag.Replicas, specs, writes = true, p.FieldSpecs, len(p.FieldSpecs) > 0

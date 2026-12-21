@@ -827,7 +827,7 @@ func (n *nodeWriter) operation(op jsonpatch.Operation, node *yaml.Node) bool {
 		n.add(steps[:len(steps)-1], model.PatchOpaque, 0)
 	}
 	switch kind {
-	case opAdd, "replace":
+	case opAdd, opReplace:
 		value := mappingValue(node, "value")
 		if value == nil {
 			return false
@@ -836,7 +836,7 @@ func (n *nodeWriter) operation(op jsonpatch.Operation, node *yaml.Node) bool {
 		if kind == opAdd {
 			n.reordersParent(steps)
 		}
-	case "remove", "copy":
+	case opRemove, "copy":
 		n.removes(steps)
 	case opMove:
 		from, err := op.From()
