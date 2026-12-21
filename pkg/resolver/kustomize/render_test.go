@@ -2196,6 +2196,16 @@ func TestPlan(t *testing.T) {
 	files["tf-prefix origin/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
 	files["tf-prefix origin/t.yaml"] = "apiVersion: builtin\nkind: PrefixTransformer\nmetadata:\n  name: p\nprefix: x\n" +
 		"fieldSpecs:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n"
+	// A field spec item with a key that is not a string still applies its path.
+	files["tf-prefix origin key/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
+	files["tf-prefix origin key/t.yaml"] = "apiVersion: builtin\nkind: PrefixTransformer\nmetadata:\n  name: p\nprefix: x\n" +
+		"fieldSpecs:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n    1: x\n"
+	// The origin holds the entry as written, which a var then rewrites.
+	files["origin-var entry/kustomization.yaml"] = "resources:\n  - ../base\n  - $(D).yaml\n"
+	files["origin-var entry/$(D).yaml"] = deployment
+	// A CRD schema adds field specs, which may name the origin.
+	files["origin-crds/kustomization.yaml"] = "resources:\n  - ../base\ncrds:\n  - schema.json\n"
+	files["origin-crds/schema.json"] = "{}\n"
 	// Each kustomization field that can set the origin after Kustomize loaded
 	// the object, which then names a decoy file.
 	forged := "{config.kubernetes.io/origin: 'path: decoy.yaml'}"
@@ -2242,6 +2252,7 @@ func TestPlan(t *testing.T) {
 		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
 		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip, "tf-prefix origin": ReasonPlanSkip,
 		"origin-var annotations": "", "origin-json patch annotations": "",
+		"tf-prefix origin key": ReasonPlanSkip, "origin-var entry": ReasonPlanSkip, "origin-crds": ReasonPlanSkip,
 	}
 	for name := range origins {
 		if name != "var annotations" && name != "json patch annotations" {

@@ -23,12 +23,20 @@ import (
 // name. Mapping reads the origin as the object's source file, and the
 // suppressions of that file apply to the object, so such a root is left to the
 // raw scan. A file that does not exist fails the render instead; one that does
-// not decode may write anything. Vars substitute values only, in fields that
-// already hold a reference, and varReference field specs are configurations.
+// not decode may write anything. Vars substitute their references in the
+// fields varReference names, the annotations among them by default, and the
+// origin holds a resources or components entry as written: an entry that may
+// reference a var may point the origin anywhere.
 func writesKustomizeKeys(dir string, k *types.Kustomization, read func(string) ([]byte, error)) bool {
 	in := kustomizationInputs{dir: dir, read: read}
-	return slices.ContainsFunc(addedKeys(k), kustomizeKey) || in.patchesWrite(k) || in.replacementsWrite(k) ||
-		in.configurationsWrite(k)
+	return slices.ContainsFunc(addedKeys(k), kustomizeKey) || slices.ContainsFunc(slices.Concat(k.Resources, k.Components), referencesVar) ||
+		in.patchesWrite(k) || in.replacementsWrite(k) || in.configurationsWrite(k)
+}
+
+// referencesVar reports whether a kustomization entry holds the start of a
+// var reference, $(NAME). FixKustomization has moved bases into resources.
+func referencesVar(entry string) bool {
+	return strings.Contains(entry, "$(")
 }
 
 // kustomizationInputs reads the files a kustomization in dir names.
@@ -248,14 +256,8 @@ func fieldSpecsWriteKustomizeKeys(v any) bool {
 	switch v := v.(type) {
 	case map[string]any:
 		for key, child := range v {
-			if path, ok := child.(string); ok && strings.EqualFold(key, "path") {
-				tokens := kyamlutils.PathSplitter(path, "/")
-				for i := range tokens {
-					tokens[i] = strings.TrimSuffix(tokens[i], "[]")
-				}
-				if writesKustomizeAnnotation(tokens, true) {
-					return true
-				}
+			if path, ok := child.(string); ok && strings.EqualFold(key, "path") && fieldSpecWritesKustomizeKeys(path) {
+				return true
 			}
 			if fieldSpecsWriteKustomizeKeys(child) {
 				return true
@@ -265,6 +267,17 @@ func fieldSpecsWriteKustomizeKeys(v any) bool {
 		return slices.ContainsFunc(v, fieldSpecsWriteKustomizeKeys)
 	}
 	return false
+}
+
+// fieldSpecWritesKustomizeKeys reports whether a field spec path, split as
+// Kustomize splits it, is the object, its metadata or one of Kustomize's
+// annotations (see fieldSpecsWriteKustomizeKeys).
+func fieldSpecWritesKustomizeKeys(path string) bool {
+	tokens := kyamlutils.PathSplitter(path, "/")
+	for i := range tokens {
+		tokens[i] = strings.TrimSuffix(tokens[i], "[]")
+	}
+	return writesKustomizeAnnotation(tokens, true)
 }
 
 // writesKustomizeAnnotation reports whether a field path, as tokens, is the
