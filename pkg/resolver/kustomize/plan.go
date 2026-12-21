@@ -491,16 +491,16 @@ func validTransformerConfig(c *resource.Resource) bool {
 	if err != nil {
 		return false
 	}
-	specs, keys, err := transformerConfig(c.GetKind(), content)
+	specs, keys, err := transformerFieldSpecs(c.GetKind(), content)
 	return err == nil && !slices.ContainsFunc(keys, kustomizeKey) &&
 		!slices.ContainsFunc(specs, func(spec types.FieldSpec) bool { return fieldSpecWritesKustomizeKeys(spec.Path) })
 }
 
-// transformerConfig decodes a builtin transformer configuration with the
+// transformerFieldSpecs decodes a builtin transformer configuration with the
 // transformer's own Config, and returns its field specs and the labels or
 // annotations it adds. Kustomize runs a PrefixSuffixTransformer as a prefix
 // and a suffix transformer configured from the same bytes.
-func transformerConfig(kind string, content []byte) ([]types.FieldSpec, []string, error) {
+func transformerFieldSpecs(kind string, content []byte) ([]types.FieldSpec, []string, error) {
 	switch kind {
 	case labelTransformerKind:
 		p := &builtins.LabelTransformerPlugin{}
@@ -534,11 +534,11 @@ func transformerConfig(kind string, content []byte) ([]types.FieldSpec, []string
 		err := p.Config(nil, content)
 		return p.FieldSpecs, nil, err
 	case prefixSuffixTransformerKind:
-		prefix, _, err := transformerConfig(prefixTransformerKind, content)
+		prefix, _, err := transformerFieldSpecs(prefixTransformerKind, content)
 		if err != nil {
 			return nil, nil, err
 		}
-		suffix, _, err := transformerConfig(suffixTransformerKind, content)
+		suffix, _, err := transformerFieldSpecs(suffixTransformerKind, content)
 		return slices.Concat(prefix, suffix), nil, err
 	}
 	return nil, nil, errRefused
