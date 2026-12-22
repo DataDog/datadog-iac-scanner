@@ -2163,7 +2163,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"replaced/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
 			"replaced/kustomization.yaml": "resources:\n  - all.yaml\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
+				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
 		// A replacement may rename or rewrite anything, so no name or kind proves which document
 		// the object came from: the finding is reported at the root entry that loads the file
@@ -2197,7 +2197,7 @@ func Test_E2EKustomize(t *testing.T) {
 		got = scanKustomizeDetected(t, with(map[string]string{
 			"overlays/replaced/kustomization.yaml": "resources:\n  - ../../base\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
+				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
 		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/replaced/kustomization.yaml", line: 2}, "base/all.yaml:1"}}, got)
 	})
