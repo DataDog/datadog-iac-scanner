@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/resid"
-	kyamlutils "sigs.k8s.io/kustomize/kyaml/utils"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -605,16 +604,30 @@ func configWriters(c *resource.Resource) (model.KustomizeWriters, bool) {
 	if !writes {
 		return model.KustomizeWriters{}, true
 	}
+	written := flag
 	for _, spec := range specs {
-		// The field spec's path, split as Kustomize's field spec filter does;
-		// its flag must cover it, and so everything below it.
-		var path model.SourcePath
-		for _, key := range kyamlutils.PathSplitter(spec.Path, "/") {
-			path = append(path, model.PathSegment{Key: strings.TrimSuffix(key, "[]")})
-		}
-		if len(path) == 0 || !flag.MayWrite(path) {
+		w, ok := specWriters(flag, fieldSegments(spec.Path))
+		if !ok {
 			return model.KustomizeWriters{}, false
 		}
+		written = orWriters(written, w)
 	}
+	return written, true
+}
+
+// specWriters returns what the transformer of flag writes at a field spec
+// path, split as Kustomize's field spec filter splits it (fieldSegments): flag
+// when it covers the path, and so everything below it, with Metadata when the
+// path runs through labels, annotations or selectors, which patches select
+// objects by.
+func specWriters(flag model.KustomizeWriters, segments []string) (model.KustomizeWriters, bool) {
+	path := make(model.SourcePath, 0, len(segments))
+	for _, key := range segments {
+		path = append(path, model.PathSegment{Key: key})
+	}
+	if len(path) == 0 || !flag.MayWrite(path) {
+		return model.KustomizeWriters{}, false
+	}
+	flag.Metadata = flag.Metadata || model.KustomizeWriters{Metadata: true}.MayWrite(path)
 	return flag, true
 }

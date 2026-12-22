@@ -6076,6 +6076,9 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
 			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},
 		"prefix": {"kind: PrefixTransformer\nprefix: x-\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{Any: true}},
+		// A label an image is written to may change what patches select.
+		"image tag in a label": {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\nfieldSpecs:\n  - path: metadata/labels/image\n",
+			"", model.KustomizeWriters{Images: true, Metadata: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := objectOf(t, map[string]string{
