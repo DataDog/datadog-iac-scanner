@@ -1569,8 +1569,9 @@ func TestRenderAffixSameKind(t *testing.T) {
 // can change a kind, else at the root entry that loads the file, never on the
 // file's first line, which is another object's.
 func TestRenderUnmappedObjectDocument(t *testing.T) {
-	// A configuration naming a name as a field may rename.
-	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n        kind: Deployment\n"
+	// A configuration naming a name as a field of every kind may rename
+	// anything.
+	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n"
 	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
 	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
 	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
@@ -1666,7 +1667,7 @@ func TestRenderLabelsAsAnnotationsUnmapped(t *testing.T) {
 // TestRenderVarsKeepMapping maps the objects of a root with variables to their
 // documents: a variable writes only where a $(NAME) reference is, on its
 // built-in field specs, none of which is a name. A configuration that adds
-// one may rename, and the objects stay unmapped.
+// one may rename the objects of its kind, which stay unmapped, and no other.
 func TestRenderVarsKeepMapping(t *testing.T) {
 	const all = "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n---\n" +
 		"apiVersion: v1\nkind: Pod\nmetadata:\n  name: $(DB)\nspec:\n  containers:\n    - name: c\n      image: busybox\n" +
@@ -1674,12 +1675,13 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 	const root = "namePrefix: dev-\nresources:\n  - all.yaml\nvars:\n  - name: DB\n    objref: {kind: Service, name: db, apiVersion: v1}\n"
 	for name, tc := range map[string]struct {
 		kustomization string
-		mapped        bool
+		// unmapped is the kind left unmapped, if any.
+		unmapped string
 	}{
-		"built-in field specs":          {root, true},
-		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", false},
+		"built-in field specs":          {root, ""},
+		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", "Pod"},
 		// Kustomize matches keys in any case and drops a sequence hint.
-		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", false},
+		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", "Pod"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/all.yaml": all,
@@ -1689,13 +1691,13 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, res.Documents, 2)
 			for _, d := range res.Documents {
-				if !tc.mapped {
+				if d.Kustomize.Kind == tc.unmapped {
 					require.Negative(t, d.SourceDocumentIndex, d.Kustomize.RenderedName)
 					continue
 				}
 				require.Equal(t, map[string]int{"Service": 0, "Pod": 1}[d.Kustomize.Kind], d.SourceDocumentIndex, d.Kustomize.RenderedName)
 			}
-			require.Equal(t, !tc.mapped, res.MappingFailures > 0)
+			require.Equal(t, tc.unmapped != "", res.MappingFailures > 0)
 		})
 	}
 }
@@ -1878,7 +1880,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode, ambiguous := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
+	if mode, ambiguous, _ := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
 		generatedMode(mode, ambiguous, false, "ConfigMap") == renameNone {
 		t.Fatal("a merging generator proved no renaming of what generators make")
 	}
@@ -1901,7 +1903,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if mode, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
+	if mode, _, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
 		t.Fatal("a symlinked kustomization with an affix proved no renaming")
 	}
 }
@@ -3779,6 +3781,21 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 	t.Run("replacements", func(t *testing.T) {
 		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
 		require.True(t, w.Any)
+		// One that writes no identity writes its field paths, at no line, in
+		// the objects of the kinds it selects.
+		a := deploymentOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n"+
+			"  - select: {kind: Deployment}\n    fieldPaths:\n    - spec.template.spec.containers.[name=c].image\n"+
+			"  - select: {kind: Service}\n    fieldPaths:\n    - spec.selector.app\n", nil))
+		require.Equal(t, model.KustomizeWriters{Names: true}, a.Writers)
+		require.Equal(t, []string{"spec.template.spec.containers.[*].image opaque o/kustomization.yaml:0 overlay"}, patchedNodes(a))
+		// Any container's image may be written, no container's other fields.
+		container := func(key string) model.KustomizePatchVerdict {
+			v, _ := a.Patches.Locate([]model.KustomizePatchStep{{Key: "spec"}, {Key: "template"}, {Key: "spec"}, {Key: "containers"},
+				{Kind: model.PatchIndex}, {Key: key}})
+			return v
+		}
+		require.Equal(t, model.PatchUnknown, container("image"))
+		require.Equal(t, model.PatchUntouched, container("resources"))
 	})
 	t.Run("component", func(t *testing.T) {
 		// A component writes in its parent's objects what its own fields

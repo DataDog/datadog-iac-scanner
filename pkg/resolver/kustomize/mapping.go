@@ -84,13 +84,18 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
 	}
-	mode, ambiguous := r.renameMode(res.Reads, res.LoadedDirs)
+	mode, ambiguous, renamed := r.renameMode(res.Reads, res.LoadedDirs)
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	g.ambiguousGenerators = ambiguous
 	g.loadedDirs = res.LoadedDirs
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
-	renames, err := r.renderRenames(g, res, generatedMode(mode, ambiguous, true, ""), expired)
+	// What refers to a renamed object may be renamed in any object.
+	renderMode := mode
+	if len(renamed) > 0 {
+		renderMode = renameAny
+	}
+	renames, err := r.renderRenames(g, res, generatedMode(renderMode, ambiguous, true, ""), expired)
 	if err != nil {
 		return err
 	}
@@ -100,7 +105,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
 		}
-		doc, ok := r.mapResource(res, rs, g, mode)
+		doc, ok := r.mapResource(res, rs, g, kindMode(mode, renamed, rs.GetKind()))
 		if !ok {
 			return &RenderError{Reason: ReasonRenderError}
 		}
@@ -275,8 +280,12 @@ var affixSkipped = map[string]bool{"CustomResourceDefinition": true, "APIService
 // its decoded entry whatever the target file is named, and one named as a
 // kustomization without an entry is unproven. ambiguous reports generator
 // entries that are not unambiguous (generatorEntries), which leaves no mode
-// for what generators make or merge into (see generatedMode).
-func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (mode renameMode, ambiguous bool) {
+// for what generators make or merge into (see generatedMode). A transformer
+// configuration that renames only objects of the kinds its field specs name
+// leaves mode to the others: renamed holds those kinds, which renameAny
+// applies to (see kindMode).
+func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (mode renameMode, ambiguous bool,
+	renamed map[string]bool) {
 	mode = renameNone
 	var gens generatorEntries
 	for _, p := range reads {
@@ -290,17 +299,56 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 		if ok && !gens.add(k) {
 			ambiguous = true
 		}
-		switch {
-		case !ok:
-			return renameAny, true
-		case !r.renames(kustomizationDirs(p, loadedDirs), k, nil):
-		case !r.renames(kustomizationDirs(p, loadedDirs), k, affixFields) && k.Kind != types.ComponentKind:
-			mode = renameAffix
-		default:
-			return renameAny, ambiguous
+		if !ok {
+			return renameAny, true, nil
+		}
+		dirs := kustomizationDirs(p, loadedDirs)
+		m := r.kustomizationMode(dirs, k, nil)
+		if m == renameAny {
+			kinds, ok := r.configurationRenames(dirs, k)
+			if !ok || kinds[""] {
+				return renameAny, ambiguous, nil
+			}
+			if m = r.kustomizationMode(dirs, k, map[string]bool{configurationsField: true}); m == renameAny {
+				return renameAny, ambiguous, nil
+			}
+			if renamed == nil {
+				renamed = map[string]bool{}
+			}
+			for kind := range kinds {
+				renamed[kind] = true
+			}
+		}
+		mode = min(mode, m)
+	}
+	return mode, ambiguous, renamed
+}
+
+// kustomizationMode is how far k, loaded from dirs, can rename, the fields of
+// also aside.
+func (r *Renderer) kustomizationMode(dirs []string, k *types.Kustomization, also map[string]bool) renameMode {
+	affixes := map[string]bool{}
+	for _, fields := range []map[string]bool{affixFields, also} {
+		for f := range fields {
+			affixes[f] = true
 		}
 	}
-	return mode, ambiguous
+	switch {
+	case !r.renames(dirs, k, also):
+		return renameNone
+	case !r.renames(dirs, k, affixes) && k.Kind != types.ComponentKind:
+		return renameAffix
+	}
+	return renameAny
+}
+
+// kindMode is how far the render can rename an object of kind, given what
+// renameMode returned.
+func kindMode(mode renameMode, renamed map[string]bool, kind string) renameMode {
+	if renamed[kind] {
+		return renameAny
+	}
+	return mode
 }
 
 // generatorKinds are the kinds of the objects Kustomize's generators make, and
@@ -744,8 +792,8 @@ func (r *Renderer) resourceFiles(g *loadGraph, res *Result) []string {
 // configure patches write none; the field transformers write what their name
 // suggests. Any other field that is set may write any field, including one
 // added to the schema later, so a transformer this does not know of fails
-// toward the object's start. Patches write any field too, unless
-// patchesApart: then what they write is followed apart.
+// toward the object's start. Patches and replacements write any field too,
+// unless patchesApart: then what they write is followed apart.
 func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.KustomizeWriters {
 	w := model.KustomizeWriters{
 		Images:   len(k.Images) > 0 || len(k.ImageTags) > 0, //nolint:staticcheck // legacy imageTags
@@ -769,7 +817,9 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	rest.Transformers = nil
 	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
 	if patchesApart {
+		// Replacements are followed with the patches (see patchWriter.replacements).
 		rest.Patches, rest.PatchesStrategicMerge, rest.PatchesJson6902 = nil, nil, nil //nolint:staticcheck // legacy patch fields
+		rest.Replacements = nil
 	}
 	// A variable writes its value in place of a $(NAME) reference, at the line
 	// that holds it.

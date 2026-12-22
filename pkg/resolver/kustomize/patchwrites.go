@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/fieldmeta"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
+	kyamlutils "sigs.k8s.io/kustomize/kyaml/utils"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -293,10 +294,13 @@ func uniqueName(list []any, index int) string {
 	return name
 }
 
-// kustomization records the patches of k, loaded from dir as path, and
-// applies its renames to obj, the object of kind in the target, between its
-// patches and its legacy JSON 6902 patches, as Kustomize does.
+// kustomization records the patches and replacements of k, loaded from dir
+// as path, and applies its renames to obj, the object of kind in the target,
+// between its patches and its legacy JSON 6902 patches, as Kustomize does.
 func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, overlay bool, obj *resource.Resource, kind string) bool {
+	if !w.replacements(dir, path, k, overlay, obj) {
+		return false
+	}
 	if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 		return renameAs(obj, k, kind)
 	}
@@ -326,6 +330,69 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ov
 		}
 	}
 	return true
+}
+
+// replacements records what the replacements of k may write in obj: every
+// field path of a target that may select it, at no line, since the value
+// comes from another field. Kustomize applies them last, after k's other
+// transformers, to the objects whose group, version and kind the target
+// selects; its name, namespace, labels and annotations are not read here, so
+// a target that does not select the object by them still counts. In a
+// chain whose patches are followed, no replacement writes an identity (see
+// replacementsKeepIdentity).
+func (w *patchWriter) replacements(dir, path string, k *types.Kustomization, overlay bool, obj *resource.Resource) bool {
+	for i := range k.Replacements {
+		replacements, ok := w.r.replacements(dir, &k.Replacements[i])
+		if !ok {
+			return false
+		}
+		for j := range replacements {
+			for _, target := range replacements[j].Targets {
+				if target == nil {
+					return false
+				}
+				if target.Select != nil {
+					if sr, err := types.NewSelectorRegex(target.Select); err == nil && !sr.MatchGvk(obj.GetGvk()) {
+						continue
+					}
+				}
+				fieldPaths := target.FieldPaths
+				if len(fieldPaths) == 0 {
+					fieldPaths = []string{types.DefaultReplacementFieldPath}
+				}
+				w.group++
+				for _, fieldPath := range fieldPaths {
+					steps := replacementSteps(fieldPath)
+					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+						Path: steps, Kind: model.PatchOpaque, Group: w.group, File: w.named(path), Overlay: overlay,
+					})
+					// A patch above may have selected the object by labels it wrote.
+					w.metadataWritten = w.metadataWritten || model.Overlaps(steps, labelSteps) || model.Overlaps(steps, annotationSteps)
+				}
+			}
+		}
+	}
+	return true
+}
+
+var (
+	labelSteps      = []model.KustomizePatchStep{{Key: metadataField}, {Key: "labels"}}
+	annotationSteps = []model.KustomizePatchStep{{Key: metadataField}, {Key: "annotations"}}
+)
+
+// replacementSteps reads a replacement field path as Kustomize splits it: a
+// key, or a list element picked by a [field=value] selector, a position or
+// the * wildcard, which may pick any element or, for *, any key.
+func replacementSteps(fieldPath string) []model.KustomizePatchStep {
+	parts := kyamlutils.SmarterPathSplitter(fieldPath, ".")
+	steps := make([]model.KustomizePatchStep, len(parts))
+	for i, part := range parts {
+		steps[i] = model.KustomizePatchStep{Kind: model.PatchKey, Key: part}
+		if kyaml.IsListIndex(part) || kyaml.IsIdxNumber(part) || kyaml.IsWildcard(part) {
+			steps[i] = model.KustomizePatchStep{Kind: model.PatchAnyElement}
+		}
+	}
+	return steps
 }
 
 // patch records a patches entry, read as PatchTransformer reads it: a
