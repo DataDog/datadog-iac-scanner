@@ -136,9 +136,11 @@ func (c Confined) linksBack(name, canonical string) bool {
 	return false
 }
 
-// isWithin reports whether p is root or lies below it.
+// isWithin reports whether p is root or lies below it. A root that ends in a
+// separator (the filesystem root) is not given a second one.
 func isWithin(root, p string) bool {
-	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+	sep := string(filepath.Separator)
+	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, sep)+sep)
 }
 
 // CanonicalPath returns the symlink-free form of abs, an absolute clean path.

@@ -21,6 +21,9 @@ import (
 // directory loader does, unless it leads out of that root.
 func loadChart(ctx context.Context, fsys vfs.FS, dir string) (*chart.Chart, error) {
 	if vfs.IsDisk(fsys) {
+		// The walk compares each directory to those above it within dir, so dir
+		// must name the chart itself, not "." or another relative spelling.
+		dir = vfs.AbsOrClean(fsys, dir)
 		root, _ := vfs.ReadRoot(ctx, fsys, dir)
 		fsys = vfs.Confined{Base: fsys, Within: vfs.ConfineTo(ctx, fsys, root), Dir: dir}
 	}

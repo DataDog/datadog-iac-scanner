@@ -15,6 +15,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
+	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -974,6 +975,12 @@ func TestHelm_Resolve_ConfinesChartLinks(t *testing.T) {
 	}
 	require.Len(t, rendered, 1)
 	require.Contains(t, rendered[0], "name: inside")
+
+	// A chart named by a relative path is not its own ancestor.
+	t.Chdir(chartDir)
+	ch, err := loadChart(context.Background(), vfs.DiskFS{}, ".")
+	require.NoError(t, err)
+	require.Len(t, ch.Templates, 1)
 }
 
 // A chart that fails after it is loaded reports what it is rendered as, so its
