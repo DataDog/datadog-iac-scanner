@@ -538,7 +538,7 @@ func splitImage(image string) (name, tag, digest string) {
 // anything else, a name, a namespace or a kind included: a prefix, suffix or
 // namespace configuration, a field spec its flag does not cover, or a file
 // the render did not read. The planner refuses labels and annotations that
-// steer identity (validTransformerConfig). The writes are not followed to an
+// steer identity (transformerConfigRefusal). The writes are not followed to an
 // entry (see transformers).
 func (r *Renderer) transformersWriters(dirs []string, k *types.Kustomization) (model.KustomizeWriters, bool) {
 	var w model.KustomizeWriters

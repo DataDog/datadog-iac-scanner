@@ -168,7 +168,12 @@ func (a *adapter) inflateChart(c *types.HelmChart, dir, chartHome, namespace str
 	lookup, _, info, ok := a.statAt(filepath.Join(home, c.Name))
 	if !ok || !info.IsDir() {
 		// Kustomize would pull the chart: with a helm binary, from a repository.
-		a.refuse(ReasonValidation)
+		// Without one there is nothing to pull: the chart is missing.
+		if c.Repo != "" {
+			a.refuse(ReasonRemote)
+		} else {
+			a.refuse(ReasonMissingFile)
+		}
 		return nil, errRefused
 	}
 	values, err := a.chartValues(c, dir, home)

@@ -1,6 +1,7 @@
 package kustomize
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,9 +20,33 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// The codes of PlannedRoot.SkipDetail: what the planner refused, never what
+// the input holds.
+const (
+	skipRemoteResource          = "remote_resource"
+	skipNonLocalPath            = "non_local_path"
+	skipPlugin                  = "plugin"
+	skipCRDs                    = "crds"
+	skipOpenAPI                 = "openapi"
+	skipHelmChart               = "unsupported_helm_chart"
+	skipImageName               = "invalid_image_name"
+	skipUnsupportedTransformer  = "unsupported_transformer"
+	skipReservedKeyWrite        = "reserved_key_write"
+	skipVarInResourcePath       = "var_in_resource_path"
+	skipInvalidKustomization    = "invalid_kustomization"
+	skipUnreadableKustomization = "unreadable_kustomization"
+	skipMultipleKustomizations  = "multiple_kustomization_files"
+	skipNoKustomization         = "no_kustomization"
+	skipCycle                   = "cycle"
+	// skipUnreached: only a chart or a cycle references the directory, so no
+	// render reaches it.
+	skipUnreached = "unreached"
+)
+
 type plannedKustomization struct {
-	k       *types.Kustomization
-	refused bool
+	k *types.Kustomization
+	// refusal is why the render refuses k (a skip* code), empty when it does not.
+	refusal string
 	// refs are the entries k loads as files, as written. Its dependencies are
 	// the local graph edges, which for a k that could not be decoded for
 	// rendering come from decodePlanDependencies.
@@ -114,6 +139,9 @@ type PlannedRoot struct {
 	Dir string
 	// Skip is the reason the root is not rendered, empty when it is.
 	Skip string
+	// SkipDetail is, for a ReasonPlanSkip, the fixed code of what the planner
+	// refused (a skip* constant): never a name, path or value of the input.
+	SkipDetail string
 	// Closure maps each kustomization directory the root reaches to the
 	// affixes applied to resources loaded there.
 	Closure map[string]Affixes
@@ -306,7 +334,7 @@ func planUnreached(ctx context.Context, known map[string]bool, display map[strin
 			return nil, err
 		}
 		root := planRoot(node, display[node], kusts, canonical, visited)
-		root.Skip = ReasonPlanSkip
+		root.Skip, root.SkipDetail = ReasonPlanSkip, cmp.Or(root.SkipDetail, skipUnreached)
 		out = append(out, root)
 	}
 	return out, nil
@@ -335,8 +363,8 @@ func planRoot(dir, display string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool), visited map[string]bool) PlannedRoot {
 	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
 		Fragments: map[string]struct{}{}, Undecoded: map[string]struct{}{}}
-	if !planClosure(dir, kusts, canonical, &root, visited) {
-		root.Skip = ReasonPlanSkip
+	if refusal := planClosure(dir, kusts, canonical, &root, visited); refusal != "" {
+		root.Skip, root.SkipDetail = ReasonPlanSkip, refusal
 	}
 	return root
 }
@@ -345,7 +373,7 @@ func planRoot(dir, display string, kusts map[string]plannedKustomization,
 // be read, or whose edges cannot be decoded, leaves the node with unknown
 // edges; it never fails the plan.
 func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKustomization {
-	unknown := plannedKustomization{refused: true, found: true}
+	unknown := plannedKustomization{refusal: skipUnreadableKustomization, found: true}
 	var files []plannedKustomization
 	for _, n := range KustomizationFileNames {
 		content, err := read(filepath.Join(dir, n))
@@ -357,17 +385,22 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 			}
 			continue
 		}
-		k, refs, refused := decodeKustomizationForPlan(content)
+		k, refs, refusal := decodeKustomizationForPlan(content)
 		if k != nil {
-			refused = refused || !builtinTransformerFiles(dir, k.Transformers, read) || writesKustomizeKeys(dir, k, read)
+			if refusal == "" {
+				refusal = transformerFilesRefusal(dir, k.Transformers, read)
+			}
+			if refusal == "" {
+				refusal = kustomizeKeysRefusal(dir, k, read)
+			}
 			files = append(files, plannedKustomization{
-				k: k, refused: refused, refs: refs, edgesKnown: true, found: true,
+				k: k, refusal: refusal, refs: refs, edgesKnown: true, found: true,
 			})
 			continue
 		}
 		dependencies, ok := decodePlanDependencies(content)
 		if !ok {
-			return unknown
+			return plannedKustomization{refusal: skipInvalidKustomization, found: true}
 		}
 		// Its fragments come from a lenient decoding of the whole file, and only
 		// keep files in the raw scan: none when that fails.
@@ -376,16 +409,16 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 			lenientRefs.fragments = refsOf(lenient).fragments
 		}
 		files = append(files, plannedKustomization{
-			refused: true, refs: lenientRefs, edgesKnown: true, found: true,
+			refusal: skipInvalidKustomization, refs: lenientRefs, edgesKnown: true, found: true,
 		})
 	}
 	switch len(files) {
 	case 0:
-		return plannedKustomization{refused: true, edgesKnown: true}
+		return plannedKustomization{refusal: skipNoKustomization, edgesKnown: true}
 	case 1:
 		return files[0]
 	}
-	combined := plannedKustomization{refused: true, edgesKnown: true, found: true}
+	combined := plannedKustomization{refusal: skipMultipleKustomizations, edgesKnown: true, found: true}
 	for _, file := range files {
 		combined.refs.dependencies = append(combined.refs.dependencies, file.refs.dependencies...)
 		combined.refs.fragments = append(combined.refs.fragments, file.refs.fragments...)
@@ -414,7 +447,7 @@ func decodePlanLenient(content []byte) (*types.Kustomization, bool) {
 // runsPlugins reports whether k runs generators, validators or inline
 // transformers: their configurations can load any file and make objects of it.
 // A transformers entry that is a file is a fragment, which the planner admits
-// only when it configures builtin transformers (builtinTransformerFiles). Helm
+// only when it configures builtin transformers (transformerFilesRefusal). Helm
 // charts are not plugins here: the renderer inflates them itself (see inflate).
 func runsPlugins(k *types.Kustomization) bool {
 	// Kustomize reads a transformers entry as inline configuration when it
@@ -449,51 +482,63 @@ const (
 	replicaCountTransformerKind = "ReplicaCountTransformer"
 )
 
-// builtinTransformerFiles reports whether every transformers entry of the
+// transformerFilesRefusal checks that every transformers entry of the
 // kustomization in dir is a file whose documents, decoded as Kustomize decodes
 // them, all configure a kind of builtinTransformerKinds under the builtin
 // apiVersion: Kustomize runs those statically linked, and refuses any other
 // kind under the disabled plugin config (see run). A directory, a missing
 // file or one that does not decode is refused, as is a configuration Kustomize
-// cannot run safely (validTransformerConfig). Mapping proves what the label,
+// cannot run safely (transformerConfigRefusal). Mapping proves what the label,
 // annotation, image tag and replica count kinds write (transformersWriters);
-// the renaming kinds leave the render's names and fields unproven.
-func builtinTransformerFiles(dir string, entries []string, read func(string) ([]byte, error)) bool {
+// the renaming kinds leave the render's names and fields unproven. It returns
+// skipUnsupportedTransformer, or skipReservedKeyWrite for a configuration that
+// writes one of Kustomize's keys, when it refuses an entry, and empty otherwise.
+func transformerFilesRefusal(dir string, entries []string, read func(string) ([]byte, error)) string {
 	for _, entry := range entries {
 		content, err := read(filepath.Join(dir, filepath.FromSlash(entry)))
 		if err != nil {
-			return false
+			return skipUnsupportedTransformer
 		}
 		configs, err := resourceFactory.SliceFromBytes(content)
 		if err != nil || len(configs) == 0 {
-			return false
+			return skipUnsupportedTransformer
 		}
 		for _, c := range configs {
-			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] ||
-				!validTransformerConfig(c) {
-				return false
+			if c.GetApiVersion() != konfig.BuiltinPluginApiVersion || !builtinTransformerKinds[c.GetKind()] {
+				return skipUnsupportedTransformer
+			}
+			if refusal := transformerConfigRefusal(c); refusal != "" {
+				return refusal
 			}
 		}
 	}
-	return true
+	return ""
 }
 
-// validTransformerConfig reports whether a builtin transformer configuration,
+// transformerConfigRefusal checks that a builtin transformer configuration,
 // decoded by the transformer's own Config, writes no label or annotation of
 // Kustomize's (kustomizeKey), which could rename the object or point its
 // origin at another file, and has no image tag name that is not a pattern
 // (see validateImages). Labels count whatever their field specs name, as they
 // may name the annotations, and no field spec may name one of Kustomize's
 // annotations (fieldSpecWritesKustomizeKeys): a prefix or a namespace written
-// there rewrites the origin.
-func validTransformerConfig(c *resource.Resource) bool {
+// there rewrites the origin. It returns skipUnsupportedTransformer for a
+// configuration that does not decode, skipReservedKeyWrite for one that writes
+// a key of Kustomize's, and empty otherwise.
+func transformerConfigRefusal(c *resource.Resource) string {
 	content, err := c.AsYAML()
 	if err != nil {
-		return false
+		return skipUnsupportedTransformer
 	}
 	specs, keys, err := transformerFieldSpecs(c.GetKind(), content)
-	return err == nil && !slices.ContainsFunc(keys, kustomizeKey) &&
-		!slices.ContainsFunc(specs, func(spec types.FieldSpec) bool { return fieldSpecWritesKustomizeKeys(spec.Path) })
+	switch {
+	case err != nil:
+		return skipUnsupportedTransformer
+	case slices.ContainsFunc(keys, kustomizeKey) ||
+		slices.ContainsFunc(specs, func(spec types.FieldSpec) bool { return fieldSpecWritesKustomizeKeys(spec.Path) }):
+		return skipReservedKeyWrite
+	}
+	return ""
 }
 
 // transformerFieldSpecs decodes a builtin transformer configuration with the
@@ -621,27 +666,27 @@ func localFiles(dir string, entries []string, canonical func(string) (string, bo
 
 // planClosure records the directories dir reaches with their affixes,
 // visiting each directory once so a converging graph costs nodes plus edges,
-// not once per path. It reports false on a refused kustomization, one with
-// unknown edges, or a cycle.
+// not once per path. It returns why the closure cannot render, the refusal of
+// a kustomization or skipCycle, and empty when it can.
 // A directory reached through several chains, or below one, is marked
 // MultiChain with empty affixes: the affixes are path-dependent and unknown,
 // so attribution must fail closed instead of using one arbitrary chain.
 func planClosure(dir string, kusts map[string]plannedKustomization,
-	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) bool {
+	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) string {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
 		closure: root.Closure, files: root.Files, fragments: root.Fragments, undecoded: root.Undecoded, steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
-	valid := planner.walk(dir, Affixes{})
+	refusal := planner.walk(dir, Affixes{})
 	for d := range planner.state {
 		visited[d] = true
 	}
-	if !valid {
-		return false
+	if refusal != "" {
+		return refusal
 	}
 	planner.markMultiChain(dir)
-	return true
+	return ""
 }
 
 type closurePlanner struct {
@@ -657,12 +702,14 @@ type closurePlanner struct {
 	edges     map[string][]string
 }
 
-func (p *closurePlanner) walk(dir string, outer Affixes) bool {
+// walk returns the first refusal met below dir, the closure's own first, and
+// empty when there is none.
+func (p *closurePlanner) walk(dir string, outer Affixes) string {
 	switch p.state[dir] {
 	case 1:
-		return false
+		return skipCycle
 	case 2:
-		return true
+		return ""
 	}
 	*p.steps++
 	node := p.kusts[dir]
@@ -680,20 +727,23 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	for _, fragment := range localFiles(dir, node.refs.fragments, p.canonical) {
 		p.fragments[fragment] = struct{}{}
 	}
-	valid := !node.refused && node.k != nil && node.edgesKnown
+	refusal := node.refusal
+	if refusal == "" && (node.k == nil || !node.edgesKnown) {
+		refusal = skipInvalidKustomization
+	}
 	for _, child := range kids {
 		if _, reachable := p.kusts[child]; !reachable {
 			p.files[child] = struct{}{}
 			continue
 		}
 		p.edges[dir] = append(p.edges[dir], child)
-		if !p.walk(child, affixes) {
-			valid = false
+		if childRefusal := p.walk(child, affixes); refusal == "" {
+			refusal = childRefusal
 		}
 	}
 	p.state[dir] = 2
 	p.postorder = append(p.postorder, dir)
-	return valid
+	return refusal
 }
 
 func (p *closurePlanner) markMultiChain(root string) {

@@ -44,18 +44,18 @@ func TestKustomizationFieldsClassified(t *testing.T) {
 }
 
 func TestValidatePatchesStrategicMerge(t *testing.T) {
-	for entry, want := range map[string]bool{
-		"{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}, spec: {replicas: 3}}":   true,
-		"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n": true,
-		"patch.yaml":                    true,
-		"../base/patch.yaml":            true,
-		"/etc/passwd":                   false,
-		"https://example.invalid/p.yml": false,
-		"github.com/org/repo/p.yaml":    false,
+	for entry, want := range map[string]string{
+		"{apiVersion: apps/v1, kind: Deployment, metadata: {name: web}, spec: {replicas: 3}}":   "",
+		"apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n": "",
+		"patch.yaml":                    "",
+		"../base/patch.yaml":            "",
+		"/etc/passwd":                   skipNonLocalPath,
+		"https://example.invalid/p.yml": skipRemoteResource,
+		"github.com/org/repo/p.yaml":    skipRemoteResource,
 	} {
 		k := &types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{types.PatchStrategicMerge(entry)}} //nolint:staticcheck // legacy field under test
-		if got := validatePaths(k, refsOf(k)) == nil; got != want {
-			t.Errorf("%q: accepted %v", entry, got)
+		if got := validatePaths(k, refsOf(k)); got != want {
+			t.Errorf("%q: refusal %q", entry, got)
 		}
 	}
 }
@@ -70,7 +70,7 @@ func TestSingleLineInlinePatchRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoded, err := decodeKustomization([]byte(k))
-	if err != nil || validateKustomization(decoded, refsOf(decoded)) != nil {
+	if err != nil || validateKustomization(decoded, refsOf(decoded)) != "" {
 		t.Fatalf("refused: %v", err)
 	}
 	m, err := krusty.MakeKustomizer(krusty.MakeDefaultOptions()).Run(fs, "/app")

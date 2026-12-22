@@ -303,7 +303,7 @@ func TestRenderRefusals(t *testing.T) {
 			"b/kustomization.yaml": "resources:\n  - https://example.invalid/x.yaml\n",
 		}, ReasonValidation},
 		"openapi":  {map[string]string{"o/kustomization.yaml": "openapi:\n  path: schema.json\n"}, ReasonValidation},
-		"helm":     {map[string]string{"o/kustomization.yaml": "helmCharts:\n  - name: x\n"}, ReasonValidation},
+		"helm":     {map[string]string{"o/kustomization.yaml": "helmCharts:\n  - name: x\n"}, ReasonMissingFile},
 		"plugin":   {map[string]string{"o/kustomization.yaml": "generators:\n  - gen.yaml\n"}, ReasonValidation},
 		"absolute": {map[string]string{"o/kustomization.yaml": "resources:\n  - /etc/passwd\n"}, ReasonValidation},
 		// Kustomize would match images with a nil pattern: a hardware fault.
@@ -2265,28 +2265,32 @@ func TestPlan(t *testing.T) {
 	files["origin-configurations/c.yaml"] = "namePrefix:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n"
 	files["origin-var annotations/c.yaml"] = "varReference:\n  - kind: Deployment\n    path: metadata/annotations\n"
 	dir, roots := planTree(t, files, "chart")
+	// Each skipped root names what the planner refused.
 	got := map[string]string{}
 	for _, r := range roots {
 		rel, _ := filepath.Rel(dir, r.Dir)
-		got[filepath.ToSlash(rel)] = r.Skip
+		require.Equal(t, r.SkipDetail != "", r.Skip == ReasonPlanSkip, rel)
+		got[filepath.ToSlash(rel)] = r.SkipDetail
 	}
 	want := map[string]string{
-		"overlays/staging": "", "overlays/prod": "", "lone": "", "remote": ReasonPlanSkip, "selfcycle": ReasonPlanSkip,
+		"overlays/staging": "", "overlays/prod": "", "lone": "", "remote": skipRemoteResource, "selfcycle": skipCycle,
 		// A cycle nothing else references is planned once, from its first
 		// member, so that it is left to the raw scan.
-		"cycle-a": ReasonPlanSkip,
+		"cycle-a": skipCycle,
 		// Only a chart references it, and no render reaches it.
-		"chart-base": ReasonPlanSkip,
-		"tf-builtin": "", "tf-path annotation": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
-		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
-		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
-		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip, "tf-prefix origin": ReasonPlanSkip,
+		"chart-base": skipUnreached,
+		"tf-builtin": "", "tf-path annotation": "", "tf-plugin": skipUnsupportedTransformer,
+		"tf-generator": skipUnsupportedTransformer, "tf-loads": skipUnsupportedTransformer,
+		"tf-mixed": skipUnsupportedTransformer, "tf-inline": skipPlugin, "tf-dir": skipUnsupportedTransformer,
+		"tf-missing": skipUnsupportedTransformer, "tf-remote": skipRemoteResource, "tf-origin": skipReservedKeyWrite,
+		"tf-label origin": skipReservedKeyWrite, "tf-renaming annotation": skipReservedKeyWrite,
+		"tf-image pattern": skipUnsupportedTransformer, "tf-prefix origin": skipReservedKeyWrite,
 		"origin-var annotations": "", "origin-json patch annotations": "",
-		"tf-prefix origin key": ReasonPlanSkip, "origin-var entry": ReasonPlanSkip, "origin-crds": ReasonPlanSkip,
+		"tf-prefix origin key": skipUnsupportedTransformer, "origin-var entry": skipVarInResourcePath, "origin-crds": skipCRDs,
 	}
 	for name := range origins {
 		if name != "var annotations" && name != "json patch annotations" {
-			want["origin-"+name] = ReasonPlanSkip
+			want["origin-"+name] = skipReservedKeyWrite
 		}
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -5764,8 +5768,9 @@ func TestRenderHelmChartsFailClosed(t *testing.T) {
 		files  map[string]string
 		reason string
 	}{
-		"chart not vendored": {noChart("helmCharts:\n  - name: web\n    repo: https://example.invalid/charts\n    version: 1.0.0\n"), ReasonValidation},
-		"chart only at its home, not where a versioned pull goes": {helmTree("helmCharts:\n  - name: web\n    version: 1.0.0\n    repo: https://example.invalid/charts\n", nil), ReasonValidation},
+		"chart not vendored": {noChart("helmCharts:\n  - name: web\n    repo: https://example.invalid/charts\n    version: 1.0.0\n"), ReasonRemote},
+		"chart only at its home, not where a versioned pull goes": {helmTree("helmCharts:\n  - name: web\n    version: 1.0.0\n    repo: https://example.invalid/charts\n", nil), ReasonRemote},
+		"chart missing, no repository to pull from":               {noChart("helmCharts:\n  - name: web\n"), ReasonMissingFile},
 		"name template":                   {helmTree("helmCharts:\n  - name: web\n    nameTemplate: \"{{ randAlphaNum 5 }}\"\n", nil), ReasonValidation},
 		"name is a path":                  {helmTree("helmCharts:\n  - name: ../web\n", nil), ReasonValidation},
 		"unknown merge":                   {helmTree("helmCharts:\n  - name: web\n    valuesMerge: sideways\n", nil), ReasonValidation},

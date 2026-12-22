@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// writesKustomizeKeys reports whether k, loaded from dir, may write one of
+// kustomizeKeysRefusal reports whether k, loaded from dir, may write one of
 // Kustomize's annotations (kustomizeKey) on an object after Kustomize loaded
 // it. Kustomize sets the origin of an object it reads from a file over
 // whatever the file says, but a generator keeps the origin its options set,
@@ -26,11 +26,18 @@ import (
 // not decode may write anything. Vars substitute their references in the
 // fields varReference names, the annotations among them by default, and the
 // origin holds a resources or components entry as written: an entry that may
-// reference a var may point the origin anywhere.
-func writesKustomizeKeys(dir string, k *types.Kustomization, read func(string) ([]byte, error)) bool {
+// reference a var may point the origin anywhere. It returns why
+// (skipVarInResourcePath or skipReservedKeyWrite), empty when k writes none.
+func kustomizeKeysRefusal(dir string, k *types.Kustomization, read func(string) ([]byte, error)) string {
+	if slices.ContainsFunc(slices.Concat(k.Resources, k.Components), referencesVar) {
+		return skipVarInResourcePath
+	}
 	in := kustomizationInputs{dir: dir, read: read}
-	return slices.ContainsFunc(addedKeys(k), kustomizeKey) || slices.ContainsFunc(slices.Concat(k.Resources, k.Components), referencesVar) ||
-		in.patchesWrite(k) || in.replacementsWrite(k) || in.configurationsWrite(k)
+	if slices.ContainsFunc(addedKeys(k), kustomizeKey) || in.patchesWrite(k) || in.replacementsWrite(k) ||
+		in.configurationsWrite(k) {
+		return skipReservedKeyWrite
+	}
+	return ""
 }
 
 // referencesVar reports whether a kustomization entry holds the start of a
@@ -250,7 +257,7 @@ func replacementWritesKustomizeKeys(rep types.Replacement) bool {
 // Kustomize splits it, is the object, its metadata or one of Kustomize's
 // annotations. Its annotations are a map, which a transformer writing a value
 // replaces or refuses, and to which the label and annotation transformers add
-// their keys, which addedKeys and validTransformerConfig check. Any key named
+// their keys, which addedKeys and transformerConfigRefusal check. Any key named
 // path counts, in any case, as Kustomize decodes keys.
 func fieldSpecsWriteKustomizeKeys(v any) bool {
 	switch v := v.(type) {

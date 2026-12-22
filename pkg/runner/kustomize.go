@@ -56,7 +56,8 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 	reasons := map[string]int{}
 	stats := kustomizeStats{}
 	planDone := time.Now()
-	for _, root := range plan {
+	for i := range plan {
+		root := &plan[i]
 		rel := renderRootPath(repo, root.Dir)
 		renderStart := time.Now()
 		res, resFiles, reads, skip, failure := renderPlannedRoot(ctx, renderer, root, rel, listed, settings.Scope)
@@ -128,11 +129,13 @@ func kustomizeInputPaths(settings *provider.KustomizeSettings, chartRoots []stri
 // renderPlannedRoot renders one planned root and returns its stored files plus
 // the files the render read; skip is the reason the root was not rendered, and
 // failure the render's error when it failed.
-func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root kustomize.PlannedRoot, rel string,
+func renderPlannedRoot(ctx context.Context, renderer *kustomize.Renderer, root *kustomize.PlannedRoot, rel string,
 	listed map[string]string, scope *provider.PathFilter) (res kustomize.Result, files model.ResolvedFiles, reads []string,
 	skip string, failure *kustomize.RenderError) {
 	if root.Skip != "" {
-		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip, nil
+		// The plan's detail is a fixed code, logged as a render's redacted one is.
+		return kustomize.Result{}, model.ResolvedFiles{}, nil, root.Skip,
+			&kustomize.RenderError{Reason: root.Skip, Detail: root.SkipDetail}
 	}
 	r, err := renderer.Render(ctx, root.Dir, root.Closure)
 	if err != nil {
@@ -406,7 +409,7 @@ func newConsumption() *consumption {
 // unrendered records a root that was not rendered: what it reads stays in the
 // raw scan unless a render delivered it. That includes its patches: a render
 // of another root that read one reports only what it set there.
-func (c *consumption) unrendered(root kustomize.PlannedRoot) {
+func (c *consumption) unrendered(root *kustomize.PlannedRoot) {
 	c.shared[absPath(root.Dir)] = struct{}{}
 	for dir := range root.Closure {
 		c.shared[absPath(dir)] = struct{}{}

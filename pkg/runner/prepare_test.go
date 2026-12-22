@@ -1236,6 +1236,8 @@ func TestKustomizeLogsWhyARootDidNotRender(t *testing.T) {
 	for root, tc := range map[string]struct {
 		kustomization, reason, detail string
 	}{
+		// A plan refusal is logged as its fixed code, never the entry.
+		"remote":  {"resources: [https://example.invalid/CANARYREMOTE]\n", kustomize.ReasonPlanSkip, "remote_resource"},
 		"missing": {"resources: [nope.yaml]\n", kustomize.ReasonMissingFile, "accumulating resources; must build at directory; not a valid directory; file does not exist (*errors.Error, *errors.errorString)"},
 		// Kustomize prints the value of the source field, unquoted.
 		"replacement": {

@@ -31,35 +31,45 @@ func IsKustomizationFile(base string) bool {
 // when it could reach the network, run git or a plugin, read a path that is not
 // plain and local, or change global OpenAPI state.
 func decodeKustomization(content []byte) (*types.Kustomization, error) {
-	k, _, refused := decodeKustomizationForPlan(content)
-	if refused || k == nil {
+	k, _, refusal := decodeKustomizationForPlan(content)
+	if refusal != "" || k == nil {
 		return nil, errRefused
 	}
 	return k, nil
 }
 
-// decodeKustomizationForPlan decodes and normalizes a kustomization and reports
-// whether it is refused. It also returns the entries of the kustomization, as
+// decodeKustomizationForPlan decodes and normalizes a kustomization and returns
+// why it is refused (a skip* code), empty when it is not. It also returns the entries of the kustomization, as
 // refsOf reads them: the planner reuses them, so each is decoded once. A file
 // that does not decode has none.
-func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomizationRefs, bool) {
+func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomizationRefs, string) {
 	var k types.Kustomization
 	if err := k.Unmarshal(content); err != nil {
-		return nil, kustomizationRefs{}, true
+		return nil, kustomizationRefs{}, skipInvalidKustomization
 	}
 	k.FixKustomization()
 	refs := refsOf(&k)
-	return &k, refs, validateKustomization(&k, refs) != nil
+	return &k, refs, validateKustomization(&k, refs)
 }
 
 // validateKustomization refuses k when it runs plugins, changes global OpenAPI
 // state, reads CRD schemas, inflates a chart the renderer cannot, has an image
 // name Kustomize cannot match or has a path that is not plain and local, where
-// refs are k's entries. A CRD schema adds field specs, which may name the
-// origin annotation (see writesKustomizeKeys).
-func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
-	if len(k.OpenAPI) > 0 || len(k.Crds) > 0 || runsPlugins(k) || validateHelm(k) != nil || validateImages(k) != nil {
-		return errRefused
+// refs are k's entries, and returns why (a skip* code), empty when it does not.
+// A CRD schema adds field specs, which may name the origin annotation (see
+// kustomizeKeysRefusal).
+func validateKustomization(k *types.Kustomization, refs kustomizationRefs) string {
+	switch {
+	case len(k.OpenAPI) > 0:
+		return skipOpenAPI
+	case len(k.Crds) > 0:
+		return skipCRDs
+	case runsPlugins(k):
+		return skipPlugin
+	case validateHelm(k) != nil:
+		return skipHelmChart
+	case validateImages(k) != nil:
+		return skipImageName
 	}
 	return validatePaths(k, refs)
 }
@@ -114,15 +124,19 @@ func validateHelm(k *types.Kustomization) error {
 }
 
 // validatePaths checks every path-bearing entry of the kustomization is a
-// plain local path. Its entries are refs, as refsOf reads them, with the CRDs
-// of k, which the planner does not read.
-func validatePaths(k *types.Kustomization, refs kustomizationRefs) error {
+// plain local path, and returns the pathRefusal of the first that is not. Its
+// entries are refs, as refsOf reads them, with the CRDs of k, which the planner
+// does not read.
+func validatePaths(k *types.Kustomization, refs kustomizationRefs) string {
 	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
-		if p != "" && !isPlainLocalPath(p) {
-			return errRefused
+		if p == "" {
+			continue
+		}
+		if refusal := pathRefusal(p); refusal != "" {
+			return refusal
 		}
 	}
-	return nil
+	return ""
 }
 
 var resourceFactory = provider.NewDefaultDepProvider().GetResourceFactory()
@@ -138,19 +152,25 @@ func IsInlinePatch(entry string) bool {
 // isPlainLocalPath accepts only relative paths that neither the HTTP loader nor
 // the git repo-spec parser of Kustomize would treat as remote.
 func isPlainLocalPath(p string) bool {
-	if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") {
-		return false
+	return pathRefusal(p) == ""
+}
+
+// pathRefusal returns why isPlainLocalPath refuses p: skipRemoteResource for
+// what the HTTP loader or the git repo-spec parser would fetch,
+// skipNonLocalPath for an absolute, home-relative or backslashed path, and
+// empty when it accepts p.
+func pathRefusal(p string) string {
+	if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, "\\") {
+		return skipNonLocalPath
 	}
 	if len(p) >= 2 && p[1] == ':' { // drive letter
-		return false
-	}
-	if strings.ContainsAny(p, "@:?\\") || strings.Contains(p, "://") {
-		return false
+		return skipNonLocalPath
 	}
 	lower := strings.ToLower(p)
-	if strings.HasPrefix(lower, "git::") {
-		return false
-	}
 	first, _, _ := strings.Cut(lower, "/")
-	return first != "github.com" && first != "gitlab.com" && first != "bitbucket.org"
+	if strings.ContainsAny(p, "@:?") || strings.HasPrefix(lower, "git::") ||
+		first == "github.com" || first == "gitlab.com" || first == "bitbucket.org" {
+		return skipRemoteResource
+	}
+	return ""
 }

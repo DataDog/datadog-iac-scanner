@@ -40,6 +40,9 @@ const (
 	ReasonBudget      = "budget"
 	ReasonTimeout     = "timeout"
 	ReasonPlanSkip    = "plan_skip"
+	// ReasonRemote: a helmCharts entry names a repository and its chart is
+	// not vendored, so Kustomize would pull it.
+	ReasonRemote      = "remote"
 	ReasonRenderError = "render_error"
 	// ReasonPanic: mapping the rendered objects back to their sources panicked.
 	ReasonPanic = "panic"
