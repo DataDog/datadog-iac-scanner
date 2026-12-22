@@ -2204,6 +2204,9 @@ func TestPlan(t *testing.T) {
 		// field specs may write labels into the annotations.
 		"origin": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
 			"annotations: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
+		// A key named path in the annotations is not a field spec.
+		"path annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
+			"annotations: {path: metadata}\nfieldSpecs:\n  - path: metadata/annotations\n    create: true\n",
 		"label origin": "apiVersion: builtin\nkind: LabelTransformer\nmetadata:\n  name: l\n" +
 			"labels: {config.kubernetes.io/origin: 'path: decoy.yaml'}\nfieldSpecs:\n  - path: metadata/annotations\n",
 		"renaming annotation": "apiVersion: builtin\nkind: AnnotationsTransformer\nmetadata:\n  name: a\n" +
@@ -2220,6 +2223,47 @@ func TestPlan(t *testing.T) {
 	files["tf-dir/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - ../tf-builtin\n"
 	files["tf-missing/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - nope.yaml\n"
 	files["tf-remote/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - https://example.invalid/t.yaml\n"
+	files["tf-prefix origin/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
+	files["tf-prefix origin/t.yaml"] = "apiVersion: builtin\nkind: PrefixTransformer\nmetadata:\n  name: p\nprefix: x\n" +
+		"fieldSpecs:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n"
+	// A field spec item with a key that is not a string still applies its path.
+	files["tf-prefix origin key/kustomization.yaml"] = "resources:\n  - ../base\ntransformers:\n  - t.yaml\n"
+	files["tf-prefix origin key/t.yaml"] = "apiVersion: builtin\nkind: PrefixTransformer\nmetadata:\n  name: p\nprefix: x\n" +
+		"fieldSpecs:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n    1: x\n"
+	// The origin holds the entry as written, which a var then rewrites.
+	files["origin-var entry/kustomization.yaml"] = "resources:\n  - ../base\n  - $(D).yaml\n"
+	files["origin-var entry/$(D).yaml"] = deployment
+	// A CRD schema adds field specs, which may name the origin.
+	files["origin-crds/kustomization.yaml"] = "resources:\n  - ../base\ncrds:\n  - schema.json\n"
+	files["origin-crds/schema.json"] = "{}\n"
+	// Each kustomization field that can set the origin after Kustomize loaded
+	// the object, which then names a decoy file.
+	forged := "{config.kubernetes.io/origin: 'path: decoy.yaml'}"
+	origins := map[string]string{
+		"common annotations": "commonAnnotations: " + forged + "\n",
+		"common labels":      "commonLabels: " + forged + "\n",
+		"labels":             "labels:\n  - pairs: " + forged + "\n    fields:\n      - path: metadata/annotations\n",
+		"generator":          "configMapGenerator:\n  - name: g\n    literals: [a=b]\n    options:\n      annotations: " + forged + "\n",
+		"merge patch": "patches:\n  - patch: |\n      kind: Deployment\n      metadata:\n        name: web\n" +
+			"        annotations: " + forged + "\n",
+		"json patch": "patches:\n  - target: {kind: Deployment}\n    patch: |\n      - op: add\n" +
+			"        path: /metadata/annotations\n        value: " + forged + "\n",
+		"json patch annotations": "patches:\n  - target: {kind: Deployment}\n    patch: |\n      - op: add\n" +
+			"        path: /metadata/annotations\n        value: {a: b}\n",
+		"replacement": "replacements:\n  - source: {kind: Deployment, fieldPath: metadata.name}\n    targets:\n" +
+			"      - select: {kind: Deployment}\n        fieldPaths: ['metadata.annotations.[config.kubernetes.io/origin]']\n",
+		"configurations": "namePrefix: x\nconfigurations: [c.yaml]\n",
+		// Kustomize refuses a patch whose annotations are not a map.
+		"malformed patch": "patches:\n  - patch: |\n      kind: Deployment\n      metadata:\n        name: web\n" +
+			"        annotations: [bad]\n",
+		// Kubebuilder's: vars substitute inside the annotations' values.
+		"var annotations": "commonAnnotations: {a: b}\nconfigurations: [c.yaml]\n",
+	}
+	for name, kustomization := range origins {
+		files["origin-"+name+"/kustomization.yaml"] = "resources:\n  - ../base\n" + kustomization
+	}
+	files["origin-configurations/c.yaml"] = "namePrefix:\n  - path: metadata/annotations/config.kubernetes.io\\/origin\n"
+	files["origin-var annotations/c.yaml"] = "varReference:\n  - kind: Deployment\n    path: metadata/annotations\n"
 	dir, roots := planTree(t, files, "chart")
 	got := map[string]string{}
 	for _, r := range roots {
@@ -2233,10 +2277,17 @@ func TestPlan(t *testing.T) {
 		"cycle-a": ReasonPlanSkip,
 		// Only a chart references it, and no render reaches it.
 		"chart-base": ReasonPlanSkip,
-		"tf-builtin": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
+		"tf-builtin": "", "tf-path annotation": "", "tf-plugin": ReasonPlanSkip, "tf-generator": ReasonPlanSkip, "tf-loads": ReasonPlanSkip,
 		"tf-mixed": ReasonPlanSkip, "tf-inline": ReasonPlanSkip, "tf-dir": ReasonPlanSkip, "tf-missing": ReasonPlanSkip,
 		"tf-remote": ReasonPlanSkip, "tf-origin": ReasonPlanSkip, "tf-label origin": ReasonPlanSkip,
-		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip,
+		"tf-renaming annotation": ReasonPlanSkip, "tf-image pattern": ReasonPlanSkip, "tf-prefix origin": ReasonPlanSkip,
+		"origin-var annotations": "", "origin-json patch annotations": "",
+		"tf-prefix origin key": ReasonPlanSkip, "origin-var entry": ReasonPlanSkip, "origin-crds": ReasonPlanSkip,
+	}
+	for name := range origins {
+		if name != "var annotations" && name != "json patch annotations" {
+			want["origin-"+name] = ReasonPlanSkip
+		}
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)

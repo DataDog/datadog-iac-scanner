@@ -264,20 +264,26 @@ func (r *Renderer) replacements(dir string, field *types.ReplacementField) ([]ty
 	if !ok {
 		return nil, false
 	}
+	return decodeReplacements([]byte(content))
+}
+
+// decodeReplacements decodes a replacements file as ReplacementTransformer
+// does: a list, or a single one.
+func decodeReplacements(content []byte) ([]types.Replacement, bool) {
 	var shape interface{}
-	if yaml.Unmarshal([]byte(content), &shape) != nil {
+	if yaml.Unmarshal(content, &shape) != nil {
 		return nil, false
 	}
 	switch shape.(type) {
 	case []interface{}:
 		var list []types.Replacement
-		if yaml.Unmarshal([]byte(content), &list) != nil {
+		if yaml.Unmarshal(content, &list) != nil {
 			return nil, false
 		}
 		return list, true
 	case map[string]interface{}:
 		var one types.Replacement
-		if yaml.Unmarshal([]byte(content), &one) != nil {
+		if yaml.Unmarshal(content, &one) != nil {
 			return nil, false
 		}
 		return []types.Replacement{one}, true

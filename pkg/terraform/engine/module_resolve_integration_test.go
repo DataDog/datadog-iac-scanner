@@ -1804,7 +1804,7 @@ DatadogPolicy contains result if {
   result := {"documentId": input.document[i].id, "resourceType": "aws_s3_bucket", "resourceName": "reported alias", "searchKey": sprintf("aws_s3_bucket.%s.acl", [name])}
 }`, wantName: "reported alias"},
 		{name: "structured alias", rule: structuredAlias, wantName: "reported alias"},
-		{name: "structured without display fields", rule: structuredWithoutDisplayFields},
+		{name: "structured without display fields", rule: structuredWithoutDisplayFields, wantName: "n/a"},
 		{
 			name: "override contribution",
 			rule: aclRule,

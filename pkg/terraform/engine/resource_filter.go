@@ -240,14 +240,18 @@ func anyPathMatches(paths, globs []string) bool {
 // A written module file indexes the occurrences of every call reaching it: a
 // finding routed to one call keeps that call's only.
 func filterOccurrences(v *model.Vulnerability, index engine.DocumentOccurrenceIndex) []*model.ResourceOccurrence {
-	if len(v.ResourceOccurrences) > 0 || v.PlanAddress != "" || v.ResourceType == "" || v.ResourceName == "" {
+	resourceName := v.ResourceName
+	if v.IdentityResourceNameSet {
+		resourceName = v.IdentityResourceName
+	}
+	if len(v.ResourceOccurrences) > 0 || v.PlanAddress != "" || v.ResourceType == "" || resourceName == "" {
 		return v.ResourceOccurrences
 	}
 	indexed := index[v.FileID]
 	if len(indexed) == 0 {
 		return nil
 	}
-	block := model.TerraformBlock{Type: v.ResourceType, Name: v.ResourceName}
+	block := model.TerraformBlock{Type: v.ResourceType, Name: resourceName}
 	if typ, ok := strings.CutPrefix(v.ResourceType, tffindings.DataRoot+"."); ok {
 		block.Kind, block.Type = tffindings.DataRoot, typ
 	}

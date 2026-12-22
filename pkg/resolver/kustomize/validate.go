@@ -53,11 +53,12 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomiza
 }
 
 // validateKustomization refuses k when it runs plugins, changes global OpenAPI
-// state, inflates a chart the renderer cannot, has an image name Kustomize
-// cannot match or has a path that is not plain and local, where refs are k's
-// entries.
+// state, reads CRD schemas, inflates a chart the renderer cannot, has an image
+// name Kustomize cannot match or has a path that is not plain and local, where
+// refs are k's entries. A CRD schema adds field specs, which may name the
+// origin annotation (see writesKustomizeKeys).
 func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
-	if len(k.OpenAPI) > 0 || runsPlugins(k) || validateHelm(k) != nil || validateImages(k) != nil {
+	if len(k.OpenAPI) > 0 || len(k.Crds) > 0 || runsPlugins(k) || validateHelm(k) != nil || validateImages(k) != nil {
 		return errRefused
 	}
 	return validatePaths(k, refs)
