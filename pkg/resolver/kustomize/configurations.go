@@ -28,9 +28,11 @@ const configurationsField = "Configurations"
 const varReferenceSection = "varReference"
 
 // fieldSpec is a field a transformer configuration names: the kind it
-// applies to, every kind when empty, and its path as Kustomize walks it.
+// applies to, every kind when empty, and its path as Kustomize walks it, as
+// segments and joined. A segment may hold a slash that was escaped.
 type fieldSpec struct {
 	section, kind, path string
+	segments            []string
 }
 
 // transformerConfig is a transformer configuration file as Kustomize decodes
@@ -85,19 +87,21 @@ func (r *Renderer) configurationSpecs(dirs, files []string) ([]fieldSpec, bool) 
 // appendFieldSpecs appends the field specs of a configuration section.
 func appendFieldSpecs(specs []fieldSpec, section string, fss types.FsSlice) []fieldSpec {
 	for _, fs := range fss {
-		specs = append(specs, fieldSpec{section: section, kind: fs.Kind, path: fieldPath(fs.Path)})
+		segments := fieldSegments(fs.Path)
+		specs = append(specs, fieldSpec{section: section, kind: fs.Kind, path: strings.Join(segments, "/"), segments: segments})
 	}
 	return specs
 }
 
-// fieldPath is a field spec path as Kustomize walks it: split on the slashes
-// not escaped, a leading one dropped, each segment without its sequence hint.
-func fieldPath(path string) string {
+// fieldSegments are the segments of a field spec path as Kustomize walks
+// it: split on the slashes not escaped, a leading one dropped, each segment
+// without its sequence hint.
+func fieldSegments(path string) []string {
 	segments := utils.PathSplitter(path, "/")
 	for i, s := range segments {
 		segments[i] = strings.TrimSuffix(s, "[]")
 	}
-	return strings.Join(segments, "/")
+	return segments
 }
 
 // configurationsKeepIdentity reports whether the transformer configurations
@@ -139,8 +143,8 @@ var sectionWriters = map[string]model.KustomizeWriters{
 
 // configuredWriters returns what a transformer configuration of a
 // kustomization the render read may write in the objects of each kind, ""
-// for every kind: the flag of its section when the flag covers its path,
-// else Any. Kustomize merges every configuration into the transformers of
+// for every kind: what the flag of its section writes at its path when the
+// flag covers it (specWriters), else Any. Kustomize merges every configuration into the transformers of
 // the kustomizations above, so a configuration may write in any object of the
 // render. Variable references count only when a kustomization declares
 // variables.
@@ -171,7 +175,10 @@ func (r *Renderer) configuredWriters(reads []string, loadedDirs map[string][]str
 			continue
 		}
 		flag, ok := sectionWriters[s.section]
-		if !ok || !specCovered(flag, s.path) {
+		if ok {
+			flag, ok = specWriters(flag, s.segments)
+		}
+		if !ok {
 			flag = model.KustomizeWriters{Any: true}
 		}
 		writers[s.kind] = orWriters(writers[s.kind], flag)

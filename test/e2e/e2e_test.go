@@ -1718,6 +1718,8 @@ func Test_E2EKustomize(t *testing.T) {
 		for path, line := range map[string]int{
 			"spec/template/spec/sidecars[]/image":           17,
 			"spec/template/spec/sidecars[]/securityContext": 6,
+			// The escaped slash is part of the key, which is not an image.
+			`spec/template/spec/sidecars[]/custom\/image`: 6,
 		} {
 			got, _ := scanKustomize(t, map[string]string{
 				"app/kustomization.yaml": "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n",
