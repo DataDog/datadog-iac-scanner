@@ -931,6 +931,51 @@ func TestHelm_Resolve_DefaultReleaseNameAndHooks(t *testing.T) {
 	require.NotEmpty(t, mig.IDInfo)
 }
 
+// A values schema is not validated, so a document it references is never read:
+// the outside schema below rejects the chart's values.
+func TestHelm_Resolve_SkipsValuesSchema(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "schema.json")
+	require.NoError(t, os.WriteFile(outside, []byte(`{"properties":{"replicas":{"type":"string"}}}`), 0o600))
+	chartDir := writeChartDir(t, filepath.Join(t.TempDir(), "app"), "apiVersion: v2\nname: app\nversion: 1.0.0\n")
+	for name, body := range map[string]string{
+		"values.yaml":        "replicas: 1\n",
+		"values.schema.json": fmt.Sprintf(`{"$ref": %q}`, "file://"+filepath.ToSlash(outside)),
+		"templates/cm.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  r: {{ .Values.replicas | quote }}\n",
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(chartDir, name)), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(chartDir, name), []byte(body), 0o600))
+	}
+
+	got, err := (&Resolver{}).Resolve(context.Background(), chartDir)
+	require.NoError(t, err)
+	require.Contains(t, string(findResolvedBySuffix(t, got.File, "templates/cm.yaml").Content), `r: "1"`)
+}
+
+// A chart is loaded from the scanned tree only: a link inside it is followed,
+// one leading out of it is not loaded.
+func TestHelm_Resolve_ConfinesChartLinks(t *testing.T) {
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n"
+	outside := filepath.Join(t.TempDir(), "outside.yaml")
+	require.NoError(t, os.WriteFile(outside, []byte(fmt.Sprintf(cm, "outside")), 0o600))
+	chartDir := writeChartDir(t, filepath.Join(t.TempDir(), "app"), "apiVersion: v2\nname: app\nversion: 1.0.0\n")
+	require.NoError(t, os.MkdirAll(filepath.Join(chartDir, "templates"), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(chartDir, "shared"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(chartDir, "shared", "inside.yaml"), []byte(fmt.Sprintf(cm, "inside")), 0o600))
+	if err := os.Symlink(filepath.Join("..", "shared", "inside.yaml"), filepath.Join(chartDir, "templates", "inside.yaml")); err != nil {
+		t.Skip(err)
+	}
+	require.NoError(t, os.Symlink(outside, filepath.Join(chartDir, "templates", "outside.yaml")))
+
+	got, err := (&Resolver{}).Resolve(context.Background(), chartDir)
+	require.NoError(t, err)
+	var rendered []string
+	for _, f := range got.File {
+		rendered = append(rendered, string(f.Content))
+	}
+	require.Len(t, rendered, 1)
+	require.Contains(t, rendered[0], "name: inside")
+}
+
 // A chart that fails after it is loaded reports what it is rendered as, so its
 // raw templates are named like the rendered ones would be.
 func TestHelm_Resolve_RenderFailureCarriesChartRelease(t *testing.T) {

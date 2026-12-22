@@ -15,18 +15,16 @@ import (
 	"helm.sh/helm/v3/pkg/ignore"
 )
 
-// loadChart loads the chart at dir from the scan FS. The real disk keeps
-// helm's own directory loader (symlink and .helmignore semantics unchanged
-// from the CLI); any other FS (the server's in-memory one) is walked via the
-// vfs and assembled with helm's in-memory loader.
+// loadChart loads the chart at dir from the scan FS, walked via the vfs and
+// assembled with helm's in-memory loader. On the real disk the walk goes
+// through a view confined to the scan's read root: a link is followed as helm's
+// directory loader does, unless it leads out of that root.
 func loadChart(ctx context.Context, fsys vfs.FS, dir string) (*chart.Chart, error) {
-	var ch *chart.Chart
-	var err error
 	if vfs.IsDisk(fsys) {
-		ch, err = loader.LoadDir(dir)
-	} else {
-		ch, err = loadChartFromFS(fsys, dir)
+		root, _ := vfs.ReadRoot(ctx, fsys, dir)
+		fsys = vfs.Confined{Base: fsys, Within: vfs.ConfineTo(ctx, fsys, root), Dir: dir}
 	}
+	ch, err := loadChartFromFS(fsys, dir)
 	if err != nil {
 		return ch, err
 	}
