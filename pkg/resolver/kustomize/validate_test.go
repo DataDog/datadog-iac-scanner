@@ -52,6 +52,9 @@ func TestValidatePatchesStrategicMerge(t *testing.T) {
 		"/etc/passwd":                   skipNonLocalPath,
 		"https://example.invalid/p.yml": skipRemoteResource,
 		"github.com/org/repo/p.yaml":    skipRemoteResource,
+		// Refused, but a local name Kustomize would load.
+		"manifests/app@prod.yaml": skipNonLocalPath,
+		"git@github.com:org/repo": skipRemoteResource,
 	} {
 		k := &types.Kustomization{PatchesStrategicMerge: []types.PatchStrategicMerge{types.PatchStrategicMerge(entry)}} //nolint:staticcheck // legacy field under test
 		if got := validatePaths(k, refsOf(k)); got != want {

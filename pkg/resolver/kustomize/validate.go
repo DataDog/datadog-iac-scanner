@@ -155,22 +155,21 @@ func isPlainLocalPath(p string) bool {
 	return pathRefusal(p) == ""
 }
 
-// pathRefusal returns why isPlainLocalPath refuses p: skipRemoteResource for
-// what the HTTP loader or the git repo-spec parser would fetch,
-// skipNonLocalPath for an absolute, home-relative or backslashed path, and
-// empty when it accepts p.
+// pathRefusal returns why isPlainLocalPath refuses p, empty when it accepts
+// it: skipRemoteResource for what is plainly fetched (a URL, a git:: or git@
+// spec, a ?ref= query or a path on a known git host), and skipNonLocalPath for
+// anything else it refuses, an absolute path or a name with a character the
+// remote parsers may read, which Kustomize may well load locally.
 func pathRefusal(p string) string {
-	if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.Contains(p, "\\") {
-		return skipNonLocalPath
-	}
-	if len(p) >= 2 && p[1] == ':' { // drive letter
-		return skipNonLocalPath
-	}
 	lower := strings.ToLower(p)
 	first, _, _ := strings.Cut(lower, "/")
-	if strings.ContainsAny(p, "@:?") || strings.HasPrefix(lower, "git::") ||
-		first == "github.com" || first == "gitlab.com" || first == "bitbucket.org" {
+	switch {
+	case strings.Contains(p, "://") || strings.HasPrefix(lower, "git::") || strings.HasPrefix(lower, "git@") ||
+		strings.Contains(lower, "?ref=") || first == "github.com" || first == "gitlab.com" || first == "bitbucket.org":
 		return skipRemoteResource
+	case p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || strings.ContainsAny(p, "@:?\\"):
+		// A colon also covers a drive letter.
+		return skipNonLocalPath
 	}
 	return ""
 }
