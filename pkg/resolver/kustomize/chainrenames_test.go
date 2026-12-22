@@ -212,7 +212,7 @@ func TestPatchWritesEndOnTheRenderedIdentity(t *testing.T) {
 	attr := *res.Documents[0].Kustomize
 	rs, err := resourceFactory.FromBytes(res.Documents[0].Content)
 	require.NoError(t, err)
-	chain := []string{filepath.Join(dir, "o", "kustomization.yaml")}
+	chain := []writerLevel{{path: filepath.Join(dir, "o", "kustomization.yaml"), overlay: true}}
 	object := sourceRef{r: r, file: res.Documents[0].FileName, index: res.Documents[0].SourceDocumentIndex}
 	follow := func(a *model.KustomizeAttribution) bool {
 		_, _, ok := r.patchWrites(rs, a, chain, nil, newRenderPatches(), model.KustomizeWriters{}, object)
