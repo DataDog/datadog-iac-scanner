@@ -195,16 +195,6 @@ func TestSourceMapOfComputedInclude(t *testing.T) {
 	require.Equal(t, 11, findingLine(t, files, "templates/x.yaml", "kind: Secret", "data.y"))
 }
 
-// A marked render leaves out the templates no marked one includes, but not
-// what one of them sets for the others: Helm renders b.yaml before a.yaml.
-func TestSourceMapOfTemplateReadingWhatAnotherSets(t *testing.T) {
-	files := map[string]string{
-		"templates/b.yaml": `{{- $_ := set $ "name" "set" }}`,
-		"templates/a.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: {{ $.name | default \"plain\" }}\n",
-	}
-	require.Equal(t, 4, findingLine(t, files, "templates/a.yaml", "kind: Pod", "metadata.name"))
-}
-
 // Documents of one content are mapped only when the marked render wrote as
 // many as the scan has, in the same order: otherwise which one is which is
 // unknown.
@@ -259,7 +249,7 @@ func TestIncludedTemplatesFollowsHelpers(t *testing.T) {
 	root := &chart.Chart{Metadata: &chart.Metadata{Name: "app"}}
 	root.AddDependency(sub("a"), sub("b"))
 	files := renderedTemplates(root)
-	includes := includedTemplates(root, files, nil).included
+	includes := includedTemplates(root, files, nil)
 	deployA, cmA, cmB := files["app/charts/a/templates/deploy.yaml"], files["app/charts/a/templates/cm.yaml"], files["app/charts/b/templates/cm.yaml"]
 	require.Equal(t, map[*chart.File]bool{cmA: true}, includes[deployA])
 	require.Empty(t, includes[cmB])

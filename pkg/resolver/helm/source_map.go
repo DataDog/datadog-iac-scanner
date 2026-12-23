@@ -144,7 +144,7 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 	options := chartutil.ReleaseOptions{Name: client.ReleaseName, Namespace: client.Namespace, Revision: 1, IsInstall: true}
 
 	maps := sourceMaps{}
-	graph := includedTemplates(ch, files, vals)
+	includes := includedTemplates(ch, files, vals)
 	keys := mapKeys(files)
 	sort.Strings(keys)
 	pending := func() []*chart.File {
@@ -162,17 +162,17 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 	// it includes in a way the graph misses was marked with it, is then
 	// rendered again on its own.
 	var single []*chart.File
-	for _, marked := range independentSets(pending(), graph.included) {
+	for _, marked := range independentSets(pending(), includes) {
 		if len(marked) == 1 {
 			for f := range marked {
 				single = append(single, f)
 			}
 		}
-		renderMarked(ch, caps, options, vals, files, marked, graph, written, want, maps)
+		renderMarked(ch, caps, options, vals, files, marked, written, want, maps)
 	}
 	for _, f := range pending() {
 		if !slices.Contains(single, f) {
-			renderMarked(ch, caps, options, vals, files, map[*chart.File]bool{f: true}, graph, written, want, maps)
+			renderMarked(ch, caps, options, vals, files, map[*chart.File]bool{f: true}, written, want, maps)
 		}
 	}
 	return maps
@@ -223,7 +223,7 @@ func unmappedDocuments(want []string, docs []mappedDocument) []string {
 // renderMarked renders the chart with markers in the files of marked and adds
 // to maps the documents of want they render unchanged.
 func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartutil.ReleaseOptions,
-	vals map[string]interface{}, files map[string]*chart.File, marked map[*chart.File]bool, graph includeGraph,
+	vals map[string]interface{}, files map[string]*chart.File, marked map[*chart.File]bool,
 	written writtenSources, want map[string][]string, maps sourceMaps) {
 	var markers []marker
 	instrumented := map[*chart.File]bool{}
@@ -256,30 +256,11 @@ func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartut
 	if err != nil {
 		return
 	}
-	// The templates no marked one may include are left out: their output is
-	// not mapped. A template that holds a define stays, for what others call.
-	// When that render fails or leaves a document unmapped, as when a template
-	// includes one the graph misses or reads what one left out sets, the chart
-	// is rendered whole.
 	var e engine.Engine
-	if left := unneededTemplates(files, marked, graph); len(left) > 0 {
-		put := leaveOut(ch, left)
-		rendered, err := e.Render(ch, values)
-		put()
-		if err == nil && addMapped(rendered, files, instrumented, markers, want, maps) {
-			return
-		}
+	rendered, err := e.Render(ch, values)
+	if err != nil {
+		return
 	}
-	if rendered, err := e.Render(ch, values); err == nil {
-		addMapped(rendered, files, instrumented, markers, want, maps)
-	}
-}
-
-// addMapped adds to maps the documents of want the instrumented files render
-// unchanged, and returns whether all of theirs are mapped.
-func addMapped(rendered map[string]string, files map[string]*chart.File, instrumented map[*chart.File]bool,
-	markers []marker, want map[string][]string, maps sourceMaps) bool {
-	all := true
 	for key, f := range files {
 		if !instrumented[f] {
 			continue
@@ -287,47 +268,6 @@ func addMapped(rendered map[string]string, files map[string]*chart.File, instrum
 		source := chartSourceKey(key)
 		if docs, ok := mapDocuments(rendered[key], f, markers, want[key], maps[source]); ok {
 			maps[source] = append(maps[source], docs...)
-		}
-		all = all && len(unmappedDocuments(want[key], maps[source])) == 0
-	}
-	return all
-}
-
-// unneededTemplates returns the templates of files that hold no define and
-// that no template of marked may include.
-func unneededTemplates(files map[string]*chart.File, marked map[*chart.File]bool, graph includeGraph) map[*chart.File]bool {
-	left := map[*chart.File]bool{}
-	for _, f := range files {
-		if marked[f] || graph.defining[f] {
-			continue
-		}
-		included := false
-		for g := range marked {
-			included = included || graph.included[g][f]
-		}
-		if !included {
-			left[f] = true
-		}
-	}
-	return left
-}
-
-// leaveOut removes the templates of left from ch and its dependencies, and
-// returns what puts them back.
-func leaveOut(ch *chart.Chart, left map[*chart.File]bool) func() {
-	kept := map[*chart.Chart][]*chart.File{}
-	var walk func(c *chart.Chart)
-	walk = func(c *chart.Chart) {
-		for _, dep := range c.Dependencies() {
-			walk(dep)
-		}
-		kept[c] = c.Templates
-		c.Templates = slices.DeleteFunc(slices.Clone(c.Templates), func(t *chart.File) bool { return left[t] })
-	}
-	walk(ch)
-	return func() {
-		for c, templates := range kept {
-			c.Templates = templates
 		}
 	}
 }
