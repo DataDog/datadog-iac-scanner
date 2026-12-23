@@ -185,17 +185,26 @@ func TestHelm_Resolve_PushedPackagedDependencyNamesArchive(t *testing.T) {
 }
 
 // A template that renders to nothing is still covered by the render, so its raw
-// copy is not scanned, while a template that renders is covered as well.
+// copy is not scanned, while a template that renders is covered as well. So is
+// a file read through .Files that the render emits unchanged, however the
+// template names it; one emitted transformed is not.
 func TestHelm_Resolve_CoversTemplatesThatRenderNothing(t *testing.T) {
 	memfs := vfs.NewMemFS(map[string][]byte{
 		"web/Chart.yaml":        []byte("apiVersion: v2\nname: web\nversion: 1.0.0\n"),
 		"web/templates/cm.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"),
 		"web/templates/off.yaml": []byte("# {{- if .Values.enabled }}\napiVersion: v1\nkind: ConfigMap\n" +
 			"metadata:\n  name: off\n# {{- end }}\n"),
+		"web/templates/payload.yaml": []byte("{{- $path := \"manifests/payload.yaml\" }}\n{{ .Files.Get $path }}\n" +
+			"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: config\ndata:\n  pod.yaml: |\n" +
+			"{{ .Files.Get \"manifests/config.yaml\" | indent 4 }}\n"),
+		"web/manifests/payload.yaml": []byte("# payload\napiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n" +
+			"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: b\n"),
+		"web/manifests/config.yaml": []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: c\n"),
 	})
 	got, err := NewResolver(memfs).Resolve(context.Background(), "web")
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"web/templates/cm.yaml", "web/templates/off.yaml"}, got.Covered)
+	require.ElementsMatch(t, []string{"web/templates/cm.yaml", "web/templates/off.yaml",
+		"web/templates/payload.yaml", "web/manifests/payload.yaml"}, got.Covered)
 }
 
 func TestReportedLocation_Apply(t *testing.T) {

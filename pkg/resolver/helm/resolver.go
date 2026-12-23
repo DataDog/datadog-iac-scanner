@@ -201,11 +201,17 @@ func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string
 		return nil, nil, []string{}, err
 	}
 	splits, loaded := splitManifestYAML(manifest, loadedChart, stamped, locator)
+	rendered := loadedChart
+	if rendered == nil {
+		rendered = manifest.Chart
+	}
+	loaded = append(loaded, renderedChartFiles(rendered, *splits)...)
 	return splits, loaded, excluded, nil
 }
 
-// loadedTemplate is a template file the render loaded, whether or not it
-// rendered output. key is its chart source key, and realPath is where Helm
+// loadedTemplate is a chart file the render covers: a template it loaded,
+// whether or not it rendered output, or a file it emitted unchanged (see
+// renderedChartFiles). key is its chart source key, and realPath is where Helm
 // really found it when that is not the place the scan reports it.
 type loadedTemplate struct {
 	key      string

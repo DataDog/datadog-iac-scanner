@@ -17,9 +17,11 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacparser "github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
+	"helm.sh/helm/v3/pkg/release"
 )
 
 var (
@@ -243,6 +245,9 @@ func (s *Service) sinkDocument(
 ) model.Document {
 	contextLogger := logger.FromContext(ctx)
 	document := documents.Docs[docIdx]
+	if unrendered != nil && testOnlyHook(document) {
+		return nil
+	}
 
 	// Sanitize in place — safe because the tree is exclusively owned (line info is
 	// lazily reparsed) — and reject cycles, as json.Marshal would.
@@ -331,6 +336,9 @@ func (s *Service) sinkSharedParse(
 ) error {
 	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
 	for docIdx, sharedDoc := range shared.docs {
+		if unrendered != nil && testOnlyHook(sharedDoc) {
+			continue
+		}
 		docKey := s.documentKey(filename, shared.kind, docIdx)
 		sourceLine := 0
 		if docIdx < len(shared.yamlSourceLines) {
@@ -368,6 +376,15 @@ func (s *Service) sinkSharedParse(
 	s.tracker(filename).TrackFileParseCountLines(shared.countLines - len(shared.ignoreLines))
 	s.tracker(filename).TrackFileIgnoreCountLines(len(shared.ignoreLines))
 	return nil
+}
+
+// testOnlyHook reports a raw template document of a chart that failed to
+// render that a render would have left out: a hook run only by `helm test`.
+func testOnlyHook(document model.Document) bool {
+	metadata, _ := document["metadata"].(map[string]interface{})
+	annotations, _ := metadata["annotations"].(map[string]interface{})
+	value, ok := annotations[release.HookAnnotation].(string)
+	return ok && helm.OnlyTestHook(value)
 }
 
 // classifyPlatform applies the analyzer path cache, then ClassifyParsedFile.

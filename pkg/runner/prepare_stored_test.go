@@ -171,6 +171,9 @@ func TestPrepareSources_UnrenderedTemplatesKnowTheirChart(t *testing.T) {
 		"web/templates/broken.tpl": "{{ define \"x\" }}{{ .Values.a ( }}{{ end }}\n",
 		"web/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n" +
 			"  name: \"{{ .Release.Name }}-cm\"\n",
+		// A render leaves a test-only hook out, so the raw scan does too.
+		"web/templates/test.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: test\n" +
+			"  annotations:\n    helm.sh/hook: test\n",
 	}
 	check := func(t *testing.T, services []*Service, dir string) {
 		t.Helper()
@@ -179,6 +182,7 @@ func TestPrepareSources_UnrenderedTemplatesKnowTheirChart(t *testing.T) {
 			for _, file := range service.files {
 				r, err := filepath.Rel(dir, file.FilePath)
 				require.NoError(t, err)
+				require.NotEqual(t, "web/templates/test.yaml", filepath.ToSlash(r))
 				if filepath.ToSlash(r) != "web/templates/cm.yaml" {
 					continue
 				}
