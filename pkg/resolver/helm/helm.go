@@ -21,9 +21,6 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
-	"helm.sh/helm/v3/pkg/cli"
-	"helm.sh/helm/v3/pkg/cli/values"
-	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 )
@@ -54,8 +51,6 @@ const (
 )
 
 var (
-	settings = cli.New()
-
 	kubeVersionOnce   sync.Once
 	cachedKubeVersion *chartutil.KubeVersion
 )
@@ -114,13 +109,14 @@ func chartKubeVersionConstraint(ch *chart.Chart) string {
 	return ch.Metadata.KubeVersion
 }
 
-// runInstall renders the chart at chartPath. With attach false no dependency
-// is attached from outside charts/. The locator is returned with a render
-// error too, which says whether any was.
+// runInstall renders the chart at chartPath with the values of source, or
+// those of inflation. With attach false no dependency is attached from
+// outside charts/. The locator is returned with a render error too, which
+// says whether any was.
 //
 // nolint:gocritic
-func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chartIndex, attach bool, client *action.Install,
-	valueOpts *values.Options, inflation *Inflation,
+func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, files *chartFiles, index *chartIndex, attach bool,
+	client *action.Install, source *valuesSource, inflation *Inflation,
 ) (*release.Release, *chart.Chart, *renderSources, []string, *fileLocator, error) {
 	contextLogger := logger.FromContext(ctx)
 	defer logger.SilenceStdLog()()
@@ -130,15 +126,12 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	// The release name is fixed in newClient and the chart path is local, so
 	// LocateChart's disk stat and repository resolution is unnecessary.
 
-	vals, err := installValues(valueOpts, inflation)
-	if err != nil {
-		return nil, nil, nil, []string{}, nil, err
-	}
+	vals := installValues(source, inflation)
 	contextLogger.Debug().Msgf("Merged helm values successfully, values count: %d", len(vals))
 
 	load := func() (*chart.Chart, *fileLocator, error) {
 		contextLogger.Debug().Msgf("Loading chart from path: '%s'", chartPath)
-		ch, err := loadChart(ctx, fsys, chartPath)
+		ch, err := files.load(ctx, fsys, chartPath)
 		if err != nil {
 			// Chart.yaml alone may still say what a chart is called.
 			name, _, _ := readChartMetadata(fsys, chartPath)
@@ -160,6 +153,11 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	}
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
+
+	unknown, err := source.completeParents(chartRequested, vals)
+	if err != nil {
+		return nil, nil, nil, []string{}, locator, renderFailure(chartRequested.Name(), err)
+	}
 
 	written := recordWritten(chartRequested, writtenSources{})
 
@@ -192,7 +190,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 		helmRelease, err = client.Run(chartRequested, vals)
 	}
 	if err != nil {
-		return nil, nil, nil, []string{}, locator, failed(err)
+		return nil, nil, nil, []string{}, locator, failed(valuesError{err})
 	}
 	if inflation.keepsHooks() {
 		helmRelease.Manifest = withHooks(helmRelease)
@@ -200,11 +198,10 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
-	sources := &renderSources{written: written}
+	sources := &renderSources{written: written, unknown: len(unknown) > 0}
 	// An inflated chart's manifest is read whole, never mapped to a template.
 	if inflation == nil {
-		sources.splits = splitHelmManifest(helmRelease.Manifest)
-		sources.maps = mapSources(chartRequested, client, vals, sources.splits, written)
+		sources.mapRelease(chartRequested, client, vals, helmRelease.Manifest, newUnknownValues(chartRequested, vals, unknown))
 	}
 	return helmRelease, chartRequested, sources, excluded, locator, nil
 }
@@ -244,14 +241,28 @@ func configureRelease(client *action.Install, ch *chart.Chart, inflation *Inflat
 	return inflation.configure(client, ch)
 }
 
-// installValues returns the values of the render: the entry's when a Kustomize
-// helmCharts entry is inflated, those of the options otherwise.
-func installValues(opts *values.Options, inflation *Inflation) (map[string]interface{}, error) {
+// installValues returns the values of the render, laid over the chart's
+// values.yaml: the entry's when a Kustomize helmCharts entry is inflated, a
+// copy of the source's otherwise.
+func installValues(source *valuesSource, inflation *Inflation) map[string]interface{} {
 	if inflation != nil {
-		return inflation.Values, nil
+		return inflation.Values
 	}
-	return opts.MergeValues(getter.All(settings))
+	if source == nil {
+		return map[string]interface{}{}
+	}
+	return deepCopyValues(source.values)
 }
+
+// errNothingToComplete is the failure of a completed render whose values miss
+// no map: it is the render of those values that already failed.
+var errNothingToComplete = errors.New("no missing values map to create")
+
+// valuesError is a render that failed while Helm evaluated the templates,
+// which other values may let through.
+type valuesError struct{ error }
+
+func (e valuesError) Unwrap() error { return e.error }
 
 // renderFailure marks err as the failure to render the chart called name, with
 // the release and namespace it is rendered under, so its raw templates are

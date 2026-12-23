@@ -15,7 +15,6 @@ import (
 	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/cli/values"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 )
@@ -49,6 +48,9 @@ type splitManifest struct {
 	original  []byte
 	sourceMap model.HelmSourceMap
 	isCRD     bool
+	// unknown is set for a template's document rendered with values the
+	// repository does not set.
+	unknown bool
 	// realPath is where the source file lives when Helm names it after the
 	// place a dependency was attached at, which is not a path of the scan.
 	realPath string
@@ -131,6 +133,8 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 			OriginalData:  split.original,
 			SourceMap:     split.sourceMap,
 			IsCRD:         split.isCRD,
+			// A CRD is copied as written: it reads no value.
+			UnknownValues: split.unknown && !split.isCRD,
 		})
 	}
 	contextLogger.Debug().Msgf("Successfully processed %d helm files from chart '%s'", len(rfiles.File), filePath)
@@ -164,21 +168,43 @@ func chartYAMLDeclaresLibrary(data []byte) bool {
 	return meta.Type == "library"
 }
 
-// renderHelm will use helm library to render helm charts. A chart that fails
-// to render with the dependencies attached from elsewhere in the scan is
-// rendered again without them, as it was before they were attached.
+// renderHelm will use helm library to render helm charts, with the first set
+// of the repository's values that renders it (see valuesSource). A chart that
+// fails to render with the dependencies attached from elsewhere in the scan is
+// rendered again without them, as it was before they were attached. A chart
+// no values render fails as it does with its values.yaml.
 func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string) (
 	*[]splitManifest, []loadedTemplate, []emittedChartFile, []string, error,
 ) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("Running helm install")
-	render := func(attach bool) (*release.Release, *chart.Chart, *renderSources, []string, *fileLocator, error) {
-		return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, nil)
+	// Each render with other values reads the chart's files the first time only.
+	loads := new(chartFiles)
+	render := func(attach bool, source *valuesSource) (*release.Release, *chart.Chart, *renderSources, []string, *fileLocator, error) {
+		manifest, loadedChart, sources, excluded, locator, err := runInstall(ctx, path, fsys, loads, index, attach, newClient(ctx), source, nil)
+		if err != nil && locator.attachedAny() {
+			contextLogger.Debug().Msgf("Rendering chart '%s' again without the dependencies attached from the scan: %v", path, err)
+			return runInstall(ctx, path, fsys, loads, index, false, newClient(ctx), source, nil)
+		}
+		return manifest, loadedChart, sources, excluded, locator, err
 	}
-	manifest, loadedChart, sources, excluded, locator, err := render(true)
-	if err != nil && locator.attachedAny() {
-		contextLogger.Debug().Msgf("Rendering chart '%s' again without the dependencies attached from the scan: %v", path, err)
-		manifest, loadedChart, sources, excluded, locator, err = render(false)
+	manifest, loadedChart, sources, excluded, locator, err := render(true, &valuesSource{})
+	if errors.As(err, new(valuesError)) {
+		files := ciValuesSources(loads.confined(ctx, fsys, path))
+		tries := make([]valuesSource, 0, 2*len(files)+1)
+		tries = append(tries, files...)
+		for _, f := range files {
+			f.complete = true
+			tries = append(tries, f)
+		}
+		tries = append(tries, valuesSource{complete: true})
+		for i := range tries {
+			got, gotChart, gotSources, gotExcluded, gotLocator, gotErr := render(true, &tries[i])
+			if gotErr == nil {
+				manifest, loadedChart, sources, excluded, locator, err = got, gotChart, gotSources, gotExcluded, gotLocator, nil
+				break
+			}
+		}
 	}
 	if err != nil {
 		return nil, nil, nil, []string{}, err
@@ -271,6 +297,7 @@ func splitManifestYAML(
 			original:  source.original,
 			sourceMap: sourceMap,
 			isCRD:     source.isCRD,
+			unknown:   sources.unknown,
 			realPath:  located[sourceKey].realPath,
 			archive:   located[sourceKey].archive,
 		})

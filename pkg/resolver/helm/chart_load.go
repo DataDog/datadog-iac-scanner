@@ -20,14 +20,41 @@ import (
 // through a view confined to the scan's read root: a link is followed as helm's
 // directory loader does, unless it leads out of that root.
 func loadChart(ctx context.Context, fsys vfs.FS, dir string) (*chart.Chart, error) {
-	if vfs.IsDisk(fsys) {
-		// The walk compares each directory to those above it within dir, so dir
-		// must name the chart itself, not "." or another relative spelling.
-		dir = vfs.AbsOrClean(fsys, dir)
-		root, _ := vfs.ReadRoot(ctx, fsys, dir)
-		fsys = vfs.Confined{Base: fsys, Within: vfs.ConfineTo(ctx, fsys, root), Dir: dir}
+	return new(chartFiles).load(ctx, fsys, dir)
+}
+
+// chartFiles are the files of one chart, read once for every render of it:
+// each load assembles a new chart from them, as a render changes its chart.
+type chartFiles struct {
+	files []*loader.BufferedFile
+	err   error
+	read  bool
+	// view and dir are the chart's directory as confinedChartFS gives it.
+	view vfs.FS
+	dir  string
+}
+
+// confined returns the view of fsys the chart at dir is read through, and dir
+// in it, made once.
+func (c *chartFiles) confined(ctx context.Context, fsys vfs.FS, dir string) (view vfs.FS, chartDir string) {
+	if c.view == nil {
+		c.view, c.dir = confinedChartFS(ctx, fsys, dir)
 	}
-	ch, err := loadChartFromFS(fsys, dir)
+	return c.view, c.dir
+}
+
+// load loads the chart at dir as loadChart does, reading its files the first
+// time only.
+func (c *chartFiles) load(ctx context.Context, fsys vfs.FS, dir string) (*chart.Chart, error) {
+	if !c.read {
+		view, chartDir := c.confined(ctx, fsys, dir)
+		c.files, c.err = readChartFiles(view, chartDir)
+		c.read = true
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	ch, err := loader.LoadFiles(c.files)
 	if err != nil {
 		return ch, err
 	}
@@ -39,6 +66,20 @@ func loadChart(ctx context.Context, fsys vfs.FS, dir string) (*chart.Chart, erro
 	// the first compatible chart for each alias, so attachment order matters.
 	sortChartDependencies(ch)
 	return ch, nil
+}
+
+// confinedChartFS returns the view of fsys the chart at dir is read through,
+// and dir as it names the chart there. On the real disk the view is confined
+// to the scan's read root.
+func confinedChartFS(ctx context.Context, fsys vfs.FS, dir string) (view vfs.FS, chartDir string) {
+	if !vfs.IsDisk(fsys) {
+		return fsys, dir
+	}
+	// The walk compares each directory to those above it within dir, so dir
+	// must name the chart itself, not "." or another relative spelling.
+	dir = vfs.AbsOrClean(fsys, dir)
+	root, _ := vfs.ReadRoot(ctx, fsys, dir)
+	return vfs.Confined{Base: fsys, Within: vfs.ConfineTo(ctx, fsys, root), Dir: dir}, dir
 }
 
 // Helm renders every file under templates/, so a build or documentation file
@@ -108,10 +149,10 @@ func ArchiveChartIdentity(data []byte) (name, version string, err error) {
 // utf8bom mirrors loader's BOM handling for files read through the vfs.
 var utf8bom = []byte{0xEF, 0xBB, 0xBF}
 
-// loadChartFromFS mirrors loader.LoadDir over the scan FS: .helmignore rules,
-// regular files only, each capped at helm's MaxDecompressedFileSize, then
-// loader.LoadFiles (the same in-memory entry point LoadDir feeds).
-func loadChartFromFS(fsys vfs.FS, dir string) (*chart.Chart, error) {
+// readChartFiles mirrors loader.LoadDir over the scan FS: .helmignore rules,
+// regular files only, each capped at helm's MaxDecompressedFileSize. The files
+// are for loader.LoadFiles, the same in-memory entry point LoadDir feeds.
+func readChartFiles(fsys vfs.FS, dir string) ([]*loader.BufferedFile, error) {
 	rules := ignore.Empty()
 	// Stat first so a missing .helmignore is not recorded as a missing file by
 	// an in-memory FS (it would become a pointless escalation request).
@@ -132,7 +173,7 @@ func loadChartFromFS(fsys vfs.FS, dir string) (*chart.Chart, error) {
 	if err := walkChartFiles(fsys, rules, dir, "", &files); err != nil {
 		return nil, err
 	}
-	return loader.LoadFiles(files)
+	return files, nil
 }
 
 // walkChartFiles recursively collects dir's files into out, keyed by their

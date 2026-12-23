@@ -68,6 +68,9 @@ type renderSources struct {
 	// splits is the release split as splitHelmManifest splits it, when
 	// mapping it did.
 	splits []string
+	// unknown is set when the render created maps the values miss: what they
+	// hold is unknown (see completeParents).
+	unknown bool
 }
 
 // releaseSplits returns the split of manifest, the release, that mapping
@@ -77,6 +80,14 @@ func (s *renderSources) releaseSplits(manifest string) []string {
 		return s.splits
 	}
 	return splitHelmManifest(manifest)
+}
+
+// mapRelease splits manifest, the release ch rendered with vals, and maps
+// the sources of its documents.
+func (s *renderSources) mapRelease(ch *chart.Chart, client *action.Install, vals map[string]interface{}, manifest string,
+	unknown *unknownValues) {
+	s.splits = splitHelmManifest(manifest)
+	s.maps = mapSources(ch, client, vals, s.splits, s.written, unknown)
 }
 
 // mappedDocument is a rendered document of a template, with the origin of each
@@ -106,16 +117,26 @@ func (m sourceMaps) take(key, content string) (model.HelmSourceMap, bool) {
 }
 
 // marker is one marker of an instrumented render: the file it was written in
-// and where.
+// and where. When the render created values (see unknownValues), it also says
+// whether what it marks reads them, and its point and ranges in the file,
+// whose unknowns tell what may run between two markers.
 type marker struct {
-	file   *chart.File
-	origin model.HelmOrigin
+	file     *chart.File
+	origin   model.HelmOrigin
+	point    int
+	unknown  bool
+	ranges   []int
+	unknowns *fileUnknowns
 }
 
-// markerPoint is where a marker goes in a template's source.
+// markerPoint is where a marker goes in a template's source: whether it is
+// under a test, or marks an action, that reads unknowns, and the ranges it is
+// in.
 type markerPoint struct {
-	offset int
-	origin model.HelmOrigin
+	offset  int
+	origin  model.HelmOrigin
+	unknown bool
+	ranges  []int
 }
 
 // mapSources renders the chart with markers and returns the source maps of
@@ -123,7 +144,7 @@ type markerPoint struct {
 // splits it. client and vals
 // are those of the render, which has processed ch's dependencies.
 func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interface{}, splits []string,
-	written writtenSources) sourceMaps {
+	written writtenSources, unknown *unknownValues) sourceMaps {
 	for _, split := range splits {
 		if strings.ContainsRune(split, markerOpen) || strings.ContainsRune(split, markerClose) {
 			return nil
@@ -168,11 +189,11 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 				single = append(single, f)
 			}
 		}
-		renderMarked(ch, caps, options, vals, files, marked, written, want, maps)
+		renderMarked(ch, caps, options, vals, files, marked, written, want, maps, unknown)
 	}
 	for _, f := range pending() {
 		if !slices.Contains(single, f) {
-			renderMarked(ch, caps, options, vals, files, map[*chart.File]bool{f: true}, written, want, maps)
+			renderMarked(ch, caps, options, vals, files, map[*chart.File]bool{f: true}, written, want, maps, unknown)
 		}
 	}
 	return maps
@@ -224,7 +245,7 @@ func unmappedDocuments(want []string, docs []mappedDocument) []string {
 // to maps the documents of want they render unchanged.
 func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartutil.ReleaseOptions,
 	vals map[string]interface{}, files map[string]*chart.File, marked map[*chart.File]bool,
-	written writtenSources, want map[string][]string, maps sourceMaps) {
+	written writtenSources, want map[string][]string, maps sourceMaps, unknown *unknownValues) {
 	var markers []marker
 	instrumented := map[*chart.File]bool{}
 	restore := map[*chart.File][]byte{}
@@ -240,7 +261,7 @@ func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartut
 		if !marked[f] || instrumented[f] {
 			continue
 		}
-		data, added, ok := instrument(key, string(f.Data), string(written.of(f)), f, len(markers))
+		data, added, ok := instrument(key, string(f.Data), string(written.of(f)), f, len(markers), unknown)
 		if !ok {
 			continue
 		}
@@ -340,13 +361,18 @@ func documentContent(split string) (string, bool) {
 // first. written is the source the template was written as, of which src is
 // the deterministic rewrite: it keeps every line, and the markers take their
 // positions from written. A source that does not parse is not instrumented.
-func instrument(name, src, written string, file *chart.File, first int) (string, []marker, bool) {
-	points, ok := markerPoints(name, src)
+// With unknown, the markers say what reads the values it holds.
+func instrument(name, src, written string, file *chart.File, first int, unknown *unknownValues) (string, []marker, bool) {
+	var eval *taintEval
+	if unknown != nil {
+		eval = &taintEval{u: unknown, scope: templateScope(name)}
+	}
+	points, unknowns, ok := markerPoints(name, src, eval)
 	if !ok {
 		return "", nil, false
 	}
 	if written != src {
-		origins, ok := markerPoints(name, written)
+		origins, _, ok := markerPoints(name, written, nil)
 		if !ok || len(origins) != len(points) {
 			return "", nil, false
 		}
@@ -367,7 +393,8 @@ func instrument(name, src, written string, file *chart.File, first int) (string,
 		b.WriteString(strconv.Itoa(first + i))
 		b.WriteRune(markerClose)
 		end = p.offset
-		markers = append(markers, marker{file: file, origin: p.origin})
+		markers = append(markers, marker{file: file, origin: p.origin, point: i, unknown: p.unknown, ranges: p.ranges,
+			unknowns: unknowns})
 	}
 	b.WriteString(src[end:])
 	return b.String(), markers, true
@@ -377,12 +404,16 @@ func instrument(name, src, written string, file *chart.File, first int) (string,
 // order: before the first non-blank character of the text on each line, and
 // before each action that prints, or before the whitespace it trims. Nothing
 // is marked inside a define, nor for a control action, an assignment or a
-// comment, which print nothing.
-func markerPoints(name, src string) ([]markerPoint, bool) {
+// comment, which print nothing. With eval, the points say what reads
+// unknowns, and the unknowns returned what may run between them.
+func markerPoints(name, src string, eval *taintEval) ([]markerPoint, *fileUnknowns, bool) {
 	tree := parse.New(name)
 	tree.Mode = parse.SkipFuncCheck
 	if _, err := tree.Parse(src, "", "", map[string]*parse.Tree{}); err != nil || tree.Root == nil {
-		return nil, false
+		return nil, nil, false
+	}
+	if eval != nil {
+		eval = eval.u.evaluator(eval.scope, tree.Root)
 	}
 	lineStarts := []int{0}
 	for i := 0; i < len(src); i++ {
@@ -390,27 +421,36 @@ func markerPoints(name, src string) ([]markerPoint, bool) {
 			lineStarts = append(lineStarts, i+1)
 		}
 	}
-	w := pointWalk{src: src, ok: true, at: func(offset int, action bool) model.HelmOrigin {
+	w := pointWalk{src: src, ok: true, eval: eval, at: func(offset int, action bool) model.HelmOrigin {
 		line := sort.Search(len(lineStarts), func(i int) bool { return lineStarts[i] > offset })
 		return model.HelmOrigin{Line: line, Col: offset - lineStarts[line-1], Action: action}
 	}}
-	w.walk(tree.Root)
+	w.walk(tree.Root, false)
 	if !w.ok {
-		return nil, false
+		return nil, nil, false
 	}
 	slices.SortStableFunc(w.points, func(a, b markerPoint) int { return a.offset - b.offset })
-	return w.points, true
+	if eval == nil {
+		return w.points, nil, true
+	}
+	return w.points, newFileUnknowns(w.points, w.nodes), true
 }
 
-// pointWalk collects the marker points of a parsed template.
+// pointWalk collects the marker points of a parsed template. With eval, it
+// also tells which points and nodes read unknowns, and the ranges they are in.
 type pointWalk struct {
 	src    string
 	at     func(offset int, action bool) model.HelmOrigin
 	points []markerPoint
 	ok     bool
+	eval   *taintEval
+	nodes  []unknownNode
+	ranges []int
+	nRange int
 }
 
-func (w *pointWalk) walk(list *parse.ListNode) {
+// walk walks list, under a test of unknowns when under is set.
+func (w *pointWalk) walk(list *parse.ListNode, under bool) {
 	if list == nil {
 		return
 	}
@@ -422,26 +462,61 @@ func (w *pointWalk) walk(list *parse.ListNode) {
 				w.ok = false
 				return
 			}
+			from := len(w.points)
 			w.points = append(w.points, textPoints(n.Text, start, w.at)...)
+			w.mark(from, under)
 		case *parse.ActionNode:
 			if len(n.Pipe.Decl) == 0 {
+				from := len(w.points)
 				w.points, w.ok = appendActionPoint(w.points, w.src, int(n.Pos), w.at)
+				w.mark(from, w.reads(int(n.Pos), func(e *taintEval) bool { return e.pipe(n.Pipe) }) || under)
 			}
 		case *parse.TemplateNode:
+			from := len(w.points)
 			w.points, w.ok = appendActionPoint(w.points, w.src, int(n.Pos), w.at)
+			w.mark(from, w.reads(int(n.Pos), func(e *taintEval) bool { return e.template(n) }) || under)
 		case *parse.IfNode:
-			w.walk(n.List)
-			w.walk(n.ElseList)
+			w.branch(&n.BranchNode, under, false)
 		case *parse.RangeNode:
-			w.walk(n.List)
-			w.walk(n.ElseList)
+			w.branch(&n.BranchNode, under, true)
 		case *parse.WithNode:
-			w.walk(n.List)
-			w.walk(n.ElseList)
+			w.branch(&n.BranchNode, under, false)
 		}
 		if !w.ok {
 			return
 		}
+	}
+}
+
+func (w *pointWalk) branch(b *parse.BranchNode, under, isRange bool) {
+	under = w.reads(int(b.Pos), func(e *taintEval) bool { return e.pipe(b.Pipe) }) || under
+	if isRange && w.eval != nil {
+		w.nRange++
+		w.ranges = append(w.ranges, w.nRange)
+		defer func() { w.ranges = w.ranges[:len(w.ranges)-1] }()
+	}
+	w.walk(b.List, under)
+	w.walk(b.ElseList, under)
+}
+
+// reads reports whether the node at offset reads unknowns, and records it
+// when it does.
+func (w *pointWalk) reads(offset int, test func(*taintEval) bool) bool {
+	if w.eval == nil || !test(w.eval) {
+		return false
+	}
+	w.nodes = append(w.nodes, unknownNode{offset: offset, ranges: slices.Clone(w.ranges)})
+	return true
+}
+
+// mark sets what the points from from on read and the ranges they are in.
+func (w *pointWalk) mark(from int, unknown bool) {
+	if w.eval == nil {
+		return
+	}
+	for i := from; i < len(w.points); i++ {
+		w.points[i].unknown = unknown
+		w.points[i].ranges = slices.Clone(w.ranges)
 	}
 }
 
@@ -505,6 +580,9 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 			content: strings.ReplaceAll(p.content, "\r", ""),
 			origins: lineOrigins(p, at),
 		})
+	}
+	if len(at) > 0 && at[0].marker.unknowns != nil {
+		markUnknowns(pieces, docs, at)
 	}
 	// A scanned document is mapped when the marked render wrote it unchanged;
 	// one it wrote otherwise, such as with another random value, is not. The
@@ -609,6 +687,7 @@ func (o *kindOrder) same(content string) bool {
 type placedMarker struct {
 	offset int
 	origin model.HelmOrigin
+	marker *marker
 }
 
 // stripMarkers removes every marker from output, and returns the offsets of
@@ -639,7 +718,7 @@ func stripMarkers(output string, file *chart.File, markers []marker) (string, []
 		}
 		output = output[end+len(closing):]
 		if markers[id].file == file {
-			placed = append(placed, placedMarker{offset: b.Len(), origin: markers[id].origin})
+			placed = append(placed, placedMarker{offset: b.Len(), origin: markers[id].origin, marker: &markers[id]})
 		}
 	}
 }
@@ -701,4 +780,75 @@ func lineOrigins(p piece, at []placedMarker) model.HelmSourceMap {
 		offset += len(line) + 1
 	}
 	return origins
+}
+
+// markUnknowns sets, on each line of docs, the documents of pieces, whether it
+// holds what reads unknowns, and whether what may run after it, before the
+// next line, does. The markers from a line's marker to the next line's are
+// those of what wrote it; between two of them ran what printed nothing.
+func markUnknowns(pieces []piece, docs []mappedDocument, at []placedMarker) {
+	unknowns := at[0].marker.unknowns
+	between := func(k int) bool { // after at[k], before at[k+1]
+		a, b := -1, unknowns.points
+		var aRanges, bRanges []int
+		if k >= 0 {
+			a, aRanges = at[k].marker.point, at[k].marker.ranges
+		}
+		if k+1 < len(at) {
+			b, bRanges = at[k+1].marker.point, at[k+1].marker.ranges
+		}
+		return unknowns.between(a, b, aRanges, bRanges)
+	}
+	type line struct {
+		origin *model.HelmOrigin
+		marker int
+		first  bool
+	}
+	var lines []line
+	for i, p := range pieces {
+		markers := lineMarkers(p, at)
+		first := true
+		for j, m := range markers {
+			if m < 0 {
+				continue
+			}
+			lines = append(lines, line{origin: &docs[i].origins[j], marker: m, first: first})
+			first = false
+		}
+	}
+	previous := -1
+	for i, l := range lines {
+		next := len(at)
+		if i+1 < len(lines) {
+			next = lines[i+1].marker
+		}
+		l.origin.Unknown = at[l.marker].marker.unknown
+		for k := l.marker; k < next; k++ {
+			l.origin.Unknown = l.origin.Unknown || at[k].marker.unknown
+			l.origin.UnknownOmission = l.origin.UnknownOmission || between(k)
+		}
+		if l.first {
+			for k := previous; k < l.marker; k++ {
+				l.origin.UnknownOmission = l.origin.UnknownOmission || between(k)
+			}
+		}
+		previous = l.marker
+	}
+}
+
+// lineMarkers returns, for each line of a document, the index in at of the
+// marker its origin comes from, or -1 for a blank line or one with none.
+func lineMarkers(p piece, at []placedMarker) []int {
+	lines := strings.Split(p.content, "\n")
+	markers := make([]int, len(lines))
+	offset := p.offset
+	for i, line := range lines {
+		markers[i] = -1
+		if blank := strings.IndexFunc(line, func(r rune) bool { return r != ' ' && r != '\t' && r != '\r' }); blank >= 0 {
+			first := offset + blank
+			markers[i] = sort.Search(len(at), func(k int) bool { return at[k].offset > first }) - 1
+		}
+		offset += len(line) + 1
+	}
+	return markers
 }

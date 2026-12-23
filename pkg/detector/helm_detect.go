@@ -21,6 +21,11 @@ func (d *DetectLine) detectHelmKey(ctx context.Context, file *model.FileMetadata
 	undetected := model.VulnerabilityLines{Line: undetectedVulnerabilityLine, VulnLines: &[]model.CodeLine{},
 		ResolvedFile: file.FilePath, SkipInlineSuppression: true}
 	a := file.HelmAttribution
+	if a != nil && a.UnknownValues && (a.SourceMap == nil || file.LineInfoDocument == nil) {
+		// Nothing tells which lines read the values the scan created.
+		undetected.DependsOnUnknown = true
+		return undetected
+	}
 	if a == nil || a.SourceMap == nil {
 		return undetected
 	}
@@ -40,7 +45,12 @@ func (d *DetectLine) detectHelmKey(ctx context.Context, file *model.FileMetadata
 	rendered.LinesOriginalData = &renderedLines
 	var line int
 	if rendered.LineInfoDocument != nil {
-		line = renderedLine(renderedKeyPath(searchKey, rendered.LineInfoDocument), rendered)
+		path := renderedKeyPath(searchKey, rendered.LineInfoDocument)
+		line = renderedLine(path, rendered)
+		if a.UnknownValues && dependsOnUnknown(a.SourceMap, rendered, evidencePath(searchKey, path), line) {
+			undetected.DependsOnUnknown = true
+			return undetected
+		}
 	} else {
 		line = defaultDetectLine{}.DetectLine(ctx, rendered, searchKey, d.outputLines).Line
 	}
@@ -217,4 +227,101 @@ func selects(value interface{}, selector string) bool {
 		return selector == "null"
 	}
 	return fmt.Sprint(value) == selector
+}
+
+// dependsOnUnknown reports whether what a finding located at line, on the node
+// at path, says may come from a value the scan created for the chart to
+// render, not one the repository sets. A value depends on the lines that
+// write it; a mapping, a list or a key missing from them also depends on what
+// the template may have left out of them. What it cannot tell depends.
+func dependsOnUnknown(m model.HelmSourceMap, rendered *model.FileMetadata, path []string, line int) bool {
+	lines := *rendered.LinesOriginalData
+	if len(path) > 0 {
+		line = renderedLine(path, rendered)
+	}
+	if len(path) == 0 || rendered.Kind == model.KindJSON {
+		return spanDependsOnUnknown(m, lines, 1, len(lines), false)
+	}
+	if line < 1 || line > len(lines) {
+		return true
+	}
+	scalar := false
+	if node, ok := resolvePath(rendered.LineInfoDocument, path); ok && node != nil {
+		switch node.(type) {
+		case map[string]interface{}, []interface{}, model.Document:
+		default:
+			scalar = true
+		}
+	}
+	_, err := strconv.Atoi(path[len(path)-1])
+	return spanDependsOnUnknown(m, lines, line, subtreeEnd(lines, line, err == nil), scalar)
+}
+
+// evidencePath returns the path of the node a finding located at path, for
+// searchKey, is about: a list item its last key selects, as a container by
+// its name, rather than the key that selects it.
+func evidencePath(searchKey string, path []string) []string {
+	comps, selectors := searchKeyComponents(searchKey)
+	if len(comps) == 0 || len(path) < 2 {
+		return path
+	}
+	if _, value := listSelector(comps[len(comps)-1], selectors[len(comps)-1]); value == "" {
+		return path
+	}
+	if _, err := strconv.Atoi(path[len(path)-2]); err != nil {
+		return path
+	}
+	return path[:len(path)-1]
+}
+
+// subtreeEnd returns the last line of the YAML node that starts at line: a
+// list item when item is set, else a key with what is indented under it, or a
+// list written at its own indentation.
+func subtreeEnd(lines []string, line int, item bool) int {
+	text := lines[line-1]
+	col := len(text) - len(strings.TrimLeft(text, " "))
+	trimmed := strings.TrimSpace(text)
+	sameIndentList := false
+	switch {
+	case item && strings.HasPrefix(trimmed, "-"):
+	case item:
+		// The item's first key is not on its dash line: its siblings are
+		// at this indentation.
+		col--
+	default:
+		_, value, _ := strings.Cut(trimmed, ":")
+		value = strings.TrimSpace(value)
+		sameIndentList = value == "" || strings.HasPrefix(value, "#")
+	}
+	end := line
+	for l := line + 1; l <= len(lines); l++ {
+		next := lines[l-1]
+		trimmed := strings.TrimSpace(next)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(next) - len(strings.TrimLeft(next, " "))
+		if indent > col || sameIndentList && indent == col && strings.HasPrefix(trimmed, "-") {
+			end = l
+			continue
+		}
+		break
+	}
+	return end
+}
+
+// spanDependsOnUnknown reports whether a written line from first to last
+// reads unknowns, or may have left out what reads them: for a scalar, only on
+// its own first line. A line with no known origin may.
+func spanDependsOnUnknown(m model.HelmSourceMap, lines []string, first, last int, scalar bool) bool {
+	for l := first; l <= last; l++ {
+		trimmed := strings.TrimSpace(lines[l-1])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "---") {
+			continue
+		}
+		if l > len(m) || m[l-1].Line < 1 || m[l-1].Unknown || m[l-1].UnknownOmission && (!scalar || l == first) {
+			return true
+		}
+	}
+	return false
 }

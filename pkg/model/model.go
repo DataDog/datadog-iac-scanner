@@ -106,6 +106,9 @@ type VulnerabilityLines struct {
 	// SkipInlineSuppression prevents fallback locations from inheriting an
 	// ignore-line directive at an unrelated source line.
 	SkipInlineSuppression bool
+	// DependsOnUnknown is set when the finding's evidence depends on a value
+	// the repository does not set: the finding is not reported.
+	DependsOnUnknown bool
 	// TransformedSearchKey is set for TFPlan: the transformed searchKey after module mapping
 	// (e.g., "module.vpc.resource_tags" instead of "module.vpc.aws_instance.web.tags").
 	TransformedSearchKey string
@@ -1348,6 +1351,10 @@ type ResolvedHelm struct {
 	// mapped, and then no line of the template is claimed.
 	SourceMap HelmSourceMap
 	IsCRD     bool
+	// UnknownValues is set when the chart rendered only once maps its values
+	// miss were created empty: what they hold is set at deploy time, and a
+	// finding that depends on it is not reported.
+	UnknownValues bool
 	// Kustomize is set when the document was rendered by Kustomize.
 	Kustomize *KustomizeAttribution
 }
@@ -1432,6 +1439,12 @@ type HelmOrigin struct {
 	Line   int
 	Col    int
 	Action bool
+	// Unknown is set when the line holds what a value the repository does not
+	// set wrote, or is written under a test of one.
+	Unknown bool
+	// UnknownOmission is set when the template may have left out, after the
+	// line and before the next one, what such a value would have written.
+	UnknownOmission bool
 }
 
 // HelmSourceMap gives the origin of each line of a rendered Helm document.
@@ -1462,6 +1475,9 @@ type HelmAttribution struct {
 	RenderedContent string
 	// SourceMap maps its lines to the template; nil when it is unknown.
 	SourceMap HelmSourceMap
+	// UnknownValues is set when the document was rendered with maps the
+	// repository does not set (see ResolvedHelm.UnknownValues).
+	UnknownValues bool
 }
 
 // NewHelmAttribution returns the attribution of a rendered document, or nil
