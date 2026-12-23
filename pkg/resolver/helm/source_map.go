@@ -68,8 +68,8 @@ type renderSources struct {
 	// splits is the release split as splitHelmManifest splits it, when
 	// mapping it did.
 	splits []string
-	// unknown is set when the render created maps the values miss: what they
-	// hold is unknown (see completeParents).
+	// unknown is set when the render holds values the repository does not
+	// deploy (see unknowns).
 	unknown bool
 }
 

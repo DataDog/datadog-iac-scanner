@@ -154,7 +154,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, files *chart
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
-	unknown, err := source.completeParents(chartRequested, vals)
+	unknown, err := source.unknowns(chartRequested, vals)
 	if err != nil {
 		return nil, nil, nil, []string{}, locator, renderFailure(chartRequested.Name(), err)
 	}
@@ -198,7 +198,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, files *chart
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
-	sources := &renderSources{written: written, unknown: len(unknown) > 0}
+	sources := &renderSources{written: written, unknown: !unknown.empty()}
 	// An inflated chart's manifest is read whole, never mapped to a template.
 	if inflation == nil {
 		sources.mapRelease(chartRequested, client, vals, helmRelease.Manifest, newUnknownValues(chartRequested, vals, unknown))

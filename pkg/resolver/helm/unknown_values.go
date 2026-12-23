@@ -10,13 +10,14 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 )
 
-// unknownValues are the maps a render created empty (see completeParents):
-// what they hold is set at deploy time. It tells which actions and tests of
-// the templates read them, directly, through a variable, or through what they
-// include or evaluate with tpl. A read of a path is unknown when the path is
-// in a created map, or holds one.
+// unknownValues are the values of a render that the repository does not
+// deploy (see unknowns): the maps it created empty and what a CI or lint
+// values file set. It tells which actions and tests of the templates read
+// them, directly, through a variable, or through what they include or
+// evaluate with tpl. A read of a path is unknown when the path is in an
+// unknown value, or holds one.
 type unknownValues struct {
-	created []valuesPath
+	unknown *renderUnknowns
 	// trees are the parsed templates and defines, by the name Helm knows them.
 	trees map[string][]*parse.Tree
 	// helpers caches whether a template read under a scope reads unknowns.
@@ -36,13 +37,13 @@ const (
 	valuesField = "Values"
 )
 
-// newUnknownValues returns what reads the maps created in vals for the
-// rendered chart ch, or nil when none was created.
-func newUnknownValues(ch *chart.Chart, vals map[string]interface{}, created []valuesPath) *unknownValues {
-	if len(created) == 0 {
+// newUnknownValues returns what reads the unknown values of vals for the
+// rendered chart ch, or nil when there is none.
+func newUnknownValues(ch *chart.Chart, vals map[string]interface{}, unknown *renderUnknowns) *unknownValues {
+	if unknown.empty() {
 		return nil
 	}
-	u := &unknownValues{created: created, trees: map[string][]*parse.Tree{}, helpers: map[string]bool{},
+	u := &unknownValues{unknown: unknown, trees: map[string][]*parse.Tree{}, helpers: map[string]bool{},
 		busy: map[string]bool{}, ch: ch, vals: vals}
 	var walk func(c *chart.Chart)
 	walk = func(c *chart.Chart) {
@@ -64,9 +65,12 @@ func newUnknownValues(ch *chart.Chart, vals map[string]interface{}, created []va
 	return u
 }
 
-// hits reports whether reading p reads what a created map holds.
+// hits reports whether reading p reads an unknown value.
 func (u *unknownValues) hits(p valuesPath) bool {
-	for _, c := range u.created {
+	if u.unknown.defaults != nil && !holds(u.unknown.defaults, p) {
+		return true
+	}
+	for _, c := range u.unknown.paths {
 		n := min(len(c), len(p))
 		if slices.Equal(c[:n], p[:n]) {
 			return true

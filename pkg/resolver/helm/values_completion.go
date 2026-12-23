@@ -3,6 +3,7 @@ package helm
 import (
 	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"text/template/parse"
@@ -23,6 +24,11 @@ import (
 //     no leaf is created and no value set is changed, so `required` and `fail`
 //     still fail. What the created maps hold is set at deploy time: it is
 //     unknown, and a finding that depends on it is not reported.
+//
+// A CI or lint values file only makes the chart render: what it sets is not
+// what is deployed. Each value it sets that values.yaml does not hold, the
+// same, is unknown too, and so is, once a render needs more than values.yaml,
+// each value values.yaml does not hold.
 
 // valuesSource is one set of values a chart is rendered with: the values of a
 // file of the chart (none for values.yaml alone), with missing maps created
@@ -94,18 +100,89 @@ func isYAMLName(name string) bool {
 // valuesPath is a path of keys in a chart's values, from the root chart's.
 type valuesPath []string
 
-// completeParents creates in vals the maps source completes, as
-// completeParents does, if it completes any.
-func (s *valuesSource) completeParents(ch *chart.Chart, vals map[string]interface{}) ([]valuesPath, error) {
-	if s == nil || !s.complete {
+// renderUnknowns are the values of a render that the repository does not
+// deploy. A render its values.yaml alone does not make holds the CI or lint
+// values file or the maps that made it: there, a value values.yaml does not
+// hold is unknown, and so is each value at paths, which the file set or the
+// render created.
+type renderUnknowns struct {
+	paths []valuesPath
+	// defaults are the values of the chart and its dependencies, when a
+	// value they do not hold is unknown.
+	defaults map[string]interface{}
+}
+
+func (r *renderUnknowns) empty() bool {
+	return r == nil || (len(r.paths) == 0 && r.defaults == nil)
+}
+
+// unknowns returns the values of the render with source, as vals holds
+// them, that the repository does not deploy: what its file sets, as
+// setValues finds it, the maps it creates in vals, as completeParents does,
+// and what the chart's values do not hold.
+func (s *valuesSource) unknowns(ch *chart.Chart, vals map[string]interface{}) (*renderUnknowns, error) {
+	if s == nil || (s.file == "" && !s.complete) {
 		return nil, nil
+	}
+	defaults, err := chartutil.CoalesceValues(ch, map[string]interface{}{})
+	if err != nil {
+		// What the chart holds cannot be told: every value is unknown.
+		defaults = map[string]interface{}{}
+	}
+	unknown := &renderUnknowns{paths: setValues(s.values, defaults, nil), defaults: defaults}
+	if !s.complete {
+		return unknown, nil
 	}
 	created := completeParents(ch, vals)
 	if len(created) == 0 {
 		// The same values rendered, or failed to, without completion.
 		return nil, errNothingToComplete
 	}
-	return created, nil
+	unknown.paths = append(unknown.paths, created...)
+	return unknown, nil
+}
+
+// holds reports whether values hold a value at p.
+func holds(values map[string]interface{}, p valuesPath) bool {
+	for i, key := range p {
+		value, present := values[key]
+		if !present {
+			return false
+		}
+		if i == len(p)-1 {
+			return true
+		}
+		m, isMap := value.(map[string]interface{})
+		if !isMap {
+			return false
+		}
+		values = m
+	}
+	return true
+}
+
+// setValues returns the paths, below at, of the values that set changes in
+// defaults: each value it sets that defaults does not hold, the same. Where
+// both hold a map it looks inside.
+func setValues(set, defaults map[string]interface{}, at valuesPath) []valuesPath {
+	var paths []valuesPath
+	keys := mapKeys(set)
+	sort.Strings(keys)
+	for _, key := range keys {
+		p := append(append(valuesPath{}, at...), key)
+		value := set[key]
+		def, present := defaults[key]
+		if m, isMap := value.(map[string]interface{}); isMap {
+			if d, isMap := def.(map[string]interface{}); isMap {
+				paths = append(paths, setValues(m, d, p)...)
+				continue
+			}
+		}
+		if !present || !reflect.DeepEqual(value, def) {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 // completeParents creates in vals, as empty maps, the maps missing on the

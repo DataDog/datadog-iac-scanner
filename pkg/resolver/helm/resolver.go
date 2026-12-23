@@ -259,7 +259,8 @@ func splitManifestYAML(
 		splited = strings.ReplaceAll(splited, "\r", "")
 		sourcePath, hasSource := parseManifestSource(splited)
 		if hasSource {
-			sourcePath = chartSourceKey(sourcePath)
+			// The path outlives the split, which it would otherwise hold.
+			sourcePath = strings.Clone(chartSourceKey(sourcePath))
 			if sourceData[sourcePath] == nil {
 				lastSource = ""
 				continue
