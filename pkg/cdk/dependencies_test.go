@@ -88,6 +88,12 @@ func TestCheckNpmSources(t *testing.T) {
 		"url spec":          {map[string]string{"package.json": `{"dependencies":{"a":"https://example.com/a.tgz"}}`}, false},
 		"github workspace": {map[string]string{"package.json": `{"workspaces":["packages/*"]}`,
 			"packages/w/package.json": `{"devDependencies":{"a":"user/repo"}}`}, false},
+		"excluded workspace": {map[string]string{"package.json": `{"workspaces":["packages/*","!packages/w"]}`,
+			"packages/w/package.json": `{"devDependencies":{"a":"user/repo"}}`}, true},
+		"url override": {map[string]string{"package.json": `{"overrides":{"a":{"b":"https://example.com/b.tgz"}}}`}, false},
+		// npm installs from the shrinkwrap when both are there.
+		"shrinkwrap first": {map[string]string{"package-lock.json": `{}`,
+			"npm-shrinkwrap.json": `{"packages":{"node_modules/a":{"resolved":"https://example.com/a.tgz"}}}`}, false},
 	} {
 		dir := t.TempDir()
 		for rel, data := range tc.files {

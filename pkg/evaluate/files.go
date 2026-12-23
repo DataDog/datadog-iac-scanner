@@ -8,6 +8,7 @@ package evaluate
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -37,19 +38,6 @@ func FileIn(dir, rel string) (string, error) {
 	return resolved, nil
 }
 
-// DirIn returns the real path of the directory rel of dir if it resolves into
-// dir. A missing directory is fs.ErrNotExist.
-func DirIn(dir, rel string) (string, error) {
-	resolved, info, err := resolveIn(dir, rel)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", rel)
-	}
-	return resolved, nil
-}
-
 func resolveIn(dir, rel string) (resolved string, info os.FileInfo, err error) {
 	if !filepath.IsLocal(rel) {
 		return "", nil, fmt.Errorf("%s is outside %s", rel, dir)
@@ -67,4 +55,29 @@ func resolveIn(dir, rel string) (resolved string, info os.FileInfo, err error) {
 	}
 	info, err = os.Stat(resolved)
 	return resolved, info, err
+}
+
+// OpenRegularIn opens the regular file name of root, for files a program
+// wrote: root, opened before the program ran, holds on to its directory
+// whatever the program renames or links, and refuses a path that leaves it.
+// Only a regular file is opened, never a device or pipe that would block.
+func OpenRegularIn(root *os.Root, name string) (*os.File, error) {
+	info, err := root.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	return root.Open(name)
+}
+
+// ReadRegularIn reads the file OpenRegularIn opens.
+func ReadRegularIn(root *os.Root, name string) ([]byte, error) {
+	f, err := OpenRegularIn(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -66,39 +67,52 @@ type metadataEntry struct {
 // not write: its stacks would be scanned only in part.
 var errIncomplete = errors.New("the assembly is incomplete")
 
-// readManifest reads the manifest of the assembly at dir. A missing manifest is fs.ErrNotExist.
-func readManifest(dir string) (manifest, error) {
+// reader reads a file of an assembly by its name in the assembly.
+type reader func(name string) ([]byte, error)
+
+// in reads the files of the assembly at dir, the scan's copy.
+func in(dir string) reader {
+	return func(name string) ([]byte, error) { return evaluate.ReadFileIn(dir, name) }
+}
+
+// readManifest reads the manifest of an assembly. A missing manifest is fs.ErrNotExist.
+func readManifest(read reader) (manifest, error) {
 	var m manifest
-	data, err := evaluate.ReadFileIn(dir, manifestFile)
+	data, err := read(manifestFile)
 	if err == nil {
 		err = json.Unmarshal(data, &m)
 	}
 	return m, err
 }
 
-// copyAssembly copies to dst what the scan reads of the assembly at src, a
-// real path, as its manifest names it: the manifest, each stack's templates
-// (nested stacks' included) and metadata, and its nested assemblies, the same
-// way; never an asset of the app's own files or their bundles. It returns the
-// context keys the app looked up and got placeholders for. A missing src
-// manifest is fs.ErrNotExist.
-func copyAssembly(src, dst string) ([]string, error) {
-	return copyNested(src, dst, map[string]bool{})
+// copyAssembly copies to dst what the scan reads of the assembly src, as its
+// manifest names it: the manifest, each stack's templates (nested stacks'
+// included) and metadata, and its nested assemblies, the same way; never an
+// asset of the app's own files or their bundles. src, opened before the app
+// ran, confines every read to the assembly. It returns the context keys the
+// app looked up and got placeholders for. A missing manifest is fs.ErrNotExist.
+func copyAssembly(src *os.Root, dst string) ([]string, error) {
+	return copyNested(src, dst, nil)
 }
 
-func copyNested(src, dst string, seen map[string]bool) ([]string, error) {
-	if seen[src] {
+func copyNested(src *os.Root, dst string, seen []fs.FileInfo) ([]string, error) {
+	self, err := src.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(seen, func(o fs.FileInfo) bool { return os.SameFile(o, self) }) {
 		return nil, fmt.Errorf("%w: an assembly nests itself", errIncomplete)
 	}
-	seen[src] = true
-	m, err := readManifest(src)
+	seen = append(seen, self)
+	read := func(name string) ([]byte, error) { return evaluate.ReadRegularIn(src, name) }
+	m, err := readManifest(read)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dst, dirPerm); err != nil {
 		return nil, err
 	}
-	files, err := m.files(src)
+	files, err := m.files(read)
 	if err != nil {
 		return nil, err
 	}
@@ -116,15 +130,7 @@ func copyNested(src, dst string, seen map[string]bool) ([]string, error) {
 			continue
 		}
 		dir := a.Properties.DirectoryName
-		// Confined to its parent once resolved, so a link cannot make another directory an assembly of the app.
-		nestedSrc, err := evaluate.DirIn(src, dir)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: nested assembly %s was not written", errIncomplete, dir)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%w: nested assembly %q: %w", errIncomplete, dir, err)
-		}
-		nested, err := copyNested(nestedSrc, filepath.Join(dst, dir), seen)
+		nested, err := copyNestedDir(src, dst, dir, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -134,10 +140,23 @@ func copyNested(src, dst string, seen map[string]bool) ([]string, error) {
 	return slices.Compact(missing), nil
 }
 
-// files lists the files of the assembly at dir its stacks need: their
-// templates and metadata files, and their asset manifests.
-func (m *manifest) files(dir string) ([]string, error) {
-	templates, err := m.templates(dir)
+// copyNestedDir copies the nested assembly dir of src, which it cannot leave.
+func copyNestedDir(src *os.Root, dst, dir string, seen []fs.FileInfo) ([]string, error) {
+	nested, err := src.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: nested assembly %s was not written", errIncomplete, dir)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: nested assembly %q: %w", errIncomplete, dir, err)
+	}
+	defer func() { _ = nested.Close() }()
+	return copyNested(nested, filepath.Join(dst, dir), seen)
+}
+
+// files lists the files of an assembly its stacks need: their templates and
+// metadata files, and their asset manifests.
+func (m *manifest) files(read reader) ([]string, error) {
+	templates, err := m.templates(read)
 	if err != nil {
 		return nil, err
 	}
@@ -154,17 +173,17 @@ func (m *manifest) files(dir string) ([]string, error) {
 	return slices.Compact(files), nil
 }
 
-// templates lists the CloudFormation templates of the assembly at dir: each
-// stack's, and each nested stack's, which CDK writes as a file asset of its
-// parent's asset manifest.
-func (m *manifest) templates(dir string) ([]string, error) {
+// templates lists the CloudFormation templates of an assembly: each stack's,
+// and each nested stack's, which CDK writes as a file asset of its parent's
+// asset manifest.
+func (m *manifest) templates(read reader) ([]string, error) {
 	var templates []string
 	for _, a := range m.Artifacts {
 		switch a.Type {
 		case stackArtifact:
 			templates = append(templates, a.Properties.TemplateFile)
 		case assetManifest:
-			data, err := evaluate.ReadFileIn(dir, a.Properties.File)
+			data, err := read(a.Properties.File)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %s: %w", errIncomplete, a.Properties.File, err)
 			}
@@ -190,17 +209,25 @@ func (m *manifest) templates(dir string) ([]string, error) {
 	return slices.Compact(templates), nil
 }
 
-// copyNamed copies the file rel of the assembly at src, which its manifest names, to dst.
-func copyNamed(src, dst, rel string) error {
-	source, err := evaluate.FileIn(src, rel)
+// copyNamed copies the file rel of the assembly src, which its manifest names, to dst.
+func copyNamed(src *os.Root, dst, rel string) error {
+	in, err := evaluate.OpenRegularIn(src, rel)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", errIncomplete, rel, err)
 	}
+	defer func() { _ = in.Close() }()
 	target := filepath.Join(dst, rel)
 	if err := os.MkdirAll(filepath.Dir(target), dirPerm); err != nil {
 		return err
 	}
-	_, err = evaluate.CopyFile(source, target, filePerm)
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm) //nolint:gosec // a name the manifest gives, in staging
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }
 
@@ -219,11 +246,11 @@ func Templates(dir string) map[string]bool {
 			return nil //nolint:nilerr // an unreadable directory names no template
 		}
 		assembly := filepath.Dir(p)
-		m, err := readManifest(assembly)
+		m, err := readManifest(in(assembly))
 		if err != nil {
 			return nil //nolint:nilerr // not an assembly manifest
 		}
-		names, err := m.templates(assembly)
+		names, err := m.templates(in(assembly))
 		if err != nil {
 			return nil //nolint:nilerr // an incomplete assembly names no template
 		}

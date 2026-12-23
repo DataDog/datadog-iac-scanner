@@ -113,9 +113,11 @@ type projectConfig struct {
 type Synthesis struct {
 	req   evaluate.Request
 	start time.Time
-	// scratch holds what the app writes, resolved before it ran: what is read
-	// back is confined to it, whatever the app links there.
+	// scratch holds what the app writes. root, opened on it before the app
+	// ran, is how it is read back: confined to that directory, whatever the
+	// app renames or links.
 	scratch string
+	root    *os.Root
 	// failed is the outcome of a synthesis that wrote nothing to collect.
 	failed *evaluate.Outcome
 }
@@ -139,10 +141,8 @@ func (e Evaluator) synthesize(ctx context.Context, s *Synthesis) *evaluate.Outco
 	if err != nil {
 		return failure(evaluate.ReasonInvalidProject, err.Error())
 	}
-	// Made under the real temporary directory, so its path is already real.
-	tmp, err := filepath.EvalSymlinks(os.TempDir())
-	if err == nil {
-		s.scratch, err = os.MkdirTemp(tmp, "cdk-synth-")
+	if s.scratch, err = os.MkdirTemp("", "cdk-synth-"); err == nil {
+		s.root, err = os.OpenRoot(s.scratch)
 	}
 	if err != nil {
 		return failure(evaluate.ReasonInternal, err.Error())
@@ -181,7 +181,7 @@ func (s *Synthesis) collect() evaluate.Outcome {
 	if s.failed != nil {
 		return *s.failed
 	}
-	missing, err := publishAssembly(s.scratch, s.req, readTraces(s.scratch))
+	missing, err := publishAssembly(s.root, s.req, readTraces(s.root))
 	if errors.Is(err, fs.ErrNotExist) {
 		return unevaluated(evaluate.ReasonNoOutput, "the app wrote no cloud assembly")
 	}
@@ -196,6 +196,9 @@ func (s *Synthesis) collect() evaluate.Outcome {
 
 // Close removes what the app wrote.
 func (s *Synthesis) Close() error {
+	if s.root != nil {
+		_ = s.root.Close()
+	}
 	if s.scratch == "" {
 		return nil
 	}
@@ -205,11 +208,12 @@ func (s *Synthesis) Close() error {
 // publishAssembly copies the assembly the app wrote in scratch into the
 // output of req, whole or not at all: the scan reads every template there, so
 // a partial copy would report part of an app it says was not evaluated.
-func publishAssembly(scratch string, req evaluate.Request, traces map[string][]string) ([]string, error) {
-	synthOut, err := evaluate.DirIn(scratch, AssemblyDir)
+func publishAssembly(scratch *os.Root, req evaluate.Request, traces map[string][]string) ([]string, error) {
+	synthOut, err := scratch.OpenRoot(AssemblyDir)
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = synthOut.Close() }()
 	staged, err := os.MkdirTemp(req.OutDir, ".staging-")
 	if err != nil {
 		return nil, err
@@ -347,8 +351,8 @@ func installTraceHook(scratch string) (string, error) {
 }
 
 // readTraces reads what the hook wrote in scratch, nil when it wrote nothing usable.
-func readTraces(scratch string) map[string][]string {
-	data, err := evaluate.ReadFileIn(scratch, filepath.Join(traceDir, traceFile))
+func readTraces(scratch *os.Root) map[string][]string {
+	data, err := evaluate.ReadRegularIn(scratch, filepath.Join(traceDir, traceFile))
 	if err != nil {
 		return nil
 	}

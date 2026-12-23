@@ -200,7 +200,7 @@ func (s *Sources) assembly(dir string) *assemblyIndex {
 }
 
 func readAssemblyIndex(dir string) *assemblyIndex {
-	m, err := readManifest(dir)
+	m, err := readManifest(in(dir))
 	if err != nil {
 		return nil
 	}

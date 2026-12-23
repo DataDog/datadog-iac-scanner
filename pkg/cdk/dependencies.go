@@ -56,8 +56,9 @@ const (
 	requirementFlag = "-r"
 )
 
-// npmLockfiles are the lockfiles npm ci installs from.
-var npmLockfiles = []string{"package-lock.json", "npm-shrinkwrap.json"}
+// npmLockfiles are the lockfiles npm ci installs from, in npm's order: with
+// both, it installs from the shrinkwrap.
+var npmLockfiles = []string{"npm-shrinkwrap.json", "package-lock.json"}
 
 // otherLockfiles mark the root of a project another package manager installs:
 // npm installs it from its package.json.
@@ -363,26 +364,20 @@ func checkNpmSources(dir string) error {
 	if err := manifest.checkSpecs(packageFile); err != nil {
 		return err
 	}
-	for _, pattern := range manifest.workspacePatterns() {
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(pattern)))
+	workspaces, err := manifest.workspaces(dir)
+	if err != nil {
+		return err
+	}
+	for _, rel := range workspaces {
+		workspace, err := readPackage(dir, rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		for _, match := range matches {
-			rel, err := filepath.Rel(dir, filepath.Join(match, packageFile))
-			if err != nil {
-				return err
-			}
-			workspace, err := readPackage(dir, rel)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if err := workspace.checkSpecs(filepath.ToSlash(rel)); err != nil {
-				return err
-			}
+		if err := workspace.checkSpecs(filepath.ToSlash(rel)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -423,7 +418,9 @@ type npmPackage struct {
 	DevDependencies      map[string]string `json:"devDependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
 	PeerDependencies     map[string]string `json:"peerDependencies"`
-	Workspaces           json.RawMessage   `json:"workspaces"`
+	// Overrides replace the specs of dependencies at any depth.
+	Overrides  any             `json:"overrides"`
+	Workspaces json.RawMessage `json:"workspaces"`
 }
 
 func readPackage(dir, rel string) (npmPackage, error) {
@@ -443,28 +440,76 @@ func readPackage(dir, rel string) (npmPackage, error) {
 func (p *npmPackage) checkSpecs(file string) error {
 	for _, deps := range []map[string]string{p.Dependencies, p.DevDependencies, p.OptionalDependencies, p.PeerDependencies} {
 		for name, spec := range deps {
-			if strings.HasPrefix(spec, npmAlias) || slices.ContainsFunc(localSpecs, func(l string) bool { return strings.HasPrefix(spec, l) }) {
-				continue
-			}
-			if strings.ContainsAny(spec, ":/") {
+			if !registrySpec(spec) {
 				return fmt.Errorf("%s: dependency %s is not from the npm registry", file, truncate(name))
+			}
+		}
+	}
+	return checkOverrides(file, p.Overrides)
+}
+
+// checkOverrides refuses an override spec, at any depth, that registrySpec refuses.
+func checkOverrides(file string, overrides any) error {
+	switch v := overrides.(type) {
+	case string:
+		// A reference to a dependency of the project ($name) takes its spec, checked with it.
+		if !strings.HasPrefix(v, "$") && !registrySpec(v) {
+			return fmt.Errorf("%s: an override is not from the npm registry", file)
+		}
+	case map[string]any:
+		for _, child := range v {
+			if err := checkOverrides(file, child); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-// workspacePatterns are the globs of the project's workspaces, in either form npm takes.
-func (p *npmPackage) workspacePatterns() []string {
+// registrySpec reports whether a dependency spec names a version of a
+// registry package or a local package: not a URL, a git repository or a
+// GitHub shorthand.
+func registrySpec(spec string) bool {
+	return strings.HasPrefix(spec, npmAlias) ||
+		slices.ContainsFunc(localSpecs, func(l string) bool { return strings.HasPrefix(spec, l) }) ||
+		!strings.ContainsAny(spec, ":/")
+}
+
+// workspaces lists the package.json of each workspace npm installs with the
+// project at dir: the directories its patterns match, less those a negated
+// pattern (!pattern) matches.
+func (p *npmPackage) workspaces(dir string) ([]string, error) {
 	var patterns []string
-	if json.Unmarshal(p.Workspaces, &patterns) == nil {
-		return patterns
+	if json.Unmarshal(p.Workspaces, &patterns) != nil {
+		var nested struct {
+			Packages []string `json:"packages"`
+		}
+		_ = json.Unmarshal(p.Workspaces, &nested)
+		patterns = nested.Packages
 	}
-	var nested struct {
-		Packages []string `json:"packages"`
+	included := map[string]bool{}
+	for _, pattern := range patterns {
+		negated := strings.HasPrefix(pattern, "!")
+		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(pattern, "!"))))
+		if err != nil {
+			return nil, err
+		}
+		for _, match := range matches {
+			rel, err := filepath.Rel(dir, filepath.Join(match, packageFile))
+			if err != nil {
+				return nil, err
+			}
+			included[rel] = !negated
+		}
 	}
-	_ = json.Unmarshal(p.Workspaces, &nested)
-	return nested.Packages
+	var workspaces []string
+	for rel, ok := range included {
+		if ok {
+			workspaces = append(workspaces, rel)
+		}
+	}
+	slices.Sort(workspaces)
+	return workspaces, nil
 }
 
 // checkRequirements refuses a requirement file that names anything but

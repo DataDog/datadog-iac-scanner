@@ -35,7 +35,7 @@ func TestCopyAssembly(t *testing.T) {
 		`{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Prod-Stack.template.json"}}}}`)
 	writeFile(t, src, "assembly-Prod/Prod-Stack.template.json", "{}")
 
-	missing, err := copyAssembly(src, dst)
+	missing, err := copyAssembly(openRoot(t, src), dst)
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "b"}, missing)
 	var copied []string
@@ -55,7 +55,7 @@ func TestCopyAssembly(t *testing.T) {
 	require.ElementsMatch(t, []string{realFile(t, dst, "Stack.template.json"), realFile(t, dst, "StackInner.nested.template.json"),
 		realFile(t, dst, "assembly-Prod/Prod-Stack.template.json")}, keys(Templates(link)))
 
-	_, err = copyAssembly(t.TempDir(), filepath.Join(t.TempDir(), AssemblyDir))
+	_, err = copyAssembly(openRoot(t, t.TempDir()), filepath.Join(t.TempDir(), AssemblyDir))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	// What the manifest names must be there, in the assembly.
@@ -73,9 +73,17 @@ func TestCopyAssembly(t *testing.T) {
 		writeFile(t, src, manifestFile, `{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"S.template.json"}},
 			"N":{"type":"cdk:cloud-assembly","properties":{"directoryName":"nested"}}}}`)
 		template(src)
-		_, err := copyAssembly(src, filepath.Join(t.TempDir(), AssemblyDir))
+		_, err := copyAssembly(openRoot(t, src), filepath.Join(t.TempDir(), AssemblyDir))
 		require.ErrorIs(t, err, errIncomplete, name)
 	}
+}
+
+func openRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	return root
 }
 
 func realFile(t *testing.T, dir, rel string) string {

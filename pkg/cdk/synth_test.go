@@ -45,6 +45,9 @@ func TestEvaluate(t *testing.T) {
 		{"missing runtime", "no-such-runtime app.js", evaluate.StatusUnevaluated, evaluate.ReasonMissingRuntime},
 		{"failing app", "echo boom >&2; exit 2", evaluate.StatusUnevaluated, evaluate.ReasonProgramError},
 		{"no assembly", "true", evaluate.StatusUnevaluated, evaluate.ReasonNoOutput},
+		// An app that swaps its output directory for one it filled elsewhere: what was opened is read.
+		{"swapped output", `d=$(dirname "$CDK_OUTDIR") && o=$(mktemp -d) && CDK_OUTDIR="$o/cdk.out" sh -c '` + synthApp + `' &&
+mv "$d" "$d.old" && ln -s "$o" "$d"`, evaluate.StatusUnevaluated, evaluate.ReasonNoOutput},
 		{"timeout", "sleep 30", evaluate.StatusUnevaluated, evaluate.ReasonTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

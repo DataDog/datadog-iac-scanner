@@ -122,29 +122,37 @@ func (s *Session) Publish(outcomes []Outcome) error {
 	if err != nil {
 		return err
 	}
+	// published holds what this call created in the output, and only that:
+	// another run that wrote the same names first keeps them.
 	var published []string
 	for _, e := range entries {
 		// The outcomes last: a scan reads an output only with them.
 		if e.Name() == OutcomesFile {
 			continue
 		}
-		// Recorded before the copy, so a copy that fails half way is removed too.
+		target := filepath.Join(s.out, e.Name())
+		if err = os.Mkdir(target, outputPerm); err != nil {
+			break
+		}
 		published = append(published, e.Name())
-		if err = copyTree(filepath.Join(s.staging, e.Name()), filepath.Join(s.out, e.Name())); err != nil {
+		if err = copyTree(filepath.Join(s.staging, e.Name()), target); err != nil {
 			break
 		}
 	}
 	if err == nil {
-		// Under another name, then renamed: the outcomes are there whole or not at all.
-		partial := OutcomesFile + ".partial"
-		published = append(published, partial)
-		if _, err = CopyFile(filepath.Join(s.staging, OutcomesFile), filepath.Join(s.out, partial), outcomesPerm); err == nil {
-			err = os.Rename(filepath.Join(s.out, partial), filepath.Join(s.out, OutcomesFile))
+		// Under another name, then linked: the outcomes are there whole or not
+		// at all, and never over those another run published.
+		partial := filepath.Join(s.out, OutcomesFile+".partial")
+		_, err = CopyFile(filepath.Join(s.staging, OutcomesFile), partial, outcomesPerm)
+		if !errors.Is(err, fs.ErrExist) { // CopyFile created it
+			if err == nil {
+				err = os.Link(partial, filepath.Join(s.out, OutcomesFile))
+			}
+			_ = os.Remove(partial)
 		}
 	}
 	if err != nil {
-		// No program runs anymore and the directory is the one opened: what is
-		// removed is only what this loop created there.
+		// No program runs anymore and the directory is the one opened.
 		for _, name := range published {
 			_ = os.RemoveAll(filepath.Join(s.out, name))
 		}
@@ -181,7 +189,7 @@ func (s *Session) checkOutput() error {
 	return nil
 }
 
-// copyTree copies the directories and regular files under source to target, which must not exist.
+// copyTree copies the directories and regular files under source to target, an empty directory.
 func copyTree(source, target string) error {
 	return filepath.WalkDir(source, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -193,6 +201,8 @@ func copyTree(source, target string) error {
 		}
 		dst := filepath.Join(target, rel)
 		switch {
+		case rel == ".":
+			return nil
 		case d.IsDir():
 			return os.Mkdir(dst, outputPerm)
 		case d.Type().IsRegular():
