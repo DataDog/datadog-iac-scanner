@@ -31,25 +31,14 @@ type templateRefs struct {
 	tpl      bool
 }
 
-// includeGraph is what the top-level templates of a chart may include.
-type includeGraph struct {
-	// included holds, for each template of files, the templates of files it
-	// may include whole, directly or through what it calls: those it names
-	// by the name Helm renders them under or by their path below their
-	// chart's templates, every one when it includes a name none of whose
-	// literals is a template's, and those the values and the chart's other
-	// files may include when it calls tpl.
-	included map[*chart.File]map[*chart.File]bool
-	// defining holds the templates of files that hold a define or a block,
-	// or do not parse: leaving one out of a render may leave out what others
-	// call.
-	defining map[*chart.File]bool
-}
-
-// includedTemplates returns the include graph of the templates of files.
-func includedTemplates(ch *chart.Chart, files map[string]*chart.File, vals map[string]interface{}) includeGraph {
+// includedTemplates returns, for each template of files, the templates of
+// files it may include whole, directly or through what it calls: those it
+// names by the name Helm renders them under or by their path below their
+// chart's templates, every one when it includes a name none of whose
+// literals is a template's, and those the values and the chart's other files
+// may include when it calls tpl.
+func includedTemplates(ch *chart.Chart, files map[string]*chart.File, vals map[string]interface{}) map[*chart.File]map[*chart.File]bool {
 	refs := map[string][]templateRefs{}
-	defining := map[*chart.File]bool{}
 	var walk func(c *chart.Chart)
 	walk = func(c *chart.Chart) {
 		for _, dep := range c.Dependencies() {
@@ -57,8 +46,8 @@ func includedTemplates(ch *chart.Chart, files map[string]*chart.File, vals map[s
 		}
 		base := path.Join(c.ChartFullPath(), "templates")
 		for _, t := range c.Templates {
-			if t != nil && addTemplateRefs(refs, path.Join(c.ChartFullPath(), t.Name), base, string(t.Data)) {
-				defining[t] = true
+			if t != nil {
+				addTemplateRefs(refs, path.Join(c.ChartFullPath(), t.Name), base, string(t.Data))
 			}
 		}
 		for _, f := range c.Files {
@@ -101,7 +90,7 @@ func includedTemplates(ch *chart.Chart, files map[string]*chart.File, vals map[s
 		}
 		included[f] = reach
 	}
-	return includeGraph{included: included, defining: defining}
+	return included
 }
 
 // addCallees adds to called the templates r may call.
@@ -140,16 +129,14 @@ func (r templateRefs) addCallees(called map[string]bool, refs map[string][]templ
 }
 
 // addTemplateRefs records what the file name and the defines it holds may
-// call, and returns whether it holds any or does not parse.
-func addTemplateRefs(refs map[string][]templateRefs, name, base, src string) bool {
+// call.
+func addTemplateRefs(refs map[string][]templateRefs, name, base, src string) {
 	trees, ok := parseTemplates(name, src)
 	if !ok {
 		refs[name] = append(refs[name], templateRefs{base: base, anything: true})
-		return true
+		return
 	}
-	defines := false
 	for defined, t := range trees {
-		defines = defines || defined != name
 		r := templateRefs{base: base}
 		r.walk(t.Root)
 		refs[defined] = append(refs[defined], r)
@@ -157,7 +144,6 @@ func addTemplateRefs(refs map[string][]templateRefs, name, base, src string) boo
 	if _, ok := refs[name]; !ok {
 		refs[name] = nil
 	}
-	return defines
 }
 
 // addValueRefs records what tpl may call when it evaluates a string of v.
