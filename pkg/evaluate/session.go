@@ -128,17 +128,23 @@ func (s *Session) Publish(outcomes []Outcome) error {
 		if e.Name() == OutcomesFile {
 			continue
 		}
+		// Recorded before the copy, so a copy that fails half way is removed too.
+		published = append(published, e.Name())
 		if err = copyTree(filepath.Join(s.staging, e.Name()), filepath.Join(s.out, e.Name())); err != nil {
 			break
 		}
-		published = append(published, e.Name())
 	}
 	if err == nil {
-		_, err = CopyFile(filepath.Join(s.staging, OutcomesFile), filepath.Join(s.out, OutcomesFile), outcomesPerm)
+		// Under another name, then renamed: the outcomes are there whole or not at all.
+		partial := OutcomesFile + ".partial"
+		published = append(published, partial)
+		if _, err = CopyFile(filepath.Join(s.staging, OutcomesFile), filepath.Join(s.out, partial), outcomesPerm); err == nil {
+			err = os.Rename(filepath.Join(s.out, partial), filepath.Join(s.out, OutcomesFile))
+		}
 	}
 	if err != nil {
 		// No program runs anymore and the directory is the one opened: what is
-		// removed is only what this loop copied there.
+		// removed is only what this loop created there.
 		for _, name := range published {
 			_ = os.RemoveAll(filepath.Join(s.out, name))
 		}

@@ -18,10 +18,16 @@ func TestCopyAssembly(t *testing.T) {
 	writeFile(t, src, manifestFile, `{"missing":[{"key":"b"},{"key":"a"},{"key":"b"}],"artifacts":{
 		"Stack":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Stack.template.json"},
 			"additionalMetadataFile":"Stack.metadata.json"},
+		"Stack.assets":{"type":"cdk:asset-manifest","properties":{"file":"Stack.assets.json"}},
 		"Prod":{"type":"cdk:cloud-assembly","properties":{"directoryName":"assembly-Prod"}},
 		"Tree":{"type":"cdk:tree","properties":{"file":"tree.json"}}}}`)
 	writeFile(t, src, "Stack.template.json", "{}")
 	writeFile(t, src, "Stack.metadata.json", "{}")
+	// CDK writes a nested stack's template as a file asset of its parent.
+	writeFile(t, src, "Stack.assets.json", `{"files":{
+		"1":{"source":{"path":"StackInner.nested.template.json","packaging":"file"}},
+		"2":{"source":{"path":"asset.1234","packaging":"zip"}}}}`)
+	writeFile(t, src, "StackInner.nested.template.json", "{}")
 	writeFile(t, src, "tree.json", "{}")
 	writeFile(t, src, "asset.1234/Dockerfile", "FROM scratch")
 	writeFile(t, src, "Other.template.json", "{}")
@@ -40,23 +46,32 @@ func TestCopyAssembly(t *testing.T) {
 		}
 		return err
 	}))
-	require.ElementsMatch(t, []string{manifestFile, "Stack.template.json", "Stack.metadata.json",
-		"assembly-Prod/" + manifestFile, "assembly-Prod/Prod-Stack.template.json"}, copied)
+	require.ElementsMatch(t, []string{manifestFile, "Stack.template.json", "Stack.metadata.json", "Stack.assets.json",
+		"StackInner.nested.template.json", "assembly-Prod/" + manifestFile, "assembly-Prod/Prod-Stack.template.json"}, copied)
 
-	require.ElementsMatch(t, []string{realFile(t, dst, "Stack.template.json"),
-		realFile(t, dst, "assembly-Prod/Prod-Stack.template.json")}, keys(Templates(filepath.Dir(dst))))
+	// Found through a linked plan directory too.
+	link := filepath.Join(t.TempDir(), "plans")
+	require.NoError(t, os.Symlink(filepath.Dir(dst), link))
+	require.ElementsMatch(t, []string{realFile(t, dst, "Stack.template.json"), realFile(t, dst, "StackInner.nested.template.json"),
+		realFile(t, dst, "assembly-Prod/Prod-Stack.template.json")}, keys(Templates(link)))
 
 	_, err = copyAssembly(t.TempDir(), filepath.Join(t.TempDir(), AssemblyDir))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	// A template the manifest names must be there, a regular file of the assembly.
+	// What the manifest names must be there, in the assembly.
+	outside := t.TempDir()
+	writeFile(t, outside, manifestFile, `{}`)
 	for name, template := range map[string]func(dir string){
 		"missing": func(string) {},
 		"outside": func(dir string) { require.NoError(t, os.Symlink("/etc/hosts", filepath.Join(dir, "S.template.json"))) },
+		"nested outside": func(dir string) {
+			writeFile(t, dir, "S.template.json", "{}")
+			require.NoError(t, os.Symlink(outside, filepath.Join(dir, "nested")))
+		},
 	} {
 		src := t.TempDir()
-		writeFile(t, src, manifestFile,
-			`{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"S.template.json"}}}}`)
+		writeFile(t, src, manifestFile, `{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"S.template.json"}},
+			"N":{"type":"cdk:cloud-assembly","properties":{"directoryName":"nested"}}}}`)
 		template(src)
 		_, err := copyAssembly(src, filepath.Join(t.TempDir(), AssemblyDir))
 		require.ErrorIs(t, err, errIncomplete, name)

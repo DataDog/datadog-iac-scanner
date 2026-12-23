@@ -93,7 +93,7 @@ func evaluateCDK(ctx context.Context, session *evaluate.Session, gateDir string)
 	}); err != nil {
 		return nil, err
 	}
-	offline := gate.AwaitOffline(ctx, evaluate.GateTimeout, cdk.Registries)
+	offline := gate.AwaitOffline(ctx, evaluate.GateTimeout, installer.Registries())
 	outcomes := make([]evaluate.Outcome, 0, len(requests))
 	for i, req := range requests {
 		switch {
@@ -104,14 +104,26 @@ func evaluateCDK(ctx context.Context, session *evaluate.Session, gateDir string)
 				Status: evaluate.StatusUnevaluated, Reason: evaluate.ReasonIsolationUnavailable, Detail: offline.Error(),
 			}), req.Project))
 		default:
-			var out evaluate.Outcome
-			if err := session.Step(func() { out = evaluator.Evaluate(ctx, req) }); err != nil {
+			out, err := synthesize(ctx, session, evaluator, req)
+			if err != nil {
 				return nil, err
 			}
 			outcomes = append(outcomes, *interrupted(ctx, &out))
 		}
 	}
 	return outcomes, nil
+}
+
+// synthesize runs the app of req, then collects what it wrote once every
+// process it started is gone: none can change it while it is read.
+func synthesize(ctx context.Context, session *evaluate.Session, evaluator cdk.Evaluator, req evaluate.Request) (evaluate.Outcome, error) {
+	var synthesis *cdk.Synthesis
+	err := session.Step(func() { synthesis = evaluator.Synthesize(ctx, req) })
+	defer func() { _ = synthesis.Close() }()
+	if err != nil {
+		return evaluate.Outcome{}, err
+	}
+	return synthesis.Collect(), nil
 }
 
 // interrupted reports out, a failure, as the interruption once the run was

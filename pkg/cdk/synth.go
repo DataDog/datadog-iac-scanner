@@ -108,49 +108,80 @@ type projectConfig struct {
 	Context map[string]any `json:"context"`
 }
 
-// Evaluate synthesizes the app of req.Project into req.OutDir/cdk.out.
-func (e Evaluator) Evaluate(ctx context.Context, req evaluate.Request) evaluate.Outcome {
-	start := time.Now()
-	out := e.evaluate(ctx, req)
-	out.Tool, out.Format, out.Project = Tool, Format, req.Project
-	out.DurationMS = time.Since(start).Milliseconds()
-	return out
+// Synthesis is the run of one app. Collect reads what it wrote only once
+// every process the app started is gone, and Close removes its files.
+type Synthesis struct {
+	req   evaluate.Request
+	start time.Time
+	// scratch holds what the app writes, resolved before it ran: what is read
+	// back is confined to it, whatever the app links there.
+	scratch string
+	// failed is the outcome of a synthesis that wrote nothing to collect.
+	failed *evaluate.Outcome
 }
 
-func (e Evaluator) evaluate(ctx context.Context, req evaluate.Request) evaluate.Outcome {
-	dir := filepath.Join(req.Root, filepath.FromSlash(req.Project))
+const (
+	traceDir  = "pyhook"
+	traceFile = "traces.json"
+)
+
+// Synthesize runs the app of req.Project. Collect its output once the
+// processes it started are gone.
+func (e Evaluator) Synthesize(ctx context.Context, req evaluate.Request) *Synthesis {
+	s := &Synthesis{req: req, start: time.Now()}
+	s.failed = e.synthesize(ctx, s)
+	return s
+}
+
+func (e Evaluator) synthesize(ctx context.Context, s *Synthesis) *evaluate.Outcome {
+	dir := filepath.Join(s.req.Root, filepath.FromSlash(s.req.Project))
 	cfg, synthContext, err := readProject(dir)
 	if err != nil {
-		return unevaluated(evaluate.ReasonInvalidProject, err.Error())
+		return failure(evaluate.ReasonInvalidProject, err.Error())
 	}
-	scratch, err := os.MkdirTemp("", "cdk-synth-")
+	// Made under the real temporary directory, so its path is already real.
+	tmp, err := filepath.EvalSymlinks(os.TempDir())
+	if err == nil {
+		s.scratch, err = os.MkdirTemp(tmp, "cdk-synth-")
+	}
 	if err != nil {
-		return unevaluated(evaluate.ReasonInternal, err.Error())
+		return failure(evaluate.ReasonInternal, err.Error())
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	synthOut := filepath.Join(scratch, AssemblyDir)
-	env, err := e.environment(scratch, dir, synthOut, synthContext)
+	env, err := e.environment(s.scratch, dir, filepath.Join(s.scratch, AssemblyDir), synthContext)
 	if err != nil {
-		return unevaluated(evaluate.ReasonInternal, err.Error())
+		return failure(evaluate.ReasonInternal, err.Error())
 	}
-	traceFile, err := installTraceHook(scratch)
+	hook, err := installTraceHook(s.scratch)
 	if err != nil {
-		return unevaluated(evaluate.ReasonInternal, err.Error())
+		return failure(evaluate.ReasonInternal, err.Error())
 	}
-	env = append(env, "PYTHONPATH="+filepath.Dir(traceFile), traceFileEnv+"="+traceFile, "PYTHONDONTWRITEBYTECODE=1")
+	env = append(env, "PYTHONPATH="+hook, traceFileEnv+"="+filepath.Join(hook, traceFile), "PYTHONDONTWRITEBYTECODE=1")
 	res, err := evaluate.Run(ctx, &evaluate.Command{
 		Name: "sh", Args: []string{flagC, cfg.App}, Dir: dir, Env: env, Timeout: e.Timeout,
 	})
 	if errors.Is(err, syscall.E2BIG) {
-		return unevaluated(evaluate.ReasonInvalidProject, "the project's context is too large to pass to the app")
+		return failure(evaluate.ReasonInvalidProject, "the project's context is too large to pass to the app")
 	}
 	if err != nil {
-		return unevaluated(evaluate.ReasonMissingRuntime, err.Error())
+		return failure(evaluate.ReasonMissingRuntime, err.Error())
 	}
-	if failed := classify(res); failed != nil {
-		return *failed
+	return classify(res)
+}
+
+// Collect publishes the assembly the app wrote into req.OutDir/cdk.out and
+// returns the app's outcome. Call it only once no process of the app runs.
+func (s *Synthesis) Collect() evaluate.Outcome {
+	out := s.collect()
+	out.Tool, out.Format, out.Project = Tool, Format, s.req.Project
+	out.DurationMS = time.Since(s.start).Milliseconds()
+	return out
+}
+
+func (s *Synthesis) collect() evaluate.Outcome {
+	if s.failed != nil {
+		return *s.failed
 	}
-	missing, err := publishAssembly(synthOut, req, readTraces(traceFile))
+	missing, err := publishAssembly(s.scratch, s.req, readTraces(s.scratch))
 	if errors.Is(err, fs.ErrNotExist) {
 		return unevaluated(evaluate.ReasonNoOutput, "the app wrote no cloud assembly")
 	}
@@ -160,13 +191,25 @@ func (e Evaluator) evaluate(ctx context.Context, req evaluate.Request) evaluate.
 	if err != nil {
 		return unevaluated(evaluate.ReasonInternal, err.Error())
 	}
-	return evaluate.Outcome{Status: evaluate.StatusEvaluated, Output: path.Join(req.Project, AssemblyDir), Unresolved: missing}
+	return evaluate.Outcome{Status: evaluate.StatusEvaluated, Output: path.Join(s.req.Project, AssemblyDir), Unresolved: missing}
 }
 
-// publishAssembly copies the assembly at synthOut into the output of req,
-// whole or not at all: the scan reads every template there, so a partial copy
-// would report part of an app it says was not evaluated.
-func publishAssembly(synthOut string, req evaluate.Request, traces map[string][]string) ([]string, error) {
+// Close removes what the app wrote.
+func (s *Synthesis) Close() error {
+	if s.scratch == "" {
+		return nil
+	}
+	return os.RemoveAll(s.scratch)
+}
+
+// publishAssembly copies the assembly the app wrote in scratch into the
+// output of req, whole or not at all: the scan reads every template there, so
+// a partial copy would report part of an app it says was not evaluated.
+func publishAssembly(scratch string, req evaluate.Request, traces map[string][]string) ([]string, error) {
+	synthOut, err := evaluate.DirIn(scratch, AssemblyDir)
+	if err != nil {
+		return nil, err
+	}
 	staged, err := os.MkdirTemp(req.OutDir, ".staging-")
 	if err != nil {
 		return nil, err
@@ -273,6 +316,11 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
+func failure(reason evaluate.Reason, detail string) *evaluate.Outcome {
+	out := unevaluated(reason, detail)
+	return &out
+}
+
 func unevaluated(reason evaluate.Reason, detail string) evaluate.Outcome {
 	return evaluate.Outcome{Status: evaluate.StatusUnevaluated, Reason: reason, Detail: detail}
 }
@@ -289,21 +337,18 @@ const (
 //go:embed tracehook.py
 var traceHook []byte
 
-// installTraceHook writes the hook in scratch and returns the file it writes.
+// installTraceHook writes the hook in scratch and returns its directory.
 func installTraceHook(scratch string) (string, error) {
-	dir := filepath.Join(scratch, "pyhook")
+	dir := filepath.Join(scratch, traceDir)
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "sitecustomize.py"), traceHook, filePerm); err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "traces.json"), nil
+	return dir, os.WriteFile(filepath.Join(dir, "sitecustomize.py"), traceHook, filePerm)
 }
 
-// readTraces reads what the hook wrote, nil when it wrote nothing usable.
-func readTraces(file string) map[string][]string {
-	data, err := evaluate.ReadFileIn(filepath.Dir(file), filepath.Base(file))
+// readTraces reads what the hook wrote in scratch, nil when it wrote nothing usable.
+func readTraces(scratch string) map[string][]string {
+	data, err := evaluate.ReadFileIn(scratch, filepath.Join(traceDir, traceFile))
 	if err != nil {
 		return nil
 	}

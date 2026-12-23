@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,9 +33,12 @@ const (
 	pypiIndex   = "https://pypi.org/simple"
 )
 
-// Registries are the host:port addresses an install reaches: once the host
-// took the network away, none may accept a connection.
-var Registries = []string{"registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"}
+// npmHosts and pypiHosts are the host:port addresses an install from each
+// registry reaches.
+var (
+	npmHosts  = []string{"registry.npmjs.org:443"}
+	pypiHosts = []string{"pypi.org:443", "files.pythonhosted.org:443"}
+)
 
 const (
 	nodeModules  = "node_modules"
@@ -105,6 +109,21 @@ type Dependencies struct {
 	Timeout time.Duration
 	// installed holds the outcome of each directory already installed.
 	installed map[string]*evaluate.Outcome
+	// npm and pypi say whether an app is of the language each registry serves.
+	npm, pypi bool
+}
+
+// Registries are the host:port addresses of the registries of the apps'
+// languages, the ones the sandbox lets them install from: once the host took the network away, none may accept a connection.
+func (d *Dependencies) Registries() []string {
+	var hosts []string
+	if d.npm {
+		hosts = append(hosts, npmHosts...)
+	}
+	if d.pypi {
+		hosts = append(hosts, pypiHosts...)
+	}
+	return hosts
 }
 
 // Install installs the dependencies of the app of req.Project.
@@ -115,8 +134,10 @@ func (d *Dependencies) Install(ctx context.Context, req evaluate.Request) *evalu
 		return outcome(evaluate.ReasonInvalidProject, err.Error())
 	}
 	if strings.Contains(cfg.App, "python") {
+		d.pypi = true
 		return d.once(dir, func() *evaluate.Outcome { return d.installPython(ctx, req.Root, dir) })
 	}
+	d.npm = true
 	installDir, ok := nodeRoot(req.Root, dir)
 	if !ok {
 		return nil
@@ -190,6 +211,9 @@ func (d *Dependencies) installNode(ctx context.Context, dir string) *evaluate.Ou
 		return outcome(evaluate.ReasonUnsupportedDependencies, "the lockfile has no package.json next to it")
 	}
 	if err := checkNpmrc(filepath.Join(dir, npmrcFile)); err != nil {
+		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
+	}
+	if err := checkNpmSources(dir); err != nil {
 		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
 	}
 	scratch, err := os.MkdirTemp("", "cdk-install-")
@@ -297,9 +321,14 @@ func checkNpmrc(file string) error {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
-		key, _, _ := strings.Cut(line, "=")
-		key = strings.TrimSpace(key)
-		if scope, rest, ok := strings.Cut(key, ":"); ok && strings.HasPrefix(scope, "@") && rest == registryKey {
+		key, value, _ := strings.Cut(line, "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		scope, rest, scoped := strings.Cut(key, ":")
+		if key == registryKey || scoped && strings.HasPrefix(scope, "@") && rest == registryKey {
+			// The command line sets the registry, but not a scope's: it may only be the public one.
+			if strings.TrimSuffix(value, "/") != strings.TrimSuffix(npmRegistry, "/") {
+				return fmt.Errorf(".npmrc sets %q to another registry", truncate(key))
+			}
 			continue
 		}
 		if !npmrcKeys[key] {
@@ -307,6 +336,135 @@ func checkNpmrc(file string) error {
 		}
 	}
 	return scanner.Err()
+}
+
+// checkNpmSources refuses a project npm would fetch a package for from
+// anywhere but the public registry: a lockfile entry, or with no lockfile a
+// dependency of the project or of its workspaces, that names another source.
+func checkNpmSources(dir string) error {
+	for _, lock := range npmLockfiles {
+		data, err := evaluate.ReadFileIn(dir, lock)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var lockfile any
+		if err := json.Unmarshal(data, &lockfile); err != nil {
+			return fmt.Errorf("%s: %w", lock, err)
+		}
+		return checkResolved(lock, lockfile)
+	}
+	manifest, err := readPackage(dir, packageFile)
+	if err != nil {
+		return err
+	}
+	if err := manifest.checkSpecs(packageFile); err != nil {
+		return err
+	}
+	for _, pattern := range manifest.workspacePatterns() {
+		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(pattern)))
+		if err != nil {
+			return err
+		}
+		for _, match := range matches {
+			rel, err := filepath.Rel(dir, filepath.Join(match, packageFile))
+			if err != nil {
+				return err
+			}
+			workspace, err := readPackage(dir, rel)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := workspace.checkSpecs(filepath.ToSlash(rel)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkResolved refuses a lockfile with a package resolved from a URL other
+// than the public registry's. A local path, a workspace link, is no download.
+func checkResolved(lock string, node any) error {
+	switch v := node.(type) {
+	case map[string]any:
+		if resolved, ok := v["resolved"].(string); ok && strings.Contains(resolved, ":") &&
+			!strings.HasPrefix(resolved, npmRegistry) && !strings.HasPrefix(resolved, localSpecs[0]) {
+			return fmt.Errorf("%s resolves a package from another source than the npm registry", lock)
+		}
+		for _, child := range v {
+			if err := checkResolved(lock, child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if err := checkResolved(lock, child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// localSpecs are the dependency specs that name a local package; npmAlias
+// names a registry package under another name.
+var localSpecs = []string{"file:", "link:", "workspace:"}
+
+const npmAlias = "npm:"
+
+type npmPackage struct {
+	Dependencies         map[string]string `json:"dependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	PeerDependencies     map[string]string `json:"peerDependencies"`
+	Workspaces           json.RawMessage   `json:"workspaces"`
+}
+
+func readPackage(dir, rel string) (npmPackage, error) {
+	var pkg npmPackage
+	data, err := evaluate.ReadFileIn(dir, rel)
+	if err != nil {
+		return pkg, err
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return pkg, fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+	}
+	return pkg, nil
+}
+
+// checkSpecs refuses a dependency that names anything but a version of a
+// registry package or a local one: a URL, a git repository, a GitHub shorthand.
+func (p *npmPackage) checkSpecs(file string) error {
+	for _, deps := range []map[string]string{p.Dependencies, p.DevDependencies, p.OptionalDependencies, p.PeerDependencies} {
+		for name, spec := range deps {
+			if strings.HasPrefix(spec, npmAlias) || slices.ContainsFunc(localSpecs, func(l string) bool { return strings.HasPrefix(spec, l) }) {
+				continue
+			}
+			if strings.ContainsAny(spec, ":/") {
+				return fmt.Errorf("%s: dependency %s is not from the npm registry", file, truncate(name))
+			}
+		}
+	}
+	return nil
+}
+
+// workspacePatterns are the globs of the project's workspaces, in either form npm takes.
+func (p *npmPackage) workspacePatterns() []string {
+	var patterns []string
+	if json.Unmarshal(p.Workspaces, &patterns) == nil {
+		return patterns
+	}
+	var nested struct {
+		Packages []string `json:"packages"`
+	}
+	_ = json.Unmarshal(p.Workspaces, &nested)
+	return nested.Packages
 }
 
 // checkRequirements refuses a requirement file that names anything but

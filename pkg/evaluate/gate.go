@@ -106,9 +106,10 @@ func (g *Gate) AwaitOffline(ctx context.Context, timeout time.Duration, probes [
 // probeTimeout bounds one connection attempt to a probe.
 const probeTimeout = 3 * time.Second
 
-// reachable lists the IP addresses of each host:port probe that accept a
-// connection now. A probe none of whose addresses does could not show that
-// the network went away, so it is an error.
+// reachable lists every IP address of each host:port probe. A probe none of
+// whose addresses accepts a connection now could not show that the network
+// went away, so it is an error. All addresses are kept: one that refused
+// before may accept after.
 func reachable(ctx context.Context, probes []string) ([]string, error) {
 	dialer := net.Dialer{Timeout: probeTimeout}
 	var addresses []string
@@ -121,15 +122,16 @@ func reachable(ctx context.Context, probes []string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s does not resolve before the gate", ErrStillOnline, host)
 		}
-		found := len(addresses)
+		connected := false
 		for _, ip := range ips {
 			address := net.JoinHostPort(ip, port)
+			addresses = append(addresses, address)
 			if conn, err := dialer.DialContext(ctx, "tcp", address); err == nil {
 				_ = conn.Close()
-				addresses = append(addresses, address)
+				connected = true
 			}
 		}
-		if len(addresses) == found {
+		if !connected {
 			return nil, fmt.Errorf("%w: %s is unreachable before the gate", ErrStillOnline, probe)
 		}
 	}

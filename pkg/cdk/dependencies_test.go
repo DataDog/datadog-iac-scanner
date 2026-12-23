@@ -70,9 +70,30 @@ func TestCheckNpmrc(t *testing.T) {
 	require.NoError(t, checkNpmrc(file))
 	writeFile(t, dir, npmrcFile, "# settings\nregistry=https://registry.npmjs.org/\n@acme:registry=https://registry.npmjs.org/\nsave-exact=true\n")
 	require.NoError(t, checkNpmrc(file))
-	for _, line := range []string{"git=./run.sh", "script-shell=./run.sh", "//registry.npmjs.org/:_authToken=${TOKEN}"} {
+	for _, line := range []string{"git=./run.sh", "script-shell=./run.sh", "//registry.npmjs.org/:_authToken=${TOKEN}",
+		"@acme:registry=https://npm.example.com/"} {
 		writeFile(t, dir, npmrcFile, line+"\n")
 		require.Error(t, checkNpmrc(file), line)
+	}
+}
+
+func TestCheckNpmSources(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		ok    bool
+	}{
+		"registry lockfile": {map[string]string{"package-lock.json": `{"packages":{"node_modules/a":{"resolved":"https://registry.npmjs.org/a/-/a-1.0.0.tgz"},"node_modules/w":{"resolved":"packages/w","link":true}}}`}, true},
+		"tarball elsewhere": {map[string]string{"package-lock.json": `{"packages":{"node_modules/a":{"resolved":"https://example.com/a.tgz"}}}`}, false},
+		"registry specs":    {map[string]string{"package.json": `{"dependencies":{"a":"^1.0.0","b":"npm:@x/b@2","c":"file:../c"}}`}, true},
+		"url spec":          {map[string]string{"package.json": `{"dependencies":{"a":"https://example.com/a.tgz"}}`}, false},
+		"github workspace": {map[string]string{"package.json": `{"workspaces":["packages/*"]}`,
+			"packages/w/package.json": `{"devDependencies":{"a":"user/repo"}}`}, false},
+	} {
+		dir := t.TempDir()
+		for rel, data := range tc.files {
+			writeFile(t, dir, rel, data)
+		}
+		require.Equal(t, tc.ok, checkNpmSources(dir) == nil, name)
 	}
 }
 

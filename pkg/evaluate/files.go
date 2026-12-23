@@ -27,21 +27,7 @@ func ReadFileIn(dir, rel string) ([]byte, error) {
 // FileIn returns the real path of the file rel of dir if it is a regular file
 // that resolves into dir, as ReadFileIn reads it.
 func FileIn(dir, rel string) (string, error) {
-	if !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("%s is outside %s", rel, dir)
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, rel))
-	if err != nil {
-		return "", err
-	}
-	if r, err := filepath.Rel(realDir, resolved); err != nil || !filepath.IsLocal(r) {
-		return "", fmt.Errorf("%s is outside %s", rel, dir)
-	}
-	info, err := os.Stat(resolved)
+	resolved, info, err := resolveIn(dir, rel)
 	if err != nil {
 		return "", err
 	}
@@ -49,4 +35,36 @@ func FileIn(dir, rel string) (string, error) {
 		return "", fmt.Errorf("%s is not a regular file", rel)
 	}
 	return resolved, nil
+}
+
+// DirIn returns the real path of the directory rel of dir if it resolves into
+// dir. A missing directory is fs.ErrNotExist.
+func DirIn(dir, rel string) (string, error) {
+	resolved, info, err := resolveIn(dir, rel)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", rel)
+	}
+	return resolved, nil
+}
+
+func resolveIn(dir, rel string) (resolved string, info os.FileInfo, err error) {
+	if !filepath.IsLocal(rel) {
+		return "", nil, fmt.Errorf("%s is outside %s", rel, dir)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	resolved, err = filepath.EvalSymlinks(filepath.Join(dir, rel))
+	if err != nil {
+		return "", nil, err
+	}
+	if r, err := filepath.Rel(realDir, resolved); err != nil || !filepath.IsLocal(r) {
+		return "", nil, fmt.Errorf("%s is outside %s", rel, dir)
+	}
+	info, err = os.Stat(resolved)
+	return resolved, info, err
 }

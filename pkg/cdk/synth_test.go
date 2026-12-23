@@ -56,7 +56,9 @@ func TestEvaluate(t *testing.T) {
 			projects, err := Evaluator{}.Detect(root)
 			require.NoError(t, err)
 			require.Equal(t, []string{"app"}, projects)
-			got := Evaluator{Timeout: time.Second}.Evaluate(context.Background(), evaluate.Request{Root: root, Project: "app", OutDir: out})
+			synthesis := Evaluator{Timeout: time.Second}.Synthesize(context.Background(), evaluate.Request{Root: root, Project: "app", OutDir: out})
+			got := synthesis.Collect()
+			require.NoError(t, synthesis.Close())
 			require.Equal(t, tc.status, got.Status, got.Detail)
 			require.Equal(t, tc.reason, got.Reason)
 			if tc.status != evaluate.StatusEvaluated {
