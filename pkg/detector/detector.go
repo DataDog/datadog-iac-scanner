@@ -76,6 +76,9 @@ func (d *DetectLine) DetectLine(ctx context.Context, file *model.FileMetadata, s
 		defer d.source.mu.Unlock()
 		return generatorLine(ctx, file, &d.source)
 	}
+	if file.Kind == model.KindHELM {
+		return d.detectHelmKey(ctx, file, searchKey)
+	}
 	if det, ok := d.detectors[file.Kind]; ok {
 		return det.DetectLine(ctx, file, searchKey, d.outputLines)
 	}

@@ -326,8 +326,7 @@ func (r *templateRewriter) randomString(fn *parse.IdentifierNode, args []parse.N
 }
 
 func (r *templateRewriter) legacyRandomString(fn *parse.IdentifierNode) string {
-	lines := sourceLines{source: r.source, line: 1}
-	line := lines.lineOf(int(fn.Position()))
+	line := strings.Count(r.source[:int(fn.Position())], "\n") + 1
 	if fn.Ident == randomNumeric {
 		return fmt.Sprintf(`"%08d"`, line)
 	}

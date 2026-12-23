@@ -208,12 +208,6 @@ type FileComments struct {
 	IgnoreLines []int
 }
 
-// HelmIDLineRange is the inclusive source-line range owned by a Helm marker.
-type HelmIDLineRange struct {
-	Start int
-	End   int
-}
-
 // lineInfoState holds lazy line-info state behind a pointer so FileMetadata
 // copies stay copylocks-clean (sync.Mutex must not be struct-copied).
 type lineInfoState struct {
@@ -402,8 +396,6 @@ type FileMetadata struct {
 	OriginalData      string         `db:"orig_data"`
 	Kind              FileKind       `db:"kind"`
 	FilePath          string         `db:"file_path"`
-	HelmID            string
-	IDInfo            map[int]interface{}
 	Commands          CommentsCommands
 	LinesIgnore       []int
 	ResolvedFiles     map[string]ResolvedFile
@@ -417,8 +409,8 @@ type FileMetadata struct {
 	// OriginalData once line info is populated, progressively reclaiming the raw
 	// input content during eval.
 	releaseOriginalDataAfterLineInfo bool
-	// HelmAttribution says which source actions emitted a rendered Helm
-	// resource whose YAML lives in named templates; nil when none is known.
+	// HelmAttribution is the rendered Helm document and where each of its
+	// lines was written in the template; nil for a file Helm did not render.
 	HelmAttribution *HelmAttribution
 	// Kustomize is set on a document rendered by Kustomize.
 	Kustomize *KustomizeAttribution
@@ -570,8 +562,6 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		LinesIgnore:         f.LinesIgnore,
 		ResolvedFiles:       f.ResolvedFiles,
 		IsMinified:          f.IsMinified,
-		HelmID:              f.HelmID,
-		IDInfo:              f.IDInfo,
 		HelmAttribution:     f.HelmAttribution,
 		Kustomize:           f.Kustomize,
 		RenderRoot:          f.RenderRoot,
@@ -1341,13 +1331,12 @@ type ResolvedHelm struct {
 	Archive             string
 	Content             []byte
 	OriginalData        []byte
-	SplitID             string
 	SourceDocumentIndex int
-	// HelmInvocations lists every invocation that emitted part of Content, in
-	// order, at their positions in the template as written.
-	HelmInvocations HelmInvocations
-	IDInfo          map[int]interface{}
-	IsCRD           bool
+	// SourceMap says where each line of Content was written in OriginalData:
+	// entry i is line i+1 of Content. It is nil when the render could not be
+	// mapped, and then no line of the template is claimed.
+	SourceMap HelmSourceMap
+	IsCRD     bool
 	// Kustomize is set when the document was rendered by Kustomize.
 	Kustomize *KustomizeAttribution
 }
@@ -1423,82 +1412,54 @@ type KustomizeGenerator struct {
 	Name string
 }
 
-// HelmInvocationAt is an include-like action that emitted part of a rendered
-// Helm document: the rendered lines from RenderedLine up to RenderedEnd came
-// from the action at Position.
-type HelmInvocationAt struct {
-	// RenderedLine is a 1-based line of the rendered document as stored, ID
-	// stamps included.
-	RenderedLine int
-	// RenderedEnd is the rendered line after the last one the action emitted,
-	// or 0 when unknown: the output then runs up to an unknown later line.
-	RenderedEnd int
-	// Position is in the template as written, without ID stamps: a 1-based
-	// line and a 0-based byte column.
-	Position ResourceLine
+// HelmOrigin is where the template wrote one rendered line: its first
+// non-blank character. Line is 1-based and 0 when the line has no known
+// origin, as a blank one. Col is the 0-based byte column of the text, or of the
+// action's opening delimiter when Action is set: the line starts with what an
+// action printed, such as a value or an include's output.
+type HelmOrigin struct {
+	Line   int
+	Col    int
+	Action bool
 }
 
-// HelmInvocations are the invocations that emitted a rendered Helm document, in
-// order of the rendered lines they emitted.
-type HelmInvocations []HelmInvocationAt
+// HelmSourceMap gives the origin of each line of a rendered Helm document.
+type HelmSourceMap []HelmOrigin
 
-// HelmAttribution ties a rendered Helm resource back to the source actions
-// that emitted it.
+// At returns the origin of the 1-based rendered line, if it is known.
+func (m HelmSourceMap) At(renderedLine int) (HelmOrigin, bool) {
+	if renderedLine < 1 || renderedLine > len(m) || m[renderedLine-1].Line < 1 {
+		return HelmOrigin{}, false
+	}
+	return m[renderedLine-1], true
+}
+
+// First returns the origin of the first line whose origin is known, or the
+// zero origin.
+func (m HelmSourceMap) First() HelmOrigin {
+	for _, origin := range m {
+		if origin.Line > 0 {
+			return origin
+		}
+	}
+	return HelmOrigin{}
+}
+
+// HelmAttribution ties a rendered Helm document to its template.
 type HelmAttribution struct {
-	Invocations HelmInvocations
-	// RenderedContent is the rendered document the invocations' lines refer
-	// to, to find which rendered line a finding is on.
+	// RenderedContent is the rendered document findings are located in.
 	RenderedContent string
+	// SourceMap maps its lines to the template; nil when it is unknown.
+	SourceMap HelmSourceMap
 }
 
 // NewHelmAttribution returns the attribution of a rendered document, or nil
-// when there is no rendered document to resolve keys on. A document no
-// invocation emitted is attributed too, with no invocations: its keys are
-// still resolved on the rendered document.
-func NewHelmAttribution(invocations HelmInvocations, renderedContent string) *HelmAttribution {
+// when there is no rendered document to locate findings in.
+func NewHelmAttribution(renderedContent string, sourceMap HelmSourceMap) *HelmAttribution {
 	if renderedContent == "" {
 		return nil
 	}
-	return &HelmAttribution{Invocations: invocations, RenderedContent: renderedContent}
-}
-
-// First is the invocation that emitted the start of the document, or the zero
-// position when none is known.
-func (h HelmInvocations) First() ResourceLine {
-	if len(h) == 0 {
-		return ResourceLine{}
-	}
-	return h[0].Position
-}
-
-// Containing is the invocation whose output is known to hold renderedLine.
-func (h HelmInvocations) Containing(renderedLine int) (HelmInvocationAt, bool) {
-	for _, invocation := range h {
-		if invocation.RenderedLine <= renderedLine && renderedLine < invocation.RenderedEnd {
-			return invocation, true
-		}
-	}
-	return HelmInvocationAt{}, false
-}
-
-// KnownBefore reports whether every invocation starting at or before
-// renderedLine has a known extent, so the lines up to it are all accounted for.
-func (h HelmInvocations) KnownBefore(renderedLine int) bool {
-	for _, invocation := range h {
-		if invocation.RenderedLine <= renderedLine && invocation.RenderedEnd == 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// First is the position of the invocation that emitted the start of the
-// document, or the zero position when there is no attribution.
-func (a *HelmAttribution) First() ResourceLine {
-	if a == nil {
-		return ResourceLine{}
-	}
-	return a.Invocations.First()
+	return &HelmAttribution{RenderedContent: renderedContent, SourceMap: sourceMap}
 }
 
 // ReportedLocation replaces the location of the findings of a file whose own

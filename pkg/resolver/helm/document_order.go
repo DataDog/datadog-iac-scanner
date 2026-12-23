@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"gopkg.in/yaml.v3"
 )
 
@@ -103,8 +102,8 @@ func sortManifestTies(documents []identifiedSplit) {
 }
 
 func canonicalManifestContent(content []byte) []byte {
-	// Decoding into values drops YAML comments, including the scanner stamps.
-	// JSON gives Kubernetes mappings a stable key order.
+	// Decoding into values drops YAML comments. JSON gives Kubernetes mappings
+	// a stable key order.
 	var value any
 	if err := yaml.Unmarshal(content, &value); err == nil {
 		if canonical, err := json.Marshal(value); err == nil {
@@ -112,5 +111,5 @@ func canonicalManifestContent(content []byte) []byte {
 		}
 	}
 	// Malformed or non-JSON YAML still gets a deterministic content key.
-	return helmmarker.RemoveIDLines(content)
+	return content
 }

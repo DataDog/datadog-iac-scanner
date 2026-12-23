@@ -14,12 +14,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/minified"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
@@ -92,7 +90,7 @@ func (s *Service) storeResolvedFiles(
 			sort.Ints(documents.IgnoreLines)
 		}
 		platform := s.classifyResolvedPlatform(ctx, kind, rfile.FileName, rfile.Content)
-		ownedRenderedContent := ownedHelmRenderedContent(kind, rfile.IsCRD, rfile.Content)
+		ownedRenderedContent := ownedHelmRenderedContent(kind, rfile.Content)
 
 		for docIdx, document := range documents.Docs {
 			preparedDocument, prepareErr := prepareResolvedScanDocument(document, kind)
@@ -156,10 +154,8 @@ func (s *Service) resolvedFileMetadata(rfile *model.ResolvedHelm, documents *par
 		FilePath:          rfile.FileName,
 		Reported:          rfile.Reported,
 		Archive:           rfile.Archive,
-		HelmID:            rfile.SplitID,
-		HelmAttribution:   model.NewHelmAttribution(rfile.HelmInvocations, ownedRenderedContent),
+		HelmAttribution:   model.NewHelmAttribution(ownedRenderedContent, rfile.SourceMap),
 		Commands:          cached.commands,
-		IDInfo:            rfile.IDInfo,
 		LinesIgnore:       documents.IgnoreLines,
 		ResolvedFiles:     documents.ResolvedFiles,
 		LinesOriginalData: cached.linesOriginalData,
@@ -173,8 +169,8 @@ func (s *Service) resolvedFileMetadata(rfile *model.ResolvedHelm, documents *par
 	return file
 }
 
-func ownedHelmRenderedContent(kind model.FileKind, isCRD bool, content []byte) string {
-	if kind != model.KindHELM || isCRD {
+func ownedHelmRenderedContent(kind model.FileKind, content []byte) string {
+	if kind != model.KindHELM {
 		return ""
 	}
 	return string(content)
@@ -233,10 +229,11 @@ func (s *Service) setResolvedLineMetadata(
 			kind, isMinified, maxResolverDepth)
 		cached.ignorePrepared = true
 	}
+	// Findings are reported in the template, so only its own comments can
+	// suppress them: none when they cannot be read there.
+	documents.IgnoreLines = nil
 	if cached.ignoreErr == nil {
 		documents.IgnoreLines = cached.ignoreLines
-	} else {
-		documents.IgnoreLines = filterHelmGeneratedLines(rfile.Content, documents.IgnoreLines)
 	}
 	documents.CountLines = cached.countLines
 }
@@ -295,11 +292,6 @@ func newHelmLineInfoLoader(
 	isMinified bool,
 	maxResolverDepth int,
 ) func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
-	if rfile.IsCRD {
-		return newOriginalResolvedLineInfoLoader(
-			p, rfile.FileName, rfile.SourceDocumentIndex,
-			isMinified, maxResolverDepth)
-	}
 	return newResolvedLineInfoLoader(
 		p, rfile.FileName, renderedContent, renderedDocumentIndex,
 		isMinified, maxResolverDepth)
@@ -315,25 +307,6 @@ func newResolvedLineInfoLoader(
 	return newLineInfoLoaderWithReparser(filename, docIdx,
 		func(ctx context.Context, _ *model.FileMetadata) (parser.ParsedDocument, error) {
 			content := []byte(renderedContent)
-			if isHelmJSONFile(model.KindHELM, filename) && p.Parsers.GetKind() == model.KindYAML {
-				return p.ParseContent(
-					ctx, filename, content, isMinified, maxResolverDepth)
-			}
-			return p.Parse(
-				ctx, filename, content, isMinified, maxResolverDepth)
-		})
-}
-
-func newOriginalResolvedLineInfoLoader(
-	p *parser.Parser,
-	filename string,
-	sourceDocumentIndex int,
-	isMinified bool,
-	maxResolverDepth int,
-) func(context.Context, *model.FileMetadata) (map[string]interface{}, error) {
-	return newLineInfoLoaderWithReparser(filename, sourceDocumentIndex,
-		func(ctx context.Context, f *model.FileMetadata) (parser.ParsedDocument, error) {
-			content := []byte(f.OriginalData)
 			if isHelmJSONFile(model.KindHELM, filename) && p.Parsers.GetKind() == model.KindYAML {
 				return p.ParseContent(
 					ctx, filename, content, isMinified, maxResolverDepth)
@@ -479,7 +452,7 @@ func (s *Service) getOriginalIgnoreLines(ctx context.Context, filename string,
 	kind model.FileKind,
 	isMinified bool,
 	maxResolverDepth int) (ignoreLines []int, err error) {
-	refactor := blankPlainComments(helmaction.Blank(helmmarker.RemoveIDLines(originalFile)))
+	refactor := blankPlainComments(helmaction.Blank(originalFile))
 
 	documentsOriginal, err := s.parseResolvedFile(
 		ctx, filename, refactor, kind, isMinified, maxResolverDepth)
@@ -487,28 +460,6 @@ func (s *Service) getOriginalIgnoreLines(ctx context.Context, filename string,
 		ignoreLines = documentsOriginal.IgnoreLines
 	}
 	return
-}
-
-// filterHelmGeneratedLines drops entries from ignoreLines whose corresponding
-// line in content is a scanner-injected Helm header ("# Source: …" or
-// "# KICS_HELM_ID_T_N:"). These headers are picked up by the YAML parser as
-// regular head comments and can coincide with vulnerability.Line, causing false
-// suppression. User-authored suppression comments are unaffected.
-func filterHelmGeneratedLines(content []byte, ignoreLines []int) []int {
-	lines := strings.Split(string(content), "\n")
-	out := make([]int, 0, len(ignoreLines))
-	for _, n := range ignoreLines {
-		if n >= 1 && n <= len(lines) {
-			if strings.HasPrefix(strings.TrimSpace(lines[n-1]), "# Source:") {
-				continue
-			}
-			if _, stamp := helmmarker.ParseIDLine(lines[n-1]); stamp {
-				continue
-			}
-		}
-		out = append(out, n)
-	}
-	return out
 }
 
 func (s *Service) supportsResolvedFile(kind model.FileKind, path string) bool {
@@ -519,19 +470,14 @@ type helmRenderSet map[string]struct{}
 
 // add reports whether rfile is the first occurrence of its rendered document.
 // Rendering a dependency on its own and through another chart can produce the
-// same document with different source headers and template stamps. Deduplication
-// ignores those differences. A parent that renders different content by
-// overriding the dependency's values produces a separate document.
+// same document with different source headers. Deduplication ignores those
+// differences. A parent that renders different content by overriding the
+// dependency's values produces a separate document.
 func (s helmRenderSet) add(rfile *model.ResolvedHelm) bool {
-	sum := sha256.Sum256(helmmarker.RemoveIDLines(withoutHelmSourceHeader(rfile.Content)))
-	// A stamp's template number depends on the chart that rendered it, its line
-	// does not.
-	position := rfile.SplitID
-	if id, ok := helmmarker.ParseIDLine(rfile.SplitID); ok {
-		position = strconv.Itoa(id.Line)
-	}
-	key := fmt.Sprintf("%s\x00%s\x00%s\x00%d:%d\x00%x", rfile.Reported.PathOr(rfile.FileName), rfile.FileName,
-		position, rfile.HelmInvocations.First().Line, rfile.HelmInvocations.First().Col, sum)
+	sum := sha256.Sum256(withoutHelmSourceHeader(rfile.Content))
+	first := rfile.SourceMap.First()
+	key := fmt.Sprintf("%s\x00%s\x00%d:%d\x00%x", rfile.Reported.PathOr(rfile.FileName), rfile.FileName,
+		first.Line, first.Col, sum)
 	if _, seen := s[key]; seen {
 		return false
 	}

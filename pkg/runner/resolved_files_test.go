@@ -136,10 +136,10 @@ func TestStoreResolvedFilesLazilyReconstructsHelmCRDLineInfo(t *testing.T) {
 			continue
 		}
 		parsed, parseErr := service.parseResolvedFile(
-			ctx, rfile.FileName, rfile.OriginalData, model.KindHELM, false, 15)
+			ctx, rfile.FileName, rfile.Content, model.KindHELM, false, 15)
 		require.NoError(t, parseErr)
-		require.Greater(t, len(parsed.Docs), rfile.SourceDocumentIndex)
-		expectedDocument := parsed.Docs[rfile.SourceDocumentIndex]
+		require.Len(t, parsed.Docs, 1)
+		expectedDocument := parsed.Docs[0]
 		metadata, ok := expectedDocument["metadata"].(map[string]interface{})
 		require.True(t, ok)
 		name, ok := metadata["name"].(string)
@@ -202,23 +202,23 @@ func TestStoreResolvedFilesKeepsRenderedLineInfoForHelmTemplates(t *testing.T) {
 	require.Equal(t, "api", metadata["name"])
 }
 
-func TestStoreResolvedFilesKeepsHelmInvocation(t *testing.T) {
+func TestStoreResolvedFilesKeepsHelmSourceMap(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
 	original := []byte("{{- include \"first.resource\" . }}\n{{- include \"second.resource\" . }}\n")
 	service.storeResolvedFiles(ctx, model.ResolvedFiles{
 		File: []model.ResolvedHelm{
 			{
-				FileName:        "chart/templates/resources.yaml",
-				Content:         []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n"),
-				OriginalData:    original,
-				HelmInvocations: model.HelmInvocations{{RenderedLine: 1, Position: model.ResourceLine{Line: 1, Col: 0}}},
+				FileName:     "chart/templates/resources.yaml",
+				Content:      []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: first\n"),
+				OriginalData: original,
+				SourceMap:    model.HelmSourceMap{{Line: 1, Action: true}, {Line: 1, Action: true}, {Line: 1, Action: true}, {Line: 1, Action: true}},
 			},
 			{
-				FileName:        "chart/templates/resources.yaml",
-				Content:         []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: second\n"),
-				OriginalData:    original,
-				HelmInvocations: model.HelmInvocations{{RenderedLine: 1, Position: model.ResourceLine{Line: 2, Col: 0}}},
+				FileName:     "chart/templates/resources.yaml",
+				Content:      []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: second\n"),
+				OriginalData: original,
+				SourceMap:    model.HelmSourceMap{{Line: 2, Action: true}, {Line: 2, Action: true}, {Line: 2, Action: true}, {Line: 2, Action: true}},
 			},
 		},
 	}, model.KindHELM, "helm-source-document-index", 15)
@@ -226,20 +226,20 @@ func TestStoreResolvedFilesKeepsHelmInvocation(t *testing.T) {
 	files, err := store.GetFiles(ctx, "helm-source-document-index")
 	require.NoError(t, err)
 	require.Len(t, files, 2)
-	require.Equal(t, model.ResourceLine{Line: 1, Col: 0}, files[0].HelmAttribution.First())
-	require.Equal(t, model.ResourceLine{Line: 2, Col: 0}, files[1].HelmAttribution.First())
+	require.Equal(t, 1, files[0].HelmAttribution.SourceMap.First().Line)
+	require.Equal(t, 2, files[1].HelmAttribution.SourceMap.First().Line)
 }
 
-func TestStoreResolvedFilesKeepsRenderedContentOfInvocations(t *testing.T) {
+func TestStoreResolvedFilesKeepsRenderedContentOfHelm(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
 	content := []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n")
 	service.storeResolvedFiles(ctx, model.ResolvedFiles{
 		File: []model.ResolvedHelm{{
-			FileName:        "chart/templates/pod.yaml",
-			Content:         content,
-			OriginalData:    []byte("{{ include \"header\" . }}\n"),
-			HelmInvocations: model.HelmInvocations{{RenderedLine: 1, RenderedEnd: 5, Position: model.ResourceLine{Line: 1}}},
+			FileName:     "chart/templates/pod.yaml",
+			Content:      content,
+			OriginalData: []byte("{{ include \"header\" . }}\n"),
+			SourceMap:    model.HelmSourceMap{{Line: 1, Action: true}},
 		}},
 	}, model.KindHELM, "helm-invocations", 15)
 
@@ -252,7 +252,7 @@ func TestStoreResolvedFilesKeepsRenderedContentOfInvocations(t *testing.T) {
 func TestStoreResolvedFilesKeepsCRDSuppressionLines(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
-	original := []byte("# dd-iac-scan ignore-block\n# KICS_HELM_ID_0_1:\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n")
+	original := []byte("# dd-iac-scan ignore-block\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n")
 	content := []byte("\n# Source: chart/crds/widget.yaml\n" + string(original))
 	service.storeResolvedFiles(ctx, model.ResolvedFiles{
 		File: []model.ResolvedHelm{{
@@ -585,99 +585,6 @@ func TestIsCommentOnlyContent(t *testing.T) {
 			require.Equal(t, tt.want, isCommentOnlyContent(tt.content))
 		})
 	}
-}
-
-func TestFilterHelmGeneratedLines(t *testing.T) {
-	// Rendered Helm split content that resembles real scanner output.
-	// Line 1: empty
-	// Line 2: # Source: … (Helm-generated)
-	// Line 3: # KICS_HELM_ID_0_2: (scanner-injected)
-	// Line 4: apiVersion: apps/v1
-	// Line 5: kind: Deployment
-	// Line 6: # some user comment
-	// Line 7: metadata:
-	renderedContent := []byte("\n# Source: dsm-demo/templates/deployment.yaml\n# KICS_HELM_ID_0_2:\napiVersion: apps/v1\nkind: Deployment\n# some user comment\nmetadata:\n")
-
-	tests := []struct {
-		name        string
-		content     []byte
-		ignoreLines []int
-		want        []int
-	}{
-		{
-			name:        "removes Source and KICS_HELM_ID lines",
-			content:     renderedContent,
-			ignoreLines: []int{2, 3, 6},
-			want:        []int{6},
-		},
-		{
-			name:        "keeps user comment lines untouched",
-			content:     renderedContent,
-			ignoreLines: []int{6, 7},
-			want:        []int{6, 7},
-		},
-		{
-			name:        "no generated lines present — input unchanged",
-			content:     renderedContent,
-			ignoreLines: []int{4, 5, 7},
-			want:        []int{4, 5, 7},
-		},
-		{
-			name:        "empty ignore list stays empty",
-			content:     renderedContent,
-			ignoreLines: []int{},
-			want:        []int{},
-		},
-		{
-			name:        "out-of-range line numbers are kept as-is",
-			content:     renderedContent,
-			ignoreLines: []int{99, 100},
-			want:        []int{99, 100},
-		},
-		{
-			name:        "only generated lines — all removed",
-			content:     renderedContent,
-			ignoreLines: []int{2, 3},
-			want:        []int{},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := filterHelmGeneratedLines(tt.content, tt.ignoreLines)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestFilterHelmGeneratedLines_DDIacScanCommentKept(t *testing.T) {
-	// Content where the dd-iac-scan directive appears alongside generated headers.
-	// Line 1: empty
-	// Line 2: # Source: chart/templates/deploy.yaml
-	// Line 3: # KICS_HELM_ID_0_0:
-	// Line 4: # dd-iac-scan ignore-block
-	// Line 5: apiVersion: apps/v1
-	content := []byte("\n# Source: chart/templates/deploy.yaml\n# KICS_HELM_ID_0_0:\n# dd-iac-scan ignore-block\napiVersion: apps/v1\n")
-
-	// Suppose processBlock added lines 4 and 5 (not 2 and 3, since it anchors to
-	// apiVersion.Line and apiVersion.Line-1). But even if 2 and 3 were included,
-	// they should be removed while 4 stays.
-	ignoreLines := []int{2, 3, 4, 5}
-	got := filterHelmGeneratedLines(content, ignoreLines)
-
-	// Lines 2 and 3 are generated; lines 4 and 5 are real content.
-	require.Equal(t, []int{4, 5}, got)
-}
-
-type excludedPaths map[string]bool
-
-func (e excludedPaths) ExcludesAny(paths ...string) bool {
-	for _, p := range paths {
-		if e[p] {
-			return true
-		}
-	}
-	return false
 }
 
 func TestPrepareChartBatchesOrdersSharedRenders(t *testing.T) {

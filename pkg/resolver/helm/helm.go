@@ -118,8 +118,8 @@ func chartKubeVersionConstraint(ch *chart.Chart) string {
 //
 // nolint:gocritic
 func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chartIndex, attach bool, client *action.Install,
-	valueOpts *values.Options, marks *invocationMarks, inflation *Inflation,
-) (*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error) {
+	valueOpts *values.Options, inflation *Inflation,
+) (*release.Release, *chart.Chart, *renderSources, []string, *fileLocator, error) {
 	contextLogger := logger.FromContext(ctx)
 	defer logger.SilenceStdLog()()
 
@@ -159,7 +159,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	excluded := getExcluded(ctx, chartRequested, chartPath)
 
-	sources := stampSources(chartRequested, marks, inflation)
+	written := recordWritten(chartRequested, writtenSources{})
 
 	failed := func(err error) error { return renderFailure(chartRequested.Name(), err) }
 	if err := configureRelease(client, chartRequested, inflation); err != nil {
@@ -186,7 +186,7 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 		if dropConstraint {
 			chartRequested.Metadata.KubeVersion = ""
 		}
-		sources = stampSources(chartRequested, marks, inflation)
+		written = recordWritten(chartRequested, writtenSources{})
 		helmRelease, err = client.Run(chartRequested, vals)
 	}
 	if err != nil {
@@ -198,6 +198,11 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 
 	contextLogger.Debug().Msgf("Successfully rendered helm chart '%s', manifest length: %d bytes",
 		chartRequested.Metadata.Name, len(helmRelease.Manifest))
+	sources := &renderSources{written: written}
+	// An inflated chart's manifest is read whole, never mapped to a template.
+	if inflation == nil {
+		sources.maps = mapSources(chartRequested, client, vals, helmRelease.Manifest, written)
+	}
 	return helmRelease, chartRequested, sources, excluded, locator, nil
 }
 
@@ -243,15 +248,6 @@ func installValues(opts *values.Options, inflation *Inflation) (map[string]inter
 		return inflation.Values, nil
 	}
 	return opts.MergeValues(getter.All(settings))
-}
-
-// stampSources stamps the chart's templates for line mapping. An inflated chart
-// is not stamped: its manifest is read whole, never mapped back to a template.
-func stampSources(ch *chart.Chart, marks *invocationMarks, inflation *Inflation) stampedSources {
-	if inflation != nil {
-		return stampedSources{}
-	}
-	return setID(ch, marks)
 }
 
 // renderFailure marks err as the failure to render the chart called name, with
@@ -386,17 +382,6 @@ func isCRDManifest(name string) bool {
 	name = normalizeChartPath(name)
 	ext := strings.ToLower(filepath.Ext(name))
 	if ext != extYAML && ext != extYML && ext != extJSON {
-		return false
-	}
-	return strings.HasPrefix(name, crdDirPrefix)
-}
-
-// isYAMLCRD reports whether a raw chart file is a YAML CRD. JSON is excluded
-// because addID stamps files with YAML comments that would corrupt JSON content.
-func isYAMLCRD(name string) bool {
-	name = normalizeChartPath(name)
-	ext := strings.ToLower(filepath.Ext(name))
-	if ext != extYAML && ext != extYML {
 		return false
 	}
 	return strings.HasPrefix(name, crdDirPrefix)

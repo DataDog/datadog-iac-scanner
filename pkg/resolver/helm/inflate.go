@@ -65,7 +65,7 @@ func (r *Resolver) Inflate(ctx context.Context, chartDir string, in *Inflation) 
 	}()
 	//nolint:dogsled // the other results serve the scan's line mapping
 	rel, _, _, _, _, err := runInstall(ctx, chartDir, r.filesystem(), nil, false,
-		newClient(ctx), nil, &invocationMarks{none: true}, in)
+		newClient(ctx), nil, in)
 	if err != nil {
 		return nil, err
 	}
