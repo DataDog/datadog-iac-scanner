@@ -3781,10 +3781,27 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.True(t, w.Any)
 	})
 	t.Run("component", func(t *testing.T) {
-		w := writersOf(t, with("components: [comp]\n", map[string]string{
+		// A component writes in its parent's objects what its own fields
+		// write: resources and a patch of another object write none of the
+		// Deployment's fields, a patch of it writes the nodes it holds.
+		comp := func(patch string) map[string]string {
+			return with("components: [comp]\n", map[string]string{
+				"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources: [cm.yaml]\n" +
+					"patches:\n- path: p.yaml\n",
+				"o/comp/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\n",
+				"o/comp/p.yaml":  patch,
+			})
+		}
+		other := deploymentOf(t, comp("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: extra\ndata:\n  a: b\n"))
+		require.Equal(t, model.KustomizeWriters{}, other.Writers)
+		require.Empty(t, patchedNodes(other))
+		own := deploymentOf(t, comp("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 3\n"))
+		require.Equal(t, model.KustomizeWriters{}, own.Writers)
+		require.Contains(t, patchedNodes(own), "spec.replicas set comp/p.yaml:6 overlay")
+		labels := writersOf(t, with("components: [comp]\n", map[string]string{
 			"o/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\ncommonLabels: {tier: web}\n",
 		}))
-		require.True(t, w.Any, "a component can apply any transformer to its parent's objects")
+		require.False(t, labels.Any, "a component's labels write labels")
 	})
 	t.Run("field transformers", func(t *testing.T) {
 		w := writersOf(t, with("images:\n- name: nginx\n  newTag: \"1.2\"\nreplicas:\n- name: web\n  count: 3\nnamePrefix: dev-\nnamespace: dev\ncommonLabels: {a: b}\n", nil))

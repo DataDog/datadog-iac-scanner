@@ -92,8 +92,8 @@ type keyedList struct {
 	overlay bool
 }
 
-// patchWrites returns the nodes the patches of chain write in rs, which
-// Kustomize applies in each kustomization of chain, and those its images,
+// patchWrites returns the nodes the patches of levels write in rs, which
+// Kustomize applies in each kustomization of levels (see writerLevels), and those its images,
 // replicas, labels and annotations write after its patches, with which of
 // them are followed. ok is false when the patches cannot be told: a patch that does not
 // decode, is not served, or whose target cannot be decided.
@@ -104,9 +104,13 @@ type keyedList struct {
 // rendered identity. writers tells whether its labels and annotations may
 // differ from the rendered ones when a patch applied, and object is the
 // object's source document, attr its attribution.
-func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, chain []string,
+func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttribution, levels []writerLevel,
 	loadedDirs map[string][]string, shared *renderPatches, writers model.KustomizeWriters,
 	object sourceRef) (*model.KustomizePatches, chainFollowed, bool) {
+	chain := make([]string, len(levels))
+	for i := range levels {
+		chain[i] = levels[i].path
+	}
 	target, renamed, ok := r.sourceTarget(rs, chain, attr, object)
 	if !ok {
 		return nil, chainFollowed{}, false
@@ -119,9 +123,7 @@ func (r *Renderer) patchWrites(rs *resource.Resource, attr *model.KustomizeAttri
 		rendered: obj, object: object, schema: openapi.SchemaForResourceType(kyaml.TypeMeta{APIVersion: rs.GetApiVersion(), Kind: rs.GetKind()})}
 	for i := len(chain) - 1; i >= 0; i-- {
 		k, ok := r.Kustomization(chain[i])
-		// The source's own kustomization is the last of the chain; every one
-		// above it, the root included, is an overlay of the object.
-		overlay := i == 0 || i < len(chain)-1
+		overlay := levels[i].overlay
 		// A proven chain holds no kustomization linked from another directory.
 		if !ok || !w.kustomization(kustomizationDirs(chain[i], loadedDirs)[0], chain[i], k, overlay, renamed, attr.Kind) {
 			return nil, chainFollowed{}, false

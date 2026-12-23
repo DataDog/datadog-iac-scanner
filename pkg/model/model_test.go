@@ -285,6 +285,10 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 1}},
 			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchWritten, line: 6,
 		},
+		"another position the patch writing an element moves": {
+			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 1}},
+			q: under(index(1), key("securityContext"), key("privileged")), verdict: PatchUnknown,
+		},
 		"a source position in a moved list": {
 			reordered: []KustomizePatchList{{Path: containers, Group: 1}}, q: under(index(1), key("image")), verdict: PatchUnknown,
 		},
