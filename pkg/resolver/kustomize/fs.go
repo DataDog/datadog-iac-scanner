@@ -117,11 +117,7 @@ func (a *adapter) resolveBoth(p string) (lookup, abs string, ok bool) {
 	resolved, cached := a.cache.resolved[orig]
 	a.cache.mu.Unlock()
 	if !cached {
-		if resolved, err := vfs.RealPath(a.fsys, orig); err == nil {
-			abs = resolved
-		} else if resolved, err := vfs.RealPath(a.fsys, filepath.Dir(orig)); err == nil {
-			abs = filepath.Join(resolved, filepath.Base(orig))
-		}
+		abs = vfs.CanonicalPath(a.fsys, orig)
 		a.cache.mu.Lock()
 		a.cache.resolved[orig] = abs
 		a.cache.mu.Unlock()
