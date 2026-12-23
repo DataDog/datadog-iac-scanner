@@ -310,7 +310,8 @@ func replacementKeepsIdentity(rep *types.Replacement) bool {
 
 // fieldPathWritesIdentity reports whether a replacement field path, split as
 // Kustomize splits it, starts at kind, at metadata or its name, namespace or
-// annotations, or at a wildcard.
+// annotations, or at a wildcard. One annotation, named, is written alone, as
+// a JSON patch writes it (writesIdentity): only one that steersIdentity can.
 func fieldPathWritesIdentity(fieldPath string) bool {
 	parts := kyamlutils.SmarterPathSplitter(fieldPath, ".")
 	for i := range parts {
@@ -323,6 +324,9 @@ func fieldPathWritesIdentity(fieldPath string) bool {
 	case kindField, "*":
 		return true
 	case metadataField:
+		if len(parts) == 3 && slices.Equal(parts[:2], annotationsPointer) {
+			return parts[2] == "*" || steersIdentity(parts[2])
+		}
 		return len(parts) == 1 || parts[1] == "name" || parts[1] == "namespace" || parts[1] == "annotations" || parts[1] == "*"
 	}
 	return false
