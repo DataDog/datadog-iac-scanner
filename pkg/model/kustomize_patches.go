@@ -17,7 +17,7 @@ const (
 	PatchName
 	// PatchAnyElement picks a list element that cannot be told apart: one a
 	// JSON patch appends, one a strategic merge patch writes without a name,
-	// or one a search key selects by another field.
+	// or one a search key selects by another field, its Key.
 	PatchAnyElement
 	// PatchNumber is a JSON patch token that is a number: a list position or
 	// a mapping key, depending on what the object holds there.
@@ -31,7 +31,8 @@ const (
 type KustomizePatchStep struct {
 	Kind KustomizePatchStepKind
 	// Key is the mapping key, the name of a PatchName or PatchElement
-	// element, or the token of a PatchNumber step.
+	// element, the token of a PatchNumber step, or the field a search key
+	// selects a PatchAnyElement element by.
 	Key string
 	// Index is the position of a PatchIndex, PatchNumber or PatchElement
 	// step.
@@ -326,7 +327,7 @@ func relate(a, b []KustomizePatchStep) pathRelation {
 				case relDisjoint:
 					return relDisjoint
 				case relUnknown:
-					if keyAgainstElement(a[j], b[j]) {
+					if keyAgainstElement(a[j], b[j]) || writesSelector(a, b, j) || writesSelector(b, a, j) {
 						return relUnknown
 					}
 				}
@@ -347,6 +348,13 @@ func relate(a, b []KustomizePatchStep) pathRelation {
 
 // relateStep compares two steps at the same depth: equal, disjoint, or
 // unknown when they may pick the same node or not.
+// writesSelector reports whether path b goes, past step at, through the field
+// path a selects the element at that step by: the element b picks may then be
+// another than the one a picks.
+func writesSelector(a, b []KustomizePatchStep, at int) bool {
+	return a[at].Kind == PatchAnyElement && a[at].Key != "" && at+1 < len(b) && b[at+1] == KustomizePatchStep{Key: a[at].Key}
+}
+
 // keyAgainstElement reports whether one of two steps that may pick the same
 // node or not is a key: the other picks a list element.
 func keyAgainstElement(a, b KustomizePatchStep) bool {

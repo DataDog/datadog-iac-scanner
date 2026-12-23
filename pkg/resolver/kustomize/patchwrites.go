@@ -206,7 +206,12 @@ func (w *patchWriter) pinElements(obj map[string]any) {
 			case map[string]any:
 				set(i, model.KustomizePatchStep{Key: step.Key})
 			case []any:
-				if step.Index >= len(parent) || w.movedByOther(path[:i], group) {
+				if w.movedByOther(path[:i], group) {
+					// The tokens below may go through another element than the
+					// rendered object holds there.
+					return pinned
+				}
+				if step.Index >= len(parent) {
 					continue
 				}
 				if name := uniqueName(parent, step.Index); name != "" {

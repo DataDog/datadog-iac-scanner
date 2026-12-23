@@ -399,7 +399,7 @@ func TestSearchKeySteps(t *testing.T) {
 		"metadata.name={{web}}.spec.replicas={{3}}": {key("spec"), key("replicas")},
 		"metadata.name={{web}}.spec.containers.name={{web}}.image": {key("spec"), key("containers"),
 			{Kind: model.PatchName, Key: "web"}, key("image")},
-		"metadata.name={{web}}.spec.ports.port={{80}}.protocol": {key("spec"), key("ports"), {Kind: model.PatchAnyElement}, key("protocol")},
+		"metadata.name={{web}}.spec.ports.port={{80}}.protocol": {key("spec"), key("ports"), {Kind: model.PatchAnyElement, Key: "port"}, key("protocol")},
 		"metadata.name={{web}}.spec.containers[1].image":        {key("spec"), key("containers"), {Kind: model.PatchIndex, Index: 1}, key("image")},
 	} {
 		require.Equal(t, want, searchKeySteps(searchKey), searchKey)

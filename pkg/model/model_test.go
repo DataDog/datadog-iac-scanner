@@ -316,6 +316,14 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("rules"), number(0), key("http")), Kind: PatchOpaque, Group: 1}},
 			q:     path(key("spec"), key("rules"), key("http"), key("paths"), key("backend")), verdict: PatchUnknown,
 		},
+		"a field a patch writes, of the element a search key selects by it": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("ports"), any, key("port")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("ports"), KustomizePatchStep{Kind: PatchAnyElement, Key: "port"}, key("protocol")), verdict: PatchUnknown,
+		},
+		"another field a patch writes, of an element a search key selects": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("ports"), any, key("targetPort")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("ports"), KustomizePatchStep{Kind: PatchAnyElement, Key: "port"}, key("protocol")), verdict: PatchUntouched,
+		},
 		"an element against an element, then a key against an element": {
 			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom"), key("fieldRef"), key("fieldPath")), Kind: PatchOpaque, Group: 1}},
 			q:     under(index(0), key("env"), key("valueFrom"), key("fieldRef")), verdict: PatchUnknown,
