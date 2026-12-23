@@ -3796,6 +3796,12 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		}
 		require.Equal(t, model.PatchUnknown, container("image"))
 		require.Equal(t, model.PatchUntouched, container("resources"))
+		// One that writes a container's name writes all of it: the container
+		// may answer to another's name.
+		a = deploymentOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n"+
+			"  - select: {kind: Deployment}\n    fieldPaths:\n    - spec.template.spec.containers.0.name\n", nil))
+		require.Equal(t, []string{"spec.template.spec.containers.[*] opaque o/kustomization.yaml:0 overlay"}, patchedNodes(a))
+		require.Equal(t, model.PatchUnknown, container("resources"))
 	})
 	t.Run("component", func(t *testing.T) {
 		// A component writes in its parent's objects what its own fields
@@ -4558,6 +4564,7 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"replacement, an annotation":     {overlay: replace("        fieldPaths: [\"metadata.annotations.[example.com/x]\"]\n        options: {create: true}\n"), kept: true},
 		"replacement, the annotations":   {overlay: replace("        fieldPaths: [metadata.annotations]\n        options: {create: true}\n")},
 		"replacement, the kind":          {overlay: replace("        fieldPaths: [kind]\n")},
+		"replacement, the apiVersion":    {overlay: replace("        fieldPaths: [apiVersion]\n")},
 		"replacement file":               {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\ntargets:\n- select: {kind: Deployment, name: web}\n  fieldPaths: [spec.template.metadata.labels.settings]\n  options: {create: true}\n"}, kept: true},
 		"replacement file, the name":     {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "- source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n"}},
 		"a component's patch":            {overlay: "components: [c]\n", files: map[string]string{"o/c/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: p.yaml\n", "o/c/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},

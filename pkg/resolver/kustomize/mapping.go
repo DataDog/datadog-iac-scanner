@@ -25,17 +25,18 @@ const (
 	generatorCreate  = "create"
 	// The fields of an object that pick it, and the YAML tags of a null, a
 	// string and a merge key.
-	kindField     = "kind"
-	metadataField = "metadata"
-	nullTag       = "!!null"
-	strTag        = "!!str"
-	mergeTag      = "!!merge"
-	mergeKey      = "<<"
-	opAdd         = "add"
-	opTest        = "test"
-	opMove        = "move"
-	opReplace     = "replace"
-	opRemove      = "remove"
+	apiVersionField = "apiVersion"
+	kindField       = "kind"
+	metadataField   = "metadata"
+	nullTag         = "!!null"
+	strTag          = "!!str"
+	mergeTag        = "!!merge"
+	mergeKey        = "<<"
+	opAdd           = "add"
+	opTest          = "test"
+	opMove          = "move"
+	opReplace       = "replace"
+	opRemove        = "remove"
 )
 
 type sourceDoc struct {

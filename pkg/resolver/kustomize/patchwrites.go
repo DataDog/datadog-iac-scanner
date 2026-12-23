@@ -363,6 +363,10 @@ func (w *patchWriter) replacements(dir, path string, k *types.Kustomization, ove
 				w.group++
 				for _, fieldPath := range fieldPaths {
 					steps := replacementSteps(fieldPath)
+					if renames(steps) {
+						// The element may now answer to another name than its source's.
+						steps = steps[:len(steps)-1]
+					}
 					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
 						Path: steps, Kind: model.PatchOpaque, Group: w.group, File: w.named(path), Overlay: overlay,
 					})
@@ -717,7 +721,7 @@ func (n *nodeWriter) strategicDocument(doc *yaml.Node) {
 	for i := 0; i+1 < len(doc.Content); i += 2 {
 		key, value := doc.Content[i], doc.Content[i+1]
 		switch {
-		case key.Value == "apiVersion" || key.Value == kindField:
+		case key.Value == apiVersionField || key.Value == kindField:
 		case key.Value == metadataField && value.Kind == yaml.MappingNode:
 			path := []model.KustomizePatchStep{{Key: metadataField}}
 			n.add(path, model.PatchMerge, key.Line)
