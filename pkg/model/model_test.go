@@ -301,9 +301,17 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: []KustomizePatchNode{set(under(KustomizePatchStep{Kind: PatchNumber, Key: "01", Index: 1}, key("image")), 1, 2)},
 			q:     under(index(1), key("image")), verdict: PatchWritten, line: 2,
 		},
-		"a JSON patch token for a key":      {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
-		"an element a patch cannot tell":    {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
-		"a key against an element":          {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},
+		"a JSON patch token for a key":   {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
+		"an element a patch cannot tell": {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
+		"a key against an element":       {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},
+		"a key against an element, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom")), Kind: PatchOpaque, Group: 1}},
+			q:     under(key("env"), key("valueFrom")), verdict: PatchUnknown,
+		},
+		"an element against an element, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(any, key("image")), Kind: PatchOpaque, Group: 1}},
+			q:     under(index(0), key("resources")), verdict: PatchUntouched,
+		},
 		"a position another patch may move": {
 			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 2}},
 			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchUnknown,
@@ -373,8 +381,8 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 		return append(path, keys("image", "reference")...)
 	}
 	for name, path := range map[string]SourcePath{
-		"a pod's image volume":           ref("spec", "volumes"),
-		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
+		"a pod's image volume":             ref("spec", "volumes"),
+		"a pod template's image volume":    ref("spec", "template", "spec", "volumes"),
 		"as a search key picks the volume": append(keys("spec", "volumes"), keys("image", "reference")...),
 	} {
 		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)

@@ -312,14 +312,18 @@ func (p *KustomizePatches) writesOnly(q []KustomizePatchStep, at, group int) boo
 	return found
 }
 
-// relate compares path a to path b step by step. Past a step that may pick
-// the same node or not, a later one that picks different ones still tells the
-// paths apart.
+// relate compares path a to path b step by step. Past two steps that may
+// pick the same element or not, a later one that picks different nodes still
+// tells the paths apart. Past a key against an element, the later steps may
+// not line up: a search key leaves out a list's positions.
 func relate(a, b []KustomizePatchStep) pathRelation {
 	for i := 0; i < len(a) && i < len(b); i++ {
 		switch r := relateStep(a[i], b[i]); r {
 		case relEqual:
 		case relUnknown:
+			if a[i].Kind == PatchKey || b[i].Kind == PatchKey {
+				return r
+			}
 			for j := i + 1; j < len(a) && j < len(b); j++ {
 				if relateStep(a[j], b[j]) == relDisjoint {
 					return relDisjoint
