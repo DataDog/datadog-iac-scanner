@@ -206,12 +206,12 @@ func (w *patchWriter) pinElements(obj map[string]any) {
 			case map[string]any:
 				set(i, model.KustomizePatchStep{Key: step.Key})
 			case []any:
-				if w.movedByOther(path[:i], group) {
+				if w.movedAtOrAbove(path[:i], group) {
 					// The tokens below may go through another element than the
 					// rendered object holds there.
 					return pinned
 				}
-				if step.Index >= len(parent) {
+				if step.Index >= len(parent) || w.movedByOther(path[:i], group) {
 					continue
 				}
 				if name := uniqueName(parent, step.Index); name != "" {
@@ -242,6 +242,18 @@ func (w *patchWriter) pinElements(obj map[string]any) {
 func (w *patchWriter) movedByOther(path []model.KustomizePatchStep, group int) bool {
 	for _, list := range w.out.Reordered {
 		if list.Group != group && model.Overlaps(path, list.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// movedAtOrAbove reports whether a patch other than group may have moved the
+// elements of the list at path or of a list holding it: then a position in
+// it may now pick another element. A list inside its elements may not.
+func (w *patchWriter) movedAtOrAbove(path []model.KustomizePatchStep, group int) bool {
+	for _, list := range w.out.Reordered {
+		if list.Group != group && len(list.Path) <= len(path) && model.Overlaps(path, list.Path) {
 			return true
 		}
 	}

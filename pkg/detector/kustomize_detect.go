@@ -161,7 +161,7 @@ func searchKeySteps(searchKey string) []model.KustomizePatchStep {
 		case selector && i < len(segments)-1:
 			// The field it selects by tells whether a patch may give its value
 			// to another element.
-			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement, Key: key})
+			steps = append(steps, model.KustomizePatchStep{Kind: model.PatchAnyElement, Key: resolvePlaceholders(key, values)})
 		default:
 			// A last selector names the field it holds a value of.
 			if literal := resolvePlaceholders(key, values); literal != key {

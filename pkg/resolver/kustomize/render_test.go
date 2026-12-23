@@ -5055,6 +5055,15 @@ func TestRenderPatchWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=side].args.0 set o/kustomization.yaml:12 overlay",
 			},
 		},
+		"a number token in an element whose own list another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/resources/limits/0\n      value: b\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: z\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a]\n        resources:\n          limits: {\"0\": a, mode: c}\n"}),
+			want: []string{
+				"spec.template.spec.containers.#0.resources.limits.0 set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=c].args.[*] set o/kustomization.yaml:12 overlay",
+			},
+		},
 		"a JSON patch renaming an element": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/name\n      value: b\n", nil),
 			want: []string{
