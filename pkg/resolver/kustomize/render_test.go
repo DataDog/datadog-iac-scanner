@@ -3779,7 +3779,7 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 overlay")
 	})
 	t.Run("replacements", func(t *testing.T) {
-		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
+		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name]\n", nil))
 		require.True(t, w.Any)
 		// One that writes no identity writes its field paths, at no line, in
 		// the objects of the kinds it selects.
