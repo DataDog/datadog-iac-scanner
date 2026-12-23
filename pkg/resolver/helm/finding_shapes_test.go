@@ -425,7 +425,9 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 		// A key missing from a list item is reported at the item, not at the list.
 		{"97 key missing from a selected container", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
 			"  containers:", "  - image: nginx", "    name: a", "  - name: b", "    image: nginx"), "", "kind: Pod",
-			[]shapeKey{{"spec.containers.name={{b}}.resources", 9}, {"spec.containers.name={{a}}.resources", 7}, {"spec.containers.1.resources", 9}, {"spec.containers.name=b", 9}}},
+			[]shapeKey{{"spec.containers.name={{b}}.resources", 9}, {"spec.containers.name={{a}}.resources", 7}, {"spec.containers.1.resources", 9}, {"spec.containers.name=b", 9},
+				// A selector that names no item, or a resource of another name, stops at its parent.
+				{"spec.containers.name={{c}}.resources", 6}, {"metadata.name={{q}}.spec", 3}}},
 		{"98 container whose name renders from a missing value", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
 			"  containers:", "    - name: {{ .Values.cname }}", "      image: nginx"), "", "kind: Pod",
 			[]shapeKey{{"metadata.name={{p}}.spec.containers.name={{null}}.resources", 7}}},
