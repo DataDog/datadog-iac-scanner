@@ -196,13 +196,18 @@ func (f *fixer) addBlock(body map[string]any) (Edit, error) {
 }
 
 // writeBody writes body, an object of the attributes and nested blocks of b,
-// into out.
+// into out. It refuses a body that omits a Required attribute of b, which
+// Terraform refuses: the embedded schemas do not record the nested blocks a
+// block requires (min_items), so a body that omits one is written.
 func writeBody(out *hclwrite.Body, b *schema.Block, body map[string]any) error {
 	names := make([]string, 0, len(body))
 	for name := range body {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	if required := omitted(b, body); len(required) > 0 {
+		return refused("the body of the block omits %v, which it requires", required)
+	}
 	// The attributes come first, then the blocks.
 	var blocks []string
 	for _, name := range names {
@@ -237,6 +242,19 @@ func writeBody(out *hclwrite.Body, b *schema.Block, body map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// omitted returns the Required attributes of b that body does not write,
+// sorted.
+func omitted(b *schema.Block, body map[string]any) []string {
+	var out []string
+	for name, a := range b.Attributes {
+		if v, ok := body[name]; a.Required && (!ok || v == nil) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // parentSchema is the schema of the block that holds the path.

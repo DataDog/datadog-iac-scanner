@@ -63,8 +63,11 @@ func newFindingRouting(
 // attribution the legacy documents of that instance carry, and the routing of
 // the legacy findings.
 func (o *Orchestrator) ModuleCallRouter(files model.FileMetadatas, repoPath string) engine.ModuleCallRouter {
+	routing := newFindingRouting(nil, nil, files, repoPath, o.IsExternalPath)
+	routing.scope = o.scope
+	routing.resources = o.resources
 	return &moduleCallRouter{
-		routing:  newFindingRouting(nil, nil, files, repoPath, o.IsExternalPath),
+		routing:  routing,
 		repoPath: repoPath,
 		lookup:   o.buildModuleProvenanceLookup(),
 	}

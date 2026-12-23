@@ -7,32 +7,32 @@ results contains r.id if {
 	dd.value(r, "attrs", ["versioning", 0, "enabled"])
 	dd.absent(r, "attrs", ["logging"])
 	dd.keys(r, "attrs", ["tags"])
-	r.attrs.tags.Name
-	r.attrs.versioning[_].enabled
-	some key, value in r.attrs.tags
-	r.attrs[key]
-	value
+	dd.value(r, "attrs", ["tags", "Name"])
+	some i in dd.some_keys(r, "attrs", ["versioning"])
+	dd.value(r, "attrs", ["versioning", i, "enabled"])
+	some key, _ in dd.some_keys(r, "attrs", ["tags"])
+	dd.value(r, "attrs", ["tags", key])
 	dd.value(r, "computed", ["policy_doc", "Statement"])
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	count(dd.links(r, "out", "aws_kms_key", ["server_side_encryption_configuration", "rule", "apply_server_side_encryption_by_default", "kms_master_key_id"]).linked) > 0
-	count(dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates) == 0
-	count(dd.links(r, "in", "*", ["bucket"]).candidates) == 0
+	count(dd.links(r, "out", "aws_kms_key", ["server_side_encryption_configuration", "rule", "apply_server_side_encryption_by_default", "kms_master_key_id"]).certain) > 0
+	count(dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible) == 0
+	count(dd.links(r, "in", "*", ["bucket"]).possible) == 0
 }
 
 # Types without a schema, pseudo types with a dynamic value and resources a
 # rule does not bind to a type are not checked.
 results contains n.id if {
 	some n in input.resources.nifcloud_instance
-	n.attrs.anything
+	dd.value(n, "attrs", ["anything"])
 	some v in input.resources["terraform.variable"]
-	v.attrs["default"].nested.key
+	dd.value(v, "attrs", ["default", "nested", "key"])
 	_reads(n)
 }
 
-_reads(r) if r.attrs.whatever
+_reads(r) if dd.value(r, "attrs", ["whatever"])
 
 results contains r.id if {
 	some r in input.resources.azapi_resource
@@ -43,15 +43,14 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_instance
 	dd.value(r, "attrs", ["timeouts", 0, "create"])
-	r.attrs.timeouts[0].create
 }
 
 results contains "x" if {
 	buckets := [r.id | some r in input.resources.aws_s3_bucket; dd.value(r, "attrs", ["bucket"])]
 	amis := [r.id | some r in input.resources.aws_instance; dd.value(r, "attrs", ["ami"])]
-	ids := {r.id | some r in input.resources.aws_instance; r.attrs.ami}
+	ids := {r.id | some r in input.resources.aws_instance; dd.value(r, "attrs", ["ami"])}
 	every r in input.resources.aws_s3_bucket {
-		r.attrs.bucket
+		dd.value(r, "attrs", ["bucket"])
 	}
 	(count(buckets) + count(amis)) + count(ids) > 0
 }
@@ -103,7 +102,7 @@ results contains r.id if {
 	some r in dd.instances("aws_s3_bucket")
 	dd.value(r, "attrs", ["acl"])
 	every b in dd.instances("aws_s3_bucket") {
-		b.attrs.bucket
+		dd.value(b, "attrs", ["bucket"])
 	}
 	buckets := dd.instances("aws_s3_bucket")
 	some b in buckets

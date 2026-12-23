@@ -117,7 +117,12 @@ func scopedQueryOptions(query string, mods ...*ast.Module) []func(*rego.Rego) {
 // modules of ScopedModules, as a scan compiles a rule it cannot compile with
 // the others. It is the compile of the scan and of the custom rule
 // validation, so the validation accepts the rules a scan compiles.
-func CompileScopedRule(ctx context.Context, rule *ast.Module, libs []*ast.Module) (*rego.PreparedEvalQuery, error) {
+func CompileScopedRule(ctx context.Context, rule *ast.Module, libs []*ast.Module) (_ *rego.PreparedEvalQuery, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = panicked("compiling", r)
+		}
+	}()
 	opts := append(scopedQueryOptions(ScopedRegoQuery, libs...),
 		rego.ParsedModule(rule), rego.CompilerHook(ScopedCompilerHook))
 	pq, err := rego.New(opts...).PrepareForEval(ctx)
@@ -130,11 +135,16 @@ func CompileScopedRule(ctx context.Context, rule *ast.Module, libs []*ast.Module
 // compileTogether compiles mods and the modules of shared, rules of queries by
 // their index, in one compiler, which it returns, and sets the prepared query of
 // each in prepared. On an error it sets none and returns the rules the error
-// names.
+// names. A panic is an error that names no rule, so each is compiled alone.
 func compileTogether(
 	ctx context.Context, queries []model.QueryMetadata, mods []*ast.Module,
 	shared map[int]*ast.Module, prepared []*rego.PreparedEvalQuery,
 ) (compiler *ast.Compiler, named []int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			compiler, named, err = nil, nil, panicked("compiling", r)
+		}
+	}()
 	ids := slices.Sorted(maps.Keys(shared))
 	pqs := make([]*rego.PreparedEvalQuery, len(ids))
 	all := slices.Clone(mods)

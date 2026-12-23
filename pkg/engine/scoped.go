@@ -44,6 +44,11 @@ type ScopedValidator struct {
 	// the library whose code is policy ("" for none), or a library results
 	// rules import when library is set.
 	Validate func(ctx context.Context, content, policy string, library bool) []string
+	// Facts returns the problems of content, a results rule that imports the
+	// library whose code is policy, against table, the facts of that library:
+	// the reads the facts say are never true. It runs when the library has
+	// facts.
+	Facts func(ctx context.Context, content, policy string, table facts.Table) []string
 }
 
 // scopedRule is a results rule, compiled once with the scoped libraries, and
@@ -89,26 +94,7 @@ func prepareScopedRules(
 	ctx context.Context, src source.QueriesSource, queries []model.QueryMetadata, rules []*ast.Module,
 	validate ScopedValidator, flags featureflags.FlagEvaluator, numWorkers int, failed map[string]error,
 ) ([]scopedRule, []queryBatch, facts.Table) {
-	var libs []string
-	var table facts.Table
-	var libErr error
-	if lib, ok := ScopedLibrary(ctx, src); ok {
-		if problems := validated(ctx, validate, lib.LibraryCode, "", true); problems != nil {
-			contextLogger := logger.FromContext(ctx)
-			contextLogger.Error().Err(problems).Msgf("library %s is not loaded", PolicyLibrary)
-			failed[PolicyLibrary] = problems
-		} else {
-			libs = append(libs, lib.LibraryCode)
-		}
-		// The facts are input data the engine reads alone: no evaluation is
-		// given the library's input data.
-		if table, libErr = facts.Parse([]byte(cmp.Or(lib.LibraryInputData, "{}"))); libErr != nil {
-			libErr = fmt.Errorf("library %s: %w", PolicyLibrary, libErr)
-			contextLogger := logger.FromContext(ctx)
-			contextLogger.Error().Err(libErr).Msg("no results rule is loaded")
-			failed[PolicyLibrary] = errors.Join(failed[PolicyLibrary], libErr)
-		}
-	}
+	libs, table, libErr := loadScopedLibrary(ctx, src, validate, failed)
 	// The rules are validated with the library they compile with, whose
 	// constants and functions the checks of their reads follow.
 	policy := ""
@@ -127,6 +113,9 @@ func prepareScopedRules(
 		_ = utils.ForEach(ctx, queries, utils.PoolOptions{Workers: numWorkers, CPUBound: true},
 			func(ctx context.Context, q model.QueryMetadata, i int) error {
 				errs[i] = validated(ctx, validate, q.Content, policy, false)
+				if errs[i] == nil && len(table) > 0 {
+					errs[i] = validatedFacts(ctx, validate, q.Content, policy, table)
+				}
 				return nil
 			})
 		batches = compileScopedRules(ctx, queries, rules, mods, numWorkers, errs, prepared)
@@ -160,15 +149,84 @@ func prepareScopedRules(
 	return loaded, batches, table
 }
 
-// validated runs validate, when the scan has one, and joins its problems.
-func validated(ctx context.Context, validate ScopedValidator, content, policy string, library bool) error {
+// loadScopedLibrary fetches the library of src results rules import
+// (ScopedLibrary), validates its code and parses its facts. It returns its
+// code, none when it has none or fails validation, and its facts, with the
+// error of facts that do not parse, which fails every rule. A failure is
+// recorded in failed under the library's name: a fetch that fails for
+// another reason than the library being absent leaves the rules to run
+// without it, those that import it failing to compile, each with its own
+// error.
+func loadScopedLibrary(
+	ctx context.Context, src source.QueriesSource, validate ScopedValidator, failed map[string]error,
+) (libs []string, table facts.Table, libErr error) {
+	contextLogger := logger.FromContext(ctx)
+	lib, ok, fetchErr := ScopedLibrary(ctx, src)
+	if fetchErr != nil {
+		contextLogger.Error().Err(fetchErr).Msgf("library %s is not loaded", PolicyLibrary)
+		failed[PolicyLibrary] = fetchErr
+	}
+	if !ok {
+		return nil, nil, nil
+	}
+	// A library of facts and no code has nothing to validate or compile.
+	if lib.LibraryCode != "" {
+		if problems := validated(ctx, validate, lib.LibraryCode, "", true); problems != nil {
+			contextLogger.Error().Err(problems).Msgf("library %s is not loaded", PolicyLibrary)
+			failed[PolicyLibrary] = problems
+		} else {
+			libs = append(libs, lib.LibraryCode)
+		}
+	}
+	// The facts are input data the engine reads alone: no evaluation is
+	// given the library's input data.
+	if table, libErr = facts.Parse([]byte(cmp.Or(lib.LibraryInputData, "{}"))); libErr != nil {
+		libErr = fmt.Errorf("library %s: %w", PolicyLibrary, libErr)
+		contextLogger.Error().Err(libErr).Msg("no results rule is loaded")
+		failed[PolicyLibrary] = errors.Join(failed[PolicyLibrary], libErr)
+	}
+	return libs, table, libErr
+}
+
+// validated runs validate, when the scan has one, and joins its problems. A
+// panic of the validator is the error of that rule or library alone: the scan
+// goes on with the others.
+func validated(ctx context.Context, validate ScopedValidator, content, policy string, library bool) (err error) {
 	if validate.Validate == nil {
 		return nil
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = panicked("validating", r)
+		}
+	}()
 	if problems := validate.Validate(ctx, content, policy, library); len(problems) > 0 {
 		return fmt.Errorf("the scoped contract: %s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// validatedFacts runs the facts check of validate, when the scan has one, as
+// validated runs its Validate.
+func validatedFacts(ctx context.Context, validate ScopedValidator, content, policy string, table facts.Table) (err error) {
+	if validate.Facts == nil {
+		return nil
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = panicked("validating against the facts", r)
+		}
+	}()
+	if problems := validate.Facts(ctx, content, policy, table); len(problems) > 0 {
+		return fmt.Errorf("the scoped contract: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// panicked is the error of a panic r, recovered while doing something to a
+// rule: a rule that makes the validator or the compiler panic fails alone.
+func panicked(doing string, r any) error {
+	return fmt.Errorf("%s panicked: %v", doing, r)
 }
 
 // scopedFinding is an item a results rule returned: the instance its id names,
@@ -188,15 +246,15 @@ type scopedUnit struct {
 	// are recorded under "unit <name>".
 	name string
 	u    *unit.Unit
-	// root is the root module directory, and source what the unit was decoded
-	// from.
+	// root is the root module directory (of a merged plan, the one it merges
+	// with), and source what the unit was decoded from.
 	root   string
 	source string
 	// locate returns the file and the line of each target.
 	locate func(targets []plan.Target) ([]place, error)
-	// fix returns the fix of a finding, or why the unit has none: a plan is
-	// not the source of a fix, so a plan's unit has no fix.
-	fix func(f *scopedFinding) (*model.SarifFix, error)
+	// fix returns the fix of a finding reported in file, or why the unit has
+	// none: a plan is not the source of a fix, so a plan's unit has no fix.
+	fix func(f *scopedFinding, file *model.FileMetadata) (*model.SarifFix, error)
 	// serial evaluates the batches of the unit one after the other on the
 	// goroutine of the unit, which the caller sets when other units keep the
 	// workers busy: a batch's goroutine grows its stack to the depth of an
@@ -207,9 +265,9 @@ type scopedUnit struct {
 	// order of the units: the root modules of a scan are inspected at once,
 	// and a rule keeps the error of the first unit it failed on.
 	failures []error
-	// calls holds the resource of each instance a module call declares, and
-	// router routes the findings on them to the root calls; both are nil for
-	// a plan read alone, whose findings stay in it.
+	// calls holds the resource of each instance a module call declares, nil
+	// for a plan read alone, whose findings stay in it, and router routes the
+	// findings on them to the root calls and applies the scan's filters.
 	calls  map[*unit.Instance]*tfeval.ResolvedResource
 	router ModuleCallRouter
 	// finish, when set, completes the finding v of f on the unit.
@@ -336,13 +394,24 @@ func (c *Inspector) inspectPlanUnit(
 	if err != nil {
 		planPath = filepath.Clean(file.FilePath)
 	}
-	if calls, ok := c.mergeRoot(ctx, planPath, su.u, root, roots, decoded); ok {
-		su.calls, su.router = calls, roots.router
+	// A plan read alone has no calls, but its findings are still filtered as
+	// a legacy plan finding is.
+	roots.find(ctx, c)
+	su.router = roots.router
+	// A merged plan's resources are those of the root module it merges with,
+	// as main's plan mapping resolves them (planmap.PlanScope.RootDir).
+	if calls, dir, ok := c.mergeRoot(ctx, planPath, su.u, root, roots, decoded); ok {
+		su.calls, su.root = calls, dir
 	}
 	// The change of each address of the plan, as main reads it
 	// (jsonParser.ReadPlanChanges): the change of its current object, of a
 	// deposed one when it has no other.
-	read, _ := jsonParser.ReadPlanChanges(data)
+	read, ok := jsonParser.ReadPlanChanges(data)
+	if !ok {
+		// The plan decoded, so its findings stand: they lack the change action.
+		contextLogger := logger.FromContext(ctx)
+		contextLogger.Warn().Msgf("could not read the resource changes of plan %s", file.FilePath)
+	}
 	changes := make(map[string]jsonParser.PlanChange, len(read))
 	for _, ch := range read {
 		if _, listed := changes[ch.Address]; !listed || ch.Deposed == "" {
@@ -477,13 +546,14 @@ func (c *Inspector) unitFindings(ctx context.Context, scanID string, pu *project
 	for i := range findings {
 		file := places[i].file
 		v := c.scopedVulnerability(ctx, scanID, file, &findings[i], max(places[i].line, 1), su.source)
+		v.ResourceOccurrences = scopedOccurrences(su.root, file, findings[i].inst)
 		if su.finish != nil {
 			su.finish(&findings[i], &v)
 		}
 		if c.droppedByPathFilters(ctx, file, &v) || droppedInSource(ctx, file, &v) {
 			continue
 		}
-		attachFix(ctx, su, &findings[i], &v)
+		attachFix(ctx, su, &findings[i], file, &v)
 		vulns = append(vulns, v)
 		if su.router != nil {
 			resources = append(resources, su.calls[findings[i].inst])
@@ -497,13 +567,13 @@ func (c *Inspector) unitFindings(ctx context.Context, scanID string, pu *project
 	return vulns
 }
 
-// attachFix sets the fix of v, the finding of f, when f proposes one and su
-// renders it; a fix su cannot render leaves v without one.
-func attachFix(ctx context.Context, su *scopedUnit, f *scopedFinding, v *model.Vulnerability) {
+// attachFix sets the fix of v, the finding of f in file, when f proposes one
+// and su renders it; a fix su cannot render leaves v without one.
+func attachFix(ctx context.Context, su *scopedUnit, f *scopedFinding, file *model.FileMetadata, v *model.Vulnerability) {
 	if f.fix == nil || su.fix == nil {
 		return
 	}
-	fix, err := su.fix(f)
+	fix, err := su.fix(f, file)
 	if err != nil {
 		contextLogger := logger.FromContext(ctx)
 		contextLogger.Info().Err(err).Msgf("the fix of %s on %s", f.rule.query.Query, v.SearchKey)
@@ -589,8 +659,9 @@ func scopedFindings(r *scopedRule, rs rego.ResultSet, byID map[string]*unit.Inst
 		m, _ := item.(map[string]any)
 		id, _ := m["id"].(string)
 		inst := byID[id]
+		// A path is an array, [] for the resource itself: null says nowhere.
 		path, isPath := m["path"].([]any)
-		if inst == nil || (!isPath && m["path"] != nil) {
+		if inst == nil || !isPath {
 			if failure == nil {
 				failure = fmt.Errorf("%w: %v is not the format of a resource of the unit", ErrInvalidResult, item)
 			}
@@ -654,10 +725,7 @@ func (c *Inspector) scopedVulnerability(
 	if legacyQueryID == DefaultQueryID {
 		legacyQueryID = ""
 	}
-	typ := f.inst.Addr.Type
-	if f.inst.Addr.Mode == unit.Data {
-		typ = "data." + typ
-	}
+	typ := scopedResourceType(&f.inst.Addr)
 	located := lineAlone(line)
 	if tfSource == model.TerraformSourceHCL {
 		// The location of line in file, as main's detector gives the
@@ -708,6 +776,60 @@ func (c *Inspector) scopedVulnerability(
 		TerraformSource:       tfSource,
 		Frameworks:            f.rule.frameworks,
 	}
+}
+
+// scopedResourceType is the resource type of a finding on the instance at
+// addr, as a legacy rule's finding names it, which its fingerprint reads: a
+// data source's type with "data.", and a declaration's kind alone, variable,
+// output or module, without the "terraform." of its pseudo type.
+func scopedResourceType(addr *unit.Addr) string {
+	switch {
+	case addr.Mode == unit.Data:
+		return "data." + addr.Type
+	case addr.Declaration():
+		return strings.TrimPrefix(addr.Type, "terraform.")
+	}
+	return addr.Type
+}
+
+// scopedOccurrences is the resource a finding on inst in file stands for, of
+// the root module root, which the resource filters of the router match: none
+// for a declaration, which is no resource, as for a legacy finding on one. A
+// representative's address leaves out its unknown keys and is incomplete, as
+// main's address of an instance with unknown keys
+// (tfeval.ResolvedResource.PartialAddress), so that a filter matches it by its
+// declaration alone. It is no row of the inventory, so it links no finding to
+// one.
+func scopedOccurrences(root string, file *model.FileMetadata, inst *unit.Instance) []*model.ResourceOccurrence {
+	if inst.Addr.Declaration() {
+		return nil
+	}
+	known := func(k *cty.Value) *cty.Value {
+		if k != nil && !k.IsKnown() {
+			return nil
+		}
+		return k
+	}
+	addr := inst.Addr
+	addr.Module = make([]unit.Step, len(inst.Addr.Module))
+	for i, s := range inst.Addr.Module {
+		addr.Module[i] = unit.Step{Name: s.Name, Key: known(s.Key)}
+	}
+	addr.Key = known(addr.Key)
+	full := addr.String()
+	local := unit.Addr{Mode: addr.Mode, Type: addr.Type, Name: addr.Name, Key: addr.Key}
+	return []*model.ResourceOccurrence{{
+		Platform:     platforms.Terraform,
+		ResourceType: addr.Type,
+		ResourceName: addr.Name,
+		File:         file.FilePath,
+		Terraform: &model.TerraformResourceOccurrence{
+			Root:       root,
+			Address:    full,
+			ModuleCall: strings.TrimSuffix(strings.TrimSuffix(full, local.String()), "."),
+			Complete:   !inst.Addr.Maybe(),
+		},
+	}}
 }
 
 // lineAlone is the location of line at its first column.

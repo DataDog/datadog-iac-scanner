@@ -60,3 +60,9 @@ results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	dd.value(r, "attrs", ["acl"]) == "public-read" with dd.incomplete_types as {} # want: payload_read
 }
+
+# A function under data the gate does not follow, by its path or an import.
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	data.datadog.helper.f(r) # want: payload_read
+}

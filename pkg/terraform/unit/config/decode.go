@@ -138,7 +138,7 @@ func (d *decoder) decode(block *hclsyntax.Block, ctx *hcl.EvalContext) any {
 		// certify reads the traced value of the second evaluation alone.
 		return decoded{traced: sentinelTrace(body, tspec, ctx, res.Block, block.Body, tfpath.IsJSONConfig(file))}
 	}
-	tv, more := hcldec.Decode(body, tspec, ctx)
+	tv, more := hcldec.Decode(listBody{Body: body, spec: tspec}, tspec, ctx)
 	diags = append(diags, more...)
 	traced, tmarks := tv.UnmarkDeepWithPaths()
 	docs := documentsOf(lookup, ctx, data)
@@ -531,7 +531,7 @@ func (d *decoder) terraformContext(ctx *hcl.EvalContext) (child *hcl.EvalContext
 // rootFileFunctions are the functions that read a path, which Terraform
 // resolves against the directory it runs in, the root's.
 var rootFileFunctions = []string{
-	"file", "fileexists", "fileset", "filebase64", "filemd5", "filesha1", "filesha256", "filesha512",
+	"file", fileExists, "fileset", "filebase64", "filemd5", "filesha1", "filesha256", "filesha512",
 	"filebase64sha256", "filebase64sha512", "templatefile", "abspath",
 }
 
@@ -833,7 +833,7 @@ func sentinelTrace(body hcl.Body, s hcldec.ObjectSpec, ctx *hcl.EvalContext, b *
 	if json {
 		s = withJSONBlocks(s, b, src)
 	}
-	tv, _ := hcldec.Decode(body, s, ctx)
+	tv, _ := hcldec.Decode(listBody{Body: body, spec: s}, s, ctx)
 	traced, _ := tv.UnmarkDeepWithPaths()
 	if json {
 		traced = jsonBlocks(traced, b)

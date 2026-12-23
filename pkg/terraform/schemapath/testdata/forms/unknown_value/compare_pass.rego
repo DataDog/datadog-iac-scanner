@@ -13,7 +13,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	count(r.attrs.grant) > 0
+	count(r.attrs.grant) > 0 # want: payload_read
 	0 < count(dd.value(r, "attrs", ["cors_rule"]))
 	dd.value(r, "attrs", ["acl"]) == "public-read"
 }
@@ -29,7 +29,7 @@ results contains r.id if {
 	some r in input.resources.aws_instance
 	_other(r)
 	l := dd.links(r, "out", "aws_subnet", ["subnet_id"])
-	every c in l.candidates {
+	every c in l.possible {
 		c != r.id
 	}
 }
@@ -91,19 +91,19 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	r.attrs.acl != "private"
+	r.attrs.acl != "private" # want: payload_read unknown_value
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	read := r.attrs.acl
+	read := r.attrs.acl # want: payload_read
 	acl := read
-	acl != "private"
+	acl != "private" # want: unknown_value
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	_acl(r) != "private"
+	_acl(r) != "private" # want: payload_read unknown_value
 }
 
 _acl(r) := r.attrs.acl
@@ -111,9 +111,9 @@ _acl(r) := r.attrs.acl
 # An element of a raw list that is a string is not the null of an unknown one.
 results contains r.id if {
 	some r in input.resources.aws_security_group
-	some ing in r.attrs.ingress
+	some ing in r.attrs.ingress # want: payload_read
 	some c in ing.cidr_blocks
 	is_string(c)
-	c != "10.0.0.0/8"
+	c != "10.0.0.0/8" # want: unknown_value
 	type_name(c) == "string"
 }

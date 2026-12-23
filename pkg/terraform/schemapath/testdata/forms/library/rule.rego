@@ -5,12 +5,12 @@ import data.datadog.scoped as dd
 
 results contains r.id if {
 	some r in input.resources.aws_network_acl_rule
-	dd_policy.open_rule(r.attrs) # want: unknown_value
+	dd_policy.open_rule(r.attrs) # want: payload_read unknown_value
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket_policy
-	some stmt in r.computed.policy_doc.Statement
+	some stmt in r.computed.policy_doc.Statement # want: payload_read
 	dd_policy.allows(stmt) # want: unknown_value
 }
 

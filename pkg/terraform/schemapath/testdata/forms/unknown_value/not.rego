@@ -22,7 +22,7 @@ _unprotected(r) if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	every rule in r.attrs.lifecycle_rule { # want: unknown_value
+	every rule in r.attrs.lifecycle_rule { # want: payload_read unknown_value
 		rule.enabled == false
 	}
 }
@@ -30,7 +30,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	l := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"])
-	names := [t | some t in l.linked]
+	names := [t | some t in l.certain]
 	every t in names { # want: unknown_value
 		t != r.id
 	}
@@ -38,7 +38,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	_ = [x | x := r.attrs.tags; not x.owner] # want: unknown_value
+	_ = [x | x := r.attrs.tags; not x.owner] # want: payload_read unknown_value
 }
 
 results contains r.id if {
@@ -57,14 +57,14 @@ _canned contains acl if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	every p in input.resources.aws_s3_bucket_policy { # want: unknown_value
-		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).linked) > 0
+		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).certain) > 0
 	}
 }
 
 # The raw attrs of a value lack its elements that are unknown.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	every k, _ in r.attrs.tags { # want: unknown_value
+	every k, _ in r.attrs.tags { # want: payload_read unknown_value
 		dd.absent(r, "attrs", ["tags", k])
 	}
 }
@@ -79,7 +79,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	listed := "owner" in r.attrs.grantees
+	listed := "owner" in r.attrs.grantees # want: payload_read
 	false == listed # want: unknown_value
 }
 
@@ -98,7 +98,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	granted := count(r.attrs.grant) > 0
+	granted := count(r.attrs.grant) > 0 # want: payload_read
 	granted = false # want: unknown_value
 }
 
@@ -138,7 +138,7 @@ _any_public if {
 # An object written out with a value that may lack its unknown members.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	o := {"a": r.attrs.tags}
+	o := {"a": r.attrs.tags} # want: payload_read
 	not o == {"a": {"env": "prod"}} # want: unknown_value
 }
 

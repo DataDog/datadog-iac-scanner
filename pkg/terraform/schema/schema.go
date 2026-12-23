@@ -183,12 +183,8 @@ var versionsTF []byte
 // the pinned one, by source, in order, as versions.tf names them: gen writes
 // each, and the tests check that providersGz is written from versions.tf.
 var otherMajors = sync.OnceValue(func() map[string][]int {
-	versions, _, err := wire.OtherMajors(versionsTF)
-	if err != nil {
-		panic("schema: versions.tf: " + err.Error())
-	}
 	out := map[string][]int{}
-	for source, vs := range versions {
+	for source, vs := range versionsFile().majors {
 		for _, v := range vs {
 			out[source] = append(out[source], majorOf(v))
 		}
@@ -197,21 +193,57 @@ var otherMajors = sync.OnceValue(func() map[string][]int {
 	return out
 })
 
+// versionsInfo is what wire.OtherMajors reads of versions.tf: the versions of
+// the other majors to embed, by source, and its required_version.
+type versionsInfo struct {
+	majors   map[string][]string
+	required string
+}
+
+// versionsFile reads versionsTF once.
+var versionsFile = sync.OnceValue(func() versionsInfo {
+	majors, required, err := wire.OtherMajors(versionsTF)
+	if err != nil {
+		panic("schema: versions.tf: " + err.Error())
+	}
+	return versionsInfo{majors, required}
+})
+
+// TerraformVersion returns the required_version of versions.tf: the Terraform
+// that writes the embedded schemas, and the plans of the rules' fixtures.
+func TerraformVersion() string {
+	return versionsFile().required
+}
+
 // majorKey is a provider by its source and a major of it.
 type majorKey struct {
 	source string
 	major  int
 }
 
-// lazyProvider is the index of another major of a provider, read once from
-// providersGz on its first lookup: a scan reads few of them, if any.
-type lazyProvider struct {
-	once sync.Once
-	p    *provider
-}
-
-// others holds a *lazyProvider by majorKey.
-var others sync.Map
+// othersIndex indexes the other majors providersGz holds, by majorKey, in one
+// read of it: the validation of the results rules reads every major of every
+// provider they name, and a read of one major alone would decompress and skip
+// everything before it.
+var othersIndex = sync.OnceValue(func() map[majorKey]*provider {
+	out := map[majorKey]*provider{}
+	mustRead(func(source, major string, dec *json.Decoder) (bool, error) {
+		if major == "" {
+			return true, skip(dec)
+		}
+		m, err := strconv.Atoi(major)
+		if err != nil {
+			return false, err
+		}
+		var rp rawProvider
+		if err := dec.Decode(&rp); err != nil {
+			return false, err
+		}
+		out[majorKey{source, m}] = rp.index()
+		return true, nil
+	})
+	return out
+})
 
 // providerAt returns the schemas of the provider with the given source at
 // major: those of the version versions.tf pins when major is 0, its major, or
@@ -221,23 +253,7 @@ func providerAt(source string, major int) *provider {
 	if p == nil || major == 0 || major == majorOf(p.version) || !slices.Contains(otherMajors()[source], major) {
 		return p
 	}
-	v, _ := others.LoadOrStore(majorKey{source, major}, &lazyProvider{})
-	l := v.(*lazyProvider)
-	l.once.Do(func() {
-		want := strconv.Itoa(major)
-		mustRead(func(s, m string, dec *json.Decoder) (bool, error) {
-			if s != source || m != want {
-				return true, skip(dec)
-			}
-			var rp rawProvider
-			if err := dec.Decode(&rp); err != nil {
-				return false, err
-			}
-			l.p = rp.index()
-			return false, nil
-		})
-	})
-	return l.p
+	return othersIndex()[majorKey{source, major}]
 }
 
 // sections reads gz, a gzipped wire.File, in order, and calls read with the
@@ -296,6 +312,7 @@ func entries(dec *json.Decoder, entry func(key string) (bool, error)) (bool, err
 // of a process does otherwise, so a caller can index them while it does other
 // work.
 func Preload() {
+	go othersIndex()
 	pinned()
 }
 
@@ -331,6 +348,24 @@ func Majors(source string) []int {
 	return out
 }
 
+// ResourceTypes returns, sorted, the resource types (not the data sources)
+// of the embedded schema of the provider with the given source at major, a
+// major of Majors; none for a provider with no embedded schema.
+func ResourceTypes(source string, major int) []string {
+	p := providerAt(source, major)
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for typ := range p.types {
+		if !strings.HasPrefix(typ, "data.") {
+			out = append(out, typ)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // majorOf is the major of version, 0 when it has none.
 func majorOf(version string) int {
 	m, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
@@ -349,11 +384,36 @@ func LockFile() []byte {
 	return []byte(b.String())
 }
 
+// ProviderVersions returns the version versions.tf pins of each provider it
+// embeds the schemas of, by source ("hashicorp/aws").
+func ProviderVersions() map[string]string {
+	out := map[string]string{}
+	for source, p := range pinned() {
+		out[source] = p.version
+	}
+	return out
+}
+
 // ProviderVersion returns the version versions.tf pins of the provider with
 // the given source ("hashicorp/aws"), "" for a provider with none.
 func ProviderVersion(source string) string {
 	if p, ok := pinned()[source]; ok {
 		return p.version
+	}
+	return ""
+}
+
+// MajorVersion returns the version of the embedded schema of the provider
+// with the given source ("hashicorp/aws") at major, a major of Majors: the
+// pin of versions.tf, or the release schema_majors names; "" for another.
+func MajorVersion(source string, major int) string {
+	if p := pinned()[source]; p != nil && majorOf(p.version) == major {
+		return p.version
+	}
+	for _, v := range versionsFile().majors[source] {
+		if majorOf(v) == major {
+			return v
+		}
 	}
 	return ""
 }
@@ -395,6 +455,20 @@ func ProviderAddress(typ string) string {
 		return source
 	}
 	return "registry.terraform.io/" + source
+}
+
+// TypeMajors returns the majors LookupType reads typ at: each embedded major of
+// its provider (Majors), or 0 alone for a type of the builtin provider or of a
+// provider with no embedded schema.
+func TypeMajors(typ string) []int {
+	source, ok := sourceOf(typ)
+	if !ok || source == BuiltinSource {
+		return []int{0}
+	}
+	if majors := Majors(source); len(majors) > 0 {
+		return majors
+	}
+	return []int{0}
 }
 
 // NestedBlockOf returns the nested block name of b, if b is a block and name

@@ -248,6 +248,9 @@ type Evaluator struct {
 	// its evaluations parsed or read from the shared cache, which
 	// UnparsedFiles and RedeclaresVariable read alone.
 	used map[string]bool
+	// pins counts, under parseMu, the evaluators of ForkRoot and their forks
+	// that use the parse of each key, which ForgetParsedDirs keeps.
+	pins map[string]int
 	// funcFS serves the Terraform filesystem functions of every module this
 	// evaluator reaches, so paths confined once stay resolved for the scan.
 	funcFS *tffunctions.ScanFS
@@ -370,6 +373,7 @@ func NewWithFS(fsys vfs.FS) *Evaluator {
 		parseMu:          &sync.Mutex{},
 		dirCache:         make(map[string]dirParse),
 		parsing:          make(map[string]chan struct{}),
+		pins:             make(map[string]int),
 		funcFS:           tffunctions.NewScanFS(fsys),
 		viewFuncFS:       make(map[string]*tffunctions.ScanFS),
 		notEvaluatedDirs: make(map[string]bool),
@@ -424,8 +428,11 @@ func dirKey(dir, packageRoot string, fsys vfs.FS) string {
 func (e *Evaluator) parseDirIn(ctx context.Context, dir, packageRoot string, fsys vfs.FS) dirParse {
 	key := dirKey(dir, packageRoot, fsys)
 
-	if e.used != nil {
+	if e.used != nil && !e.used[key] {
 		e.used[key] = true
+		e.parseMu.Lock()
+		e.pins[key]++
+		e.parseMu.Unlock()
 	}
 	if dp, ok := e.cachedDir(key); ok {
 		return dp
@@ -547,6 +554,34 @@ func (e *Evaluator) ForgetParsedRoot(dir string) {
 	}
 }
 
+// Unpin releases the parses e, an evaluator of ForkRoot or a fork of one,
+// used: ForgetParsedDirs may drop them once no other evaluator uses them.
+// Call it once, when e's evaluations and what reads its parses are done.
+func (e *Evaluator) Unpin() {
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	for key := range e.used {
+		e.pins[key]--
+		if e.pins[key] <= 0 {
+			delete(e.pins, key)
+		}
+	}
+}
+
+// ForgetParsedDirs drops from the cache e shares the parses of dirs, through
+// any view, but those an evaluator still uses (Unpin): call it for the
+// directories no remaining root reaches. One reached again is parsed again.
+func (e *Evaluator) ForgetParsedDirs(dirs map[string]bool) {
+	e.parseMu.Lock()
+	defer e.parseMu.Unlock()
+	for key := range e.dirCache {
+		dir, _, _ := strings.Cut(key, "\x00")
+		if dirs[dir] && e.pins[key] == 0 {
+			delete(e.dirCache, key)
+		}
+	}
+}
+
 // Fork returns an evaluator that can evaluate other roots concurrently with e.
 // It shares e's settings and its parse and path caches; its evaluation cache
 // and skipped directories are its own.
@@ -568,6 +603,7 @@ func (e *Evaluator) Fork() *Evaluator {
 		parseMu:            e.parseMu,
 		dirCache:           e.dirCache,
 		parsing:            e.parsing,
+		pins:               e.pins,
 		used:               used,
 		static:             newStaticReads(),
 		funcFS:             e.funcFS,
@@ -1020,6 +1056,14 @@ func declaredBlocksOf(resources, dataBlocks []*hclsyntax.Block) []DeclaredBlock 
 func (e *Evaluator) ResourceDeclarations(ctx context.Context, dir string) []*hclsyntax.Block {
 	parsed := e.parseDir(ctx, dir, "")
 	return append(slices.Clone(parsed.resources), collectDataBlocks(parsed.bodies)...)
+}
+
+// ParsedBodies returns the bodies of the configuration files of the module in
+// dir from e's parse cache, which its evaluations then read, override files
+// merged into those they override, and nil when dir cannot be listed. A body
+// is shared: the caller must not change it.
+func (e *Evaluator) ParsedBodies(ctx context.Context, dir string) []*hclsyntax.Body {
+	return e.parseDir(ctx, dir, "").bodies
 }
 
 // Declarations returns the variable, output and module blocks of dir, its

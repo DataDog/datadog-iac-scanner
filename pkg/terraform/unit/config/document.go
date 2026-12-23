@@ -27,7 +27,45 @@ import (
 // JSON text may not hold anywhere else: a hole in a string makes the string
 // unknown, and one elsewhere, which would write the structure of the text,
 // makes the text no JSON.
-const hole = ""
+const hole = "\ue000"
+
+// holeOfMany is a hole for a part that may write JSON text when it expands,
+// as join("\",\"", list) writes the elements of an array in one string: an
+// array with a string it is in may have any elements (scalarPart).
+const holeOfMany = "\ue001"
+
+// holeIn reports whether s holds a hole of either kind.
+func holeIn(s string) bool {
+	return strings.Contains(s, hole) || strings.Contains(s, holeOfMany)
+}
+
+// scalarPart reports whether expr, a part of a template whose value is not
+// known, writes one string of a JSON document when it expands: a reference
+// to an attribute of a resource or a data source, as an ARN, or a choice
+// between such parts. A function, as join or formatlist, a directive, or a
+// variable, a local value or a module output, which may be one, is not
+// proven to.
+func scalarPart(expr hclsyntax.Expression) bool {
+	switch e := expr.(type) {
+	case *hclsyntax.LiteralValueExpr:
+		return true
+	case *hclsyntax.ScopeTraversalExpr:
+		switch e.Traversal.RootName() {
+		case "var", "local", "module", "each", countAttr, "self", "terraform", "path":
+			return false
+		}
+		return true
+	case *hclsyntax.RelativeTraversalExpr:
+		return scalarPart(e.Source)
+	case *hclsyntax.IndexExpr:
+		return scalarPart(e.Collection)
+	case *hclsyntax.ParenthesesExpr:
+		return scalarPart(e.Expression)
+	case *hclsyntax.ConditionalExpr:
+		return scalarPart(e.TrueResult) && scalarPart(e.FalseResult)
+	}
+	return false
+}
 
 // templateText is the text a template evaluates to, with a hole for each part
 // that does not evaluate to a known string, and the parts it is made of, in
@@ -92,20 +130,33 @@ func templateOf(expr hcl.Expression, ctx *hcl.EvalContext, root string, src []by
 			// text without escapes: its line alone is right.
 			p.rng = expr.Range()
 		}
-		s := hole
+		var s string
 		if lit, ok := part.(*hclsyntax.LiteralValueExpr); ok && lit.Val.Type() == cty.String {
 			s, p.literal = lit.Val.AsString(), lit.Val.AsString()
-			if strings.Contains(s, hole) {
+			if holeIn(s) {
 				return nil, false
 			}
 			p.skip, p.lead, p.col = stripped(src, p.rng, p.literal)
-		} else if v, ok := knownText(part, ctx, root); ok {
-			s = v
+		} else {
+			s = partText(part, ctx, root)
 		}
 		t.text = append(t.text, s...)
 		t.parts = append(t.parts, p)
 	}
 	return &t, true
+}
+
+// partText is the text of expr, a part of a template that is no literal: its
+// string when it is known (knownText), and otherwise a hole, of many when it
+// may write more than one string of a JSON document (scalarPart).
+func partText(expr hclsyntax.Expression, ctx *hcl.EvalContext, root string) string {
+	if v, ok := knownText(expr, ctx, root); ok {
+		return v
+	}
+	if !scalarPart(expr) {
+		return holeOfMany
+	}
+	return hole
 }
 
 // knownText is the string expr, a part of a template, evaluates to in ctx,
@@ -180,8 +231,9 @@ func stripped(src []byte, rng hcl.Range, literal string) (skip, lead, col int) {
 
 // templateDocument returns the JSON document the template expr writes, as
 // templateOf reads it in ctx, with an unknown string for each string a hole is
-// in: the document an attribute that interpolates unknown values into JSON
-// text will hold. ok is false when expr is no template, or its text, holes
+// in, and an unknown array for each array a string with a hole of many is an
+// element of: the document an attribute that interpolates unknown values into
+// JSON text will hold. ok is false when expr is no template, or its text, holes
 // aside, is not one JSON object: a hole outside a string, in a key among
 // them, may change what the document is.
 func templateDocument(expr hcl.Expression, ctx *hcl.EvalContext, root string) (cty.Value, bool) {
@@ -199,8 +251,9 @@ func templateDocument(expr hcl.Expression, ctx *hcl.EvalContext, root string) (c
 }
 
 // documentValue is the value of v, a value encoding/json decoded with exact
-// numbers, with a string that holds a hole unknown. ok is false when a key of
-// an object holds a hole.
+// numbers, with a string that holds a hole unknown, and an array with an
+// element that is a string with a hole of many unknown: the hole may write
+// any number of elements. ok is false when a key of an object holds a hole.
 func documentValue(v any) (cty.Value, bool) {
 	switch v := v.(type) {
 	case nil:
@@ -208,7 +261,7 @@ func documentValue(v any) (cty.Value, bool) {
 	case bool:
 		return cty.BoolVal(v), true
 	case string:
-		if strings.Contains(v, hole) {
+		if holeIn(v) {
 			return cty.UnknownVal(cty.String), true
 		}
 		return cty.StringVal(v), true
@@ -218,6 +271,9 @@ func documentValue(v any) (cty.Value, bool) {
 	case []any:
 		elems := make([]cty.Value, len(v))
 		for i, e := range v {
+			if s, ok := e.(string); ok && strings.Contains(s, holeOfMany) {
+				return cty.DynamicVal, true
+			}
 			var ok bool
 			if elems[i], ok = documentValue(e); !ok {
 				return cty.NilVal, false
@@ -228,7 +284,7 @@ func documentValue(v any) (cty.Value, bool) {
 		attrs := make(map[string]cty.Value, len(v))
 		for k, e := range v {
 			var ok bool
-			if attrs[k], ok = documentValue(e); !ok || strings.Contains(k, hole) {
+			if attrs[k], ok = documentValue(e); !ok || holeIn(k) {
 				return cty.NilVal, false
 			}
 		}

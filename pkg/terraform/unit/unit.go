@@ -12,6 +12,7 @@ package unit
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,6 +42,33 @@ type Unit struct {
 type Gaps struct {
 	Types   map[string]bool
 	Settled map[string]bool
+}
+
+// ValuesIncomplete reports whether the values of the instances of typ may be
+// incomplete: typ is a gap, or "*" is and typ is not settled. The payload
+// records the gaps of a unit as the entry of each type that has one, a
+// settled type's false under "*", which IncompleteValues reads alike.
+func (g Gaps) ValuesIncomplete(typ string) bool {
+	return IncompleteValues(func() (incomplete, ok bool) {
+		switch {
+		case g.Types[typ]:
+			return true, true
+		case g.Types["*"] && g.Settled[typ]:
+			return false, true
+		}
+		return false, false
+	}, func() bool { return g.Types["*"] })
+}
+
+// IncompleteValues reports whether the values of the instances of a type may
+// be incomplete, by a record of gaps: own gives the entry of the type, ok
+// being false when it has none, and star the entry of "*", which decides for
+// a type with no entry of its own.
+func IncompleteValues(own func() (incomplete, ok bool), star func() bool) bool {
+	if incomplete, ok := own(); ok {
+		return incomplete
+	}
+	return star()
 }
 
 // DeclarationTypes are the pseudo types of the declarations of a module.
@@ -100,6 +128,9 @@ type Instance struct {
 	// example, may hold the id of any of them.
 	Edges []Edge
 	Open  [][]string
+	// Referring lists the paths a plan's configuration writes an expression
+	// with references at; a configuration's instances have none.
+	Referring [][]string
 	// Literals are the known strings of the instance that identify another
 	// instance (IdentitiesOf): each may name any instance that has it, so
 	// each is a candidate link to all of them (AddLiterals).
@@ -357,4 +388,31 @@ func keyString(k *cty.Value) string {
 	}
 	s, _ := tfaddress.FormatIndexKey(*k)
 	return s
+}
+
+// LinkTarget returns the type and the value of the one instance of u, by
+// address in byAddr, every edge of inst from its top-level attribute path
+// certainly links to, none of which may not exist, when no unknown value
+// there may link elsewhere and the values of its type are complete.
+func (u *Unit) LinkTarget(byAddr map[string]*Instance, inst *Instance, path string) (string, cty.Value, bool) {
+	at := []string{path}
+	if slices.ContainsFunc(inst.Open, func(p []string) bool { return slices.Equal(p, at) }) {
+		return "", cty.NilVal, false
+	}
+	var to *Instance
+	for i := range inst.Edges {
+		e := &inst.Edges[i]
+		if !slices.Equal(e.Path, at) {
+			continue
+		}
+		t := byAddr[e.To.String()]
+		if !e.Certain || e.To.Maybe() || t == nil || to != nil && to != t {
+			return "", cty.NilVal, false
+		}
+		to = t
+	}
+	if to == nil || u.Gaps.ValuesIncomplete(to.Addr.TypeKey()) {
+		return "", cty.NilVal, false
+	}
+	return to.Addr.TypeKey(), to.Value, true
 }

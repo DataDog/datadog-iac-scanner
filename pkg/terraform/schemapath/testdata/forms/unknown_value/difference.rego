@@ -39,7 +39,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	count(_required - {k | some k in object.keys(r.attrs.tags)}) > 0 # want: unknown_value
+	count(_required - {k | some k in object.keys(r.attrs.tags)}) > 0 # want: payload_read unknown_value
 }
 
 _required := {"owner", "team"}
@@ -67,7 +67,7 @@ results contains id if some id in _without_policy
 # that call them do so in their heads too.
 results contains r.id if {
 	some r in input.resources.aws_iam_policy
-	_iam_denied(r)
+	_iam_denied(r) # want: payload_read
 }
 
 _iam_denied(r) := count(_iam_uncovered(r)) > 0

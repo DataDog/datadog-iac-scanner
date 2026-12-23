@@ -26,51 +26,108 @@ import (
 // these names that does not hold a JSON object has no document.
 var policyAttributes = []string{
 	"access_policies", "access_policy", "assume_role_policy", "document", "inline_policy", "policy", "policy_data",
+	"policy_document",
 }
 
+// jsonDocuments are the attributes of a type whose value is a JSON document
+// that is not a policy, which computed.<name>_doc holds parsed as policyDocs
+// parses a policy attribute, but not normalized: the container properties of
+// a Batch job definition, and the content of an SSM document whose
+// document_format is JSON, as the provider defaults it. The content of one in
+// YAML has no document, and neither does the body of an azapi_resource,
+// which its provider takes as an object.
+var jsonDocuments = map[string][]string{
+	"aws_batch_job_definition": {"container_properties"},
+	ssmDocument:                {"content"},
+}
+
+const ssmDocument = "aws_ssm_document"
+
+// documentFormats are the attributes that say which format the document
+// attribute of jsonDocuments of a type is written in, and the format that is
+// JSON.
+var documentFormats = map[string][2]string{ssmDocument: {"document_format", "JSON"}}
+
 // policyDocs sets computed.<name>_doc, and its mask, for each policy
-// attribute of inst, a string of its schema b. The document is the JSON of a
-// known value, the value an unknown one is jsonencode of
-// (unit.Instance.Encoded), or the document of the data source the attribute
-// certainly reads, such as the json of an aws_iam_policy_document
-// (renderedDocument). Any other unknown value is an unknown document. A null
-// value has none.
+// attribute of inst, a string of its schema b, and each attribute of
+// jsonDocuments of its type (documentOf). A policy document is normalized
+// (policyDoc).
 func policyDocs(inst *unit.Instance, b *schema.Block, u *unitIndex, computed, unknowns map[string]any) {
 	for _, name := range policyAttributes {
-		a := b.Attributes[name]
-		if a == nil || a.ImpliedType() != cty.String || !inst.Value.Type().IsObjectType() ||
-			!inst.Value.Type().HasAttribute(name) {
-			continue
-		}
-		var doc, mask any
-		v := inst.Value.GetAttr(name)
-		switch enc, isEncoded := inst.Encoded[name]; {
-		case v.IsKnown() && v.IsNull():
-			continue
-		case v.IsKnown():
-			// The value of the JSON text, with exact numbers, or none when it
-			// is not one JSON value.
-			dec := json.NewDecoder(strings.NewReader(v.AsString()))
-			dec.UseNumber()
-			if dec.Decode(&doc) != nil || dec.More() {
-				doc = nil
-			}
-		case isEncoded:
-			doc, mask = convert(enc)
-		default:
-			doc, mask = u.renderedDocument(inst, name)
-		}
-		if mask == true {
-			unknowns[name+"_doc"] = true
-			continue
-		}
-		if obj, ok := doc.(map[string]any); ok {
-			computed[name+"_doc"], mask = policyDoc(obj, mask)
-			if mask != nil {
-				unknowns[name+"_doc"] = mask
-			}
+		if obj, mask, ok := documentOf(inst, b, u, name); ok {
+			setDoc(name, obj, mask, policyDoc, computed, unknowns)
 		}
 	}
+	typ := inst.Addr.TypeKey()
+	for _, name := range jsonDocuments[typ] {
+		if f, ok := documentFormats[typ]; ok {
+			switch v := attr(inst.Value, f[0]); {
+			case !v.IsKnown():
+				if _, _, ok := documentOf(inst, b, u, name); ok {
+					unknowns[name+"_doc"] = true
+				}
+				continue
+			case !v.IsNull() && (v.Type() != cty.String || v.AsString() != f[1]):
+				continue
+			}
+		}
+		if obj, mask, ok := documentOf(inst, b, u, name); ok {
+			setDoc(name, obj, mask, func(doc map[string]any, mask any) (map[string]any, any) { return doc, mask }, computed, unknowns)
+		}
+	}
+}
+
+// setDoc sets computed.<name>_doc to obj, normalized by norm, and its mask,
+// or the mask alone, true, when mask says the document is unknown.
+func setDoc(name string, obj map[string]any, mask any, norm func(map[string]any, any) (map[string]any, any),
+	computed, unknowns map[string]any) {
+	if mask == true {
+		unknowns[name+"_doc"] = true
+		return
+	}
+	computed[name+"_doc"], mask = norm(obj, mask)
+	if mask != nil {
+		unknowns[name+"_doc"] = mask
+	}
+}
+
+// documentOf returns the JSON object the string attribute name of inst, of
+// its schema b, holds, and its mask, true when the document is unknown: the
+// JSON of a known value, the value an unknown one is jsonencode of
+// (unit.Instance.Encoded), or the document of the data source the attribute
+// certainly reads, such as the json of an aws_iam_policy_document
+// (renderedDocument). Any other unknown value is an unknown document. ok is
+// false when the attribute is not a string of b, is null, or is known and
+// holds no JSON object.
+func documentOf(inst *unit.Instance, b *schema.Block, u *unitIndex, name string) (obj map[string]any, mask any, ok bool) {
+	a := b.Attributes[name]
+	if a == nil || a.ImpliedType() != cty.String || !inst.Value.Type().IsObjectType() ||
+		!inst.Value.Type().HasAttribute(name) {
+		return nil, nil, false
+	}
+	var doc any
+	v := inst.Value.GetAttr(name)
+	switch enc, isEncoded := inst.Encoded[name]; {
+	case v.IsKnown() && v.IsNull():
+		return nil, nil, false
+	case v.IsKnown():
+		// The value of the JSON text, with exact numbers, or none when it
+		// is not one JSON value.
+		dec := json.NewDecoder(strings.NewReader(v.AsString()))
+		dec.UseNumber()
+		if dec.Decode(&doc) != nil || dec.More() {
+			doc = nil
+		}
+	case isEncoded:
+		doc, mask = convert(enc)
+	default:
+		doc, mask = u.renderedDocument(inst, name)
+	}
+	if mask == true {
+		return nil, true, true
+	}
+	obj, ok = doc.(map[string]any)
+	return obj, mask, ok
 }
 
 // policyDoc normalizes a policy document doc, with the mask of its unknown
@@ -296,7 +353,7 @@ func (u *unitIndex) renderedDocument(inst *unit.Instance, name string) (doc, mas
 			continue
 		}
 		data := u.byAddr[e.To.String()]
-		if data == nil || u.gaps[e.To.TypeKey()] || u.gaps["*"] || len(data.Origin.Representatives) > 0 ||
+		if data == nil || u.gaps.Types[e.To.TypeKey()] || u.gaps.Types["*"] || len(data.Origin.Representatives) > 0 ||
 			!u.settled(data, map[string]bool{}) {
 			return nil, true
 		}

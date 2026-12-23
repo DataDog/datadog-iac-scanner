@@ -44,24 +44,24 @@ type decodedRoot struct {
 // or is a gap of every type, stays the plan alone: no root names what it
 // references, and no other is known to be its source. It returns the resolved
 // resource of each instance of u merged with one a module call declares,
-// which the findings on it are routed by as the root's are, and whether the
-// plan was merged.
+// which the findings on it are routed by as the root's are, the directory of
+// that root module, and whether the plan was merged.
 func (c *Inspector) mergeRoot(
 	ctx context.Context, planPath string, u *unit.Unit, r *plan.Root, roots *scopedRoots, decoded map[string]*decodedRoot,
-) (calls map[*unit.Instance]*tfeval.ResolvedResource, merged bool) {
+) (calls map[*unit.Instance]*tfeval.ResolvedResource, dir string, merged bool) {
 	if u.Gaps.Types["*"] || r == nil {
-		return nil, false
+		return nil, "", false
 	}
-	dir := roots.rootOf(ctx, c, r.Declares, planPath)
+	dir = roots.rootOf(ctx, c, r.Declares, planPath)
 	if dir == "" {
-		return nil, false
+		return nil, "", false
 	}
 	// The unit of the root module in dir decoded with the variables of the
 	// plan, which may not be written.
 	vars := cty.ObjectVal(r.Variables)
 	raw, err := ctyjson.Marshal(vars, vars.Type())
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	sum := sha256.Sum256(raw)
 	key := dir + "\x00" + hex.EncodeToString(sum[:])
@@ -80,15 +80,15 @@ func (c *Inspector) mergeRoot(
 		decoded[key] = root
 	}
 	if root.u == nil {
-		return nil, false
+		return nil, "", false
 	}
 	calls = map[*unit.Instance]*tfeval.ResolvedResource{}
-	for inst, from := range plan.Merge(u, root.u) {
+	for inst, from := range plan.Merge(u, root.u, c.scopedFacts) {
 		if res := root.calls[from]; res != nil {
 			calls[inst] = res
 		}
 	}
-	return calls, true
+	return calls, dir, true
 }
 
 // rootOf returns the root module of r that declares declares, the addresses

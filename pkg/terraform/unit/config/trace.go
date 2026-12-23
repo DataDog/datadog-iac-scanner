@@ -334,15 +334,92 @@ func (t *tracer) Variable(v cty.Value) cty.Value {
 	return markWithPaths(out, marks)
 }
 
+// Functions gives, in both evaluations, the functions of funcs, with those
+// whose result depends on the machine that runs the plan unknown where the
+// scan cannot know it (unknownOnHost), and in the second evaluation those that
+// give unknown for a sentinel (unknownOfSentinels).
 func (t *tracer) Functions(funcs map[string]function.Function) map[string]function.Function {
-	if !t.sentinels {
-		return funcs
-	}
 	out := make(map[string]function.Function, len(funcs))
 	for name, f := range funcs {
-		out[name] = unknownOfSentinels(name, f)
+		if pred, ok := hostDependent[name]; ok {
+			f = unknownWhen(f, pred)
+		}
+		if t.sentinels {
+			f = unknownOfSentinels(name, f)
+		}
+		out[name] = f
 	}
 	return out
+}
+
+// ContextVariables gives terraform.workspace unknown, to every reference,
+// a local's included: the workspace is chosen where the plan runs, and tfeval
+// binds "default".
+func (t *tracer) ContextVariables(vars map[string]cty.Value) map[string]cty.Value {
+	if _, ok := vars["terraform"]; !ok {
+		return vars
+	}
+	out := make(map[string]cty.Value, len(vars))
+	for name, v := range vars {
+		out[name] = v
+	}
+	out["terraform"] = cty.ObjectVal(map[string]cty.Value{"workspace": cty.UnknownVal(cty.String)})
+	return out
+}
+
+// hostDependent are the functions whose result depends on the machine that
+// runs the plan, by when the scan cannot know it, for the arguments and the
+// result the scan's machine gives: fileexists is false for a file the plan's
+// pipeline builds before it runs, and pathexpand expands "~" to the home of
+// whoever runs it, not the scanner's.
+var hostDependent = map[string]func(args []cty.Value, v cty.Value) bool{
+	fileExists: func(_ []cty.Value, v cty.Value) bool {
+		v, _ = v.Unmark()
+		return v.Type() == cty.Bool && v.IsKnown() && !v.IsNull() && v.False()
+	},
+	"pathexpand": func(args []cty.Value, _ cty.Value) bool {
+		if len(args) != 1 {
+			return false
+		}
+		p, _ := args[0].Unmark()
+		return p.Type() == cty.String && p.IsKnown() && !p.IsNull() && strings.HasPrefix(p.AsString(), "~")
+	},
+}
+
+// unknownWhen returns f, whose result is unknown, with the marks of the one f
+// gives, when unknown reports so of the arguments and that result.
+func unknownWhen(f function.Function, unknown func(args []cty.Value, v cty.Value) bool) function.Function {
+	params := f.Params()
+	spec := &function.Spec{
+		Description: f.Description(),
+		Params:      make([]function.Parameter, len(params)),
+		Type:        f.ReturnTypeForValues,
+		Impl: func(args []cty.Value, ret cty.Type) (cty.Value, error) {
+			v, err := f.Call(args)
+			if err != nil || !unknown(args, v) {
+				return v, err
+			}
+			_, marks := v.UnmarkDeepWithPaths()
+			out := cty.UnknownVal(ret)
+			for _, m := range marks {
+				out = out.WithMarks(m.Marks)
+			}
+			return out, nil
+		},
+	}
+	// The wrapper takes every argument as it is, for f to check.
+	allowAll := func(p function.Parameter) function.Parameter {
+		p.AllowMarked, p.AllowUnknown, p.AllowNull, p.AllowDynamicType = true, true, true, true
+		return p
+	}
+	for i, p := range params {
+		spec.Params[i] = allowAll(p)
+	}
+	if vp := f.VarParam(); vp != nil {
+		p := allowAll(*vp)
+		spec.VarParam = &p
+	}
+	return function.New(spec)
 }
 
 // Operation gives, in both evaluations, the operation that gives unknown for
@@ -390,38 +467,9 @@ func (t *tracer) Unchosen(v cty.Value) cty.Value {
 // argument or a result that holds a sentinel, which gives unknown. length of
 // a collection reads its structure only, so a count stays known.
 func unknownOfSentinels(name string, f function.Function) function.Function {
-	params := f.Params()
-	spec := &function.Spec{
-		Description: f.Description(),
-		Params:      make([]function.Parameter, len(params)),
-		Type:        f.ReturnTypeForValues,
-		Impl: func(args []cty.Value, ret cty.Type) (cty.Value, error) {
-			v, err := f.Call(args)
-			if err != nil || !holdsSentinel(v) && (!holdsSentinel(args...) || name == "length" && len(args) == 1 &&
-				args[0].Type() != cty.String) {
-				return v, err
-			}
-			_, marks := v.UnmarkDeepWithPaths()
-			out := cty.UnknownVal(ret)
-			for _, m := range marks {
-				out = out.WithMarks(m.Marks)
-			}
-			return out, nil
-		},
-	}
-	// The wrapper takes every argument as it is, for f to check.
-	allowAll := func(p function.Parameter) function.Parameter {
-		p.AllowMarked, p.AllowUnknown, p.AllowNull, p.AllowDynamicType = true, true, true, true
-		return p
-	}
-	for i, p := range params {
-		spec.Params[i] = allowAll(p)
-	}
-	if vp := f.VarParam(); vp != nil {
-		p := allowAll(*vp)
-		spec.VarParam = &p
-	}
-	return function.New(spec)
+	return unknownWhen(f, func(args []cty.Value, v cty.Value) bool {
+		return holdsSentinel(v) || holdsSentinel(args...) && (name != "length" || len(args) != 1 || args[0].Type() == cty.String)
+	})
 }
 
 // holdsSentinel reports whether one of vals holds a string with a sentinel.
@@ -616,3 +664,9 @@ func listType(t cty.Type) cty.Type {
 	}
 	return t
 }
+
+// countAttr is the count meta-argument and fileExists the fileexists function.
+const (
+	countAttr  = "count"
+	fileExists = "fileexists"
+)

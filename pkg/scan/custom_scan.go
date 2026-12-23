@@ -261,7 +261,11 @@ func loadLibraries(
 	}
 
 	libs := regoLibraries{common: commonLib.LibraryCode, platform: platformLib.LibraryCode}
-	if lib, ok := engine.ScopedLibrary(ctx, libSource); ok {
+	lib, ok, err := engine.ScopedLibrary(ctx, libSource)
+	if err != nil {
+		return regoLibraries{}, err
+	}
+	if ok && lib.LibraryCode != "" {
 		libs.scoped = []string{lib.LibraryCode}
 	}
 	return libs, nil

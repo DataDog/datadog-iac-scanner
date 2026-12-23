@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -68,15 +69,24 @@ var embeddedScopedModules = sync.OnceValues(func() ([]*ast.Module, error) {
 
 // ScopedLibrary returns the library of src that results rules import besides
 // the embedded ones: terraform_policy, when src serves it, and false when src
-// fails to give it or gives it empty.
-func ScopedLibrary(ctx context.Context, src source.QueriesSource) (source.RegoLibraries, bool) {
+// has none or gives it with neither code nor facts. A library with facts and
+// no code is returned: the decoder reads its facts all the same. The error is
+// that of a fetch that failed for another reason than the library being
+// absent, which a caller reports, as the rules then run without the library.
+func ScopedLibrary(ctx context.Context, src source.QueriesSource) (source.RegoLibraries, bool, error) {
 	lib, err := src.GetQueryLibrary(ctx, PolicyLibrary)
-	if err != nil || lib.LibraryCode == "" {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Debug().Msgf("no %s library: %v", PolicyLibrary, err)
-		return source.RegoLibraries{}, false
+	if err != nil {
+		if errors.Is(err, source.ErrLibraryNotFound) {
+			contextLogger := logger.FromContext(ctx)
+			contextLogger.Debug().Msgf("no %s library: %v", PolicyLibrary, err)
+			return source.RegoLibraries{}, false, nil
+		}
+		return source.RegoLibraries{}, false, fmt.Errorf("fetching library %s: %w", PolicyLibrary, err)
 	}
-	return lib, true
+	if lib.LibraryCode == "" && lib.LibraryInputData == "" {
+		return source.RegoLibraries{}, false, nil
+	}
+	return lib, true, nil
 }
 
 // ScopedCompilerHook prepares the compiler of a results rule, as

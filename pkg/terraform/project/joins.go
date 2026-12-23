@@ -67,15 +67,18 @@ type joinSide struct {
 
 // condPath is the attribute path of a condition, in the element of the
 // blocks of a side at depth.
-// region is set for the region of the instance (regionOf), at depth 0.
+// region is set for the region of the instance (regionOf), at depth 0, and
+// defaultVPC for whether it is in the default VPC (defaultVPCOf).
 type condPath struct {
-	depth  int
-	path   []string
-	region bool
+	depth      int
+	path       []string
+	region     bool
+	defaultVPC bool
 }
 
-// regionCond is the condition of the region of an instance.
-var regionCond = condPath{region: true}
+// regionCond is the condition of the region of an instance, and
+// defaultVPCCond of whether it is in the default VPC.
+var regionCond, defaultVPCCond = condPath{region: true}, condPath{defaultVPC: true}
 
 // condKind is how the two values of a condition of a join are compatible.
 type condKind int
@@ -96,6 +99,9 @@ const (
 	// sameRegion: the regions of the two instances (regionOf), as an alarm
 	// watches the metrics of its own region.
 	sameRegion
+	// inDefaultVPC: the instance of the to side is in the default VPC
+	// (defaultVPCOf), whatever the from side's value.
+	inDefaultVPC
 )
 
 // condState is whether the values of a condition are compatible.
@@ -117,7 +123,8 @@ const (
 //
 // An instance launched outside a VPC, or in the default one, names its
 // security groups by name, in security_groups, which AWS matches to the
-// name of a group. When the configuration omits them, the provider plans
+// name of a group of the default VPC: a group of another VPC may have the
+// name, and an instance names it by id alone. When the configuration omits them, the provider plans
 // them unknown and reads back the names of the groups the instance is
 // launched in, which vpc_security_group_ids or a network interface names,
 // or the default group: they link no group the attribute does not.
@@ -138,7 +145,7 @@ const (
 var joins = []join{
 	{
 		from: joinSide{typ: "aws_cloudwatch_metric_alarm", keys: [][]string{{"metric_name"}, {"namespace"}},
-			conds: []condPath{{0, []string{"dimensions"}, false}, {0, []string{"unit"}, false}, {0, nil, false}, regionCond}},
+			conds: []condPath{{depth: 0, path: []string{"dimensions"}}, {depth: 0, path: []string{"unit"}}, {depth: 0, path: nil}, regionCond}},
 		to:    filterMetric,
 		path:  []string{"metric_name"},
 		conds: []condKind{sameNames, unitOf, sameAccount, sameRegion},
@@ -146,8 +153,8 @@ var joins = []join{
 	{
 		from: joinSide{typ: "aws_cloudwatch_metric_alarm", each: []string{"metric_query", "metric"},
 			keys: [][]string{{"metric_name"}, {"namespace"}},
-			conds: []condPath{{2, []string{"dimensions"}, false}, {2, []string{"unit"}, false},
-				{1, []string{"account_id"}, false}, regionCond},
+			conds: []condPath{{depth: 2, path: []string{"dimensions"}}, {depth: 2, path: []string{"unit"}},
+				{depth: 1, path: []string{"account_id"}}, regionCond},
 			counts: returned},
 		to:    filterMetric,
 		path:  []string{"metric_query"},
@@ -158,24 +165,31 @@ var joins = []join{
 }
 
 // groupNames is the join of the security groups of typ, by name, to a group
-// of its region: a name is that of a group of the default VPC, which is
-// regional.
+// of its region in the default VPC: a name is that of a group of the default
+// VPC, which is regional.
 func groupNames(typ string) join {
 	return join{
-		from:  joinSide{typ: typ, each: []string{"security_groups"}, keys: [][]string{{}}, provided: true, conds: []condPath{regionCond}},
-		to:    joinSide{typ: "aws_security_group", keys: [][]string{{"name"}}, conds: []condPath{regionCond}},
-		path:  []string{"security_groups"},
-		conds: []condKind{sameRegion},
+		from: joinSide{typ: typ, each: []string{securityGroups}, keys: [][]string{{}}, provided: true,
+			conds: []condPath{regionCond, {}}},
+		to:    joinSide{typ: "aws_security_group", keys: [][]string{{nameAttr}}, conds: []condPath{regionCond, defaultVPCCond}},
+		path:  []string{securityGroups},
+		conds: []condKind{sameRegion, inDefaultVPC},
 	}
 }
 
 const logMetricFilter = "aws_cloudwatch_log_metric_filter"
 
+// securityGroups and nameAttr are attributes the joins match on.
+const (
+	securityGroups = "security_groups"
+	nameAttr       = "name"
+)
+
 // filterMetric is the metric a log metric filter publishes, the to side of
 // the joins of an alarm. The account of sameAccount is not an attribute of
 // the filter: its path is never there, and the value is null.
-var filterMetric = joinSide{typ: logMetricFilter, each: []string{"metric_transformation"}, keys: [][]string{{"name"}, {"namespace"}},
-	conds: []condPath{{1, []string{"dimensions"}, false}, {1, []string{"unit"}, false}, {1, nil, false}, regionCond}}
+var filterMetric = joinSide{typ: logMetricFilter, each: []string{"metric_transformation"}, keys: [][]string{{nameAttr}, {"namespace"}},
+	conds: []condPath{{depth: 1, path: []string{"dimensions"}}, {depth: 1, path: []string{"unit"}}, {depth: 1, path: nil}, regionCond}}
 
 // returned reports whether the metric query e, one of all, the metric
 // queries of an alarm, is what the alarm watches, and whether it may not be:
@@ -238,6 +252,11 @@ func condOf(kind condKind, a, t cty.Value) condState {
 		return unitsOf(a, t)
 	case sameRegion:
 		return sameRegionOf(a, t)
+	case inDefaultVPC:
+		if t.IsKnown() && t.True() {
+			return condYes
+		}
+		return condUnknown
 	}
 	if unset(a) {
 		return condYes
@@ -323,6 +342,52 @@ func regionOf(inst *unit.Instance) cty.Value {
 	return cty.StringVal("p:" + string(key))
 }
 
+// defaultVPCOf is true when inst, a security group, is in the default VPC of
+// its region, and unknown otherwise: its vpc_id is omitted in its
+// configuration, which the provider plans as the default VPC's, or certainly
+// reads the id of the default VPC, an aws_default_vpc or an aws_vpc data
+// source whose default is true. byAddr holds the instances of the unit.
+func defaultVPCOf(inst *unit.Instance, byAddr map[string]*unit.Instance) cty.Value {
+	for i := range inst.Edges {
+		e := &inst.Edges[i]
+		if !slices.Equal(e.Path, []string{vpcID}) {
+			continue
+		}
+		if e.Certain && e.ToAttr == "id" && !e.To.Maybe() && isDefaultVPC(&e.To, byAddr) {
+			return cty.True
+		}
+		return cty.DynamicVal
+	}
+	_, written := inst.Origin.Ranges[unit.PathKey([]any{vpcID})]
+	// A plan's instance has no configuration to tell an omitted vpc_id.
+	if written || inst.ProviderConfig == cty.NilVal || slices.ContainsFunc(inst.Open, func(p []string) bool {
+		return len(p) == 0 || p[0] == vpcID
+	}) {
+		return cty.DynamicVal
+	}
+	return cty.True
+}
+
+// vpcID is the attribute of the VPC of a security group.
+const vpcID = "vpc_id"
+
+// isDefaultVPC reports whether addr is a default VPC: an aws_default_vpc, or
+// an aws_vpc data source of byAddr whose default is true.
+func isDefaultVPC(addr *unit.Addr, byAddr map[string]*unit.Instance) bool {
+	switch {
+	case addr.Mode == unit.Managed && addr.Type == "aws_default_vpc":
+		return true
+	case addr.Mode != unit.Data || addr.Type != "aws_vpc":
+		return false
+	}
+	data := byAddr[addr.String()]
+	if data == nil {
+		return false
+	}
+	d := attr(data.Value, "default")
+	return d.IsKnown() && !d.IsNull() && d.Type() == cty.Bool && d.True()
+}
+
 // sameRegionOf is the state of sameRegion between a and t.
 func sameRegionOf(a, t cty.Value) condState {
 	switch {
@@ -397,16 +462,16 @@ type joined struct {
 
 // joinLinks returns the edges and open paths the joins give the instances of
 // u.
-func joinLinks(u *unit.Unit) map[*unit.Instance]*joined {
+func joinLinks(u *unit.Unit, byAddr map[string]*unit.Instance) map[*unit.Instance]*joined {
 	out := map[*unit.Instance]*joined{}
 	for i := range joins {
 		j := &joins[i]
-		targets := j.targets(u)
+		targets := j.targets(u, byAddr)
 		for _, inst := range u.Instances {
 			if inst.Addr.TypeKey() != j.from.typ {
 				continue
 			}
-			for _, a := range j.from.tuples(inst) {
+			for _, a := range j.from.tuples(inst, byAddr) {
 				j.link(out, inst, a, targets)
 			}
 		}
@@ -427,13 +492,13 @@ type joinTargets struct {
 	byKey        map[string][]target
 }
 
-func (j *join) targets(u *unit.Unit) joinTargets {
+func (j *join) targets(u *unit.Unit, byAddr map[string]*unit.Instance) joinTargets {
 	ts := joinTargets{byKey: map[string][]target{}}
 	for _, inst := range u.Instances {
 		if inst.Addr.TypeKey() != j.to.typ {
 			continue
 		}
-		for _, t := range j.to.tuples(inst) {
+		for _, t := range j.to.tuples(inst, byAddr) {
 			ts.all = append(ts.all, target{inst, t})
 			if t.known() {
 				ts.byKey[t.key()] = append(ts.byKey[t.key()], target{inst, t})
@@ -495,10 +560,20 @@ func (j *join) link(out map[*unit.Instance]*joined, inst *unit.Instance, a tuple
 
 // tuples returns the tuples of inst on side s: one for each element of the
 // blocks of each, or for the instance. An element with a missing or null key
-// has none.
-func (s *joinSide) tuples(inst *unit.Instance) []tuple {
+// has none. byAddr holds the instances of the unit.
+func (s *joinSide) tuples(inst *unit.Instance, byAddr map[string]*unit.Instance) []tuple {
 	var out []tuple
 	s.walk(inst, inst.Value, cty.Path{}, s.each, false, nil, &out)
+	if slices.ContainsFunc(s.conds, func(c condPath) bool { return c.defaultVPC }) {
+		vpc := defaultVPCOf(inst, byAddr)
+		for i := range out {
+			for k, c := range s.conds {
+				if c.defaultVPC && out[i].conds[k].IsKnown() {
+					out[i].conds[k] = vpc
+				}
+			}
+		}
+	}
 	return out
 }
 
@@ -562,12 +637,17 @@ func unknownConds(n int) []cty.Value {
 
 // condValues reads the conditions of s in outer, the elements from the
 // instance to the element of a tuple of inst. A sensitive value is unknown,
-// and a missing one null.
+// and a missing one null. The default VPC condition is null, which tuples
+// sets.
 func (s *joinSide) condValues(inst *unit.Instance, outer []element) []cty.Value {
 	out := make([]cty.Value, 0, len(s.conds))
 	for _, c := range s.conds {
-		if c.region {
+		switch {
+		case c.region:
 			out = append(out, regionOf(inst))
+			continue
+		case c.defaultVPC:
+			out = append(out, cty.NullVal(cty.DynamicPseudoType))
 			continue
 		}
 		e := outer[c.depth]

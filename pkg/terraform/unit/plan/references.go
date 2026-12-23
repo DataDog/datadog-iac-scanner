@@ -25,11 +25,10 @@ import (
 // of terraform.output, has the references of its expression at its value; an
 // unknown one with no expression is open.
 //
-// A plan has evaluated each expression, so a known value is narrowed by its
-// value: its candidates are the instances an identifying attribute of which
-// has it, and it is certain to the instance it references when that instance
-// is the only one but the referrer with it, by any of its attributes: an
-// aws_iam_role's id is its name. An unknown value is a candidate of each instance
+// A plan has evaluated each expression, so a known value is certain to the
+// instance it references when that instance is the only one but the referrer
+// with it in an identifying attribute: an aws_iam_role's id is its name.
+// Every instance it references is a candidate. An unknown value is a candidate of each instance
 // it references, and is open when it reads something the plan does not
 // resolve to instances, such as a local value. It is also a candidate of what
 // the attribute it reads is, and open where it is: the edges and open paths
@@ -58,14 +57,14 @@ func addEdges(p *tfjson.Plan, u *unit.Unit) {
 		r.instances[inst.Addr.String()] = inst
 	}
 	b := &builder{root: p.Config.RootModule, r: r, ids: ids, built: map[*unit.Instance]bool{},
-		writes: map[*unit.Instance]map[string]bool{}, referring: map[*unit.Instance][][]string{}}
+		writes: map[*unit.Instance]map[string]bool{}}
 	for _, inst := range u.Instances {
 		b.build(inst)
 	}
-	for inst, paths := range b.referring {
+	for _, inst := range u.Instances {
 		for i := range inst.Literals {
 			l := &inst.Literals[i]
-			l.Referring = slices.ContainsFunc(paths, func(r []string) bool { return under(l.Path, r) })
+			l.Referring = slices.ContainsFunc(inst.Referring, func(r []string) bool { return under(l.Path, r) })
 		}
 	}
 }
@@ -77,15 +76,15 @@ type builder struct {
 	r     *resolver
 	ids   unit.Identities
 	built map[*unit.Instance]bool
-	// writes holds the attributes each built instance configures, and
-	// referring the paths of its expressions with references, whose edges and
-	// open paths an unknown value that reads it gets. A literal is a
-	// candidate of the ids it equals, not of what a value derived from it is.
+	// writes holds the attributes each built instance configures. An
+	// unknown value that reads an instance gets the edges and open paths of
+	// its expressions with references (unit.Instance.Referring). A literal
+	// is a candidate of the ids it equals, not of what a value derived from
+	// it is.
 	// The open values of a block a plan has no expression for are not
 	// passed on: a plan cannot tell a dynamic block from an omitted one, and
 	// every omitted block would make each reference to an unknown id open.
-	writes    map[*unit.Instance]map[string]bool
-	referring map[*unit.Instance][][]string
+	writes map[*unit.Instance]map[string]bool
 }
 
 func (b *builder) build(inst *unit.Instance) {
@@ -109,10 +108,10 @@ func (b *builder) build(inst *unit.Instance) {
 		if len(refs) == 0 {
 			return
 		}
-		b.referring[inst] = append(b.referring[inst], path)
+		inst.Referring = append(inst.Referring, path)
 		targets, open := b.r.resolve(s, refs)
 		first := len(inst.Edges)
-		if edgesAt(inst, path, targets, open, b.ids) {
+		if edgesAt(inst, path, targets, open, b.ids, b.r.instances) {
 			b.inherit(inst, path, inst.Edges[first:])
 		}
 	})
@@ -161,7 +160,7 @@ func (b *builder) inherit(inst *unit.Instance, path []string, edges []unit.Edge)
 		e.Via, e.Through = true, at
 		open = open || b.fromAccount(from, e.ToAttr)
 		referring := func(p []string) bool {
-			return slices.ContainsFunc(b.referring[from], func(r []string) bool { return under(p, r) })
+			return slices.ContainsFunc(from.Referring, func(r []string) bool { return under(p, r) })
 		}
 		// An attribute that identifies from is from's whatever it reads.
 		open = open || !schema.Identifies(from.Addr.TypeKey(), from.Major, e.ToAttr) && slices.ContainsFunc(from.Open, func(o []string) bool {
@@ -234,7 +233,9 @@ func under(path, prefix []string) bool {
 // edgesAt adds to inst the edges of the expression at path, which references
 // targets, and anything else when open is true. It reports whether the value
 // at path is unknown.
-func edgesAt(inst *unit.Instance, path []string, targets []unit.Target, open bool, ids unit.Identities) bool {
+func edgesAt(
+	inst *unit.Instance, path []string, targets []unit.Target, open bool, ids unit.Identities, instances map[string]*unit.Instance,
+) bool {
 	values := valuesAt(inst.Value, path)
 	known := len(values) > 0
 	for _, v := range values {
@@ -249,11 +250,31 @@ func edgesAt(inst *unit.Instance, path []string, targets []unit.Target, open boo
 		}
 		return true
 	}
+	certain := certainEdges(inst, path, values, targets, ids)
+	// A known value that equals no identifying attribute of what it
+	// references, such as the cluster_identifier of an aws_redshift_cluster,
+	// may still be the referenced value: each target stays a candidate,
+	// unless the attribute it reads is unknown in the plan. A value read
+	// from an unknown one is unknown, so the known value comes from another
+	// part of the expression, the other branch of a conditional.
+	for _, t := range targets {
+		if !certain[t.Addr.String()] && !unknownAttr(instances[t.Addr.String()], t.Attr) {
+			inst.Edges = append(inst.Edges, unit.Edge{Path: path, To: t.Addr, ToAttr: t.Attr})
+		}
+	}
+	return false
+}
+
+// certainEdges adds to inst a certain edge at path to each target whose
+// identifying attribute a string of values equals, and returns their
+// addresses.
+func certainEdges(inst *unit.Instance, path []string, values []cty.Value, targets []unit.Target, ids unit.Identities) map[string]bool {
 	referenced := map[string]bool{}
 	for _, t := range targets {
 		referenced[t.Addr.String()] = true
 	}
 	self := inst.Addr.String()
+	certain := map[string]bool{}
 	for _, v := range values {
 		_ = cty.Walk(v, func(_ cty.Path, s cty.Value) (bool, error) {
 			if s.Type() != cty.String || s.IsNull() {
@@ -261,11 +282,28 @@ func edgesAt(inst *unit.Instance, path []string, targets []unit.Target, open boo
 			}
 			if t, ok := onlyOther(ids[s.AsString()], self); ok && referenced[t.Addr.String()] {
 				inst.Edges = append(inst.Edges, unit.Edge{Path: path, To: t.Addr, ToAttr: t.Attr, Certain: true})
+				certain[t.Addr.String()] = true
 			}
 			return true, nil
 		})
 	}
-	return false
+	return certain
+}
+
+// unknownAttr reports whether the attribute attr of inst is unknown as a
+// whole in its planned value.
+func unknownAttr(inst *unit.Instance, attr string) bool {
+	if inst == nil || attr == "" {
+		return false
+	}
+	v, _ := inst.Value.UnmarkDeep()
+	if !v.IsKnown() {
+		return true
+	}
+	if v.IsNull() || !v.Type().IsObjectType() || !v.Type().HasAttribute(attr) {
+		return false
+	}
+	return !v.GetAttr(attr).IsKnown()
 }
 
 // attrID is the attribute every instance has.

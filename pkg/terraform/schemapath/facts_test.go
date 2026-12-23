@@ -9,6 +9,7 @@ package schemapath
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -21,15 +22,15 @@ import (
 // testFacts are the rows the cases of TestUnfacted read, as the rules write
 // them.
 const testFacts = `{"terraform_facts": [
-	{"provider": "hashicorp/aws", "path": "tags", "value": null, "majors": [6]},
-	{"types": ["aws_alb", "aws_lb"], "path": "load_balancer_type", "value": "application", "majors": [6]},
-	{"types": ["aws_lb"], "path": "drop_invalid_header_fields", "value": false, "majors": [6], "when": {"load_balancer_type": "application"}},
-	{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [6], "when": {"load_balancer_type": "application"}},
-	{"types": ["google_container_cluster"], "path": "network_policy.provider", "value": null, "majors": [6]},
-	{"types": ["aws_network_acl", "aws_security_group"], "path": "ingress", "unknown": true, "majors": [6], "reason": "aws 6 plans it unknown"},
-	{"types": ["aws_security_group"], "path": "ingress.from_port", "required": true, "majors": [6], "reason": "aws 6 refuses a block without it"},
-	{"types": ["aws_security_group"], "path": "ingress.protocol", "required": true, "majors": [6], "reason": "aws 6 refuses a block without it"},
-	{"types": ["aws_security_group"], "path": "ingress.to_port", "required": true, "majors": [6], "reason": "aws 6 refuses a block without it"}
+	{"provider": "hashicorp/aws", "path": "tags", "value": null, "majors": [5, 6]},
+	{"types": ["aws_alb", "aws_lb"], "path": "load_balancer_type", "value": "application", "majors": [5, 6]},
+	{"types": ["aws_lb"], "path": "drop_invalid_header_fields", "value": false, "majors": [5, 6], "when": {"load_balancer_type": "application"}},
+	{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [5, 6], "when": {"load_balancer_type": "application"}},
+	{"types": ["google_container_cluster"], "path": "network_policy.provider", "value": null, "majors": [4, 5, 6, 7, 8]},
+	{"types": ["aws_network_acl", "aws_security_group"], "path": "ingress", "unknown": true, "majors": [5, 6], "reason": "aws 5 and 6 plan it unknown"},
+	{"types": ["aws_security_group"], "path": "ingress.from_port", "required": true, "majors": [5, 6], "reason": "aws 5 and 6 refuse a block without it"},
+	{"types": ["aws_security_group"], "path": "ingress.protocol", "required": true, "majors": [5, 6], "reason": "aws 5 and 6 refuse a block without it"},
+	{"types": ["aws_security_group"], "path": "ingress.to_port", "required": true, "majors": [5, 6], "reason": "aws 5 and 6 refuse a block without it"}
 ]}`
 
 // unfacted is what Unfacted returns for module, with the shared library
@@ -40,7 +41,9 @@ func unfacted(t *testing.T, module, library *ast.Module, data string) []string {
 	require.NoError(t, err)
 	var out []string
 	for _, p := range Unfacted(module, library, table) {
-		out = append(out, p.Type+" "+p.Path)
+		if k := p.Type + " " + p.Path; !slices.Contains(out, k) {
+			out = append(out, k)
+		}
 	}
 	return out
 }
@@ -72,14 +75,14 @@ func TestUnfacted(t *testing.T) {
 		library string
 	}{
 		{"an attribute of a nested block, read at a variable index", `some ami in input.resources.aws_ami
-	some i, _ in ami.attrs.ebs_block_device
+	some i in dd.some_keys(ami, "attrs", ["ebs_block_device"])
 	dd.value(ami, "attrs", ["ebs_block_device", i, "snapshot_id"]) == "snap-1"`, []string{"aws_ami ebs_block_device.*.snapshot_id"}, "", ""},
 		{"each type of a literal set a variable type takes", `some t in {"aws_lb", "aws_alb"}
 	some lb in input.resources[t]
 	dd.value(lb, "attrs", ["name_prefix"]) == "x"`, []string{"aws_alb name_prefix", "aws_lb name_prefix"}, "", ""},
 		{"each type of a constant of the module", `some t in lbs
 	some lb in input.resources[t]
-	lb.attrs.idle_timeout == 60`, []string{"aws_alb idle_timeout"}, "lbs := {\"aws_lb\", \"aws_alb\"}\n\n", ""},
+	dd.value(lb, "attrs", ["idle_timeout"]) == 60`, []string{"aws_alb idle_timeout"}, "lbs := {\"aws_lb\", \"aws_alb\"}\n\n", ""},
 		{"each key of a constant object a variable type takes", `some t, _ in types
 	some r in input.resources[t]
 	dd.value(r, "attrs", ["idle_timeout"]) == 60`, []string{"aws_alb idle_timeout"}, "types := {\"aws_alb\": [\"a\"]}\n\n", ""},
@@ -102,19 +105,19 @@ func TestUnfacted(t *testing.T) {
 	dd.value(acl, "attrs", ["expected_bucket_owner"]) == "x"
 	dd.absent(acl, "attrs", ["expected_bucket_owner"])`, []string{"aws_s3_bucket_acl expected_bucket_owner"}, "", ""},
 		{"an attribute of an object blocks write", `some a in input.resources.aws_network_acl
-	some rule in a.attrs.ingress
-	rule.icmp_type == 0`, []string{"aws_network_acl ingress.*.icmp_type"}, "", ""},
+	some i in dd.some_keys(a, "attrs", ["ingress"])
+	dd.value(a, "attrs", ["ingress", i, "icmp_type"]) == 0`, []string{"aws_network_acl ingress.*.icmp_type"}, "", ""},
 		{"an attribute each element of blocks must write, which a required row gives, needs none", `some sg in input.resources.aws_security_group
-	some rule in sg.attrs.ingress
-	rule.to_port == 22
-	rule.protocol == "tcp"
-	rule.from_port == 0`, nil, "", ""},
+	some i in dd.some_keys(sg, "attrs", ["ingress"])
+	dd.value(sg, "attrs", ["ingress", i, "to_port"]) == 22
+	dd.value(sg, "attrs", ["ingress", i, "protocol"]) == "tcp"
+	dd.value(sg, "attrs", ["ingress", i, "from_port"]) == 0`, nil, "", ""},
 		{"an Optional and Computed attribute with no row", `some i in input.resources.aws_instance
 	dd.value(i, "attrs", ["private_ip"]) == "10.0.0.1"`, []string{"aws_instance private_ip"}, "", ""},
 		{"an Optional and Computed attribute of a block the provider plans null and the decoder leaves unknown", `some l in input.resources.aws_s3_bucket_lifecycle_configuration
-	some r in l.attrs.rule
-	some f in r.filter
-	f.object_size_greater_than > 0`, []string{"aws_s3_bucket_lifecycle_configuration rule.*.filter.*.object_size_greater_than"}, "", ""},
+	some i in dd.some_keys(l, "attrs", ["rule"])
+	some j in dd.some_keys(l, "attrs", ["rule", i, "filter"])
+	dd.value(l, "attrs", ["rule", i, "filter", j, "object_size_greater_than"]) > 0`, []string{"aws_s3_bucket_lifecycle_configuration rule.*.filter.*.object_size_greater_than"}, "", ""},
 		{"an attribute of a pseudo type, which no provider plans, needs none", `some out in input.resources["terraform.output"]
 	dd.value(out, "attrs", ["description"]) == "x"
 	some v in input.resources["terraform.variable"]
@@ -123,6 +126,10 @@ func TestUnfacted(t *testing.T) {
 	dd.value(d, "attrs", ["input"]) == "x"`, nil, "", ""},
 		{"a Required attribute needs none", `some acl in input.resources.aws_s3_bucket_acl
 	dd.value(acl, "attrs", ["bucket"]) == "x"`, nil, "", ""},
+		{"absent of an attribute whose rows plan a value, refused", `some lb in input.resources.aws_lb
+	dd.absent(lb, "attrs", ["load_balancer_type"])`, []string{"aws_lb load_balancer_type"}, "", ""},
+		{"absent of an attribute a row plans null", `some b in input.resources.aws_s3_bucket
+	dd.absent(b, "attrs", ["tags"])`, nil, "", ""},
 		{"an attribute with a row", `some lb in input.resources.aws_lb
 	dd.value(lb, "attrs", ["drop_invalid_header_fields"]) == false`, nil, "", ""},
 		{"a path array.concat joins", `some ami in input.resources.aws_ami
@@ -153,7 +160,7 @@ func TestUnfacted(t *testing.T) {
 		{"each element of a constant object of the shared library indexed by the type, under every", `some t in {"aws_s3_bucket_acl", "aws_instance"}
 	some r in input.resources[t]
 	every name in dd_policy.names[r.type] {
-		r.attrs[name] == "x"
+		dd.value(r, "attrs", [name]) == "x"
 	}`, []string{"aws_instance private_ip", "aws_s3_bucket_acl expected_bucket_owner"}, "",
 			"names := {\"aws_s3_bucket_acl\": [\"expected_bucket_owner\"], \"aws_instance\": [\"private_ip\"]}\n"},
 		{"a function of the module the rule calls with a resource", `some acl in input.resources.aws_s3_bucket_acl
@@ -202,10 +209,10 @@ filters(r) := [p |
 	dd.value(acl, "attrs", ["expected_bucket_owner"]) == "x"`, []string{"? expected_bucket_owner"}, "", ""},
 		{"the keys at a path", `some acl in input.resources.aws_s3_bucket_acl
 	count(dd.keys(acl, "attrs", ["expected_bucket_owner"])) > 0`, []string{"aws_s3_bucket_acl expected_bucket_owner"}, "", ""},
-		{"attrs passed to a builtin, iterated by key or walked from the resource, refused", `some acl in input.resources.aws_s3_bucket_acl
+		{"attrs, private, read as a ref is no read of the gate; a resource walked from its root is refused", `some acl in input.resources.aws_s3_bucket_acl
 	object.filter(acl.attrs, ["expected_bucket_owner"]).expected_bucket_owner == "x"
 	some k, v in acl.attrs
-	walk(acl, [["attrs", "expected_bucket_owner"], w])`, []string{"? acl.attrs", "? acl.attrs", "? acl"}, "", ""},
+	walk(acl, [["attrs", "expected_bucket_owner"], w])`, []string{"? acl"}, "", ""},
 		{"a read of computed is not gated", `some acl in input.resources.aws_s3_bucket_acl
 	dd.value(acl, "computed", split("a.b", ".")) == "x"`, nil, "", ""},
 		{"the value of a whole block reads each attribute under it", `some c in input.resources.google_container_cluster
@@ -233,4 +240,16 @@ filters(r) := [p |
 		}
 		assert.Equal(t, row.want, unfacted(t, module, library, testFacts), row.name)
 	}
+	// A root may select any embedded major: a row of one leaves the others
+	// to read unknown, and each needs its own.
+	module, err := ast.ParseModule("one major", "package datadog\n\nimport data.datadog.scoped as dd\n\nresults contains 1 if {\n\t"+
+		"some lb in input.resources.aws_lb\n\tdd.value(lb, \"attrs\", [\"idle_timeout\"]) == 60\n}\n")
+	require.NoError(t, err)
+	table, err := facts.Parse([]byte(`{"terraform_facts": [{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [6]}]}`))
+	require.NoError(t, err)
+	var majors []int
+	for _, p := range Unfacted(module, nil, table) {
+		majors = append(majors, p.Major)
+	}
+	assert.Equal(t, []int{5}, majors)
 }

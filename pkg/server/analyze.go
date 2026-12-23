@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -440,7 +441,7 @@ func (r *requestQuerySource) GetQueries(ctx context.Context, params *source.Quer
 func (r *requestQuerySource) GetQueryLibrary(ctx context.Context, platform string) (source.RegoLibraries, error) {
 	library, ok := r.libraries[normalizePlatform(platform)]
 	if !ok {
-		return source.RegoLibraries{}, errors.New("library not found in request: " + platform)
+		return source.RegoLibraries{}, fmt.Errorf("%w in request: %s", source.ErrLibraryNotFound, platform)
 	}
 	return library, nil
 }

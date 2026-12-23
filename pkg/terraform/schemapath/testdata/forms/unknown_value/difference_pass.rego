@@ -3,7 +3,7 @@ package datadog
 import data.datadog.scoped as dd
 
 # A set difference against a set that misses no member: a constant, the
-# candidates of closed links, or a known value.
+# possible links of closed links, or a known value.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	acl := dd.value(r, "attrs", ["acl"])
@@ -28,7 +28,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	some p in input.resources.aws_s3_bucket_policy
-	cands := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates
+	cands := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible
 	count({p.id} - cands) > 0
 }
 
@@ -37,7 +37,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	some p in input.resources.aws_s3_bucket_policy
-	count({p.id} - dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates) > 0
+	count({p.id} - dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible) > 0
 }
 
 results contains r.id if {

@@ -12,7 +12,7 @@ import (
 )
 
 // datadog_scoped_link_edges(r, direction, t, path, resources, literals) is
-// the link_edges of scoped.rego: the edges of r, out to or in from resources
+// the _link_edges of scoped.rego: the edges of r, out to or in from resources
 // of type t ("*" for any), whose referring path overlaps path, as {path, to,
 // type, certain} out and {path, from, type, certain} in. Besides the edges of
 // _edges, it resolves what the payload keeps unresolved, so that the links
@@ -28,8 +28,8 @@ import (
 //
 // and in, the referrers they make: each literal that has a string
 // identifying r, and each instance with an edge via a referrer of r whose
-// through path holds the referring value. Every resolved link is a candidate,
-// never certain.
+// through path holds the referring value. Every resolved link is a candidate:
+// it is in the possible links of the answer of links, never in the certain.
 func init() { //nolint:gochecknoinits // registration must precede every compiler
 	register("datadog_scoped_link_edges",
 		types.NewFunction(types.Args(types.A, types.A, types.A, types.A, types.A, types.A), types.A),
@@ -100,8 +100,13 @@ func (l *links) outOf(r *ast.Term) {
 // via adds, at path p of the referrer, the candidates through the instance
 // addr of type typ under through.
 func (l *links) via(addr, typ, through, p *ast.Term) {
+	// A malformed edge may lack its target or its through path, whose String
+	// would panic: it has no candidate.
+	if addr == nil || through == nil {
+		return
+	}
 	key := "via\x00" + addr.String() + "\x00" + through.String() + "\x00" + p.String()
-	if addr == nil || l.seen[key] {
+	if l.seen[key] {
 		return
 	}
 	l.seen[key] = true

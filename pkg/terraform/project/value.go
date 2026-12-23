@@ -19,14 +19,13 @@ import (
 
 // Value returns the document for u, as the value Rego reads. Each instance is
 // resources[type][address] =
-// {id, type, attrs, computed, _unknowns, _sensitive, _maybe}: type is the
+// {id, type, attrs, computed, _unknowns, _maybe}: type is the
 // resource type, "data.<type>" for a data source and the pseudo type of a
 // declaration (unit.Addr.Declaration), and address is Terraform's address text. attrs holds the plan's
 // values, with the unknown ones left out. computed holds the keys derived from
 // them (see derive). _unknowns has the unknown leaves of attrs and computed, in
 // the shape of attrs: a single block's mask is a one-element array, as its
-// value is, not the object after_unknown has. _sensitive lists the paths
-// Terraform marks sensitive. _maybe is true for a representative, which may
+// value is, not the object after_unknown has. _maybe is true for a representative, which may
 // stand for no instance (unit.Addr.Maybe). _representatives lists the paths of
 // the representative blocks of the instance (unit.Representative), each of
 // which stands for blocks whose number is unknown. _edges and _open are the
@@ -44,7 +43,7 @@ import (
 // converted from cty here; the keys derive computes and the small lists of
 // an instance are converted with ast.InterfaceToValue.
 func Value(u *unit.Unit) (ast.Value, error) {
-	idx := &unitIndex{byAddr: make(map[string]*unit.Instance, len(u.Instances)), gaps: u.Gaps.Types, settledTypes: u.Gaps.Settled}
+	idx := &unitIndex{byAddr: make(map[string]*unit.Instance, len(u.Instances)), gaps: u.Gaps}
 	for _, inst := range u.Instances {
 		idx.byAddr[inst.Addr.String()] = inst
 	}
@@ -73,7 +72,7 @@ func Value(u *unit.Unit) (ast.Value, error) {
 		docs[addr], doc.byAddr = doc, byAddr
 		order = append(order, doc)
 	}
-	openIn, literals := linkValues(u, docs)
+	openIn, literals := linkValues(u, docs, idx.byAddr)
 	for _, doc := range order {
 		if !doc.dropped {
 			doc.byAddr.Value.(ast.Object).Insert(ast.StringTerm(doc.addr), doc.term())
@@ -163,8 +162,8 @@ func instanceValue(inst *unit.Instance, typ string, idx *unitIndex) (*valueDoc, 
 	for _, p := range inst.Partial {
 		parts = append(parts, map[string]any{"path": []any{p.Name}, "prefix": p.Prefix, "suffix": p.Suffix})
 	}
-	var small [5]ast.Value
-	for i, v := range []any{computed, computedUnknowns, sensitive(inst.Sensitive), reps, parts} {
+	var small [4]ast.Value
+	for i, v := range []any{computed, computedUnknowns, reps, parts} {
 		val, err := ast.InterfaceToValue(v)
 		if err != nil {
 			return nil, err
@@ -181,15 +180,15 @@ func instanceValue(inst *unit.Instance, typ string, idx *unitIndex) (*valueDoc, 
 			ast.Item(ast.StringTerm("attrs"), unknowns),
 			ast.Item(ast.StringTerm("computed"), ast.NewTerm(small[1])),
 		)),
-		ast.Item(ast.StringTerm("_sensitive"), ast.NewTerm(small[2])),
 		ast.Item(ast.StringTerm("_maybe"), ast.BooleanTerm(inst.Addr.Maybe())),
-		ast.Item(ast.StringTerm("_representatives"), ast.NewTerm(small[3])),
-		ast.Item(ast.StringTerm("_partial"), ast.NewTerm(small[4])),
+		ast.Item(ast.StringTerm("_representatives"), ast.NewTerm(small[2])),
+		ast.Item(ast.StringTerm("_partial"), ast.NewTerm(small[3])),
 	}}, nil
 }
 
 // linkValues sets the _edges and _open of the document of each instance of
 // u, docs keyed by address, and returns _incomplete.open_in and _literals.
+// byAddr holds the instances of u by address.
 //
 // _edges.out lists each edge of an instance as {path, to, type, certain}: the
 // attribute path of the referring value, the address and type of the target,
@@ -212,11 +211,14 @@ func instanceValue(inst *unit.Instance, typ string, idx *unitIndex) (*valueDoc, 
 // _open lists the open paths of an instance, and open_in[type] those of the
 // instances of type, each once. The edges and open paths of an instance are
 // those of its references and of the join keys (instanceLinks).
-func linkValues(u *unit.Unit, docs map[string]*valueDoc) (openIn, literals ast.Object) {
+func linkValues(u *unit.Unit, docs map[string]*valueDoc, byAddr map[string]*unit.Instance) (openIn, literals ast.Object) {
 	openInByType := map[string][]*ast.Term{}
 	var openTypes []string
 	seen := map[string]bool{}
-	joined := joinLinks(u)
+	joined := joinLinks(u, byAddr)
+	// The terms the edges share, which the edges of a join that many
+	// instances share a key of repeat (edgeTerms).
+	terms := &edgeTerms{strings: map[string]*ast.Term{}, paths: map[string]*ast.Term{}}
 	for _, inst := range u.Instances {
 		from, typ := inst.Addr.String(), inst.Addr.TypeKey()
 		doc := docs[from]
@@ -225,9 +227,9 @@ func linkValues(u *unit.Unit, docs map[string]*valueDoc) (openIn, literals ast.O
 			e := &edges[i]
 			to := e.To.String()
 			certain := e.Certain && !e.To.Maybe()
-			doc.out = append(doc.out, edgeTerm("to", to, e.To.TypeKey(), e, certain))
+			doc.out = append(doc.out, terms.edge("to", to, e.To.TypeKey(), e, certain))
 			if target, ok := docs[to]; ok {
-				target.in = append(target.in, edgeTerm("from", from, typ, e, certain && !inst.Addr.Maybe()))
+				target.in = append(target.in, terms.edge("from", from, typ, e, certain && !inst.Addr.Maybe()))
 			}
 		}
 		for _, p := range open {
@@ -248,19 +250,44 @@ func linkValues(u *unit.Unit, docs map[string]*valueDoc) (openIn, literals ast.O
 	return openIn, literalValues(u, docs)
 }
 
-// edgeTerm is e as an edge of _edges, whose peer, "to" or "from", is addr of
-// the type typ.
-func edgeTerm(peer, addr, typ string, e *unit.Edge, certain bool) *ast.Term {
+// edgeTerms are the string and path terms of the edges of a payload, each
+// made once: terms are not changed once built, so the edges share them.
+type edgeTerms struct {
+	strings, paths map[string]*ast.Term
+}
+
+func (t *edgeTerms) str(s string) *ast.Term {
+	if term, ok := t.strings[s]; ok {
+		return term
+	}
+	term := ast.StringTerm(s)
+	t.strings[s] = term
+	return term
+}
+
+func (t *edgeTerms) path(p []string) *ast.Term {
+	key := strings.Join(p, "\x00")
+	if term, ok := t.paths[key]; ok {
+		return term
+	}
+	term := pathValue(p)
+	t.paths[key] = term
+	return term
+}
+
+// edge is e as an edge of _edges, whose peer, "to" or "from", is addr of the
+// type typ.
+func (t *edgeTerms) edge(peer, addr, typ string, e *unit.Edge, certain bool) *ast.Term {
 	items := [][2]*ast.Term{
-		ast.Item(ast.StringTerm("path"), pathValue(e.Path)),
-		ast.Item(ast.StringTerm(peer), ast.StringTerm(addr)),
-		ast.Item(ast.StringTerm("type"), ast.StringTerm(typ)),
-		ast.Item(ast.StringTerm("certain"), ast.BooleanTerm(certain)),
+		ast.Item(t.str("path"), t.path(e.Path)),
+		ast.Item(t.str(peer), t.str(addr)),
+		ast.Item(t.str("type"), t.str(typ)),
+		ast.Item(t.str("certain"), ast.BooleanTerm(certain)),
 	}
 	if e.Via {
 		items = append(items,
-			ast.Item(ast.StringTerm("via"), ast.BooleanTerm(true)),
-			ast.Item(ast.StringTerm("through"), pathValue(e.Through)))
+			ast.Item(t.str("via"), ast.BooleanTerm(true)),
+			ast.Item(t.str("through"), t.path(e.Through)))
 	}
 	return ast.ObjectTerm(items...)
 }

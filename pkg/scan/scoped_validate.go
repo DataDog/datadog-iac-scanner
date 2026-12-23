@@ -13,6 +13,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schemapath"
 )
 
@@ -113,9 +114,33 @@ func ValidateScopedModuleWithPolicy(ctx context.Context, content, policy string,
 	return messages
 }
 
+// codeAbsentFact is the code of a read of absent the facts make never true.
+const codeAbsentFact = "absent_fact"
+
+// ValidateScopedFacts returns the reads of absent of content, a results rule
+// that imports the library whose code is policy, that table refuses
+// (schemapath.Absents): absent of an attribute the provider plans a value
+// for when it is omitted is never true of an omitted value. A rule that does
+// not parse has none: ValidateScopedModuleWithPolicy reports it.
+func ValidateScopedFacts(_ context.Context, content, policy string, table facts.Table) []string {
+	module, _ := parseRegoModule(content)
+	if module == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range schemapath.Absents(module, policyModule(policy), table) {
+		row, col := 0, 0
+		if p.Location != nil {
+			row, col = p.Location.Row, p.Location.Col
+		}
+		out = append(out, fmt.Sprintf("%d:%d: %s: %s.%s: %s", row, col, codeAbsentFact, p.Type, p.Path, p.Reason))
+	}
+	return out
+}
+
 // ScopedContract is the engine.ScopedValidator of a scan, of test-rules and
 // of the rule harness: ValidateScopedModuleWithPolicy, for every rule, default
 // or custom.
 func ScopedContract() engine.ScopedValidator {
-	return engine.ScopedValidator{Validate: ValidateScopedModuleWithPolicy}
+	return engine.ScopedValidator{Validate: ValidateScopedModuleWithPolicy, Facts: ValidateScopedFacts}
 }

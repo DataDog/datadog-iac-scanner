@@ -86,27 +86,3 @@ func wrapList[T comparable](masks []T, none T, list func(...T) T) T {
 
 // anyList is a list of Go values, as a mask of the derived keys.
 func anyList(masks ...any) any { return masks }
-
-// sensitive lists the sensitive paths of an instance as arrays of attribute
-// names and indexes. The empty path, an empty array, marks the whole value.
-func sensitive(paths []cty.Path) []any {
-	out := []any{}
-	for _, p := range paths {
-		steps := []any{}
-		for _, s := range p {
-			switch s := s.(type) {
-			case cty.GetAttrStep:
-				steps = append(steps, s.Name)
-			case cty.IndexStep:
-				if s.Key.Type() == cty.String {
-					steps = append(steps, s.Key.AsString())
-				} else {
-					n, _ := s.Key.AsBigFloat().Int64()
-					steps = append(steps, n)
-				}
-			}
-		}
-		out = append(out, steps)
-	}
-	return out
-}

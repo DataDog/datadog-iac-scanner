@@ -63,7 +63,7 @@ is_privileged(container) := container.securityContext.privileged
 			LibraryInputData: "{}",
 		}, nil
 	default:
-		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q", platform)
+		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q: %w", platform, source.ErrLibraryNotFound)
 	}
 }
 

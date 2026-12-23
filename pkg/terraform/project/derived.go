@@ -7,6 +7,7 @@
 package project
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
@@ -17,17 +18,16 @@ import (
 )
 
 // unitIndex is what the derived keys of an instance read of the rest of its
-// unit: the instances by address, the gaps and the settled types.
+// unit: the instances by address and the gaps.
 type unitIndex struct {
-	byAddr             map[string]*unit.Instance
-	gaps, settledTypes map[string]bool
+	byAddr map[string]*unit.Instance
+	gaps   unit.Gaps
 }
 
 // valuesIncomplete reports whether the values of the instances of typ may be
-// incomplete, as scoped.rego reads _incomplete.types: typ is a gap, or "*" is
-// and typ is not settled.
+// incomplete, as scoped.rego reads _incomplete.types (unit.Gaps.ValuesIncomplete).
 func (idx *unitIndex) valuesIncomplete(typ string) bool {
-	return idx.gaps[typ] || idx.gaps["*"] && !idx.settledTypes[typ]
+	return idx.gaps.ValuesIncomplete(typ)
 }
 
 // derive sets the keys of computed, and their masks in unknowns, that the
@@ -84,16 +84,28 @@ func filterExpr(inst *unit.Instance, computed, unknowns map[string]any) {
 
 // ComputedKeys returns the keys of computed derive may give an instance of
 // typ, a resource type or data.<type>, by the schema of its type: what a rule
-// may read under computed, at the version the scanner pins. A type without a
-// schema has none.
+// may read under computed, in the schema of any embedded major of its
+// provider (schema.TypeMajors): derive reads the schema of an instance's own
+// major, so a type or attribute only an older major has derives its keys
+// there. A type without a schema has none.
 func ComputedKeys(typ string) []string {
-	res, ok := schema.LookupType(typ, 0)
-	if !ok {
-		return nil
-	}
-	b := res.Block
 	var keys []string
-	for _, name := range policyAttributes {
+	for _, m := range schema.TypeMajors(typ) {
+		if res, ok := schema.LookupType(typ, m); ok {
+			for _, k := range computedKeysOf(typ, res.Block) {
+				if !slices.Contains(keys, k) {
+					keys = append(keys, k)
+				}
+			}
+		}
+	}
+	return keys
+}
+
+// computedKeysOf is ComputedKeys in b, the schema of typ at one major.
+func computedKeysOf(typ string, b *schema.Block) []string {
+	var keys []string
+	for _, name := range append(slices.Clone(policyAttributes), jsonDocuments[typ]...) {
 		if a := b.Attributes[name]; a != nil && a.ImpliedType() == cty.String {
 			keys = append(keys, name+"_doc")
 		}

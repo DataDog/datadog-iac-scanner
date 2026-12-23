@@ -7,12 +7,16 @@
 package plan
 
 import (
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 )
 
@@ -45,7 +49,14 @@ type Root struct {
 // representative, which may stand for another declaration. A root that is a gap of every
 // type is not merged: the caller reads the plan alone. It returns, for each
 // instance of u that took from root, the instance of root it took from.
-func Merge(u, root *unit.Unit) map[*unit.Instance]*unit.Instance {
+//
+// An instance of a provider whose major root selects, as its instances have
+// it (unit.Instance.Major), is decoded with the schema of that major first
+// (withMajors). An instance of a type root has no gap of takes the values
+// the service applies, which table gives, where the configuration omits
+// them (applied).
+func Merge(u, root *unit.Unit, table facts.Table) map[*unit.Instance]*unit.Instance {
+	withMajors(u, root)
 	from := map[*unit.Instance]*unit.Instance{}
 	addrs := make(map[string]bool, len(u.Instances))
 	for _, inst := range u.Instances {
@@ -71,6 +82,7 @@ func Merge(u, root *unit.Unit) map[*unit.Instance]*unit.Instance {
 			continue
 		}
 		from[inst] = r
+		inst.Value = applied(table, inst, r, gap)
 		inst.Origin.Range = r.Origin.Range
 		inst.Origin.Ranges = setRanges(r.Origin.Ranges, r.Value, inst.Value)
 		inst.Origin.Documents = setRanges(r.Origin.Documents, r.Value, inst.Value)
@@ -85,7 +97,120 @@ func Merge(u, root *unit.Unit) map[*unit.Instance]*unit.Instance {
 			inst.Edges = append(inst.Edges, *e)
 		}
 	}
+	linkedApplied(u, table, from)
 	return from
+}
+
+// linkedApplied sets, in each instance of u, a plan, that took from an
+// instance of the root (from), the values of the rows of table with a link
+// condition (facts.Table.Linked): where the plan has the attribute unknown,
+// the root proves the row's value there as applied reads it (proven), and
+// the instance of the plan the attribute certainly links to meets the row's
+// condition. The root's target alone does not prove it: a plan made from
+// another configuration may link elsewhere.
+func linkedApplied(u *unit.Unit, table facts.Table, from map[*unit.Instance]*unit.Instance) {
+	if len(table) == 0 || len(from) == 0 {
+		return
+	}
+	byAddr := make(map[string]*unit.Instance, len(u.Instances))
+	for _, inst := range u.Instances {
+		byAddr[inst.Addr.String()] = inst
+	}
+	for inst, r := range from {
+		if inst.Major == 0 || r.Major != inst.Major || u.Gaps.ValuesIncomplete(inst.Addr.TypeKey()) {
+			continue
+		}
+		target := func(path string) (string, cty.Value, bool) { return u.LinkTarget(byAddr, inst, path) }
+		inst.Value = table.Linked(inst.Addr.TypeKey(), inst.Major, inst.Value, proven(inst, r), target)
+	}
+}
+
+// applied is the value of inst, an instance of a plan, with the values the
+// service applies that table gives (facts.Table.Planned) where the plan has
+// it unknown and r, its instance in the root, omits it, unless
+// the root has a gap of its type, whose values it cannot read: the root,
+// decoded from the configuration with the same rows, has the row's value at
+// every place of its path only when its configuration omits it there, or
+// writes null, which Terraform reads as omitted, and a dynamic block writes
+// none of it. A plan alone cannot prove it: its configuration shows no
+// dynamic block, and the major of an instance of no root is a guess
+// (planMajors), never the root's.
+func applied(table facts.Table, inst, r *unit.Instance, gap bool) cty.Value {
+	if gap || len(table) == 0 || inst.Major == 0 || r.Major != inst.Major ||
+		inst.Addr.Mode != unit.Managed && inst.Addr.Mode != unit.Data {
+		return inst.Value
+	}
+	return table.Planned(inst.Addr.TypeKey(), inst.Major, inst.Value, proven(inst, r))
+}
+
+// proven proves a row omitted in inst, an instance of a plan, from r, its
+// instance in the root: the root has the row's value, its unknown fields
+// unknown, at each place where the row's conditions hold, and the plan's own
+// configuration writes no reference there: a plan made from another
+// configuration than the root's may.
+func proven(inst, r *unit.Instance) facts.Proven {
+	rv, _ := r.Value.UnmarkDeep()
+	return func(path []string, want cty.Value, holds func(cty.Value) (bool, bool)) bool {
+		if writesReference(inst, path) {
+			return false
+		}
+		n := 0
+		for _, obj := range objectsAt(rv, path[:len(path)-1]) {
+			ok, known := false, obj.IsKnown()
+			if known {
+				ok, known = holds(obj)
+			}
+			switch {
+			case !known:
+				return false
+			case !ok:
+				continue
+			}
+			at := valuesAt(obj, path[len(path)-1:])
+			if slices.ContainsFunc(at, func(x cty.Value) bool {
+				c, err := convert.Convert(want, x.Type())
+				return err != nil || !x.RawEquals(c)
+			}) {
+				return false
+			}
+			n += len(at)
+		}
+		return n > 0
+	}
+}
+
+// objectsAt returns the objects at path in v, each element of a block list or
+// set taken apart, with an unknown value where v has one on the way.
+func objectsAt(v cty.Value, path []string) []cty.Value {
+	var out []cty.Value
+	var walk func(cty.Value)
+	walk = func(x cty.Value) {
+		switch t := x.Type(); {
+		case !x.IsKnown():
+			out = append(out, x)
+		case x.IsNull():
+		case t.IsObjectType():
+			out = append(out, x)
+		case x.CanIterateElements():
+			for it := x.ElementIterator(); it.Next(); {
+				_, e := it.Element()
+				walk(e)
+			}
+		}
+	}
+	for _, x := range valuesAt(v, path) {
+		walk(x)
+	}
+	return out
+}
+
+// writesReference reports whether the configuration of inst, a plan's
+// instance, writes an expression with references at, above or under path.
+// The open values of a block it has no expression for do not count: the
+// root, decoded from the configuration, has the row's value there only when
+// no dynamic block writes it.
+func writesReference(inst *unit.Instance, path []string) bool {
+	return slices.ContainsFunc(inst.Referring, func(p []string) bool { return under(p, path) || under(path, p) })
 }
 
 // setRanges returns ranges, the Origin.Ranges of an instance of the root whose
@@ -393,4 +518,122 @@ func agreesElements(p, r cty.Value) bool {
 		}
 	}
 	return true
+}
+
+// withMajors decodes again each resource and data source instance of u, the
+// unit of a plan, whose provider root, the unit of its root module, has
+// instances of a major, with the schema of that major: a plan does not record
+// the versions of its providers, so decodeInstance decodes it with the pinned
+// ones. A provider root selects no major of (0) keeps them, and so does an
+// instance whose type that major has no schema of, or whose value does not
+// decode with it.
+func withMajors(u, root *unit.Unit) {
+	majors := map[string]int{}
+	for _, inst := range root.Instances {
+		if inst.Major != 0 {
+			majors[schema.ProviderAddress(inst.Addr.TypeKey())] = inst.Major
+		}
+	}
+	if len(majors) == 0 {
+		return
+	}
+	for _, inst := range u.Instances {
+		m := majors[schema.ProviderAddress(inst.Addr.TypeKey())]
+		if inst.Addr.Mode != unit.Managed && inst.Addr.Mode != unit.Data || m == 0 || m == inst.Major {
+			continue
+		}
+		if redecode(inst, m) {
+			inst.Major = m
+		}
+	}
+}
+
+// redecode decodes inst, an instance of a plan, with the schema of major m,
+// and reports whether it now has m: not when m has no schema of its type, the
+// value does not decode with it, or a path inst marks sensitive reaches its
+// value but not the new one, whose nesting differs there.
+func redecode(inst *unit.Instance, m int) bool {
+	lookup := inst.Addr.TypeKey()
+	was, _ := schema.LookupType(lookup, inst.Major)
+	now, ok := schema.LookupType(lookup, m)
+	switch {
+	case !ok:
+		return false
+	case now == was:
+		return true
+	}
+	after, mask := planTree(inst.Value)
+	v, _, err := decodeAs(lookup, m, after, mask)
+	if err != nil || !v.IsKnown() || v.IsNull() || slices.ContainsFunc(inst.Sensitive, func(p cty.Path) bool {
+		_, before := p.Apply(inst.Value)
+		_, after := p.Apply(v)
+		return before == nil && after != nil
+	}) {
+		return false
+	}
+	inst.Value = v
+	return true
+}
+
+// planTree returns v, a value a plan was decoded to, as the plan writes it:
+// its after, with numbers as json.Number, and its after_unknown, which
+// decodeValue reads back to v.
+func planTree(v cty.Value) (after, mask any) {
+	switch {
+	case !v.IsKnown():
+		return nil, true
+	case v.IsNull():
+		return nil, nil
+	}
+	t := v.Type()
+	switch {
+	case t.IsObjectType() || t.IsMapType():
+		return objectTree(v)
+	case t.IsListType() || t.IsSetType() || t.IsTupleType():
+		return collectionTree(v)
+	}
+	switch t {
+	case cty.String:
+		return v.AsString(), nil
+	case cty.Bool:
+		return v.True(), nil
+	case cty.Number:
+		return json.Number(v.AsBigFloat().Text('f', -1)), nil
+	}
+	return nil, nil
+}
+
+// objectTree is planTree of v, a known object or map.
+func objectTree(v cty.Value) (after, mask any) {
+	out, masks := map[string]any{}, map[string]any{}
+	for it := v.ElementIterator(); it.Next(); {
+		k, e := it.Element()
+		a, m := planTree(e)
+		out[k.AsString()] = a
+		if m != nil {
+			masks[k.AsString()] = m
+		}
+	}
+	if len(masks) == 0 {
+		return out, nil
+	}
+	return out, masks
+}
+
+// collectionTree is planTree of v, a known list, set or tuple.
+func collectionTree(v cty.Value) (after, mask any) {
+	out, masks, unknown := []any{}, []any{}, false
+	for it := v.ElementIterator(); it.Next(); {
+		_, e := it.Element()
+		a, m := planTree(e)
+		out = append(out, a)
+		if m == nil {
+			m = false
+		}
+		masks, unknown = append(masks, m), unknown || m != false
+	}
+	if !unknown {
+		return out, nil
+	}
+	return out, masks
 }

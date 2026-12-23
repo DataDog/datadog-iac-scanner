@@ -13,9 +13,10 @@
 // attribute the configuration leaves null, a write-only attribute, and a
 // reference only known after apply. The provider facts of package facts set
 // an omitted attribute to the value the provider plans for it, for the major
-// version of the provider the root module selects; an omitted Optional
-// attribute with no fact is null. path.root and path.module read in a
-// body are Terraform's; a string tfeval built from its own absolute paths,
+// version of the provider the root module selects; an omitted attribute with
+// no fact is unknown, as the provider may plan a value for it, but in a type
+// Terraform plans itself. path.root and path.module read in a body are
+// Terraform's; a string tfeval built from its own absolute paths,
 // through a local for example, is unknown.
 //
 // A type with no schema is a gap, and its instances keep the values tfeval
@@ -53,11 +54,13 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/modules/resolver"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
@@ -98,16 +101,36 @@ func decodeWithFacts(ctx context.Context, fsys vfs.FS, dir string, vars map[stri
 	// evaluator. Filesystems that cannot be compared are not the same.
 	var e *tfeval.Evaluator
 	shared := false
-	if p, ok := ctx.Value(parseKey{}).(*sharedParse); ok && reflect.TypeOf(p.fsys) == reflect.TypeOf(fsys) &&
+	p, ok := ctx.Value(parseKey{}).(*sharedParse)
+	if ok && reflect.TypeOf(p.fsys) == reflect.TypeOf(fsys) &&
 		reflect.TypeOf(fsys) != nil && reflect.TypeOf(fsys).Comparable() && p.fsys == fsys {
 		e, shared = p.base.ForkRoot(), true
 	} else {
-		e = tfeval.NewWithFS(fsys)
+		// A fork of its own, which reads the directories its evaluations
+		// reach alone, not those the versions read.
+		e = tfeval.NewWithFS(fsys).ForkRoot()
 	}
 	defer e.ReleaseCaches()
+	if shared {
+		// Once the root is decoded, after its evaluators release the parses
+		// they used, those of the directories no other root reaches go.
+		defer p.decoded(dir)
+		defer e.Unpin()
+	}
 	// A fork, which the second evaluation runs on, inherits the limit.
 	e.SetMaxInstances(limit)
-	versions := facts.Select(ctx, fsys, dir)
+	// The versions read the files through e's parse cache, which its
+	// evaluations then read. The fork traces the syntax as they do
+	// (tracer.SyntaxKey), so that it never traces again what another root
+	// evaluates.
+	parse := e.Fork()
+	if shared {
+		defer parse.Unpin()
+	}
+	parse.SetTracer(&tracer{})
+	versions := facts.Select(facts.WithBodies(ctx, func(dir string) []*hclsyntax.Body {
+		return parse.ParsedBodies(ctx, dir)
+	}), fsys, dir)
 	u, pending, calls, err := evaluate(ctx, e, fsys, dir, vars, modules, table, versions, nil)
 	if err != nil {
 		return nil, nil, err
@@ -120,6 +143,9 @@ func decodeWithFacts(ctx context.Context, fsys vfs.FS, dir string, vars map[stri
 		// else of it, and those blocks derive from what they read only. A
 		// module call is evaluated whole.
 		fork := e.Fork()
+		if shared {
+			defer fork.Unpin()
+		}
 		fork.SetRootResourceFilter(func(t string) bool { return types[t] })
 		if _, traces, _, err := evaluate(ctx, fork, fsys, dir, vars, modules, table, versions, blocks); err == nil {
 			// An instance of a type with no schema has no trace, and no edge
@@ -128,6 +154,10 @@ func decodeWithFacts(ctx context.Context, fsys vfs.FS, dir string, vars map[stri
 			for inst, d := range traces {
 				sentinels[inst.Addr.String()] = d.traced
 			}
+		} else {
+			// With no sentinels, an edge whose value is unknown is not certain.
+			contextLogger := logger.FromContext(ctx)
+			contextLogger.Debug().Err(err).Msgf("the second evaluation of %s failed: its edges of unknown values are not certain", dir)
 		}
 	}
 	if shared {
@@ -135,8 +165,37 @@ func decodeWithFacts(ctx context.Context, fsys vfs.FS, dir string, vars map[stri
 		e.ForgetParsedRoot(dir)
 	}
 	certify(u, pending, sentinels)
+	resolveLinks(u, pending, table)
 	unit.AddLiterals(u, unit.IdentitiesOf(u))
 	return u, calls, nil
+}
+
+// resolveLinks gives the value of each attribute the decoder left unknown for
+// a row of table with a link condition (facts.Table.Linked), once the edges
+// of u are certified: the attribute is omitted when its traced value, as
+// hcldec decodes it before the facts, is null, and the target at a link path
+// is linkTarget's. The payload and the merge of a plan with u read the
+// result.
+func resolveLinks(u *unit.Unit, pending map[*unit.Instance]*decoded, table facts.Table) {
+	if len(table) == 0 {
+		return
+	}
+	byAddr := make(map[string]*unit.Instance, len(u.Instances))
+	for _, inst := range u.Instances {
+		byAddr[inst.Addr.String()] = inst
+	}
+	for _, inst := range u.Instances {
+		d, ok := pending[inst]
+		if !ok || u.Gaps.ValuesIncomplete(inst.Addr.TypeKey()) {
+			continue
+		}
+		omitted := func(path []string, _ cty.Value, _ func(cty.Value) (bool, bool)) bool {
+			t := d.traced
+			return t.Type().IsObjectType() && t.Type().HasAttribute(path[0]) && t.GetAttr(path[0]).IsNull()
+		}
+		target := func(path string) (string, cty.Value, bool) { return u.LinkTarget(byAddr, inst, path) }
+		inst.Value = table.Linked(inst.Addr.TypeKey(), inst.Major, inst.Value, omitted, target)
+	}
 }
 
 // parseKey is the key of the parse a context shares (WithParse).
@@ -147,13 +206,53 @@ type parseKey struct{}
 type sharedParse struct {
 	fsys vfs.FS
 	base *tfeval.Evaluator
+	// reach holds the module directories each root may reach, and left, under
+	// mu, the number of roots not yet decoded that reach each.
+	mu    sync.Mutex
+	reach map[string][]string
+	left  map[string]int
+}
+
+// decoded drops the parses of the module directories that no root left to
+// decode reaches, once root is decoded.
+func (p *sharedParse) decoded(root string) {
+	p.mu.Lock()
+	var done map[string]bool
+	for _, dir := range p.reach[root] {
+		p.left[dir]--
+		if p.left[dir] == 0 {
+			if done == nil {
+				done = map[string]bool{}
+			}
+			done[dir] = true
+		}
+	}
+	delete(p.reach, root)
+	p.mu.Unlock()
+	if done != nil {
+		p.base.ForgetParsedDirs(done)
+	}
 }
 
 // WithParse returns ctx with a parse cache that Decode shares between the
 // root modules it decodes through fsys: the roots that call a module parse
 // it once. The files must not change while ctx is in use.
 func WithParse(ctx context.Context, fsys vfs.FS) context.Context {
-	return context.WithValue(ctx, parseKey{}, &sharedParse{fsys: fsys, base: tfeval.NewWithFS(fsys)})
+	return WithParseReach(ctx, fsys, nil)
+}
+
+// WithParseReach is WithParse for roots that reach, each, the module
+// directories of reach at most: the parse of a directory is dropped once
+// every root that reaches it is decoded, and parsed again should another
+// reach it.
+func WithParseReach(ctx context.Context, fsys vfs.FS, reach map[string][]string) context.Context {
+	left := map[string]int{}
+	for _, dirs := range reach {
+		for _, dir := range dirs {
+			left[dir]++
+		}
+	}
+	return context.WithValue(ctx, parseKey{}, &sharedParse{fsys: fsys, base: tfeval.NewWithFS(fsys), reach: reach, left: left})
 }
 
 // evaluate decodes the unit of dir with e, an evaluator of fsys, the facts

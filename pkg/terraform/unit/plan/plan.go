@@ -23,7 +23,10 @@
 package plan
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha1" //nolint:gosec // the digest a provider stores, not a security use
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,8 +116,10 @@ func DecodeRoot(data []byte) (*unit.Unit, *Root, error) {
 	}
 
 	// A source that gives no instance is skipped.
-	for _, s := range sources(&p) {
-		inst, err := decodeInstance(&s, u)
+	srcs := sources(&p)
+	majors := planMajors(&p, srcs)
+	for _, s := range srcs {
+		inst, err := decodeInstance(&s, u, p.Config, majors)
 		if err != nil {
 			return nil, nil, fmt.Errorf("plan: %s: %w", s.address, err)
 		}
@@ -291,32 +296,32 @@ func walkResources(m *tfjson.StateModule, ptr string, visit func(r *tfjson.State
 // a gap of the unit. A value the schema disagrees with is decoded with the
 // plan's types, which is not a gap. An instance whose value is null or unknown
 // as a whole gives no instance: the scanner cannot see its values, so its type
-// is a gap.
-func decodeInstance(s *source, u *unit.Unit) (*unit.Instance, error) {
+// is a gap. The constants of its block in cfg, the plan's configuration, give
+// the values the plan does not (withConstants). It decodes with the major of
+// its provider in majors (planMajors), and the pinned one for a provider not
+// there.
+func decodeInstance(s *source, u *unit.Unit, cfg *tfjson.Config, majors map[string]int) (*unit.Instance, error) {
 	addr, err := parseAddress(s.address)
 	if err != nil {
 		return nil, err
 	}
 	lookup := addr.TypeKey()
-	// A plan does not record the versions of its providers: it is decoded
-	// with the schemas of the pinned versions.
-	res, _ := schema.LookupType(lookup, 0)
-
 	after, afterUnknown, afterSensitive, err := planOf(s)
 	if err != nil {
 		return nil, err
 	}
-	mask := afterUnknown
-	t := cty.DynamicPseudoType
-	if res != nil {
-		mask = merge(mask, writeOnly(res.Block, after))
-		t = res.Block.ImpliedType()
-	} else {
-		u.Gaps.Types[lookup] = true
-	}
-	v, err := decodeValue(after, t, mask)
+	// A plan does not record the versions of its providers: it is decoded
+	// with the major the plan tells (planMajors), and again with that of the
+	// root module it merges with (withMajors). A key the schema lacks keeps
+	// the plan's own type (objectValue).
+	major := majors[schema.ProviderAddress(lookup)]
+	after, afterUnknown = withConstants(cfg, &addr, after, afterUnknown)
+	v, typed, err := decodeAs(lookup, major, after, afterUnknown)
 	if err != nil {
 		return nil, err
+	}
+	if !typed {
+		u.Gaps.Types[lookup] = true
 	}
 	if !v.IsKnown() || v.IsNull() {
 		u.Gaps.Types[lookup] = true
@@ -326,10 +331,106 @@ func decodeInstance(s *source, u *unit.Unit) (*unit.Instance, error) {
 	return &unit.Instance{
 		Addr:      addr,
 		Provider:  cmp.Or(s.provider, schema.ProviderAddress(lookup)),
+		Major:     major,
 		Value:     v,
 		Sensitive: sensitivePaths(afterSensitive, v.Type(), nil),
 		Origin:    unit.Origin{Pointer: s.pointer},
 	}, nil
+}
+
+// withConstants returns after, the plan's value of the instance at addr, and
+// after_unknown, its mask, with the constant of each attribute the block of
+// the instance writes in cfg, the plan's configuration, where the plan has no
+// value of it: one after_unknown marks unknown, one after leaves out, and a
+// string the plan holds as the SHA-1 digest of the constant, which a provider
+// that stores the digest of what it applies plans (the user_data of an
+// aws_instance). Every instance of a block, whatever its key, has the
+// constants of the block in its module (scopeOf). An expression that
+// references anything, a nested block, a write-only attribute (decodeAs) and a
+// block the configuration does not declare keep the plan's value.
+func withConstants(cfg *tfjson.Config, addr *unit.Addr, after, mask any) (withAfter, withMask any) {
+	values, ok := after.(map[string]any)
+	if cfg == nil || cfg.RootModule == nil || !ok {
+		return after, mask
+	}
+	_, res := scopeOf(cfg.RootModule, addr)
+	if res == nil {
+		return after, mask
+	}
+	unknown, _ := mask.(map[string]any)
+	var outValues, outMask map[string]any
+	for name, e := range res.Expressions {
+		c, ok := constantOf(e)
+		if !ok {
+			continue
+		}
+		if v, has := values[name]; has && unknown[name] != true && !isDigest(v, c) {
+			continue
+		}
+		if outValues == nil {
+			outValues, outMask = maps.Clone(values), maps.Clone(unknown)
+		}
+		outValues[name] = c
+		delete(outMask, name)
+	}
+	if outValues == nil {
+		return after, mask
+	}
+	if unknown == nil {
+		return outValues, mask
+	}
+	return outValues, outMask
+}
+
+// constantOf is the constant_value of e, an expression of an attribute, as
+// the plan's values are decoded, and false for an expression that references
+// anything, a nested block or a null.
+func constantOf(e *tfjson.Expression) (any, bool) {
+	if e == nil || e.ExpressionData == nil || e.NestedBlocks != nil || e.ConstantValue == nil ||
+		e.ConstantValue == tfjson.UnknownConstantValue {
+		return nil, false
+	}
+	return planJSON(e.ConstantValue)
+}
+
+// planJSON is v, a value terraform-json decoded, as the plan's values are
+// decoded, with numbers as json.Number.
+func planJSON(v any) (any, bool) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var out any
+	return out, d.Decode(&out) == nil
+}
+
+// isDigest reports whether v is the hexadecimal SHA-1 digest of c, a string.
+func isDigest(v, c any) bool {
+	vs, ok := v.(string)
+	cs, ok2 := c.(string)
+	if !ok || !ok2 {
+		return false
+	}
+	sum := sha1.Sum([]byte(cs)) //nolint:gosec // the digest a provider stores, not a security use
+	return vs == hex.EncodeToString(sum[:])
+}
+
+// decodeAs decodes after, a value of the plan with its after_unknown mask, as
+// a value of lookup by the schema of major (schema.LookupType), and reports
+// whether the schema has the type: a write-only attribute is unknown, and a
+// type with no schema has the plan's own types.
+func decodeAs(lookup string, major int, after, afterUnknown any) (v cty.Value, typed bool, err error) {
+	res, _ := schema.LookupType(lookup, major)
+	mask := afterUnknown
+	t := cty.DynamicPseudoType
+	if res != nil {
+		mask = merge(mask, writeOnly(res.Block, after))
+		t = res.Block.ImpliedType()
+	}
+	v, err = decodeValue(after, t, mask)
+	return v, res != nil, err
 }
 
 // planOf returns the values of a source as the plan has them: after,

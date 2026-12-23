@@ -130,6 +130,9 @@ func ResetCompiledQueryCachesForTest() {
 	sharedPreparedQueryCache.key = 0
 	sharedPreparedQueryCache.queries = nil
 	sharedPreparedQueryCache.Unlock()
+	scopedRulesCache.Lock()
+	scopedRulesCache.key, scopedRulesCache.set = 0, nil
+	scopedRulesCache.Unlock()
 	preparedQueryCache.Range(func(k, _ any) bool {
 		preparedQueryCache.Delete(k)
 		return true
@@ -365,9 +368,11 @@ func (c *Inspector) SetScope(s *scope.Scope) {
 // the first. The parsers of a scan inspect their files one call each, so the
 // plans of a scan are inspected apart from the root modules they were made
 // from, which they merge with.
+// The sources are kept only when results rules run, which merge the plans.
 func (c *Inspector) SetScanFiles(files model.FileMetadatas) {
 	c.scanFiles, c.scanSources = files, nil
-	if !slices.ContainsFunc(files, func(f *model.FileMetadata) bool { return f.Kind == model.KindTerraformPlan }) {
+	if len(c.scopedQueries) == 0 ||
+		!slices.ContainsFunc(files, func(f *model.FileMetadata) bool { return f.Kind == model.KindTerraformPlan }) {
 		return
 	}
 	c.scanSources = map[*model.FileMetadata]string{}
@@ -522,9 +527,9 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		// it is built while the rules are validated and compile and the files
 		// parse.
 		go schema.Preload()
-		scopedRules, scopedBatches, scopedFacts = prepareScopedRules(
+		scopedRules, scopedBatches, scopedFacts = cachedScopedRules(
 			ctx, opts.QueriesSource, scoped, scopedMods, opts.ScopedValidator, opts.FlagEvaluator,
-			utils.AdjustNumWorkers(opts.NumWorkers), failedQueries,
+			utils.AdjustNumWorkers(opts.NumWorkers), failedQueries, opts.UseRulesCache,
 		)
 		contextLogger.Info().Msgf("Results rules loaded: %d of %d", len(scopedRules), len(scoped))
 	}
@@ -879,12 +884,14 @@ func (c *Inspector) scopedBefore(
 	}
 	pre := scopedPrelude{roots: c.newScopedRoots(files, nil)}
 	pre.vulns, pre.plans = c.inspectPlanUnits(ctx, scanID, files, c.planRoots(pre.roots))
-	if !c.readsLegacyDocuments(queries) {
+	if !c.readsLegacyDocuments(len(queries) > 0) {
+		// The documents are released before the configurations decode, and
+		// the files' data, which they read, after.
 		for _, f := range files {
 			f.Document = nil
 		}
 		pre.vulns = c.inspectScopedConfigs(ctx, scanID, pre.roots, pre.vulns, pre.plans)
-		c.releaseLegacyDocuments(files)
+		c.releasePostEvalFileData(files.ToMap())
 		pre.done = true
 	}
 	return pre
@@ -920,8 +927,8 @@ func (c *Inspector) prepareEval(
 }
 
 // readsLegacyDocuments reports whether something reads what main's evaluation
-// makes of the parsed documents of an Inspect call with the legacy rules
-// queries: the platform hook's expansion of the Terraform modules, the payload
+// makes of the parsed documents of an Inspect call, legacy being whether
+// legacy rules evaluate them: the platform hook's expansion of the Terraform modules, the payload
 // and the evaluation. Results rules read the units they decode instead, which
 // read the modules through the same filesystem, so a content-push scan still
 // escalates a missing one. With results rules loaded and no legacy rule, two
@@ -929,15 +936,16 @@ func (c *Inspector) prepareEval(
 // lists (a unit lists only those it has not), and the JSON payload export,
 // which writes the documents the platform hook rewrote, so keeps them past
 // the payload.
-func (c *Inspector) readsLegacyDocuments(queries []model.QueryMetadata) bool {
-	return len(queries) > 0 || len(c.scopedQueries) == 0 || c.inventory != nil || !c.releaseDocumentsAfterPayload
+func (c *Inspector) readsLegacyDocuments(legacy bool) bool {
+	return legacy || len(c.scopedQueries) == 0 || c.inventory != nil || !c.releaseDocumentsAfterPayload
 }
 
 // SkipsLegacyDocuments reports whether legacy document trees parsed for
-// platforms will never be read by any rule or inventory sink.
+// platforms will never be read by any rule or inventory sink
+// (readsLegacyDocuments): the platforms are Terraform's, and no legacy rule
+// of Terraform is loaded.
 func (c *Inspector) SkipsLegacyDocuments(platforms []string) bool {
-	if c == nil || len(platforms) == 0 || len(c.scopedQueries) == 0 ||
-		c.inventory != nil || !c.releaseDocumentsAfterPayload || c.QueryLoader == nil {
+	if c == nil || len(platforms) == 0 || c.QueryLoader == nil {
 		return false
 	}
 	for _, p := range platforms {
@@ -945,21 +953,11 @@ func (c *Inspector) SkipsLegacyDocuments(platforms []string) bool {
 			return false
 		}
 	}
+	legacy := false
 	for i := range c.QueryLoader.QueriesMetadata {
-		if canonicalPlatformKey(c.QueryLoader.QueriesMetadata[i].Platform) == platformTerraform {
-			return false
-		}
+		legacy = legacy || canonicalPlatformKey(c.QueryLoader.QueriesMetadata[i].Platform) == platformTerraform
 	}
-	return true
-}
-
-// releaseLegacyDocuments releases what main's evaluation would have released
-// of files once done with them, when nothing evaluates them.
-func (c *Inspector) releaseLegacyDocuments(files model.FileMetadatas) {
-	for _, f := range files {
-		f.Document = nil
-	}
-	c.releasePostEvalFileData(files.ToMap())
+	return !c.readsLegacyDocuments(legacy)
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny
@@ -2419,6 +2417,29 @@ func ShouldSkipVulnerability(command model.CommentsCommands, queryID, legacyQuer
 	return false
 }
 
+// parsedLibraries holds, by key, the last library parseLibrary parsed: the
+// inspectors of a process parse the same libraries, and a parsed module is only
+// read (the compiler copies the modules it compiles).
+var parsedLibraries sync.Map
+
+type parsedLibrary struct {
+	code string
+	mod  *ast.Module
+}
+
+// parseLibrary parses the library code as the module filename, once per key
+// while its code stays the same.
+func parseLibrary(key, filename, code string) (*ast.Module, error) {
+	if p, ok := parsedLibraries.Load(key); ok && p.(parsedLibrary).code == code {
+		return p.(parsedLibrary).mod, nil
+	}
+	mod, err := ast.ParseModuleWithOpts(filename, code, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err == nil {
+		parsedLibraries.Store(key, parsedLibrary{code, mod})
+	}
+	return mod, err
+}
+
 func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibraries,
 	platformLibraries map[string]source.RegoLibraries, tracker Tracker) (QueryLoader, error) {
 	// track queries loaded
@@ -2430,8 +2451,7 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 
 	// Pre-parse shared Rego libraries once; each LoadQuery passes them via
 	// rego.ParsedModule(). Parse failure is fatal (static embedded code).
-	parsedCommon, err := ast.ParseModuleWithOpts("Common", commonLibrary.LibraryCode,
-		ast.ParserOptions{RegoVersion: ast.RegoV1})
+	parsedCommon, err := parseLibrary("Common", "Common", commonLibrary.LibraryCode)
 	if err != nil {
 		return QueryLoader{}, errors.Wrap(err, "failed to parse Common Rego library")
 	}
@@ -2441,8 +2461,7 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 	genericSubtreeFuncs := make(map[string]map[string]map[string]bool, len(platformLibraries))
 	platformKeyBases := make(map[string]uint64, len(platformLibraries))
 	for platform, lib := range platformLibraries {
-		mod, parseErr := ast.ParseModuleWithOpts("Generic", lib.LibraryCode,
-			ast.ParserOptions{RegoVersion: ast.RegoV1})
+		mod, parseErr := parseLibrary("Generic "+platform, "Generic", lib.LibraryCode)
 		if parseErr != nil {
 			return QueryLoader{}, errors.Wrapf(parseErr, "failed to parse Generic Rego library for platform %s", platform)
 		}

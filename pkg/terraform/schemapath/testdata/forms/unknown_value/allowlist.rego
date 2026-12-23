@@ -126,7 +126,7 @@ results contains result if {
 # Each kind where it may be used.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	acls := [a | some a in b.attrs.grant]
+	acls := [a | some a in b.attrs.grant] # want: payload_read
 	some a in acls
 	a.permission == "READ"
 	count(acls) > 0
@@ -138,9 +138,9 @@ results contains result if {
 	every k in dd.keys(b, "attrs", ["tags"]) {
 		dd.value(b, "attrs", array.concat(["tags"], [k])) == "x"
 	}
-	some k, _ in b.attrs.tags
+	some k, _ in b.attrs.tags # want: payload_read
 	sprintf("%s", [k]) == "owner"
-	startswith(b.attrs.bucket, "logs-")
+	startswith(b.attrs.bucket, "logs-") # want: payload_read
 	ok := dd.value(b, "attrs", ["acl"]) == "private"
 	ok == true
 	result := dd_output.format(b, ["acl"], null)
@@ -148,7 +148,7 @@ results contains result if {
 
 # The members of a constant that pass a test, compared to all of them; a
 # complete comprehension; concat over strings written out; the elements of a
-# comprehension over linked targets, which are ids.
+# comprehension over certain targets, which are ids.
 _fields := ["acl", "bucket"]
 
 _all_fields := {f | some f in _fields}
@@ -157,8 +157,8 @@ results contains result if {
 	some b in input.resources.aws_s3_bucket
 	{f | some f in _fields; dd.absent(b, "attrs", [f])} == _all_fields # want: unknown_value
 	{m | some m in dd.value(b, "attrs", ["methods"]); m in {"GET", "PUT"}} == {"GET", "PUT"} # want: unknown_value
-	concat("-", [b.attrs.bucket, "logs"]) == "x-logs"
-	ids := {id | some id in dd.links(b, "in", "aws_s3_bucket_policy", ["bucket"]).linked}
+	concat("-", [b.attrs.bucket, "logs"]) == "x-logs" # want: payload_read unknown_value
+	ids := {id | some id in dd.links(b, "in", "aws_s3_bucket_policy", ["bucket"]).certain}
 	some id in ids
 	sprintf("id:%s", [id]) == "id:x"
 	parts := [to_number(p) | some p in split(dd.value(b, "attrs", ["version"]), ".")]
@@ -169,7 +169,7 @@ results contains result if {
 # A builtin over a string of raw attrs, and the length of a string.
 results contains result if {
 	some c in input.resources.aws_acm_certificate
-	body := c.attrs.certificate_body
+	body := c.attrs.certificate_body # want: payload_read
 	is_string(body)
 	some cert in crypto.x509.parse_certificates(body)
 	n_bits := count(format_int(cert.PublicKey.N, 2))
@@ -186,4 +186,16 @@ results contains result if {
 	some b in input.resources.aws_s3_bucket
 	{f | some f in _fields; dd.absent(b, "attrs", [f])} == {"acl"} # want: unknown_value
 	result := dd_output.format(b, [], null)
+}
+
+# An output argument compares the answer out of the gate's sight; a builtin
+# over a count may turn one that grows into one that does not; a part of a
+# finding holds what it is given.
+results contains result if {
+	some b in input.resources.aws_s3_bucket
+	count([1 | dd.value(b, "attrs", ["acl"]) == "private"], 0) # want: unknown_value
+	true = count([1 | dd.value(b, "attrs", ["acl"]) == "private"]) == 0 # want: unknown_value
+	floor(count([1 | dd.value(b, "attrs", ["acl"]) == "private"])) == 0 # want: unknown_value
+	dd_output.set([1 | dd.value(b, "attrs", ["acl"]) == "private"]) == dd_output.set([]) # want: unknown_value
+	result := dd_output.format(b, ["acl"], null)
 }

@@ -52,6 +52,9 @@ func TestCheckFixtures(t *testing.T) {
 			}
 			var got []int
 			for _, p := range schemaPaths(module, nil) {
+				if p.Code == codeUnknown {
+					continue // a builtin out of the allowlist: TestFormsFixtures
+				}
 				got = append(got, p.Location.Row)
 				t.Logf("%d: %s", p.Location.Row, p)
 			}

@@ -8,14 +8,14 @@ results contains r.id if {
 	dd.value(r, "attrs", ["versioning", "enabled"]) # want: schema-path
 	dd.absent(r, "attrs", ["bucket", 0]) # want: schema-path
 	dd.starts_with(r, "attrs", ["buckets"], "logs-") # want: schema-path
-	r.attrs.acll # want: schema-path
-	r.attrs.tags[0] # want: schema-path
-	r.attrs.logging.target_bucket # want: schema-path
+	dd.value(r, "attrs", ["acll"]) # want: schema-path
+	dd.value(r, "attrs", ["tags", 0]) # want: schema-path
+	dd.value(r, "attrs", ["logging", "target_bucket"]) # want: schema-path
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	some rule in r.attrs.lifecycle_rule
+	some rule in dd.value(r, "attrs", ["lifecycle_rule"])
 	rule.enabledd # want: schema-path
 	every g in dd.value(r, "attrs", ["grant"]) {
 		g.permision # want: schema-path
@@ -24,32 +24,32 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	count(dd.links(r, "out", "aws_kms_key", ["server_side_encryption_configuration", 0, "rule"]).linked) > 0 # want: schema-path
-	count(dd.links(r, "in", "aws_s3_bucket_policy", ["buckett"]).candidates) == 0 # want: schema-path
+	count(dd.links(r, "out", "aws_kms_key", ["server_side_encryption_configuration", 0, "rule"]).certain) > 0 # want: schema-path
+	count(dd.links(r, "in", "aws_s3_bucket_policy", ["buckett"]).possible) == 0 # want: schema-path
 }
 
 # A link path names attributes only: an index into a list is reported, and
 # attrs itself has no elements.
 results contains r.id if {
 	some r in input.resources.aws_instance
-	count(dd.links(r, "out", "aws_security_group", ["vpc_security_group_ids", 0]).linked) > 0 # want: schema-path
+	count(dd.links(r, "out", "aws_security_group", ["vpc_security_group_ids", 0]).certain) > 0 # want: schema-path
 	dd.value(r, "attrs", [0]) # want: schema-path
 }
 
 results contains d.id if {
 	some d in input.resources["data.aws_iam_policy_document"]
-	d.attrs.statementt # want: schema-path
+	dd.value(d, "attrs", ["statementt"]) # want: schema-path
 }
 
 results contains b.id if {
 	buckets := input.resources.aws_s3_bucket
 	some b in buckets
-	b.attrs.policyy # want: schema-path
+	dd.value(b, "attrs", ["policyy"]) # want: schema-path
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	versioning = r.attrs.versioning[0]
+	versioning = dd.value(r, "attrs", ["versioning", 0])
 	versioning.enabld # want: schema-path
 }
 
@@ -64,7 +64,6 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_instance
 	dd.value(r, "attrs", ["timeouts", "create"]) # want: schema-path
-	r.attrs.timeouts.create # want: schema-path
 }
 
 # Each comprehension binds its own r, so the ami of aws_instance is checked
@@ -105,7 +104,7 @@ _by_type := {"aws_s3_bucket": ["acl"], "aws_instance": ["amii"]}
 # The elements of a partial set rule, destructured, hold what its rule binds.
 _volumes contains [r, i] if {
 	some r in input.resources.aws_instance
-	some i, _ in r.attrs.ebs_block_device
+	some i in dd.some_keys(r, "attrs", ["ebs_block_device"])
 }
 
 results contains r.id if {
@@ -118,7 +117,7 @@ results contains r.id if {
 results contains r.id if {
 	some rs in input.resources
 	some r in rs
-	some c in r.computed.blocks
+	some c in dd.value(r, "computed", ["blocks"])
 	dd.value(r, "attrs", c.path) # want: schema-path
 }
 
@@ -137,7 +136,7 @@ results contains r.id if {
 	dd.value(r, "attrs", ["acll"]) # want: schema-path
 	dd.keys(r, "attrs", ["tag"]) # want: schema-path
 	every b in dd.instances("aws_s3_bucket") {
-		b.attrs.buckett # want: schema-path
+		dd.value(b, "attrs", ["buckett"]) # want: schema-path
 	}
 }
 
@@ -152,20 +151,20 @@ results contains r.id if {
 # or walked from the resource: the checker cannot tell which attribute is read.
 results contains b.id if {
 	some b in input.resources.aws_s3_bucket
-	object.filter(b.attrs, ["acll"]).acll == "x" # want: schema-path
-	json.patch(b.attrs, []).acll == "x" # want: schema-path
-	a := object.union({}, b.attrs) # want: schema-path
+	object.filter(dd.value(b, "attrs", []), ["acll"]).acll == "x" # want: schema-path
+	json.patch(dd.value(b, "attrs", []), []).acll == "x" # want: schema-path
+	a := object.union({}, dd.value(b, "attrs", [])) # want: schema-path
 	a.acll == "x"
 	object.get(b, ["attrs", "acll"], null) == "x" # want: schema-path
-	json.marshal(b.attrs.versioning) == "[]" # want: schema-path
+	json.marshal(dd.value(b, "attrs", ["versioning"])) == "[]" # want: schema-path
 	walk(b, [["attrs", "acll"], v]) # want: schema-path
 	v == "x"
-	some k, w in b.attrs # want: schema-path
+	some k, w in dd.value(b, "attrs", []) # want: schema-path
 	k == "acll"
 	w == "x"
 	some f in b # want: schema-path
 	f == "x"
-	some n in b.attrs.versioning[0] # want: schema-path
+	some n in dd.value(b, "attrs", ["versioning", 0]) # want: schema-path
 	n == "x"
 }
 
@@ -180,7 +179,7 @@ results contains r.id if {
 # A key of computed the scanner never derives for the type is never set.
 results contains r.id if {
 	some r in input.resources.aws_subnet
-	r.computed.routes_to_internet_gateway # want: schema-path
+	dd.value(r, "computed", ["routes_to_internet_gateway"]) # want: schema-path
 	dd.value(r, "computed", ["policy_doc"]) # want: schema-path
 }
 

@@ -201,7 +201,7 @@ func suffix(expr hcl.Expression, ctx *hcl.EvalContext, root string) string {
 		return ""
 	}
 	text := string(t.text)
-	i := strings.LastIndex(text, hole)
+	i := max(strings.LastIndex(text, hole), strings.LastIndex(text, holeOfMany))
 	if i < 0 {
 		return ""
 	}

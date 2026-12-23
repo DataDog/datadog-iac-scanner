@@ -8,10 +8,11 @@
 // the schema of the resource type it reads them from. A path the schema does
 // not have is never set, so the rule never fires on it: a typo, or a block read
 // as an object. A read is the path argument of a data.datadog.scoped function,
-// a ref under attrs, or the path walk reads under attrs, of a resource bound
+// or a ref or the path walk reads under the value it gives, of a resource bound
 // from input.resources, or from instances of data.datadog.scoped, which holds
 // the resources of its type as input.resources does, through some … in, :=
-// and every.
+// and every. The attrs and computed of a resource are private to
+// data.datadog.scoped: a ref to them is a problem of the payload check.
 //
 // Paths are followed statically: an array of names and indexes, a variable
 // bound by := to a path, array.concat of paths, and a ground constant of the
@@ -37,6 +38,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/project"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 )
@@ -59,6 +61,9 @@ type Problem struct {
 	// Code is the code of a problem of the forms check or of the payload
 	// check (forms.go), "" for a path.
 	Code string
+	// Major is the provider major a facts problem needs a row of, 0 for the
+	// others.
+	Major int
 }
 
 func (p Problem) String() string {
@@ -82,15 +87,15 @@ const (
 		"shared library, which may be an object indexed by the resource's type"
 	reasonWhole = "this passes a resource, or a value of its attrs that holds attributes (attrs itself, a block, an " +
 		"object), to %s, which reads attributes the gate cannot tell: read each attribute by its path, with value(…), " +
-		"absent(…), fields(…) or a ref under attrs"
+		"absent(…) or fields(…)"
 	reasonKeys = "this iterates a resource, or a value of its attrs that holds attributes (attrs itself, a block, an " +
 		"object), by its keys, so the gate cannot tell which attribute each element is: read each attribute by its " +
-		"path, with value(…), absent(…), fields(…) or a ref under attrs, or iterate keys(…) of a map"
+		"path, with value(…), absent(…) or fields(…), or iterate keys(…) of a map"
 	reasonKeysOf = "this asks for the keys of a value whose keys are attributes (attrs itself, a block, an object), " +
 		"which say which attributes a configuration writes, so the gate cannot tell which one it needs a row for: ask " +
 		"value(…) or absent(…) of each attribute, or fields(…) of them"
-	reasonWalk = "this walks a resource from its root, which reads its fields the gate cannot tell: walk a value under " +
-		"attrs at a literal path, or read each attribute by its path"
+	reasonWalk = "this walks a resource from its root, which reads its fields the gate cannot tell: walk value(…) of " +
+		"a literal path, or read each attribute by its path"
 )
 
 // readsNothing are the builtins that read no attribute of a value they are
@@ -106,7 +111,7 @@ var readsNothing = map[string]bool{
 }
 
 // valueFunction is the data.datadog.scoped function whose answer is the value at
-// its path, which resolve follows like a ref under attrs.
+// its path, which resolve follows to the reads under it.
 const valueFunction = "value"
 
 // instancesFunction is the data.datadog.scoped function whose answer is the
@@ -121,6 +126,7 @@ const keysFunction = "keys"
 // function that reads one: value(r, "attrs", path) and its siblings.
 var pathArgs = map[string]int{
 	valueFunction: 2, "state": 2, absentFunction: 2, keysFunction: 2, startsFunction: 2, endsFunction: 2, fieldsFunction: 2,
+	someKeysFunction: 2,
 }
 
 var (
@@ -128,7 +134,9 @@ var (
 	scopedRef = ast.MustParseRef("data.datadog.scoped")
 	policyRef = ast.MustParseRef("data.datadog.policy")
 	concatRef = ast.MustParseRef("array.concat")
-	walkRef   = ast.Ref{ast.VarTerm("walk")}
+	// stringConcatRef is concat, which joins strings.
+	stringConcatRef = ast.Concat.Ref()
+	walkRef         = ast.Ref{ast.VarTerm("walk")}
 )
 
 // wildcard is a step that iterates: a variable in a ref, or some … in. names
@@ -145,7 +153,7 @@ const (
 	resources      // input.resources[t]: every resource of the types of alts
 	resource       // one resource of the types of alts
 	typeOf         // the type of a resource of the types of alts
-	value          // the value at a path of alts in the attrs of a resource
+	value          // the value at a path of alts in the attrs of a resource, as value() gives it
 	path           // a path of alts, each for the types it names or any type
 	names          // one of the strings names
 	elements       // a collection whose elements hold elem
@@ -296,6 +304,9 @@ type checker struct {
 	// and the reads the checker cannot follow, for Unfacted. A read of
 	// opaque has no type.
 	reads []read
+	// absents are the reads of absent in attrs, whose path the facts gate
+	// checks a provider plans null when omitted (Absents).
+	absents []read
 	// site is the call, in the module checked, whose callee is being
 	// checked: a read in the callee is reported there. nil in the module's
 	// own rules.
@@ -435,9 +446,6 @@ func (c *checker) scope(outer env, body ast.Body) []env {
 		}
 		envs = next
 	}
-	for _, vars := range envs {
-		guard(vars, body)
-	}
 	c.fs.record = rec
 	return envs
 }
@@ -477,41 +485,23 @@ func (c *checker) checkNode(vars env, node any) {
 	}).Walk(node)
 }
 
-// checkTerm checks a ref under the attrs of a resource, and a call.
+// checkTerm checks a ref of a resource, a ref under the value value() gives,
+// and a call.
 func (c *checker) checkTerm(vars env, x *ast.Term) {
 	switch v := x.Value.(type) {
 	case ast.Ref:
 		c.checkRecordKey(vars, x, v)
-		if len(v) >= 3 && isString(v[1], "computed") {
-			if r, ok := c.resolve(vars, v[0]); ok && r.kind == resource {
-				c.checkComputed(x, &r, c.stepOf(vars, v[2]))
-			}
-		}
-		b, ok := c.resolve(vars, x)
-		switch {
-		case ok && b.kind == value:
+		c.checkPrivate(vars, x, v)
+		if b, ok := c.resolve(vars, x); ok && b.kind == value {
 			for _, a := range b.alts {
 				if len(a.path) > 0 {
 					c.checkAttrs(x, a.types, a.opaque, a.path, b.passed, false)
 				}
 			}
-		case !ok && c.attrsOfUnbound(vars, v):
-			c.unresolved(x, v[0], reasonResource)
 		}
 	case ast.Call:
 		c.checkCall(vars, v, x)
 	}
-}
-
-// attrsOfUnbound reports whether ref is v.attrs… of a variable v that holds
-// nothing the checker can follow, where only a resource has attrs.
-func (c *checker) attrsOfUnbound(vars env, ref ast.Ref) bool {
-	v, ok := ref[0].Value.(ast.Var)
-	if !ok || len(ref) < 2 || !isString(ref[1], "attrs") || v.IsWildcard() {
-		return false
-	}
-	_, bound := c.resolve(vars, ref[0])
-	return !bound
 }
 
 func (c *checker) checkComprehension(outer env, body ast.Body, heads ...*ast.Term) {
@@ -628,12 +618,12 @@ func (c *checker) bindWalk(vars env, x, pair *ast.Term) {
 	if !ok || arr.Len() != 2 {
 		return
 	}
-	// Walking a wholly known value gives known nodes; a raw value or a
+	// Walking a wholly known value gives known nodes; a partial value or a
 	// resource gives nodes that may lack their unknown members.
 	xc := c.cls(vars, x)
 	pc, vc := class{t: min(xc.t, certain)}, class{t: xc.t, unk: xc.unk}
-	if xc.t == partial || xc.raw || xc.handle || xc.handles {
-		vc = class{t: partial, raw: xc.raw || xc.handle}
+	if xc.t == partial || xc.handle || xc.handles {
+		vc = class{t: partial}
 	}
 	c.bindTo(vars, arr.Elem(0), &binding{}, false, pc)
 	_, isVar := arr.Elem(1).Value.(ast.Var)
@@ -1060,11 +1050,55 @@ func (c *checker) resolveCall(vars env, term *ast.Term, call ast.Call) (binding,
 			return binding{}, false
 		}
 		return binding{kind: path, alts: extend(a, b)}, true
+	case isOperator(call[0], stringConcatRef):
+		return c.groundConcat(vars, call[1:])
 	}
 	if name, mod, rules, ok := c.callee(call); ok {
 		return c.call(vars, term, name, mod, rules, call[1:])
 	}
 	return binding{}, false
+}
+
+// groundConcat is the constant concat(sep, parts) is when sep and each
+// element of parts, an array, resolve to a constant string: the strings a
+// constant joins, as a caller's literal a function joins to a suffix, are a
+// constant, so what a path of it reads is known.
+func (c *checker) groundConcat(vars env, args []*ast.Term) (binding, bool) {
+	if len(args) != 2 {
+		return binding{}, false
+	}
+	s, ok := c.joinConstants(vars, args[0], args[1])
+	if !ok {
+		return binding{}, false
+	}
+	return binding{kind: ground, term: ast.StringTerm(s)}, true
+}
+
+// joinConstants is concat(sep, parts) when sep and each element of parts
+// resolve to a constant string.
+func (c *checker) joinConstants(vars env, sep, parts *ast.Term) (string, bool) {
+	str := func(t *ast.Term) (string, bool) {
+		b, ok := c.resolve(vars, t)
+		if !ok || b.kind != ground {
+			return "", false
+		}
+		s, ok := b.term.Value.(ast.String)
+		return string(s), ok
+	}
+	sp, ok := str(sep)
+	arr, isArr := parts.Value.(*ast.Array)
+	if !ok || !isArr {
+		return "", false
+	}
+	elems := make([]string, 0, arr.Len())
+	for i := range arr.Len() {
+		e, ok := str(arr.Elem(i))
+		if !ok {
+			return "", false
+		}
+		elems = append(elems, e)
+	}
+	return strings.Join(elems, sp), true
 }
 
 // callee is the function of the module or of the shared library call calls.
@@ -1236,11 +1270,6 @@ func (c *checker) invoke(vars env, term *ast.Term, name string, mod *moduleInfo,
 	if isSet && (inside || out.t == partial) && out.t != pure {
 		out.t = partial
 	}
-	if out.elem != nil && out.elem.raw {
-		e := *out.elem
-		e.t = partial
-		out.elem = &e
-	}
 	if isSet {
 		out.lit, out.empty, out.handle = nil, false, false
 	}
@@ -1370,13 +1399,10 @@ func (c *checker) step(vars env, b *binding, step *ast.Term) (binding, bool) {
 	case resources:
 		return binding{kind: resource, alts: b.alts}, true
 	case resource:
-		switch {
-		case isString(step, "attrs"):
-			return binding{kind: value, alts: b.alts}, true
-		case isString(step, "type"):
+		if isString(step, "type") {
 			return binding{kind: typeOf, alts: b.alts}, true
 		}
-		return binding{}, false // id, or computed, which the scanner derives
+		return binding{}, false // id, or attrs and computed, which are private
 	case value:
 		s := c.stepOf(vars, step)
 		alts := make([]alt, len(b.alts))
@@ -1396,7 +1422,7 @@ func (c *checker) step(vars env, b *binding, step *ast.Term) (binding, bool) {
 }
 
 // index is what the ground value t holds under step: the child a literal
-// step names; each child the strings of a variable name; for a resource's
+// step, or a variable bound to a constant, names; each child the strings of a variable name; for a resource's
 // type, the value of each key of an object that may be its type, read for
 // that type only; or any child.
 func (c *checker) index(vars env, t, step *ast.Term) (binding, bool) {
@@ -1407,6 +1433,12 @@ func (c *checker) index(vars env, t, step *ast.Term) (binding, bool) {
 	sb, resolved := c.resolve(vars, step)
 	obj, isObject := t.Value.(ast.Object)
 	switch {
+	case resolved && sb.kind == ground:
+		// A variable bound to a constant, as a parameter a caller passes a
+		// literal, names its child.
+		if x, ok := child(t, sb.term); ok {
+			return binding{kind: ground, term: x}, true
+		}
 	case resolved && sb.kind == typeOf && isObject:
 		return byType(obj, sb.alts)
 	case resolved && sb.kind == names:
@@ -1465,11 +1497,12 @@ func child(t, k *ast.Term) (*ast.Term, bool) {
 
 // checkCall checks the path a data.datadog.scoped call reads: the attrs path
 // of value and its siblings, and the referring path of links; the path walk
-// reads under attrs; and the reads of the function of the module or of the
-// shared library it calls.
+// reads under the value value() gives; and the reads of the function of the
+// module or of the shared library it calls.
 //
 //nolint:gocyclo // a dispatch over the reads a call makes
 func (c *checker) checkCall(vars env, call ast.Call, term *ast.Term) {
+	c.checkParsedID(vars, call)
 	name := c.function(call)
 	if i, ok := pathArgs[name]; ok && len(call) > i+1 && isString(call[2], "computed") {
 		if r, ok := c.resolve(vars, call[1]); ok && r.kind == resource {
@@ -1486,16 +1519,15 @@ func (c *checker) checkCall(vars env, call ast.Call, term *ast.Term) {
 		// value alone, keys reads the keys there, and starts_with and
 		// ends_with a string.
 		c.checkRead(vars, call[1], call[i+1], name == valueFunction || name == "state")
-		if name == keysFunction {
+		if name == absentFunction {
+			c.recordAbsent(vars, call[1], call[i+1])
+		}
+		if name == keysFunction || name == someKeysFunction {
 			c.checkKeys(vars, call[1], call[i+1])
 		}
 	}
 	if name == linksFunction && len(call) == 5 {
-		if path, literal := literalPath(call[4]); literal {
-			if typ := c.referringType(vars, call); typ != "" {
-				c.checkLink(call[4], typ, path)
-			}
-		}
+		c.checkLinkPath(vars, call)
 	}
 	if isOperator(call[0], walkRef) && len(call) == 3 {
 		c.checkWalk(vars, call[1], call[2])
@@ -1580,8 +1612,10 @@ func (c *checker) holdsAttributes(b *binding, keyed bool) bool {
 	case value:
 		for _, a := range b.alts {
 			for _, typ := range a.types {
-				if res, ok := schema.LookupType(typ, 0); ok && blockHolds(res.Block, a.path, keyed) {
-					return true
+				for _, ts := range typeSchemas(typ) {
+					if blockHolds(ts.block, a.path, keyed) {
+						return true
+					}
 				}
 			}
 		}
@@ -1701,7 +1735,7 @@ func (c *checker) checkComputed(at *ast.Term, r *binding, first any) {
 	}
 	for _, a := range r.alts {
 		for _, typ := range a.types {
-			if _, ok := schema.LookupType(typ, 0); !ok {
+			if len(typeSchemas(typ)) == 0 {
 				continue
 			}
 			keys := project.ComputedKeys(typ)
@@ -1757,8 +1791,29 @@ func (c *checker) checkRead(vars env, r, p *ast.Term, whole bool) {
 	}
 }
 
-// checkWalk checks the path walk(x, [p, v]) reads under x, a value under
-// attrs.
+// recordAbsent records the read of absent(r, "attrs", p) for Absents, for
+// each type of r the module names.
+func (c *checker) recordAbsent(vars env, r, p *ast.Term) {
+	res, ok := c.resolve(vars, r)
+	if c.suppress || !ok || res.kind != resource {
+		return
+	}
+	paths, ok := c.pathOf(vars, p)
+	if !ok {
+		return
+	}
+	site, _ := c.where(p)
+	for _, a := range extend(res.alts, paths) {
+		for _, typ := range a.types {
+			if c.once(p, "absent", typ, fmt.Sprint(a.path)) {
+				c.absents = append(c.absents, read{at: site, typ: typ, path: a.path})
+			}
+		}
+	}
+}
+
+// checkWalk checks the path walk(x, [p, v]) reads under x, a value value()
+// gives.
 func (c *checker) checkWalk(vars env, x, pair *ast.Term) {
 	base, ok := c.resolve(vars, x)
 	if ok && base.kind != value && c.holdsAttributes(&base, false) {
@@ -1766,9 +1821,6 @@ func (c *checker) checkWalk(vars env, x, pair *ast.Term) {
 		return
 	}
 	if !ok || base.kind != value {
-		if ref, isRef := x.Value.(ast.Ref); isRef && c.attrsOfUnbound(vars, ref) {
-			c.unresolved(x, ref[0], reasonResource)
-		}
 		return
 	}
 	arr, ok := pair.Value.(*ast.Array)
@@ -1787,21 +1839,56 @@ func (c *checker) checkWalk(vars env, x, pair *ast.Term) {
 	}
 }
 
-// referringType is the type whose attribute links(r, direction, type, path)
-// reads path of: the type of r for "out", type for "in", or "" when it is not
-// literal or is "*".
-func (c *checker) referringType(vars env, call ast.Call) string {
-	switch {
-	case isString(call[2], "out"):
-		if r, ok := c.resolve(vars, call[1]); ok && r.kind == resource && len(r.alts) == 1 && len(r.alts[0].types) == 1 {
-			return r.alts[0].types[0]
-		}
-	case isString(call[2], "in"):
-		if s, ok := call[3].Value.(ast.String); ok && s != "*" {
-			return string(s)
+// reasonLinkPath is the reason of the path of links the checker cannot tell
+// is a literal.
+const reasonLinkPath = "the path of links is not one the gate can tell: write it as an array of names, a variable bound by " +
+	":= to one, or a ground constant, not one built with concat, sprintf or a step that takes any name"
+
+// checkLinkPath checks the path of links(r, direction, type, path): a path
+// of names whose every step the checker can tell, each in the schema of the
+// referring type; a step over a listed set of names is each of them. A path
+// built from a value, as with sprintf, or with a step that takes any name, may
+// name any attribute, so which links it reads is not known.
+func (c *checker) checkLinkPath(vars env, call ast.Call) {
+	paths, ok := c.pathOf(vars, call[4])
+	for _, a := range paths {
+		if slices.ContainsFunc(a.path, func(s any) bool { w, ok := s.(wildcard); return ok && w.names == nil }) {
+			ok = false
 		}
 	}
-	return ""
+	if !ok {
+		c.recordProblem(call[4], codePossible, reasonLinkPath)
+		return
+	}
+	for _, typ := range c.referringTypes(vars, call) {
+		for _, a := range paths {
+			if a.types == nil || slices.Contains(a.types, typ) {
+				c.checkLink(call[4], typ, a.path)
+			}
+		}
+	}
+}
+
+// referringTypes are the types whose attribute links(r, direction, type,
+// path) reads path of: the types of r for "out", type for "in", none when
+// they are not literal or type is "*".
+func (c *checker) referringTypes(vars env, call ast.Call) []string {
+	switch {
+	case isString(call[2], "out"):
+		if r, ok := c.resolve(vars, call[1]); ok && r.kind == resource {
+			var out []string
+			for _, a := range r.alts {
+				out = append(out, a.types...)
+			}
+			return out
+		}
+	case isString(call[2], "in"):
+		if b, ok := c.resolve(vars, call[3]); ok {
+			ns, _ := namesIn(&b)
+			return slices.DeleteFunc(ns, func(s string) bool { return s == "*" })
+		}
+	}
+	return nil
 }
 
 // function is the name of the data.datadog.scoped function call calls, or "".
@@ -1879,11 +1966,10 @@ func (c *checker) checkAttrs(at *ast.Term, types []string, opaque bool, path []a
 		c.reads = append(c.reads, read{at: site, opaque: true, path: path})
 	}
 	for _, typ := range types {
-		res, ok := schema.LookupType(typ, 0)
+		reason, ok := walkMajors(typ, path, false)
 		if !ok {
 			continue
 		}
-		reason := walkBlock(res.Block, path, false, noLeaf)
 		switch {
 		case reason != "" && !passed:
 			c.problems = append(c.problems, Problem{Location: site.Location, Type: typ, Path: format(path), Reason: reason + via})
@@ -1916,11 +2002,10 @@ func (c *checker) passedAt(at *ast.Term) *passedRead {
 }
 
 func (c *checker) checkLink(at *ast.Term, typ string, path []any) {
-	res, ok := schema.LookupType(typ, 0)
-	if !ok {
+	reason, ok := walkMajors(typ, path, true)
+	if !ok || !c.once(at, "link", typ, fmt.Sprint(path)) {
 		return
 	}
-	reason := walkBlock(res.Block, path, true, noLeaf)
 	for _, s := range path {
 		if _, isIndex := s.(int); isIndex {
 			reason = "a link path names attributes, with no index"
@@ -1932,18 +2017,38 @@ func (c *checker) checkLink(at *ast.Term, typ string, path []any) {
 	}
 }
 
+// walkMajors is walkBlock in the schema of typ at each embedded major of its
+// provider (typeSchemas): "" when one has path, as a rule may read both names
+// of an attribute a major renames, and otherwise the reason of the pinned
+// version's schema, or of the first that has typ. It is false when none has
+// typ.
+func walkMajors(typ string, path []any, link bool) (string, bool) {
+	pinned := facts.EmbeddedMajor(schema.ProviderAddress(typ))
+	reason, found := "", false
+	for _, ts := range typeSchemas(typ) {
+		r := walkBlock(ts.block, path, link)
+		if r == "" {
+			return "", true
+		}
+		if !found || ts.major == pinned {
+			reason = r
+		}
+		found = true
+	}
+	return reason, found
+}
+
 // walkBlock follows path from a block of the schema. In the payload a nested
 // block is always an array, so its next step is an index; a link path names
 // attributes only, and steps into blocks and lists without one. A wildcard
-// that takes names is followed for each. leaf is given the type of each
-// attribute value path ends at (noLeaf for none).
-func walkBlock(b *schema.Block, path []any, link bool, leaf func(cty.Type)) string {
+// that takes names is followed for each.
+func walkBlock(b *schema.Block, path []any, link bool) string {
 	if len(path) == 0 {
 		return ""
 	}
 	if w, isAny := path[0].(wildcard); isAny {
 		for _, name := range w.names {
-			if reason := walkBlock(b, with([]any{name}, path[1:]...), link, leaf); reason != "" {
+			if reason := walkBlock(b, with([]any{name}, path[1:]...), link); reason != "" {
 				return reason
 			}
 		}
@@ -1954,7 +2059,7 @@ func walkBlock(b *schema.Block, path []any, link bool, leaf func(cty.Type)) stri
 		return fmt.Sprintf("a block has attributes, not elements, so it has no %s", format(path[:1]))
 	}
 	if a, ok := b.Attributes[name]; ok {
-		return walkType(a.ImpliedType(), path[1:], link, leaf)
+		return walkType(a.ImpliedType(), path[1:], link)
 	}
 	nb, ok := b.Blocks[name]
 	if !ok {
@@ -1970,28 +2075,24 @@ func walkBlock(b *schema.Block, path []any, link bool, leaf func(cty.Type)) stri
 	if !link {
 		rest = rest[1:]
 	}
-	return walkBlock(nb.Block, rest, link, leaf)
+	return walkBlock(nb.Block, rest, link)
 }
 
-// noLeaf is the leaf of a walk that asks for no type.
-func noLeaf(cty.Type) {}
-
-func walkType(t cty.Type, path []any, link bool, leaf func(cty.Type)) string {
+func walkType(t cty.Type, path []any, link bool) string {
 	if len(path) == 0 || t == cty.DynamicPseudoType {
-		leaf(t)
 		return ""
 	}
 	_, isName := path[0].(string)
 	_, isIndex := path[0].(int)
 	switch {
 	case t.IsObjectType():
-		return walkObject(t, path, link, leaf)
+		return walkObject(t, path, link)
 	case t.IsMapType() && !isIndex:
-		return walkType(t.ElementType(), path[1:], link, leaf)
+		return walkType(t.ElementType(), path[1:], link)
 	case (t.IsListType() || t.IsSetType()) && isName && link:
-		return walkType(t.ElementType(), path, link, leaf)
+		return walkType(t.ElementType(), path, link)
 	case (t.IsListType() || t.IsSetType()) && !isName:
-		return walkType(t.ElementType(), path[1:], link, leaf)
+		return walkType(t.ElementType(), path[1:], link)
 	case t.IsTupleType() && !isName:
 		return ""
 	}
@@ -2001,11 +2102,11 @@ func walkType(t cty.Type, path []any, link bool, leaf func(cty.Type)) string {
 // walkObject follows path from an object type. A wildcard that takes names
 // is followed for each; one that takes any iterates its attributes, whose
 // types may differ, so the rest is not checked.
-func walkObject(t cty.Type, path []any, link bool, leaf func(cty.Type)) string {
+func walkObject(t cty.Type, path []any, link bool) string {
 	switch step := path[0].(type) {
 	case wildcard:
 		for _, name := range step.names {
-			if reason := walkObject(t, with([]any{name}, path[1:]...), link, leaf); reason != "" {
+			if reason := walkObject(t, with([]any{name}, path[1:]...), link); reason != "" {
 				return reason
 			}
 		}
@@ -2014,7 +2115,7 @@ func walkObject(t cty.Type, path []any, link bool, leaf func(cty.Type)) string {
 		if !t.HasAttribute(step) {
 			return fmt.Sprintf("it has no attribute %q", step)
 		}
-		return walkType(t.AttributeType(step), path[1:], link, leaf)
+		return walkType(t.AttributeType(step), path[1:], link)
 	}
 	return fmt.Sprintf("an object has attributes, not elements, so it has no %s", format(path[:1]))
 }

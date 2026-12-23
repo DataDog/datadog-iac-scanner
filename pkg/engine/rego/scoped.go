@@ -13,6 +13,8 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/topdown"
 	"github.com/open-policy-agent/opa/v1/types"
+
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 )
 
 // The reads of datadog.scoped that results rules make on every resource they
@@ -47,6 +49,9 @@ func init() { //nolint:gochecknoinits // registration must precede every compile
 	})
 	register("datadog_scoped_keys", read, func(args []*ast.Term) *ast.Term {
 		return keys(args[0], args[1], args[2], args[3])
+	})
+	register("datadog_scoped_some_keys", read, func(args []*ast.Term) *ast.Term {
+		return keysAt(args[0], args[1], args[2])
 	})
 	affix := types.NewFunction(types.Args(types.A, types.A, types.A, types.A, types.A), types.A)
 	for _, b := range []struct {
@@ -128,6 +133,7 @@ var builtinOf = map[string]struct {
 	"data.datadog.scoped.state":       {ast.Ref{ast.VarTerm("datadog_scoped_state")}, 3},
 	"data.datadog.scoped.absent":      {ast.Ref{ast.VarTerm("datadog_scoped_absent")}, 3},
 	"data.datadog.scoped.keys":        {ast.Ref{ast.VarTerm("datadog_scoped_keys")}, 3},
+	"data.datadog.scoped.some_keys":   {ast.Ref{ast.VarTerm("datadog_scoped_some_keys")}, 3},
 	"data.datadog.scoped.starts_with": {ast.Ref{ast.VarTerm("datadog_scoped_starts_with")}, 4},
 	"data.datadog.scoped.ends_with":   {ast.Ref{ast.VarTerm("datadog_scoped_ends_with")}, 4},
 }
@@ -273,6 +279,17 @@ func keys(r, space, path, incompleteTypes *ast.Term) *ast.Term {
 	if !typed(r, incompleteTypes) || unknownAbove(r, space, path) || countsRepresentative(r, space, path) {
 		return nil
 	}
+	return keysAt(r, space, path)
+}
+
+// keysAt is the set of the keys of the map, or of the indexes of the list, the
+// payload holds at path in space of r, whether or not they are all the keys
+// Terraform plans: keys without its guards, which some_keys answers. It holds
+// the index of a representative block, the only element of its list, and of
+// an unknown element, whose place the payload keeps, and the keys of a map
+// whose values are unknown, which the mask names. It is nil when the value
+// is not a map or a list: absent, unknown, left out or of another kind.
+func keysAt(r, space, path *ast.Term) *ast.Term {
 	v := node(get(r, space), path)
 	if v == nil {
 		return nil
@@ -378,10 +395,10 @@ func typed(r, incompleteTypes *ast.Term) bool {
 // false, which says the unit has read its instances wholly though it may
 // miss some of them (unit.Gaps.Settled).
 func valuesIncomplete(t, incompleteTypes *ast.Term) bool {
-	if g := get(incompleteTypes, t); g != nil {
-		return truthy(g)
-	}
-	return truthy(get(incompleteTypes, anyTerm))
+	return unit.IncompleteValues(func() (incomplete, ok bool) {
+		g := get(incompleteTypes, t)
+		return truthy(g), g != nil
+	}, func() bool { return truthy(get(incompleteTypes, anyTerm)) })
 }
 
 // unknownAt is true when path is not a collection, or the mask of space

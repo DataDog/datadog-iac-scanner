@@ -142,7 +142,9 @@ func TestScopedUnitFailure(t *testing.T) {
 		name  string
 		plant func()
 	}{
-		{"while projecting", func() { projectValue = func(*unit.Unit) (ast.Value, error) { panic(errors.New("planted")) } }},
+		{"while projecting", func() {
+			projectValue = func(*unit.Unit) (ast.Value, error) { panic(errors.New("planted")) }
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { decodePlan, projectValue = decode, payload })
@@ -315,7 +317,7 @@ results contains {"id": id, "path": ["self"]} if {
 func TestPlanRootsReadScanSources(t *testing.T) {
 	const src = `resource "a" "b" {}`
 	f := &model.FileMetadata{FilePath: "/r/main.tf", Kind: model.KindTerraform, OriginalData: src}
-	c := &Inspector{}
+	c := &Inspector{scopedQueries: make([]model.QueryMetadata, 1)}
 	c.SetScanFiles(model.FileMetadatas{f, {FilePath: "/r/plan.json", Kind: model.KindTerraformPlan}})
 	// An empty file system: the content comes from the snapshot or nowhere.
 	mem := vfs.NewMemFS(nil)

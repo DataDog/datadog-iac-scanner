@@ -5,7 +5,7 @@ import data.datadog.scoped as dd
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	some p in input.resources.aws_s3_bucket_policy
-	not p.id in dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates
+	not p.id in dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible
 }
 
 results contains r.id if {
@@ -18,7 +18,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	l := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"])
-	every p in l.candidates {
+	every p in l.possible {
 		p != r.id
 	}
 }
@@ -36,7 +36,7 @@ _internal_name(name) if not startswith(name, "aws_")
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	some p in input.resources.aws_s3_bucket_policy
-	cands := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates
+	cands := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible
 	not p.id in cands
 }
 
@@ -69,14 +69,14 @@ _canned_acls contains "public-read"
 # fail when the links are open.
 results contains r.id if {
 	some r in input.resources.aws_instance
-	every c in dd.links(r, "out", "aws_subnet", ["subnet_id"]).candidates {
+	every c in dd.links(r, "out", "aws_subnet", ["subnet_id"]).possible {
 		c != r.id
 	}
 }
 
 results contains r.id if {
 	some r in input.resources.aws_instance
-	count(dd.links(r, "out", "aws_subnet", ["subnet_id"]).candidates) == 0
+	count(dd.links(r, "out", "aws_subnet", ["subnet_id"]).possible) == 0
 }
 
 # The instances of a type the unit has all of are complete: a domain of every
@@ -84,7 +84,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	every p in dd.instances("aws_s3_bucket_policy") {
-		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).linked) > 0
+		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).certain) > 0
 	}
 }
 
@@ -92,7 +92,7 @@ results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	policies := dd.instances("aws_s3_bucket_policy")
 	every p in policies {
-		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).linked) > 0
+		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).certain) > 0
 	}
 }
 
@@ -154,8 +154,8 @@ results contains r.id if {
 	granted := count(dd.value(r, "attrs", ["grant"])) > 0
 	granted == false
 	contains(dd.value(r, "attrs", ["bucket"]), "$") == false
-	contains(r.attrs.bucket, "$") == false
-	r.attrs.force_destroy == false
+	contains(r.attrs.bucket, "$") == false # want: payload_read
+	r.attrs.force_destroy == false # want: payload_read
 	dd.value(r, "attrs", ["acl"]) == "private" == false
 	on := upper(dd.value(r, "attrs", ["object_lock_enabled"])) == "ON"
 	on == false
@@ -164,7 +164,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	some p in input.resources.aws_s3_bucket_policy
-	linked := p.id in dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).candidates
+	linked := p.id in dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible
 	linked == false
 	acl := dd.value(r, "attrs", ["acl"])
 	canned := acl in _canned_acls
@@ -248,10 +248,10 @@ _named(r, name) if dd.value(r, "attrs", ["bucket"]) == name == false
 # The key of raw attrs, and a builtin over raw attrs, are not known.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	some k, _ in r.attrs.tags
+	some k, _ in r.attrs.tags # want: payload_read
 	not lower(k) in {"team"}
 	lower(k) == "team" == false
-	cap := r.attrs.acl
+	cap := r.attrs.acl # want: payload_read
 	not upper(cap) in {"ALL", "NET_RAW"}
 	not upper(dd.value(r, "attrs", ["acl"])) in {"ALL"}
 	b := upper(cap) in {"PRIVATE"}
@@ -260,7 +260,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	r.attrs.acl == "private" == false
+	r.attrs.acl == "private" == false # want: payload_read unknown_value
 }
 
 # An object whose fields may be left out, passed to a function that does not

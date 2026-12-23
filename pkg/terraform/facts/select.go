@@ -36,56 +36,85 @@ const registry = "registry.terraform.io/"
 // stands for the last release of major M.
 const lastMinor = 1 << 30
 
-// Versions holds the major version of each provider a root module constrains,
-// by provider address ("registry.terraform.io/hashicorp/aws"); 0 is unknown.
-type Versions map[string]int
+// Versions holds the major version of each provider of a root module, by
+// provider address ("registry.terraform.io/hashicorp/aws"); 0 is unknown.
+type Versions struct {
+	majors map[string]int
+	// implicit is true when a provider the module does not name takes the
+	// newest embedded major (Major).
+	implicit bool
+	// shadowed are the local names a module maps to another source than the
+	// hashicorp provider of that name.
+	shadowed map[string]bool
+}
 
 // Major returns the major version of the provider at address that Select
-// found, or 0 for a provider the module does not constrain: Terraform installs
-// its newest release, which may be newer than the embedded schema.
+// found. A provider the configuration uses without naming it in
+// required_providers is hashicorp/<name> to Terraform, which installs its
+// newest release: the newest major the scanner embeds, when Select read the
+// whole configuration and the lock file and no module maps that local name to
+// another source; 0 for any other.
 func (v Versions) Major(address string) int {
-	return v[address]
+	if m, ok := v.majors[address]; ok {
+		return m
+	}
+	if name, ok := strings.CutPrefix(address, registry+"hashicorp/"); ok && v.implicit && !v.shadowed[name] {
+		return newestMajor(address)
+	}
+	return 0
 }
 
 // Select returns the versions of the providers of the root module in dir, as
 // Terraform chooses them, for the whole configuration: the constraints are
 // the required_providers of the root and of every module it calls, directly
 // or not, and the deprecated version argument of their provider blocks, with
-// override files merged as Terraform merges them. A provider the lock file records has its version when the
-// constraints admit it, and 0 when they do not, since terraform init then
-// refuses the lock file. Any other provider has the newest major its
-// constraints admit, 0 when they admit a major newer than the embedded
-// schema's, since Terraform installs the newest release. A constraint that
-// admits none, or that does not parse, gives 0. When a module call cannot be
-// read, from a registry or a directory that does not exist, or Terraform
-// refuses a module's required_providers, that module may narrow the
-// constraints: a provider keeps its major only when the constraints read admit
-// one alone, and any other the lock file does not record gives 0. A lock file
-// that does not parse gives 0 for every provider.
+// override files merged as Terraform merges them. A provider the lock file
+// records has its version when the constraints admit it, and 0 when they do
+// not, since terraform init then refuses the lock file. Any other provider
+// has the newest release its constraints admit, which the scanner takes to be
+// of its newest embedded major: the newest major the constraints admit, that
+// one when they admit a newer major too (no constraint admits every release),
+// and 0 when they admit only newer majors. A constraint that admits none, or
+// that does not parse, gives 0. When a module call cannot be read, from a
+// registry or a directory that does not exist, or Terraform refuses a
+// module's required_providers, that module may narrow the constraints: a
+// provider keeps its major only when the constraints read admit one alone,
+// and any other the lock file does not record gives 0. A lock file that does
+// not parse gives 0 for every provider.
 func Select(ctx context.Context, fsys vfs.FS, dir string) Versions {
 	locked, ok := lockedVersions(fsys, dir)
 	if !ok {
 		return Versions{}
 	}
 	declared := map[string][]string{}
-	out := Versions{}
-	whole := moduleConstraints(ctx, fsys, dir, declared, map[string]bool{})
+	shadowed := map[string]bool{}
+	add := declaredBy(declared)
+	whole := moduleConstraints(ctx, fsys, dir, func(r Requirement) {
+		if r.Address != registry+"hashicorp/"+r.Name {
+			shadowed[r.Name] = true
+		}
+		add(r)
+	}, map[string]bool{})
+	out := Versions{majors: map[string]int{}, implicit: whole, shadowed: shadowed}
 	for address, cs := range declared {
-		majors := admitted(address, cs)
+		majors := Admitted(address, cs)
+		newest := newestMajor(address)
 		switch {
+		case len(majors) == 0 && whole && newest > 0 && AdmitsMajor(cs, newest):
+			out.majors[address] = newest
 		case len(majors) == 0:
-			out[address] = 0
+			out.majors[address] = 0
 		case whole || len(majors) == 1:
-			out[address] = majors[len(majors)-1]
+			out.majors[address] = majors[len(majors)-1]
 		default:
-			out[address] = 0
+			out.majors[address] = 0
 		}
 	}
 	for address, v := range locked {
-		out[address] = int(v.Major)
+		out.majors[address] = int(v.Major)
 		if cs := declared[address]; len(cs) > 0 {
 			if set, ok := admits(cs); !ok || !set.Has(v) {
-				out[address] = 0
+				out.majors[address] = 0
 			}
 		}
 	}
@@ -104,7 +133,7 @@ func FixtureLock(ctx context.Context, fsys vfs.FS, dir string) []byte {
 	}
 	embedded, _ := parseLock(schema.LockFile())
 	declared := map[string][]string{}
-	moduleConstraints(ctx, fsys, dir, declared, map[string]bool{})
+	moduleConstraints(ctx, fsys, dir, declaredBy(declared), map[string]bool{})
 	var b strings.Builder
 	for _, address := range slices.Sorted(maps.Keys(embedded)) {
 		if len(declared[address]) == 0 {
@@ -159,27 +188,22 @@ func parseLock(src []byte) (map[string]versions.Version, bool) {
 	return out, true
 }
 
-// admitted returns the majors of the provider at address that every
+// Admitted returns the majors of the provider at address that every
 // constraint of cs admits, in order, and none when they admit a major newer
 // than the embedded schemas', which the scanner has no facts for, or when a
 // constraint does not parse.
-func admitted(address string, cs []string) []int {
+func Admitted(address string, cs []string) []int {
 	set, ok := admits(cs)
 	if !ok {
 		return nil
 	}
-	// A major is admitted when its first release, a last one or a version the
-	// constraints name is. A newer one is probed past the newest embedded major.
+	// A newer major is probed past the newest embedded one.
 	newest := newestMajor(address)
-	probes := named(cs)
-	for _, m := range []int{newest + 1, lastMinor} {
-		probes = append(probes, versions.MustParseVersion(fmt.Sprintf("%d.0.0", m)),
-			versions.MustParseVersion(fmt.Sprintf("%d.%d.0", m, lastMinor)))
-	}
+	majors := []int{newest + 1, lastMinor}
 	for m := 1; m <= newest; m++ {
-		probes = append(probes, versions.MustParseVersion(fmt.Sprintf("%d.0.0", m)),
-			versions.MustParseVersion(fmt.Sprintf("%d.%d.0", m, lastMinor)))
+		majors = append(majors, m)
 	}
+	probes := probesOf(cs, majors...)
 	seen := map[int]bool{}
 	for _, v := range probes {
 		if !set.Has(v) {
@@ -195,17 +219,34 @@ func admitted(address string, cs []string) []int {
 }
 
 // AdmitsMajor reports whether every constraint of cs admits a release of
-// major, as Terraform reads provider constraints: its first, a last one or a
-// version they name. No constraint admits every release; one that does not
-// parse admits none.
+// major, as Terraform reads provider constraints (probesOf). No constraint
+// admits every release; one that does not parse admits none.
 func AdmitsMajor(cs []string, major int) bool {
 	set, ok := admits(cs)
 	if !ok {
 		return false
 	}
-	probes := append(named(cs), versions.MustParseVersion(fmt.Sprintf("%d.0.0", major)),
-		versions.MustParseVersion(fmt.Sprintf("%d.%d.0", major, lastMinor)))
+	probes := probesOf(cs, major)
 	return slices.ContainsFunc(probes, func(v versions.Version) bool { return int(v.Major) == major && set.Has(v) })
+}
+
+// probesOf returns the versions that tell which releases of each of majors
+// the constraints cs admit: the first and a last release of each major, and
+// each version cs names with its next patch and next minor. The releases a
+// set of constraints admits are runs bounded by the versions they name, so
+// each run that is not empty holds one of them: a run starts at a named
+// version, the patch after one it excludes, or the first release of a major.
+func probesOf(cs []string, majors ...int) []versions.Version {
+	var out []versions.Version
+	for _, v := range named(cs) {
+		out = append(out, v,
+			versions.Version{Major: v.Major, Minor: v.Minor, Patch: v.Patch + 1},
+			versions.Version{Major: v.Major, Minor: v.Minor + 1})
+	}
+	for _, m := range majors {
+		out = append(out, versions.Version{Major: uint64(m)}, versions.Version{Major: uint64(m), Minor: lastMinor})
+	}
+	return out
 }
 
 // admits returns the versions that every constraint of cs admits, as Terraform
@@ -222,12 +263,46 @@ func admits(cs []string) (versions.Set, bool) {
 	return set, true
 }
 
-// moduleConstraints adds the constraints of the module in dir and of the
-// modules it calls to constraints, by provider address, and reports whether
-// it could read each module call and Terraform accepts each module. seen
-// holds the directories read already. It reads what each directory says of
-// its providers through the module cache of ctx, when it has one (WithModules).
-func moduleConstraints(ctx context.Context, fsys vfs.FS, dir string, declared map[string][]string, seen map[string]bool) bool {
+// Requirement is a provider requirement of the module in Dir: an entry of its
+// required_providers, or the version argument of one of its provider blocks,
+// by the provider's local name and address
+// ("registry.terraform.io/hashicorp/aws"), with override files merged as
+// Terraform merges them. Constraint is "" for a provider named with no
+// version.
+type Requirement struct {
+	Dir, Name, Address, Constraint string
+}
+
+// Requirements returns the provider requirements of the module in dir and of
+// the local modules it calls, directly or not, as Select reads them: a module
+// called from a registry or another remote source is not read.
+func Requirements(ctx context.Context, fsys vfs.FS, dir string) []Requirement {
+	var out []Requirement
+	moduleConstraints(ctx, fsys, dir, func(r Requirement) { out = append(out, r) }, map[string]bool{})
+	return out
+}
+
+// declaredBy returns an add for moduleConstraints that gathers the constraints
+// into declared, by provider address: a provider named with no version has an
+// entry with none, since it admits every release.
+func declaredBy(declared map[string][]string) func(Requirement) {
+	return func(r Requirement) {
+		if r.Constraint == "" {
+			if _, ok := declared[r.Address]; !ok {
+				declared[r.Address] = nil
+			}
+			return
+		}
+		declared[r.Address] = append(declared[r.Address], r.Constraint)
+	}
+}
+
+// moduleConstraints gives the requirements of the module in dir and of the
+// modules it calls to add, and reports whether it could read each module call
+// and Terraform accepts each module. seen holds the directories read already.
+// It reads what each directory says of its providers through the module cache
+// of ctx, when it has one (WithModules).
+func moduleConstraints(ctx context.Context, fsys vfs.FS, dir string, add func(Requirement), seen map[string]bool) bool {
 	if seen[dir] {
 		return true
 	}
@@ -242,10 +317,10 @@ func moduleConstraints(ctx context.Context, fsys vfs.FS, dir string, declared ma
 			read = false
 			continue
 		}
-		read = moduleConstraints(ctx, fsys, call.dir, declared, seen) && read
+		read = moduleConstraints(ctx, fsys, call.dir, add, seen) && read
 	}
 	for _, c := range s.constraints {
-		declared[c.address] = append(declared[c.address], c.constraint)
+		add(Requirement{Dir: dir, Name: c.name, Address: c.address, Constraint: c.constraint})
 	}
 	return read
 }
@@ -271,7 +346,7 @@ type moduleCall struct {
 	local bool
 }
 
-type constraint struct{ address, constraint string }
+type constraint struct{ name, address, constraint string }
 
 // summarize reads the summary of the module directory dir.
 func summarize(ctx context.Context, fsys vfs.FS, dir string) *summary {
@@ -281,8 +356,19 @@ func summarize(ctx context.Context, fsys vfs.FS, dir string) *summary {
 	}
 	s := &summary{read: true}
 	m := module{required: map[string]requirement{}, versions: map[providerBlock]string{}}
+	parsed := map[string]*hclsyntax.Body{}
+	if bodies, ok := ctx.Value(bodiesKey{}).(func(dir string) []*hclsyntax.Body); ok {
+		for _, b := range bodies(dir) {
+			parsed[b.SrcRange.Filename] = b
+		}
+	}
 	for _, file := range tfpath.OrderOverrideLast(files, func(f string) string { return f }) {
-		f := parseFile(fsys, file)
+		var f *hcl.File
+		if b, ok := parsed[vfs.Source(fsys, file)]; ok && !tfpath.IsJSONConfig(file) {
+			f = &hcl.File{Body: b}
+		} else {
+			f = parseFile(fsys, file)
+		}
 		if !m.add(f, tfpath.IsOverrideFile(file)) {
 			s.read = false
 		}
@@ -297,7 +383,7 @@ func summarize(ctx context.Context, fsys vfs.FS, dir string) *summary {
 			s.calls = append(s.calls, moduleCall{dir: child, local: local && err == nil})
 		}
 	}
-	m.addTo(func(address, c string) { s.constraints = append(s.constraints, constraint{address, c}) })
+	m.addTo(func(name, address, c string) { s.constraints = append(s.constraints, constraint{name, address, c}) })
 	return s
 }
 
@@ -336,6 +422,17 @@ func summaryOf(ctx context.Context, fsys vfs.FS, dir string) *summary {
 	c.once.Do(func() { c.s = summarize(ctx, fsys, dir) })
 	return c.s
 }
+
+// WithBodies returns ctx with bodies, which gives the bodies of the files of
+// a module directory as an evaluation parses them (tfeval's ParsedBodies):
+// Select reads the native files bodies gives in place of parsing them again.
+// A JSON file, whose body an evaluation converts, is parsed here.
+func WithBodies(ctx context.Context, bodies func(dir string) []*hclsyntax.Body) context.Context {
+	return context.WithValue(ctx, bodiesKey{}, bodies)
+}
+
+// bodiesKey is the key of the bodies of a context (WithBodies).
+type bodiesKey struct{}
 
 // parseFile parses a configuration file, nil when it cannot be read or
 // declares none of the blocks a module's providers are read from (see
@@ -437,16 +534,14 @@ func requiredEntry(a *hcl.Attribute) requirement {
 	return r
 }
 
-// addTo gives the constraints of m to addConstraint, by provider address: a
-// local name required_providers gives no source is the hashicorp provider of
-// that name, and so is a source of a name alone, as "aws". The version
-// argument of a provider block is a constraint too, which Terraform still
-// honors, with a deprecation warning.
-func (m *module) addTo(addConstraint func(address, constraint string)) {
+// addTo gives the constraints of m to addConstraint, by local name and
+// provider address: a local name required_providers gives no source is the
+// hashicorp provider of that name, and so is a source of a name alone, as
+// "aws". The version argument of a provider block is a constraint too, which
+// Terraform still honors, with a deprecation warning. A provider named with
+// no version gives the constraint "".
+func (m *module) addTo(addConstraint func(name, address, constraint string)) {
 	add := func(name, constraint string) {
-		if constraint == "" {
-			return
-		}
 		address := m.required[name].source
 		if address == "" {
 			address = "hashicorp/" + name
@@ -458,7 +553,7 @@ func (m *module) addTo(addConstraint func(address, constraint string)) {
 		case 1:
 			address = registry + address
 		}
-		addConstraint(address, constraint)
+		addConstraint(name, address, constraint)
 	}
 	for name, r := range m.required {
 		add(name, r.version)
