@@ -372,6 +372,11 @@ type QueryContext struct {
 	repoPath string
 	// timing is local to one query evaluation, including all of its render roots.
 	timing *RuleEvaluation
+	// unknown, evalPayload and reevaluate drop the results that depend on a
+	// document holding unknown values (see keepKnownDependents).
+	unknown     *unknownDocuments
+	evalPayload ast.Value
+	reevaluate  ruleReevaluator
 }
 
 var (
@@ -578,6 +583,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		locator:                 locator,
 		repoPath:                c.repoPath,
 		timing:                  &timing,
+		unknown:                 payloads.unknown,
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -1112,6 +1118,8 @@ func (c *Inspector) doRun(ctx context.Context, qCtx *QueryContext) (
 		options = append(options, rego.EvalQueryTracer(cov))
 	}
 
+	qCtx.evalPayload = payload
+	qCtx.reevaluate = reevaluator(qCtx.Ctx, &qCtx.Query.OpaQuery, "result")
 	evalStart := time.Now()
 	results, err := qCtx.Query.OpaQuery.Eval(qCtx.Ctx, options...)
 	evalDuration := time.Since(evalStart)
@@ -1599,6 +1607,7 @@ func (c *Inspector) DecodeQueryResults(
 	if err != nil {
 		return nil, 0, "", err
 	}
+	queryResultItems = qCtx.unknown.keepKnownDependents(ctx, qCtx.evalPayload, queryResultItems, qCtx.reevaluate)
 	if qCtx.discardLineInfoAfterUse {
 		// Group findings by file so each file's line-info tree is built once and
 		// discarded on its last finding (advanceLineInfoFile); without grouping,
@@ -1965,6 +1974,9 @@ type platformPayloads struct {
 	// root when documents of several roots are scanned, so that a rule only
 	// relates documents deployed together; nil otherwise.
 	kubernetesScopes []ast.Value
+	// unknown indexes the documents when some hold unknown values; nil
+	// otherwise.
+	unknown *unknownDocuments
 }
 
 // partitionDocsByPlatform groups parsed documents by their file's platform
@@ -2033,6 +2045,11 @@ func (c *Inspector) buildPlatformPayloads(
 
 	// Read before conversion, which may release the document trees.
 	rootsPerDoc := renderRootsPerDoc(filesMap, allDocs)
+	ids := make([]string, len(allDocs))
+	for i, doc := range allDocs {
+		m, _ := doc.(map[string]interface{})
+		ids[i], _ = m["id"].(string)
+	}
 	terms := make([]*ast.Term, len(allDocs))
 	idxBuilder := newDocIndexBuilder(neededPlatforms)
 	cons := newPayloadHashCons()
@@ -2052,6 +2069,7 @@ func (c *Inspector) buildPlatformPayloads(
 
 	payloads, platformTerms := assemblePlatformPayloads(terms, bucketsPerDoc, unknownDocs, neededPlatforms, needFullPayload)
 	payloads.index = idxBuilder.finish(platformTerms)
+	payloads.unknown = newUnknownDocuments(filesMap, ids, terms)
 	if neededPlatforms[platformKubernetes] {
 		payloads.kubernetesScopes = kubernetesScopes(rootsPerDoc, terms, bucketsPerDoc, unknownDocs)
 	}
