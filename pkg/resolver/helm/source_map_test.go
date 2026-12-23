@@ -8,6 +8,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v3/pkg/chart"
 )
 
 const testChartYAML = "apiVersion: v2\nname: app\nversion: 1.0.0\n"
@@ -84,7 +85,7 @@ func TestSourceMapOfTemplateIncludedByPath(t *testing.T) {
 // document: a finding there has no line rather than a guessed one.
 func TestSourceMapFailsClosed(t *testing.T) {
 	t.Run("output differs from the scanned document", func(t *testing.T) {
-		_, ok := mapDocuments("apiVersion: v1\nkind: Pod\n", nil, nil, []string{"apiVersion: v1\nkind: Service"})
+		_, ok := mapDocuments("apiVersion: v1\nkind: Pod\n", nil, nil, []string{"apiVersion: v1\nkind: Service"}, nil)
 		require.False(t, ok)
 	})
 	t.Run("values hold the marker runes", func(t *testing.T) {
@@ -137,10 +138,38 @@ func TestSourceMapOfChainedIncludes(t *testing.T) {
 	require.Equal(t, 6, findingLine(t, files, "templates/c.yaml", "kind: Secret", "metadata.annotations.checksum"))
 }
 
-// A document another template's markers reached, through an include no
-// string names, is mapped again in a render where only its template is
-// marked; its template's other documents keep their maps.
-func TestSourceMapRetriesUnmappedDocuments(t *testing.T) {
+// A template that calls a named helper is never marked with a template the
+// helper includes, wherever the helper is defined.
+func TestSourceMapOfTemplateTestedThroughHelper(t *testing.T) {
+	pod := "\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n"
+	files := map[string]string{
+		"templates/helpers.tpl": `{{- define "app.hasCM" -}}{{ contains "metadata:\n  name: cm" (include "app/templates/cm.yaml" .) }}{{- end -}}`,
+		"templates/cm.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		"templates/pod.yaml":    `{{- if eq (include "app.hasCM" .) "true" }}` + pod + "{{- else }}" + pod + "{{- end }}\n",
+	}
+	require.Equal(t, 5, findingLine(t, files, "templates/pod.yaml", "kind: Pod", "metadata.name"))
+	require.Equal(t, 4, findingLine(t, files, "templates/cm.yaml", "kind: ConfigMap", "metadata.name"))
+}
+
+// A template still unmapped after a render that marked it with others is
+// rendered again on its own, even when one of them stays unmapped too: X
+// tests Y's output through a value the include graph cannot read, and Y
+// writes a random value.
+func TestSourceMapRetriesTemplateOnItsOwn(t *testing.T) {
+	files := map[string]string{
+		"templates/y.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: y\n---\napiVersion: v1\nkind: Secret\n" +
+			"metadata:\n  name: r\n  annotations:\n    id: {{ tpl .Values.id . | quote }}\n",
+		"templates/x.yaml": `{{- if contains "metadata:\n  name: y" (tpl (.Values.t | b64dec) .) }}` +
+			"\napiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n{{- else }}\napiVersion: v1\nkind: Pod\nmetadata:\n  name: b\n{{- end }}\n",
+		"values.yaml": "id: '{{ uuidv4 }}'\nt: e3sgaW5jbHVkZSAiYXBwL3RlbXBsYXRlcy95LnlhbWwiIC4gfX0=\n",
+	}
+	require.Equal(t, 5, findingLine(t, files, "templates/x.yaml", "kind: Pod", "metadata.name"))
+	require.Equal(t, 4, findingLine(t, files, "templates/y.yaml", "kind: ConfigMap", "metadata.name"))
+}
+
+// A template that includes a name computed from the values is mapped in a
+// render where it alone is marked; each of its documents keeps its map.
+func TestSourceMapOfComputedInclude(t *testing.T) {
 	files := map[string]string{
 		"templates/y.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: y\n",
 		"templates/x.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n---\napiVersion: v1\nkind: Secret\n" +
@@ -152,12 +181,25 @@ func TestSourceMapRetriesUnmappedDocuments(t *testing.T) {
 }
 
 // Documents of one content are mapped only when the marked render wrote as
-// many as the scan has: otherwise which one is which is unknown.
+// many as the scan has, in the same order: otherwise which one is which is
+// unknown.
 func TestSourceMapOfRepeatedDocuments(t *testing.T) {
-	docs, ok := mapDocuments("a: 1\n---\na: 2\n", nil, nil, []string{"a: 2", "a: 2"})
+	docs, ok := mapDocuments("a: 1\n---\na: 2\n", nil, nil, []string{"a: 2", "a: 2"}, nil)
 	require.False(t, ok)
 	require.Empty(t, docs)
-	docs, ok = mapDocuments("a: 1\n---\na: 2\n---\na: 2\n", nil, nil, []string{"a: 1", "a: 2", "a: 2"})
+	docs, ok = mapDocuments("a: 1\n---\na: 2\n---\na: 2\n", nil, nil, []string{"a: 1", "a: 2", "a: 2"}, nil)
+	require.True(t, ok)
+	require.Len(t, docs, 3)
+	// Helm keeps the order of documents of one kind: when it differs, which
+	// of the repeated ones is which is unknown.
+	a, b := "kind: K\nx: a", "kind: K\nx: b"
+	docs, ok = mapDocuments(b+"\n---\n"+a+"\n---\n"+a+"\n", nil, nil, []string{a, a, b}, nil)
+	require.True(t, ok)
+	require.Len(t, docs, 1)
+	require.Equal(t, b, docs[0].content)
+	// Documents of another kind may move.
+	c := "kind: L\nx: c"
+	docs, ok = mapDocuments(c+"\n---\n"+a+"\n---\n"+a+"\n", nil, nil, []string{a, a, c}, nil)
 	require.True(t, ok)
 	require.Len(t, docs, 3)
 }
@@ -168,4 +210,25 @@ func TestCRDSourceMapOfTrimmedLastLine(t *testing.T) {
 	s := &sourceMetadata{original: []byte("apiVersion: v1\nkind: X\nmetadata:\n  name: w   \n")}
 	got := s.crdSourceMap("# Source: app/crds/w.yaml\napiVersion: v1\nkind: X\nmetadata:\n  name: w")
 	require.Equal(t, model.HelmSourceMap{{}, {Line: 1}, {Line: 2}, {Line: 3}, {Line: 4, Col: 2}}, got)
+}
+
+// A template may include what the helpers it calls include, and nothing that
+// only other templates' helpers do: the deployments of two subcharts may be
+// marked with each other's ConfigMap.
+func TestIncludedTemplatesFollowsHelpers(t *testing.T) {
+	sub := func(name string) *chart.Chart {
+		return &chart.Chart{Metadata: &chart.Metadata{Name: name}, Templates: []*chart.File{
+			{Name: "templates/_helpers.tpl", Data: []byte(`{{- define "` + name + `.cm" -}}{{ include (print $.Template.BasePath "/cm.yaml") . | sha256sum }}{{- end -}}`)},
+			{Name: "templates/cm.yaml", Data: []byte("kind: ConfigMap\n")},
+			{Name: "templates/deploy.yaml", Data: []byte(`checksum: {{ include "` + name + `.cm" . }}` + "\n")},
+		}}
+	}
+	root := &chart.Chart{Metadata: &chart.Metadata{Name: "app"}}
+	root.AddDependency(sub("a"), sub("b"))
+	files := renderedTemplates(root)
+	includes := includedTemplates(root, files, nil)
+	deployA, cmA, cmB := files["app/charts/a/templates/deploy.yaml"], files["app/charts/a/templates/cm.yaml"], files["app/charts/b/templates/cm.yaml"]
+	require.Equal(t, map[*chart.File]bool{cmA: true}, includes[deployA])
+	require.Empty(t, includes[cmB])
+	require.Len(t, independentSets([]*chart.File{deployA, files["app/charts/b/templates/deploy.yaml"], cmA, cmB}, includes), 2)
 }

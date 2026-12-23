@@ -15,6 +15,7 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
 	"helm.sh/helm/v3/pkg/releaseutil"
+	"sigs.k8s.io/yaml"
 )
 
 // A source map says which template line wrote each line of a rendered
@@ -26,8 +27,8 @@ import (
 // action computes, but an include of a whole top-level template carries that
 // template's markers into a checksum. A template's map is kept only when its
 // documents, once the markers are stripped, are those of the render that is
-// scanned, byte for byte; otherwise it is rendered again with only the
-// templates still unmapped instrumented, and has no map when that fails too.
+// scanned, byte for byte; otherwise it is rendered again with only its own
+// markers, and has no map when that fails too.
 const (
 	markerOpen  = ''
 	markerClose = ''
@@ -127,42 +128,38 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 	options := chartutil.ReleaseOptions{Name: client.ReleaseName, Namespace: client.Namespace, Revision: 1, IsInstall: true}
 
 	maps := sourceMaps{}
-	includes := includedTemplates(ch, files)
+	includes := includedTemplates(ch, files, vals)
 	keys := mapKeys(files)
 	sort.Strings(keys)
-	var rendered []map[*chart.File]bool
-	// Every template is mapped, then retried while documents of it are
-	// unmapped, as when another template's markers reached them, in renders
-	// that mark no template together with one it may include: their markers
-	// would reach what the include computes.
-	for range 2 {
-		var pending []*chart.File
+	pending := func() []*chart.File {
+		var unmapped []*chart.File
 		for _, key := range keys {
 			if len(unmappedDocuments(want[key], maps[chartSourceKey(key)])) > 0 {
-				pending = append(pending, files[key])
+				unmapped = append(unmapped, files[key])
 			}
 		}
-		for _, marked := range independentSets(pending, includes) {
-			if slices.ContainsFunc(rendered, func(done map[*chart.File]bool) bool { return sameFiles(done, marked) }) {
-				continue
+		return unmapped
+	}
+	// Every template is mapped in renders that mark no template together with
+	// one it may include: their markers would reach what the include
+	// computes. A template with documents still unmapped, as when a template
+	// it includes in a way the graph misses was marked with it, is then
+	// rendered again on its own.
+	var single []*chart.File
+	for _, marked := range independentSets(pending(), includes) {
+		if len(marked) == 1 {
+			for f := range marked {
+				single = append(single, f)
 			}
-			rendered = append(rendered, marked)
-			renderMarked(ch, caps, options, vals, files, marked, written, want, maps)
+		}
+		renderMarked(ch, caps, options, vals, files, marked, written, want, maps)
+	}
+	for _, f := range pending() {
+		if !slices.Contains(single, f) {
+			renderMarked(ch, caps, options, vals, files, map[*chart.File]bool{f: true}, written, want, maps)
 		}
 	}
 	return maps
-}
-
-func sameFiles(a, b map[*chart.File]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for f := range a {
-		if !b[f] {
-			return false
-		}
-	}
-	return true
 }
 
 // independentSets splits files, in order, into sets none of which holds a
@@ -253,8 +250,7 @@ func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartut
 			continue
 		}
 		source := chartSourceKey(key)
-		rest := unmappedDocuments(want[key], maps[source])
-		if docs, ok := mapDocuments(rendered[key], f, markers, rest); ok {
+		if docs, ok := mapDocuments(rendered[key], f, markers, want[key], maps[source]); ok {
 			maps[source] = append(maps[source], docs...)
 		}
 	}
@@ -287,65 +283,6 @@ func renderedTemplates(ch *chart.Chart) map[string]*chart.File {
 	}
 	walk(ch)
 	return files
-}
-
-// quotedName finds the template names a template may include whole, as in
-// include (print $.Template.BasePath "/configmap.yaml") . or
-// include "chart/templates/configmap.yaml" .
-var quotedName = regexp.MustCompile(`"/?([^"\s]+)"`)
-
-// includedTemplates returns, for each template of files, the templates of
-// files it may include whole, directly or through another: those it names in
-// a string, by the name Helm renders them under or by their path below their
-// chart's templates, and those any partial of ch names, as it may call it.
-func includedTemplates(ch *chart.Chart, files map[string]*chart.File) map[*chart.File]map[*chart.File]bool {
-	direct := map[*chart.File]map[*chart.File]bool{}
-	fromPartials := map[*chart.File]bool{}
-	var walk func(c *chart.Chart)
-	walk = func(c *chart.Chart) {
-		for _, dep := range c.Dependencies() {
-			walk(dep)
-		}
-		base := path.Join(c.ChartFullPath(), "templates")
-		for _, t := range c.Templates {
-			if t == nil {
-				continue
-			}
-			named := fromPartials
-			if _, rendered := files[path.Join(c.ChartFullPath(), t.Name)]; rendered {
-				named = map[*chart.File]bool{}
-				direct[t] = named
-			}
-			for _, m := range quotedName.FindAllSubmatch(t.Data, -1) {
-				name := string(m[1])
-				for _, candidate := range []string{name, path.Join(base, name)} {
-					if target, ok := files[candidate]; ok && target != t {
-						named[target] = true
-					}
-				}
-			}
-		}
-	}
-	walk(ch)
-	included := map[*chart.File]map[*chart.File]bool{}
-	for f := range direct {
-		reach := map[*chart.File]bool{}
-		next := []*chart.File{f}
-		for len(next) > 0 {
-			g := next[len(next)-1]
-			next = next[:len(next)-1]
-			for _, set := range []map[*chart.File]bool{direct[g], fromPartials} {
-				for h := range set {
-					if h != f && !reach[h] {
-						reach[h] = true
-						next = append(next, h)
-					}
-				}
-			}
-		}
-		included[f] = reach
-	}
-	return included
 }
 
 // releaseDocuments returns the documents of each template in manifest, by the
@@ -535,11 +472,12 @@ func isTemplateSpace(c byte) bool {
 }
 
 // mapDocuments strips the markers from a template's instrumented output and
-// returns, with their maps, those of its documents that are in want: the
-// ones it rendered as it did unmarked. Only the markers
-// written in file count: the output of another top-level template it
-// includes comes from the include.
-func mapDocuments(output string, file *chart.File, markers []marker, want []string) ([]mappedDocument, bool) {
+// returns, with their maps, those of its documents that are in want, the
+// template's documents in the render scanned, and not in mapped: the ones it
+// rendered as it did unmarked. Only the markers written in file count: the
+// output of another top-level template it includes comes from the include.
+func mapDocuments(output string, file *chart.File, markers []marker, want []string,
+	mapped []mappedDocument) ([]mappedDocument, bool) {
 	stripped, at, ok := stripMarkers(output, file, markers)
 	if !ok {
 		return nil, false
@@ -558,22 +496,56 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 	// A scanned document is mapped when the marked render wrote it unchanged;
 	// one it wrote otherwise, such as with another random value, is not. The
 	// documents of one content are mapped, in order, only when the render
-	// wrote as many as the scan has: otherwise which is which is unknown.
+	// wrote as many as the scan has, and, when there are several, the
+	// documents of their kind in the same order: Helm sorts the documents of
+	// a release by kind only, so otherwise which is which is unknown.
 	wanted := map[string]int{}
 	for _, w := range want {
 		wanted[w]++
 	}
 	written := map[string]int{}
+	contents := make([]string, 0, len(docs))
 	for _, d := range docs {
 		written[d.content]++
+		contents = append(contents, d.content)
 	}
-	var mapped []mappedDocument
+	done := map[string]bool{}
+	for _, d := range mapped {
+		done[d.content] = true
+	}
+	var added []mappedDocument
 	for _, d := range docs {
-		if wanted[d.content] > 0 && wanted[d.content] == written[d.content] {
-			mapped = append(mapped, d)
+		n := wanted[d.content]
+		if n == 0 || n != written[d.content] || done[d.content] {
+			continue
+		}
+		if n > 1 && !slices.Equal(ofKind(contents, documentKind(d.content)), ofKind(want, documentKind(d.content))) {
+			continue
+		}
+		added = append(added, d)
+	}
+	return added, len(added) > 0
+}
+
+// documentKind returns the kind of a rendered document as Helm reads it to
+// sort a release.
+func documentKind(content string) string {
+	var head releaseutil.SimpleHead
+	if err := yaml.Unmarshal([]byte(content), &head); err != nil {
+		return ""
+	}
+	return head.Kind
+}
+
+// ofKind returns the documents of docs whose kind is kind, in order.
+func ofKind(docs []string, kind string) []string {
+	var same []string
+	for _, d := range docs {
+		if documentKind(d) == kind {
+			same = append(same, d)
 		}
 	}
-	return mapped, len(mapped) > 0
+	return same
 }
 
 // placedMarker is a marker left in stripped output: its offset there and its
