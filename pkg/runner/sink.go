@@ -208,8 +208,9 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	shareable := shareableParse(&documents)
 	var sharedDocs []model.Document
 
+	skipTestHooks := skipsTestHooks(unrendered, *content)
 	for docIdx := range documents.Docs {
-		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, shareable,
+		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, skipTestHooks, shareable,
 			c.IsMinified, maxResolverDepth, *content, fileCommands); doc != nil {
 			sharedDocs = append(sharedDocs, doc)
 		}
@@ -239,14 +240,14 @@ func (s *Service) sinkDocument(
 	documents *iacparser.ParsedDocument,
 	docIdx int,
 	unrendered *model.UnrenderedChart,
-	shareable, isMinified bool,
+	skipTestHooks, shareable, isMinified bool,
 	maxResolverDepth int,
 	content []byte,
 	fileCommands model.CommentsCommands,
 ) model.Document {
 	contextLogger := logger.FromContext(ctx)
 	document := documents.Docs[docIdx]
-	if unrendered != nil && testOnlyHook(document, content) {
+	if skipTestHooks && testOnlyHook(document) {
 		return nil
 	}
 
@@ -336,8 +337,9 @@ func (s *Service) sinkSharedParse(
 	content []byte,
 ) error {
 	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
+	skipTestHooks := skipsTestHooks(unrendered, content)
 	for docIdx, sharedDoc := range shared.docs {
-		if unrendered != nil && testOnlyHook(sharedDoc, content) {
+		if skipTestHooks && testOnlyHook(sharedDoc) {
 			continue
 		}
 		docKey := s.documentKey(filename, shared.kind, docIdx)
@@ -382,14 +384,17 @@ func (s *Service) sinkSharedParse(
 // controlAction matches a template action that can leave text out of a render.
 var controlAction = regexp.MustCompile(`\{\{-?\s*(if|else|with|range|end|block)\b`)
 
-// testOnlyHook reports a raw template document of a chart that failed to
-// render that a render would have left out: a hook run only by `helm test`.
-// In a template with conditions the annotation may not be rendered, so the
-// document is kept.
-func testOnlyHook(document model.Document, template []byte) bool {
-	if controlAction.Match(template) {
-		return false
-	}
+// skipsTestHooks reports whether a raw template's documents are checked for
+// test-only hooks, once per file: the template belongs to a chart that failed
+// to render and has no condition that could leave the annotation out of a
+// render.
+func skipsTestHooks(unrendered *model.UnrenderedChart, template []byte) bool {
+	return unrendered != nil && !controlAction.Match(template)
+}
+
+// testOnlyHook reports a raw template document that a render would have left
+// out: a hook run only by `helm test`.
+func testOnlyHook(document model.Document) bool {
 	metadata, _ := document["metadata"].(map[string]interface{})
 	annotations, _ := metadata["annotations"].(map[string]interface{})
 	value, ok := annotations[release.HookAnnotation].(string)

@@ -122,14 +122,20 @@ func renderedDocuments(splits []splitManifest) map[string][]int {
 	return rendered
 }
 
-// renderedIn returns the splits holding documents, when each is rendered.
+// renderedIn returns the splits holding documents, when each is rendered. A
+// document repeated in the file adds its splits once.
 func renderedIn(documents []string, rendered map[string][]int) ([]int, bool) {
 	var by []int
+	seen := make(map[string]struct{}, len(documents))
 	for _, doc := range documents {
+		if _, ok := seen[doc]; ok {
+			continue
+		}
 		splits, ok := rendered[doc]
 		if !ok {
 			return nil, false
 		}
+		seen[doc] = struct{}{}
 		by = append(by, splits...)
 	}
 	return by, true
