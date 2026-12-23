@@ -477,11 +477,14 @@ func (g *generatorEntries) provesEntry(genKind string, entry *types.GeneratorArg
 }
 
 // provesObject reports whether no generator entry merges into or replaces an
-// object of kind first named name. Kustomize merges an entry into the object
-// that has, or had, the entry's name: one named after name by affixes
-// contains it.
+// object of kind named name, first or as rendered. Kustomize merges an entry
+// into the object that has, or had, the entry's name, and the result keeps
+// the merged object's name: an affix or a hash makes one of the two names
+// contain the other.
 func (g *generatorEntries) provesObject(kind, name string) bool {
-	return !slices.ContainsFunc(g.merging[kind], func(m string) bool { return strings.Contains(m, name) })
+	return !slices.ContainsFunc(g.merging[kind], func(m string) bool {
+		return strings.Contains(m, name) || strings.Contains(name, m)
+	})
 }
 
 // identitySafe are the kustomization fields that cannot change an object's

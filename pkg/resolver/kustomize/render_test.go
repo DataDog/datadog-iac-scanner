@@ -1873,7 +1873,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	}
 	dir = writeTree(t, map[string]string{
 		"top/kustomization.yaml": "resources:\n  - ../o\nconfigMapGenerator:\n  - name: gen\n    behavior: merge\n    literals:\n      - C=d\n",
-		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n",
+		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: web\n    literals:\n      - A=b\n",
 	})
 	r0 := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"), nil)
@@ -1888,13 +1888,19 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	for _, d := range res.Documents {
 		entries[hashSuffix.ReplaceAllString(d.Kustomize.RenderedName, "")] = d.Kustomize.Generator.Name
 	}
-	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "gen-x"}) {
+	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "web": "web"}) {
 		t.Fatalf("only the entry nothing merges into answers apart: %v", entries)
 	}
 	var affixed generatorEntries
 	affixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("x", "", false), gen("dev-x", "merge", false)}})
 	if affixed.provesEntry(configMapGeneratorID, &types.GeneratorArgs{Name: "x"}) {
 		t.Fatal("an entry a merge may reach under an affix proved apart")
+	}
+	var base generatorEntries
+	base.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("settings", "replace", false)}})
+	if base.provesEntry(configMapGeneratorID, &types.GeneratorArgs{Name: "dev-settings"}) ||
+		base.provesObject("ConfigMap", "settings-mb2td97bhm") {
+		t.Fatal("an object a merge reached before an affix or a hash proved apart")
 	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
