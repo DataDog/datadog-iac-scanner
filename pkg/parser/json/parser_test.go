@@ -212,3 +212,12 @@ func TestParser_mayResolve(t *testing.T) {
 	require.NotEmpty(t, files)
 	require.Contains(t, string(resolved), "RefMetadata")
 }
+
+func TestParser_SkipPlansLazy(t *testing.T) {
+	plan := []byte(`{"format_version": "1.0", "planned_values": {"root_module": {}}, "configuration": {}}`)
+	p := &Parser{SkipPlans: true}
+	_, ok := p.ParseUnannotated(plan, "plan.json")
+	require.False(t, ok)
+	_, ok = p.ParseLineInfoSection(plan, "plan.json", lazyLineInfoSections[0])
+	require.False(t, ok)
+}

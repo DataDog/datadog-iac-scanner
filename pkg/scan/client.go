@@ -89,6 +89,8 @@ type Parameters struct {
 	FlagEvaluator           featureflags.FlagEvaluator
 	Config                  config.IacConfig
 	ShouldScanTfPlans       bool
+	// CloudFormationJSON says which JSON files are read as CloudFormation templates.
+	CloudFormationJSON model.CloudFormationJSON
 	// ShouldScanTerragrunt makes terragrunt.hcl units part of the Terraform scan.
 	ShouldScanTerragrunt bool
 	UseRulesCache        bool

@@ -1377,3 +1377,40 @@ func TestAnalyze_GitIgnoredCoversUnwalkedPaths(t *testing.T) {
 
 	require.Nil(t, analyze(true).GitIgnored)
 }
+
+func TestAnalyze_CloudFormationJSON(t *testing.T) {
+	dir := t.TempDir()
+	staged := filepath.Join(dir, "staged")
+	require.NoError(t, os.MkdirAll(staged, 0o700))
+	template := []byte(`{"AWSTemplateFormatVersion":"2010-09-09","Resources":{"B":{"Type":"AWS::S3::Bucket"}}}`)
+	repoTemplate := filepath.Join(dir, "template.json")
+	stagedTemplate := filepath.Join(staged, "Stack.template.json")
+	require.NoError(t, os.WriteFile(repoTemplate, template, 0o600))
+	require.NoError(t, os.WriteFile(stagedTemplate, template, 0o600))
+	withPlanDir := model.WithPlanDir(context.Background(), model.NewPlanDir(dir, staged))
+
+	cases := map[string]struct {
+		ctx  context.Context
+		want []string
+	}{
+		"not read by default": {ctx: withPlanDir},
+		"repository templates": {
+			ctx:  model.WithCloudFormationJSON(withPlanDir, model.CloudFormationJSON{Repository: true}),
+			want: []string{filepath.ToSlash(repoTemplate), filepath.ToSlash(stagedTemplate)},
+		},
+		"assembly templates only in the plan directory": {
+			ctx:  model.WithCloudFormationJSON(withPlanDir, model.CloudFormationJSON{Assemblies: true}),
+			want: []string{filepath.ToSlash(stagedTemplate)},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := Analyze(tc.ctx, &Analyzer{RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: -1})
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, got.Inventory)
+			for _, p := range tc.want {
+				require.Equal(t, platforms.CloudFormation, got.FilePlatform[p])
+			}
+		})
+	}
+}

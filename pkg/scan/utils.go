@@ -119,7 +119,8 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 // planExtension is the extension of the Terraform plans the plan pass looks for.
 const planExtension = ".json"
 
-// analyzePlanDir analyzes the Terraform plans under --plan-dir that main left out: no path
+// analyzePlanDir analyzes the Terraform plans, and the CDK assembly templates when the scan reads
+// them, under --plan-dir that main left out: no path
 // filter or .gitignore drops them. Files main lists and the scan's own outputs are skipped.
 // exempt also holds the plans main lists there, which the file provider may still match by
 // another spelling.
@@ -131,9 +132,7 @@ func (c *Client) analyzePlanDir(
 		return model.AnalyzedPaths{}, nil, nil
 	}
 	outputs := sameFileSet(c.outputPaths())
-	isPlan := func(path, platform string) bool {
-		return platform == platforms.Terraform && utils.ExtensionFromPath(path) == planExtension
-	}
+	isPlan := planDirFile(model.CloudFormationJSONFromContext(ctx).Assemblies)
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, r := range roots {
 		rootSet[model.PathKey(r)] = struct{}{}
@@ -168,16 +167,26 @@ func (c *Client) analyzePlanDir(
 		if !isPlan(p, plan.FilePlatform[p]) {
 			continue
 		}
+		platform := plan.FilePlatform[p]
 		plans.Inventory = append(plans.Inventory, p)
-		plans.FilePlatform[p] = platforms.Terraform
+		plans.FilePlatform[p] = platform
 		if content, ok := plan.ContentCache[p]; ok {
 			plans.ContentCache[p] = content
 		}
-	}
-	if len(plans.Inventory) > 0 {
-		plans.Types = []string{platforms.Terraform}
+		if !slices.Contains(plans.Types, platform) {
+			plans.Types = append(plans.Types, platform)
+		}
 	}
 	return plans, append(exempt, plans.Inventory...), nil
+}
+
+// planDirFile reports whether a file of the plan directory is scanned: a Terraform plan, or with
+// assemblies read, the CloudFormation template of a CDK assembly staged there.
+func planDirFile(assemblies bool) func(path, platform string) bool {
+	return func(path, platform string) bool {
+		return utils.ExtensionFromPath(path) == planExtension &&
+			(platform == platforms.Terraform || assemblies && platform == platforms.CloudFormation)
+	}
 }
 
 // withinAny reports whether the slash path p is one of roots, keyed by model.PathKey, or lies below one.
@@ -216,8 +225,10 @@ func mergePlanDirPaths(main, plan *model.AnalyzedPaths) {
 	if len(plan.Inventory) == 0 {
 		return
 	}
-	if !slices.Contains(main.Types, platforms.Terraform) {
-		main.Types = append(main.Types, platforms.Terraform)
+	for _, platform := range plan.Types {
+		if !slices.Contains(main.Types, platform) {
+			main.Types = append(main.Types, platform)
+		}
 	}
 	main.Inventory = append(main.Inventory, plan.Inventory...)
 	main.FilePlatform = mergeMap(main.FilePlatform, plan.FilePlatform)

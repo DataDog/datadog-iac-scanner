@@ -851,13 +851,24 @@ func classifyByContent(ctx context.Context, fsys vfs.FS, path string, content []
 
 	endReturnType := checkReturnType(ctx, fsys, path, returnType, ext, content, typesFlag, hc, scanFiles)
 
-	// Only process JSON files if they are Terraform plans
-	// This will be the case until other platforms support json scanning
-	if ext == json && (endReturnType != "terraform" || returnType == cdkTf) {
+	if ext == json && !scansJSON(ctx, path, returnType, endReturnType) {
 		return ""
 	}
 
 	return endReturnType
+}
+
+// scansJSON reports whether a JSON file classified as endReturnType is scanned: Terraform plans
+// are, and CloudFormation templates where the scan reads them (see model.CloudFormationJSON).
+func scansJSON(ctx context.Context, path, returnType, endReturnType string) bool {
+	switch endReturnType {
+	case terraform:
+		return returnType != cdkTf
+	case platforms.CloudFormation:
+		return model.AllowsCloudFormationJSON(ctx, path)
+	default:
+		return false
+	}
 }
 
 func matchesType(key string, content []byte) bool {

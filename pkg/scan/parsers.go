@@ -27,10 +27,13 @@ import (
 
 // ParserOptions configures the default set of platform parsers.
 type ParserOptions struct {
-	FS          vfs.FS
-	SCIInfo     model.SCIInfo
+	FS      vfs.FS
+	SCIInfo model.SCIInfo
+	// IncludeJSON reads Terraform plans.
 	IncludeJSON bool
-	Types       []string
+	// CloudFormationJSON reads CloudFormation JSON templates.
+	CloudFormationJSON bool
+	Types              []string
 	// Terragrunt makes the Terraform parser accept terragrunt.hcl units.
 	Terragrunt bool
 	// Registry receives the HCL block addresses that plan findings map to. Nil
@@ -60,8 +63,8 @@ func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Pa
 		Add(&ansibleConfigParser.Parser{}).
 		Add(&ansibleHostsParser.Parser{})
 
-	if opts.IncludeJSON {
-		b.Add(&jsonParser.Parser{FS: opts.FS})
+	if opts.IncludeJSON || opts.CloudFormationJSON {
+		b.Add(&jsonParser.Parser{FS: opts.FS, SkipPlans: !opts.IncludeJSON})
 	}
 
 	return b.Build(opts.Types)
