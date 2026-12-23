@@ -379,8 +379,11 @@ func (s *sourceMetadata) crdSourceMap(split string) model.HelmSourceMap {
 		return nil
 	}
 	original := strings.Split(string(s.original), "\n")
+	// Helm trims the whitespace that ends the document.
 	for at := s.crdLine; at+last-first <= len(original); at++ {
-		if !slices.Equal(original[at:at+last-first], lines[first:last]) {
+		end := at + last - first - 1
+		suffix, ok := strings.CutPrefix(original[end], lines[last-1])
+		if !ok || strings.TrimSpace(suffix) != "" || !slices.Equal(original[at:end], lines[first:last-1]) {
 			continue
 		}
 		sourceMap := make(model.HelmSourceMap, len(lines))

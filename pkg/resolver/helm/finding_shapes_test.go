@@ -28,6 +28,13 @@ func helmFileMetadata(f *model.ResolvedHelm) *model.FileMetadata {
 // searchKey in the document of template that contains doc.
 func findingLine(t *testing.T, files map[string]string, template, doc, searchKey string) int {
 	t.Helper()
+	return findingLocation(t, files, template, doc, searchKey).Line
+}
+
+// findingLocation renders files and returns what the detector reports for
+// searchKey in the document of template that contains doc.
+func findingLocation(t *testing.T, files map[string]string, template, doc, searchKey string) model.VulnerabilityLines {
+	t.Helper()
 	var found *model.ResolvedHelm
 	for _, f := range findAllResolvedBySuffix(t, renderChart(t, files), template) {
 		if strings.Contains(string(f.Content), doc) {
@@ -42,7 +49,7 @@ func findingLine(t *testing.T, files map[string]string, template, doc, searchKey
 	require.NoError(t, err)
 	require.Len(t, docs, 1)
 	file.LineInfoDocument = docs[0]
-	return detector.NewDetectLine(1).DetectLine(context.Background(), file, searchKey).Line
+	return detector.NewDetectLine(1).DetectLine(context.Background(), file, searchKey)
 }
 
 func shapeLines(lines ...string) string { return strings.Join(lines, "\n") + "\n" }

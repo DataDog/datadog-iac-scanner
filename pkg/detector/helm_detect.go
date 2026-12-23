@@ -16,7 +16,10 @@ import (
 // as a value or an include. A line the map does not know, or a document with
 // no map, is not located: no line is reported rather than a guessed one.
 func (d *DetectLine) detectHelmKey(ctx context.Context, file *model.FileMetadata, searchKey string) model.VulnerabilityLines {
-	undetected := model.VulnerabilityLines{Line: undetectedVulnerabilityLine, VulnLines: &[]model.CodeLine{}, ResolvedFile: file.FilePath}
+	// The file-level fallback such a finding gets is no line of the template:
+	// an ignore comment there does not concern it.
+	undetected := model.VulnerabilityLines{Line: undetectedVulnerabilityLine, VulnLines: &[]model.CodeLine{},
+		ResolvedFile: file.FilePath, SkipInlineSuppression: true}
 	a := file.HelmAttribution
 	if a == nil || a.SourceMap == nil {
 		return undetected

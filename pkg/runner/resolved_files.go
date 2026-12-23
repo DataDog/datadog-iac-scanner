@@ -472,12 +472,17 @@ type helmRenderSet map[string]struct{}
 // Rendering a dependency on its own and through another chart can produce the
 // same document with different source headers. Deduplication ignores those
 // differences. A parent that renders different content by overriding the
-// dependency's values produces a separate document.
-func (s helmRenderSet) add(rfile *model.ResolvedHelm) bool {
+// dependency's values produces a separate document. Identical documents of
+// one template in one render, such as those of a range, are told apart by
+// their rank among them, in the order Helm wrote them, which each render
+// keeps; whether a render verified its source map does not count.
+// occurrences counts the documents of the render rfile is part of.
+func (s helmRenderSet) add(rfile *model.ResolvedHelm, occurrences map[string]int) bool {
 	sum := sha256.Sum256(withoutHelmSourceHeader(rfile.Content))
-	first := rfile.SourceMap.First()
-	key := fmt.Sprintf("%s\x00%s\x00%d:%d\x00%x", rfile.Reported.PathOr(rfile.FileName), rfile.FileName,
-		first.Line, first.Col, sum)
+	document := fmt.Sprintf("%s\x00%s\x00%x", rfile.Reported.PathOr(rfile.FileName), rfile.FileName, sum)
+	rank := occurrences[document]
+	occurrences[document]++
+	key := fmt.Sprintf("%s\x00%d", document, rank)
 	if _, seen := s[key]; seen {
 		return false
 	}

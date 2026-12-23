@@ -92,6 +92,39 @@ func TestSourceMapFailsClosed(t *testing.T) {
 			"templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  k: {{ .Values.k }}\n",
 			"values.yaml":       "k: a\ue000b\n",
 		}
-		require.Equal(t, -1, findingLine(t, files, "templates/cm.yaml", "kind: ConfigMap", "data.k"))
+		got := findingLocation(t, files, "templates/cm.yaml", "kind: ConfigMap", "data.k")
+		require.Equal(t, -1, got.Line)
+		// Its file-level fallback is no line of the template to ignore.
+		require.True(t, got.SkipInlineSuppression)
 	})
+	t.Run("one document of a template renders differently", func(t *testing.T) {
+		files := map[string]string{
+			"templates/two.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n---\napiVersion: v1\nkind: ConfigMap\n" +
+				"metadata:\n  name: c\n  annotations:\n    id: {{ tpl .Values.id . | quote }}\n",
+			"values.yaml": "id: '{{ uuidv4 }}'\n",
+		}
+		require.Equal(t, 4, findingLine(t, files, "templates/two.yaml", "kind: Pod", "metadata.name"))
+		require.Equal(t, -1, findingLine(t, files, "templates/two.yaml", "kind: ConfigMap", "metadata.name"))
+	})
+}
+
+// A template another one includes by its name may have its output tested: it
+// is mapped in a render where it alone is marked, so the test takes the branch
+// Helm takes.
+func TestSourceMapOfTemplateWhoseOutputIsTested(t *testing.T) {
+	files := map[string]string{
+		"templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		"templates/pod.yaml": `{{- if contains "metadata:\n  name: cm" (include "app/templates/cm.yaml" .) }}` +
+			"\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n{{- else }}\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n{{- end }}\n",
+	}
+	require.Equal(t, 5, findingLine(t, files, "templates/pod.yaml", "kind: Pod", "metadata.name"))
+	require.Equal(t, 4, findingLine(t, files, "templates/cm.yaml", "kind: ConfigMap", "metadata.name"))
+}
+
+// Helm trims the whitespace that ends a CRD document: its last line still
+// maps to the file's.
+func TestCRDSourceMapOfTrimmedLastLine(t *testing.T) {
+	s := &sourceMetadata{original: []byte("apiVersion: v1\nkind: X\nmetadata:\n  name: w   \n")}
+	got := s.crdSourceMap("# Source: app/crds/w.yaml\napiVersion: v1\nkind: X\nmetadata:\n  name: w")
+	require.Equal(t, model.HelmSourceMap{{}, {Line: 1}, {Line: 2}, {Line: 3}, {Line: 4, Col: 2}}, got)
 }

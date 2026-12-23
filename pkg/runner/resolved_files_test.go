@@ -776,3 +776,22 @@ func yamlParserOf(t *testing.T) *parser.Parser {
 	require.NotEmpty(t, parsers)
 	return parsers[0]
 }
+
+// A document a dependency renders on its own and through its parent is kept
+// once, whether or not either render verified its source map, while identical
+// documents of one template in one render are all kept.
+func TestHelmRenderSetKeepsEachOccurrenceOnce(t *testing.T) {
+	doc := func(header string, sourceMap model.HelmSourceMap) *model.ResolvedHelm {
+		return &model.ResolvedHelm{FileName: "dep/templates/cm.yaml", SourceMap: sourceMap,
+			Content: []byte("\n# Source: " + header + "\napiVersion: v1\nkind: ConfigMap\n")}
+	}
+	mapped := model.HelmSourceMap{{}, {}, {Line: 1}, {Line: 2}}
+	seen := helmRenderSet{}
+	parent := map[string]int{}
+	require.True(t, seen.add(doc("parent/charts/dep/templates/cm.yaml", nil), parent))
+	require.True(t, seen.add(doc("parent/charts/dep/templates/cm.yaml", nil), parent))
+	own := map[string]int{}
+	require.False(t, seen.add(doc("dep/templates/cm.yaml", mapped), own))
+	require.False(t, seen.add(doc("dep/templates/cm.yaml", mapped), own))
+	require.True(t, seen.add(doc("dep/templates/cm.yaml", mapped), own))
+}

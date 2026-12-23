@@ -136,7 +136,7 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 		}
 		return set
 	}
-	first := unmapped(includedTemplates(files))
+	first := unmapped(includedTemplates(ch, files))
 	renderMarked(ch, caps, options, vals, files, first, written, want, maps)
 	if second := unmapped(nil); len(second) > 0 && !sameFiles(first, second) {
 		renderMarked(ch, caps, options, vals, files, second, written, want, maps)
@@ -236,32 +236,40 @@ func renderedTemplates(ch *chart.Chart) map[string]*chart.File {
 	return files
 }
 
-// basePathInclude finds the templates a template includes as a whole, as in
-// include (print $.Template.BasePath "/configmap.yaml") . | sha256sum.
-var (
-	basePathInclude = regexp.MustCompile(`\.Template\.BasePath\b`)
-	quotedName      = regexp.MustCompile(`"/?([^"\s]+)"`)
-)
+// quotedName finds the template names a template may include whole, as in
+// include (print $.Template.BasePath "/configmap.yaml") . or
+// include "chart/templates/configmap.yaml" .
+var quotedName = regexp.MustCompile(`"/?([^"\s]+)"`)
 
-// includedTemplates returns the templates another one of the same chart may
-// include whole. Their markers would reach what the include computes, so they
-// are first mapped with the other templates unmarked.
-func includedTemplates(files map[string]*chart.File) map[*chart.File]bool {
+// includedTemplates returns the templates of ch that a template, partials
+// included, names in a string: by the name Helm renders it under, or by its
+// path below its chart's templates. An include of one may test its output,
+// which its markers would change, so these are first mapped with the other
+// templates unmarked.
+func includedTemplates(ch *chart.Chart, files map[string]*chart.File) map[*chart.File]bool {
 	included := map[*chart.File]bool{}
-	for key, f := range files {
-		if !basePathInclude.Match(f.Data) {
-			continue
+	var walk func(c *chart.Chart)
+	walk = func(c *chart.Chart) {
+		for _, dep := range c.Dependencies() {
+			walk(dep)
 		}
-		base := path.Dir(key)
-		for path.Base(base) != "templates" && base != "." && base != "/" {
-			base = path.Dir(base)
-		}
-		for _, m := range quotedName.FindAllSubmatch(f.Data, -1) {
-			if target, ok := files[path.Join(base, string(m[1]))]; ok {
-				included[target] = true
+		base := path.Join(c.ChartFullPath(), "templates")
+		for _, t := range c.Templates {
+			if t == nil {
+				continue
+			}
+			for _, m := range quotedName.FindAllSubmatch(t.Data, -1) {
+				name := string(m[1])
+				if target, ok := files[name]; ok {
+					included[target] = true
+				}
+				if target, ok := files[path.Join(base, name)]; ok {
+					included[target] = true
+				}
 			}
 		}
 	}
+	walk(ch)
 	return included
 }
 
@@ -452,8 +460,8 @@ func isTemplateSpace(c byte) bool {
 }
 
 // mapDocuments strips the markers from a template's instrumented output and
-// returns its documents with their maps, when those documents include every
-// one in want: the template rendered as it did unmarked. Only the markers
+// returns, with their maps, those of its documents that are in want: the
+// ones it rendered as it did unmarked. Only the markers
 // written in file count: the output of another top-level template it
 // includes comes from the include.
 func mapDocuments(output string, file *chart.File, markers []marker, want []string) ([]mappedDocument, bool) {
@@ -472,21 +480,20 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 			origins: lineOrigins(p, at),
 		})
 	}
-	// Every scanned document must be one of these, each claimed once.
+	// A scanned document is mapped when the marked render wrote it unchanged;
+	// one it wrote otherwise, such as with another random value, is not.
 	claimed := make([]bool, len(docs))
+	var mapped []mappedDocument
 	for _, w := range want {
-		found := false
 		for i := range docs {
 			if !claimed[i] && docs[i].content == w {
-				claimed[i], found = true, true
+				claimed[i] = true
+				mapped = append(mapped, docs[i])
 				break
 			}
 		}
-		if !found {
-			return nil, false
-		}
 	}
-	return docs, true
+	return mapped, len(mapped) > 0
 }
 
 // placedMarker is a marker left in stripped output: its offset there and its
