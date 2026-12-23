@@ -1,0 +1,456 @@
+/*
+ * Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2.0 License.
+ *
+ * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2026 Datadog, Inc.
+ */
+package cdk
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
+)
+
+// DefaultInstallTimeout bounds one install.
+const DefaultInstallTimeout = 10 * time.Minute
+
+const (
+	nodeModules  = "node_modules"
+	packageFile  = "package.json"
+	npmrcFile    = ".npmrc"
+	requirements = "requirements.txt"
+
+	registryKey = "registry"
+	// flagC is the -c option of sh, and of requirement files (--constraint).
+	flagC           = "-c"
+	installCmd      = "install"
+	isolatedFlag    = "-I"
+	moduleFlag      = "-m"
+	venvModule      = "venv"
+	requirementFlag = "-r"
+)
+
+// npmLockfiles are the lockfiles npm ci installs from.
+var npmLockfiles = []string{"package-lock.json", "npm-shrinkwrap.json"}
+
+// otherLockfiles mark the root of a project another package manager installs:
+// npm installs it from its package.json.
+var otherLockfiles = []string{"yarn.lock", "pnpm-lock.yaml"}
+
+// pythonManifests declare Python dependencies in a way only running code or
+// another tool can install.
+var pythonManifests = []string{"pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "poetry.lock"}
+
+// npmrcKeys are the .npmrc settings that change how packages resolve, never
+// what runs or where it is written. Any other setting, such as git, script-shell
+// or a registry credential, makes the project unsupported.
+var npmrcKeys = map[string]bool{
+	registryKey: true, "save-exact": true, "save-prefix": true, "engine-strict": true,
+	"legacy-peer-deps": true, "strict-peer-deps": true, "auto-install-peers": true,
+	"fund": true, "audit": true, "loglevel": true, "progress": true, "package-lock": true,
+	"lockfile-version": true, "prefer-offline": true, "prefer-online": true, "update-notifier": true,
+	"save": true, "save-dev": true, "omit": true, "include": true, "install-strategy": true,
+}
+
+// pipOptions are the requirement file options that only choose packages from
+// an index, with whether they take a value. Others build or read local code
+// (-e, --find-links) or let pip build packages (--no-binary, --only-binary).
+var pipOptions = map[string]bool{"-i": true, "--index-url": true, "--extra-index-url": true, "--pre": false, "--prefer-binary": false}
+
+// pipIncludes are the options that read another requirement file.
+var pipIncludes = map[string]bool{requirementFlag: true, "--requirement": true, flagC: true, "--constraint": true}
+
+// requirementPattern is the part of a requirement before its markers: a
+// package name, extras and version specifiers, and nothing pip could take
+// for a path, an archive or a URL.
+var requirementPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\s*` +
+	`(\[\s*[A-Za-z0-9._-]+(\s*,\s*[A-Za-z0-9._-]+)*\s*\])?\s*` +
+	`(\(?\s*` + versionSpec + `(\s*,\s*` + versionSpec + `)*\s*\)?)?$`)
+
+const versionSpec = `(===|==|!=|<=|>=|~=|<|>)\s*[A-Za-z0-9.*+!_-]+`
+
+// hashOptions are the --hash options a requirement line may end with.
+var hashOptions = regexp.MustCompile(`(\s+--hash=\S+)+$`)
+
+// Dependencies installs the packages AWS CDK apps import from the public
+// registries, with npm or pip, without running any code of the repository or
+// of the packages: npm runs no install script and pip installs only wheels.
+// It installs into the project, as the app expects: run it on a copy of the
+// repository (evaluate.Workspace).
+type Dependencies struct {
+	// Timeout bounds one install; zero means DefaultInstallTimeout.
+	Timeout time.Duration
+	// installed holds the outcome of each directory already installed.
+	installed map[string]*evaluate.Outcome
+}
+
+var _ evaluate.Installer = (*Dependencies)(nil)
+
+// Install installs the dependencies of the app of req.Project.
+func (d *Dependencies) Install(ctx context.Context, req evaluate.Request) *evaluate.Outcome {
+	dir := filepath.Join(req.Root, filepath.FromSlash(req.Project))
+	cfg, _, err := readProject(dir)
+	if err != nil {
+		return outcome(evaluate.ReasonInvalidProject, err.Error())
+	}
+	if strings.Contains(cfg.App, "python") {
+		return d.once(dir, func() *evaluate.Outcome { return d.installPython(ctx, req.Root, dir) })
+	}
+	installDir, ok := nodeRoot(req.Root, dir)
+	if !ok {
+		return nil
+	}
+	return d.once(installDir, func() *evaluate.Outcome { return d.installNode(ctx, installDir) })
+}
+
+func (d *Dependencies) once(dir string, install func() *evaluate.Outcome) *evaluate.Outcome {
+	if out, ok := d.installed[dir]; ok {
+		return out
+	}
+	if d.installed == nil {
+		d.installed = map[string]*evaluate.Outcome{}
+	}
+	out := install()
+	d.installed[dir] = out
+	return out
+}
+
+// nodeRoot is the directory npm installs the app at dir from: the closest one
+// with a package.json, or the closest one up to root with a lockfile that
+// installs it, a workspace root. ok is false for an app with no package.json.
+func nodeRoot(root, dir string) (string, bool) {
+	manifest := ""
+	for p := dir; ; p = filepath.Dir(p) {
+		if manifest == "" && isFile(filepath.Join(p, packageFile)) {
+			manifest = p
+		}
+		for _, lock := range append(append([]string{}, npmLockfiles...), otherLockfiles...) {
+			if isFile(filepath.Join(p, lock)) && (p == manifest || manifest == "" || installs(p, lock, manifest)) {
+				return p, true
+			}
+		}
+		if rel, err := filepath.Rel(root, p); err != nil || rel == "." || !filepath.IsLocal(rel) {
+			break
+		}
+	}
+	return manifest, manifest != ""
+}
+
+// installs reports whether the lockfile lock of the directory dir installs
+// the package at pkg, below it: an npm lockfile lists its workspaces by
+// path. Another package manager's lockfile is taken to.
+func installs(dir, lock, pkg string) bool {
+	if !slices.Contains(npmLockfiles, lock) {
+		return true
+	}
+	rel, err := filepath.Rel(dir, pkg)
+	if err != nil {
+		return false
+	}
+	data, err := readRegular(filepath.Join(dir, lock))
+	if err != nil {
+		return false
+	}
+	var lockfile struct {
+		Packages map[string]json.RawMessage `json:"packages"`
+	}
+	if json.Unmarshal(data, &lockfile) != nil {
+		return false
+	}
+	_, ok := lockfile.Packages[filepath.ToSlash(rel)]
+	return ok
+}
+
+func (d *Dependencies) installNode(ctx context.Context, dir string) *evaluate.Outcome {
+	if exists(filepath.Join(dir, nodeModules)) {
+		return nil
+	}
+	if !isFile(filepath.Join(dir, packageFile)) {
+		return outcome(evaluate.ReasonUnsupportedDependencies, "the lockfile has no package.json next to it")
+	}
+	if err := checkNpmrc(filepath.Join(dir, npmrcFile)); err != nil {
+		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
+	}
+	scratch, err := os.MkdirTemp("", "cdk-install-")
+	if err != nil {
+		return outcome(evaluate.ReasonInternal, err.Error())
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	// npm refuses one file as both its user and its global configuration.
+	userConfig, globalConfig := filepath.Join(scratch, "user.npmrc"), filepath.Join(scratch, "global.npmrc")
+	for _, config := range []string{userConfig, globalConfig} {
+		if err := os.WriteFile(config, nil, filePerm); err != nil {
+			return outcome(evaluate.ReasonInternal, err.Error())
+		}
+	}
+	// Command line settings win over every .npmrc.
+	// --prefix keeps npm from installing at a workspace root above dir, whose
+	// .npmrc is not checked.
+	args := []string{"--ignore-scripts", "--no-audit", "--no-fund", "--git=" + os.DevNull, "--install-links=false",
+		"--prefix=" + dir, "--userconfig=" + userConfig, "--globalconfig=" + globalConfig}
+	if anyFile(dir, npmLockfiles) {
+		args = append([]string{"ci"}, args...)
+	} else {
+		args = append([]string{installCmd, "--no-save", "--package-lock=false"}, args...)
+	}
+	return d.run(ctx, scratch, &evaluate.Command{Name: "npm", Args: args, Dir: dir},
+		"npm_config_update_notifier=false")
+}
+
+func (d *Dependencies) installPython(ctx context.Context, root, dir string) *evaluate.Outcome {
+	// pip runs from an empty directory: every path it gets is absolute.
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return outcome(evaluate.ReasonInternal, err.Error())
+	}
+	for _, venv := range venvDirs {
+		if exists(filepath.Join(dir, venv)) {
+			return nil
+		}
+	}
+	file := filepath.Join(dir, requirements)
+	if !isFile(file) {
+		if anyFile(dir, pythonManifests) {
+			return outcome(evaluate.ReasonUnsupportedDependencies, "only requirements.txt is installed")
+		}
+		return nil
+	}
+	if err := checkRequirements(root, file, map[string]bool{}); err != nil {
+		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
+	}
+	scratch, err := os.MkdirTemp("", "cdk-install-")
+	if err != nil {
+		return outcome(evaluate.ReasonInternal, err.Error())
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	venv := filepath.Join(dir, venvDirs[0])
+	// -I and an empty working directory: python -m would import a venv.py
+	// or pip.py of the project, and pip resolves relative names from there.
+	mkVenv := &evaluate.Command{Name: "python3", Args: []string{isolatedFlag, moduleFlag, venvModule, venv}, Dir: scratch}
+	if out := d.run(ctx, scratch, mkVenv); out != nil {
+		return out
+	}
+	return d.run(ctx, scratch, &evaluate.Command{
+		Name: filepath.Join(venv, "bin", "python"),
+		Args: []string{isolatedFlag, moduleFlag, "pip", installCmd, "--only-binary=:all:", "--no-input",
+			"--disable-pip-version-check", requirementFlag, file},
+		Dir: scratch,
+	}, "PIP_CONFIG_FILE="+os.DevNull)
+}
+
+// run runs an install command with the network, and its outcome when it fails.
+func (d *Dependencies) run(ctx context.Context, scratch string, cmd *evaluate.Command, env ...string) *evaluate.Outcome {
+	base, err := evaluate.BaseEnv(scratch)
+	if err != nil {
+		return outcome(evaluate.ReasonInternal, err.Error())
+	}
+	base = append(base, env...)
+	cmd.Env = base
+	cmd.Timeout = d.Timeout
+	if cmd.Timeout == 0 {
+		cmd.Timeout = DefaultInstallTimeout
+	}
+	res, err := evaluate.Run(ctx, cmd)
+	switch {
+	case err != nil:
+		return outcome(evaluate.ReasonMissingRuntime, err.Error())
+	case res.TimedOut:
+		return outcome(evaluate.ReasonTimeout, "installing the dependencies")
+	case res.ExitCode != 0:
+		return outcome(evaluate.ReasonInstallFailed, res.Stderr)
+	}
+	return nil
+}
+
+// checkNpmrc refuses an .npmrc with a setting outside npmrcKeys.
+func checkNpmrc(file string) error {
+	f, err := os.Open(file) //nolint:gosec // the project's file
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, _, _ := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if scope, rest, ok := strings.Cut(key, ":"); ok && strings.HasPrefix(scope, "@") && rest == registryKey {
+			continue
+		}
+		if !npmrcKeys[key] {
+			return fmt.Errorf(".npmrc sets %q", truncate(key))
+		}
+	}
+	return scanner.Err()
+}
+
+// checkRequirements refuses a requirement file that names anything but
+// packages of an index, following the files it includes under root, each once.
+func checkRequirements(root, file string, seen map[string]bool) error {
+	resolved, err := withinRoot(root, file)
+	if err != nil {
+		return err
+	}
+	if seen[resolved] {
+		return nil
+	}
+	seen[resolved] = true
+	data, err := readRegular(resolved)
+	if err != nil {
+		return err
+	}
+	for _, line := range requirementLines(string(data)) {
+		if !strings.HasPrefix(line, "-") {
+			if !indexRequirement(line) {
+				return fmt.Errorf("requirement %q is not a package of an index", truncate(line))
+			}
+			continue
+		}
+		include, err := optionLine(line)
+		if err != nil {
+			return err
+		}
+		if include != "" {
+			if err := checkRequirements(root, filepath.Join(filepath.Dir(file), include), seen); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// optionLine checks an option line of a requirement file and returns the file
+// it includes, if any. pip reads every option of a line: only one, with its
+// value, is allowed.
+func optionLine(line string) (include string, err error) {
+	fields := strings.Fields(strings.Replace(line, "=", " ", 1))
+	option := fields[0]
+	takesValue, known := pipOptions[option]
+	want := 1
+	if takesValue || pipIncludes[option] {
+		want = 2
+	}
+	if (!known && !pipIncludes[option]) || len(fields) != want {
+		return "", fmt.Errorf("requirement option line %q", truncate(line))
+	}
+	if !pipIncludes[option] {
+		return "", nil
+	}
+	// pip downloads an include that names a URL: only a relative file of the project is read.
+	if urlScheme.MatchString(fields[1]) || filepath.IsAbs(fields[1]) {
+		return "", fmt.Errorf("requirement option line %q", truncate(line))
+	}
+	return fields[1], nil
+}
+
+// urlScheme matches a value pip reads as a URL, such as https: or file:.
+var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+
+// withinRoot resolves the links of file, which must stay under root.
+func withinRoot(root, file string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(realRoot, resolved); err != nil || !filepath.IsLocal(rel) {
+		return "", errors.New("a requirement file is outside the repository")
+	}
+	return resolved, nil
+}
+
+// archiveMarkers are in the name of a requirement that pip takes for a local
+// archive, which it builds whatever --only-binary says.
+var archiveMarkers = []string{".zip", ".whl", ".tar", ".tgz", ".tbz", ".txz", ".tlz"}
+
+// indexRequirement reports whether line names a package that pip can only
+// take from an index. pip splits the markers at the first ";" and takes what
+// is before them for a local archive or directory if it looks like one.
+func indexRequirement(line string) bool {
+	spec, _, _ := strings.Cut(hashOptions.ReplaceAllString(line, ""), ";")
+	spec = strings.TrimSpace(spec)
+	if !requirementPattern.MatchString(spec) {
+		return false
+	}
+	lower := strings.ToLower(spec)
+	for _, marker := range archiveMarkers {
+		if strings.Contains(lower, marker) {
+			return false
+		}
+	}
+	return true
+}
+
+// requirementLines are the logical lines of a requirement file, comments and
+// continuations resolved.
+func requirementLines(data string) []string {
+	var lines []string
+	pending := ""
+	for _, raw := range strings.Split(data, "\n") {
+		raw = strings.TrimRight(raw, "\r")
+		if strings.HasSuffix(raw, `\`) {
+			pending += strings.TrimSuffix(raw, `\`) + " "
+			continue
+		}
+		line := pending + raw
+		pending = ""
+		if i := strings.Index(line, " #"); i >= 0 {
+			line = line[:i]
+		}
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func outcome(reason evaluate.Reason, detail string) *evaluate.Outcome {
+	out := unevaluated(reason, detail)
+	return &out
+}
+
+func truncate(s string) string {
+	const limit = 64
+	if len(s) > limit {
+		return s[:limit] + "…"
+	}
+	return s
+}
+
+func isFile(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func exists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
+func anyFile(dir string, names []string) bool {
+	for _, name := range names {
+		if isFile(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
