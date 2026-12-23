@@ -63,6 +63,9 @@ DatadogPolicy contains {"documentId": s.id, "searchKey": "bad"} if {
 		ids[i], terms[i] = doc["id"].(string), ast.NewTerm(v)
 	}
 	unknown := newUnknownDocuments(files, ids, terms)
+	// A rule whose results each provably read one document is not evaluated again.
+	require.Nil(t, unknown.forRule(&ruleExecPlan{singleDoc: true}))
+	require.Same(t, unknown, unknown.forRule(&ruleExecPlan{}))
 	payload := assembleDocumentPayload(terms)
 	items, err := reevaluator(ctx, &query, "result")("", payload)
 	require.NoError(t, err)
@@ -79,5 +82,31 @@ DatadogPolicy contains {"documentId": s.id, "searchKey": "bad"} if {
 		}
 		sort.Strings(kept)
 		require.Equal(t, []string{"s1\x00bad", "s2\x00port"}, kept)
+	}
+}
+
+// A rule each of whose results reads one document, and that calls no library
+// function reading the documents, is told apart from one relating documents.
+func TestRuleReadsOneDocument(t *testing.T) {
+	parse := func(code string) *ast.Module {
+		return ast.MustParseModuleWithOpts(code, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	}
+	readers := newLibraryInputReaders(parse(`package generic.lib
+safe(x) := x
+reader contains d if { some d in input.document }
+indirect := count(reader)
+external := data.generic.other.x`))
+	const head = "package datadog\nimport data.generic.lib\n"
+	for body, one := range map[string]bool{
+		`DatadogPolicy contains {"documentId": input.document[i].id} if { some i, d in input.document; lib.safe(d.kind) == "Pod" }`: true,
+		`DatadogPolicy contains {"documentId": d.id} if { some d in input.document; lib.indirect > 1 }`:                             false,
+		`DatadogPolicy contains {"documentId": d.id} if { some d in input.document; lib.external }`:                                 false,
+		`DatadogPolicy contains {"documentId": d.id} if { some d in input.document; some e in input.document; d != e }`:             false,
+		`DatadogPolicy contains {"documentId": d.id} if { some d in input.document; count([e | some e in input.document]) > 1 }`:    false,
+		`DatadogPolicy contains {"documentId": d.id} if { some d in input.document; pods > 1 }
+pods := count(input.document)`: false,
+	} {
+		mod := parse(head + body)
+		require.Equal(t, one, readsOneDocument(mod) && !readers.callsInputReader(mod), body)
 	}
 }

@@ -262,7 +262,7 @@ func (c *Inspector) evalQueryBatch(
 			occurrences:             occurrences,
 			locator:                 locator,
 			repoPath:                c.repoPath,
-			unknown:                 payloads.unknown,
+			unknown:                 payloads.unknown.forRule(&plans[qid]),
 			evalPayload:             batch.payload,
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil

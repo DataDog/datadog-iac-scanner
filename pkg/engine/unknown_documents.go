@@ -76,6 +76,16 @@ func holdsUnknown(a *model.HelmAttribution) bool {
 	return false
 }
 
+// forRule returns u for the rule planned by plan, nil when each of its results
+// provably reads one document: the line of the finding then says whether it
+// depends on unknown values.
+func (u *unknownDocuments) forRule(plan *ruleExecPlan) *unknownDocuments {
+	if plan != nil && plan.singleDoc {
+		return nil
+	}
+	return u
+}
+
 // ruleReevaluator returns the results of the rule on payload; key names the
 // documents payload holds, so that a rule evaluated with others can share it.
 type ruleReevaluator func(key string, payload ast.Value) ([]interface{}, error)

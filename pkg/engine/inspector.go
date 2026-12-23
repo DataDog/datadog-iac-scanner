@@ -96,6 +96,8 @@ type QueryLoader struct {
 	commonReadsInput    bool
 	genericReadsInput   map[string]bool
 	genericSubtreeFuncs map[string]map[string]map[string]bool
+	// inputReaders names the library functions that read the input documents.
+	inputReaders libraryInputReaders
 }
 
 // preparedQueryCache caches compiled *rego.PreparedEvalQuery values across scans
@@ -583,7 +585,7 @@ func (c *Inspector) evalQuery(ctx context.Context, scanID string, filesMap map[s
 		locator:                 locator,
 		repoPath:                c.repoPath,
 		timing:                  &timing,
-		unknown:                 payloads.unknown,
+		unknown:                 payloads.unknown.forRule(plan),
 	}
 	// An inventory links a kept finding to every resource it stands for.
 	queryContext.findings.recordDuplicates = c.inventory != nil
@@ -2277,7 +2279,12 @@ func prepareQueries(queries []model.QueryMetadata, commonLibrary source.RegoLibr
 		)
 	}
 
+	libraries := []*ast.Module{parsedCommon}
+	for _, mod := range parsedGeneric {
+		libraries = append(libraries, mod)
+	}
 	return QueryLoader{
+		inputReaders:        newLibraryInputReaders(libraries...),
 		commonLibrary:       commonLibrary,
 		platformLibraries:   platformLibraries,
 		querySum:            sum,
@@ -2438,6 +2445,9 @@ type ruleExecPlan struct {
 	subsetPayload ast.Value
 	subsetKey     string
 	skip          bool
+	// singleDoc is set when each result of the rule provably reads one
+	// document: another document's unknown values cannot raise it.
+	singleDoc bool
 }
 
 // planQueries parses every query module in parallel once, analyzes its static
@@ -2469,6 +2479,9 @@ func (q *QueryLoader) planQueries(
 				libReadsInput := q.commonReadsInput || q.genericReadsInput[query.Platform]
 				filter := analyzeRuleFilter(mod, query.Platform, libReadsInput, q.genericSubtreeFuncs[query.Platform])
 				plans[i].subsetPayload, plans[i].subsetKey, plans[i].skip = filter.resolve(docIdx)
+				// A rule calling no library function that reads the input
+				// documents may still read one document per result.
+				plans[i].singleDoc = filter.canSubset || readsOneDocument(mod) && !q.inputReaders.callsInputReader(mod)
 			}
 			return nil
 		})
