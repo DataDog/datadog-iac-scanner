@@ -64,6 +64,18 @@ func recordWritten(ch *chart.Chart, sources writtenSources) writtenSources {
 type renderSources struct {
 	written writtenSources
 	maps    sourceMaps
+	// splits is the release split as splitHelmManifest splits it, when
+	// mapping it did.
+	splits []string
+}
+
+// releaseSplits returns the split of manifest, the release, that mapping
+// made, or splits it.
+func (s *renderSources) releaseSplits(manifest string) []string {
+	if s.splits != nil {
+		return s.splits
+	}
+	return splitHelmManifest(manifest)
 }
 
 // mappedDocument is a rendered document of a template, with the origin of each
@@ -106,14 +118,17 @@ type markerPoint struct {
 }
 
 // mapSources renders the chart with markers and returns the source maps of
-// its templates' documents in manifest, the release scanned. client and vals
+// its templates' documents in splits, the release scanned as splitHelmManifest
+// splits it. client and vals
 // are those of the render, which has processed ch's dependencies.
-func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interface{}, manifest string,
+func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interface{}, splits []string,
 	written writtenSources) sourceMaps {
-	if strings.ContainsRune(manifest, markerOpen) || strings.ContainsRune(manifest, markerClose) {
-		return nil
+	for _, split := range splits {
+		if strings.ContainsRune(split, markerOpen) || strings.ContainsRune(split, markerClose) {
+			return nil
+		}
 	}
-	want := releaseDocuments(manifest)
+	want := releaseDocuments(splits)
 	files := renderedTemplates(ch)
 	for _, f := range files {
 		if strings.ContainsRune(string(f.Data), markerOpen) || strings.ContainsRune(string(f.Data), markerClose) {
@@ -285,12 +300,12 @@ func renderedTemplates(ch *chart.Chart) map[string]*chart.File {
 	return files
 }
 
-// releaseDocuments returns the documents of each template in manifest, by the
-// name Helm renders it under, with carriage returns removed as the resolver
-// removes them.
-func releaseDocuments(manifest string) map[string][]string {
+// releaseDocuments returns the documents of each template in splits, the
+// release split as splitHelmManifest does, by the name Helm renders it under,
+// with carriage returns removed as the resolver removes them.
+func releaseDocuments(splits []string) map[string][]string {
 	docs := map[string][]string{}
-	for _, split := range splitHelmManifest(manifest) {
+	for _, split := range splits {
 		split = strings.ReplaceAll(split, "\r", "")
 		source, ok := parseManifestSource(split)
 		if !ok {
@@ -482,10 +497,7 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 	if !ok {
 		return nil, false
 	}
-	pieces, ok := splitWithOffsets(stripped)
-	if !ok {
-		return nil, false
-	}
+	pieces := splitWithOffsets(stripped)
 	docs := make([]mappedDocument, 0, len(pieces))
 	for _, p := range pieces {
 		docs = append(docs, mappedDocument{
@@ -598,8 +610,8 @@ type piece struct {
 var manifestSeparator = regexp.MustCompile(`(?:^|\s*\n)---\s*`)
 
 // splitWithOffsets splits output into documents as releaseutil.SplitManifests
-// does, keeping where each starts. It fails when the two disagree.
-func splitWithOffsets(output string) ([]piece, bool) {
+// does, with the same separator and trimming, keeping where each starts.
+func splitWithOffsets(output string) []piece {
 	trimmed := strings.TrimSpace(output)
 	base := strings.Index(output, trimmed)
 	if trimmed == "" {
@@ -624,19 +636,7 @@ func splitWithOffsets(output string) ([]piece, bool) {
 		from = m[1]
 	}
 	cut(len(trimmed))
-
-	split := releaseutil.SplitManifests(output)
-	keys := mapKeys(split)
-	sort.Sort(releaseutil.BySplitManifestsOrder(keys))
-	if len(keys) != len(pieces) {
-		return nil, false
-	}
-	for i, key := range keys {
-		if split[key] != pieces[i].content {
-			return nil, false
-		}
-	}
-	return pieces, true
+	return pieces
 }
 
 // lineOrigins gives each line of a document the origin of the last marker at

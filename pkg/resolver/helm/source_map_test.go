@@ -3,12 +3,14 @@ package helm
 import (
 	"context"
 	"io/fs"
+	"sort"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/releaseutil"
 )
 
 const testChartYAML = "apiVersion: v2\nname: app\nversion: 1.0.0\n"
@@ -231,4 +233,23 @@ func TestIncludedTemplatesFollowsHelpers(t *testing.T) {
 	require.Equal(t, map[*chart.File]bool{cmA: true}, includes[deployA])
 	require.Empty(t, includes[cmB])
 	require.Len(t, independentSets([]*chart.File{deployA, files["app/charts/b/templates/deploy.yaml"], cmA, cmB}, includes), 2)
+}
+
+// Documents are split as Helm splits them, at the offsets they start at.
+func TestSplitWithOffsetsSplitsAsHelm(t *testing.T) {
+	for _, output := range []string{
+		"", "  \n", "a: 1", "\n\na: 1\n", "---\na: 1\n---\n", "a: 1\n---\nb: 2", "a: 1\n  ---  \nb: 2\n",
+		"a: |\n  x---y\n---\nb: 2", "a: 1\n--- # c\nb: 2", "a: 1\r\n---\r\nb: 2\r\n", "a: 1\n---\n\n---\nb: 2",
+		"a: 1\n----\nb: 2", "---", "a: 1\n---b: 2\n", " \t---\na: 1",
+	} {
+		split := releaseutil.SplitManifests(output)
+		keys := mapKeys(split)
+		sort.Sort(releaseutil.BySplitManifestsOrder(keys))
+		pieces := splitWithOffsets(output)
+		require.Len(t, pieces, len(keys), "%q", output)
+		for i, key := range keys {
+			require.Equal(t, split[key], pieces[i].content, "%q", output)
+			require.Equal(t, pieces[i].content, output[pieces[i].offset:pieces[i].offset+len(pieces[i].content)], "%q", output)
+		}
+	}
 }

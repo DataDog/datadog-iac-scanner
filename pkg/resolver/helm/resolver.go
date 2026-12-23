@@ -226,7 +226,7 @@ func splitManifestYAML(
 		loaded = append(loaded, loadedTemplate{key: key, realPath: located[key].realPath})
 	}
 	var splitedManifest []splitManifest
-	splitedSource := splitHelmManifest(template.Manifest)
+	splitedSource := sources.releaseSplits(template.Manifest)
 	sourceData := indexSources(files, sources.written)
 	var lastSource string
 	for i, splited := range splitedSource {

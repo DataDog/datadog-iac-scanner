@@ -203,7 +203,8 @@ func runInstall(ctx context.Context, chartPath string, fsys vfs.FS, index *chart
 	sources := &renderSources{written: written}
 	// An inflated chart's manifest is read whole, never mapped to a template.
 	if inflation == nil {
-		sources.maps = mapSources(chartRequested, client, vals, helmRelease.Manifest, written)
+		sources.splits = splitHelmManifest(helmRelease.Manifest)
+		sources.maps = mapSources(chartRequested, client, vals, sources.splits, written)
 	}
 	return helmRelease, chartRequested, sources, excluded, locator, nil
 }
