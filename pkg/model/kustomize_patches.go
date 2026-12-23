@@ -321,12 +321,14 @@ func relate(a, b []KustomizePatchStep) pathRelation {
 		switch r := relateStep(a[i], b[i]); r {
 		case relEqual:
 		case relUnknown:
-			if a[i].Kind == PatchKey || b[i].Kind == PatchKey {
-				return r
-			}
-			for j := i + 1; j < len(a) && j < len(b); j++ {
-				if relateStep(a[j], b[j]) == relDisjoint {
+			for j := i; j < len(a) && j < len(b); j++ {
+				switch relateStep(a[j], b[j]) {
+				case relDisjoint:
 					return relDisjoint
+				case relUnknown:
+					if keyAgainstElement(a[j], b[j]) {
+						return relUnknown
+					}
 				}
 			}
 			return r
@@ -345,6 +347,12 @@ func relate(a, b []KustomizePatchStep) pathRelation {
 
 // relateStep compares two steps at the same depth: equal, disjoint, or
 // unknown when they may pick the same node or not.
+// keyAgainstElement reports whether one of two steps that may pick the same
+// node or not is a key: the other picks a list element.
+func keyAgainstElement(a, b KustomizePatchStep) bool {
+	return a.Kind == PatchKey || b.Kind == PatchKey
+}
+
 func relateStep(a, b KustomizePatchStep) pathRelation {
 	if a.Kind == PatchNumber || a.Kind == PatchElement && b.Kind != PatchNumber {
 		a, b = b, a
