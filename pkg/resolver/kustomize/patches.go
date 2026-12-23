@@ -23,10 +23,11 @@ var patchFields = map[string]bool{"Patches": true, "PatchesStrategicMerge": true
 // keep the kind, name, namespace and origin annotation of every object, read
 // as Kustomize reads them: inline, or from files the render served, relative
 // to each directory k was loaded from. Whatever is not served or does not
-// decode may change them.
-func (r *Renderer) keepsIdentity(dirs []string, k *types.Kustomization) bool {
+// decode may change them. With wipes, a patches entry may also replace an
+// object's annotations whole (see wipesAnnotations).
+func (r *Renderer) keepsIdentity(dirs []string, k *types.Kustomization, wipes bool) bool {
 	for _, dir := range dirs {
-		if !r.patchesKeepIdentity(dir, k) || !r.mergePatchFilesKeepIdentity(dir, k) ||
+		if !r.patchesKeepIdentity(dir, k, wipes) || !r.mergePatchFilesKeepIdentity(dir, k) ||
 			!r.jsonPatchesKeepIdentity(dir, k) || !r.replacementsKeepIdentity(dir, k) {
 			return false
 		}
@@ -35,11 +36,11 @@ func (r *Renderer) keepsIdentity(dirs []string, k *types.Kustomization) bool {
 }
 
 // patchesKeepIdentity checks the patches entries of k.
-func (r *Renderer) patchesKeepIdentity(dir string, k *types.Kustomization) bool {
+func (r *Renderer) patchesKeepIdentity(dir string, k *types.Kustomization, wipes bool) bool {
 	for i := range k.Patches {
 		p := &k.Patches[i]
 		text, ok := r.patchText(dir, p.Path, strings.TrimSpace(p.Patch))
-		if !ok || !patchKeepsIdentity(text, p.Options) {
+		if !ok || !patchKeepsIdentity(text, p.Options, wipes) {
 			return false
 		}
 	}
@@ -75,7 +76,7 @@ func (r *Renderer) jsonPatchesKeepIdentity(dir string, k *types.Kustomization) b
 			return false
 		}
 		ops, err := jsonPatchFromBytes(text)
-		if err != nil || !opsKeepIdentity(ops) {
+		if err != nil || !opsKeepIdentity(ops, false) {
 			return false
 		}
 	}
@@ -118,8 +119,9 @@ func (r *Renderer) servedFile(dir, path string) (string, bool) {
 // strategic merge patch when it decodes as resources, a JSON 6902 patch
 // otherwise. A strategic merge patch cannot change an object's kind or name
 // unless its options allow it, nor ever its namespace: resource.ApplySmPatch
-// restores them. One that is both does not render.
-func patchKeepsIdentity(text string, options *types.PatchArgs) bool {
+// restores them. One that is both does not render. With wipes, a JSON 6902
+// patch may replace the annotations whole (see wipesAnnotations).
+func patchKeepsIdentity(text string, options *types.PatchArgs, wipes bool) bool {
 	if merge, err := resourceFactory.SliceFromBytes([]byte(text)); err == nil {
 		if options != nil && (options.AllowNameChange || options.AllowKindChange) {
 			return false
@@ -127,7 +129,7 @@ func patchKeepsIdentity(text string, options *types.PatchArgs) bool {
 		return mergePatchesKeepIdentity(merge)
 	}
 	ops, err := jsonPatchFromBytes(text)
-	return err == nil && opsKeepIdentity(ops)
+	return err == nil && opsKeepIdentity(ops, wipes)
 }
 
 // jsonPatchFromBytes decodes a JSON 6902 patch as Kustomize does: YAML is
@@ -215,12 +217,39 @@ var annotationsPointer = []string{"metadata", "annotations"}
 
 // opsKeepIdentity reports whether no operation of a JSON 6902 patch writes,
 // or moves away, one of identityPointers: a test or a copy only reads it.
-func opsKeepIdentity(ops jsonpatch.Patch) bool {
+// With wipes, an operation that wipesAnnotations is let through.
+func opsKeepIdentity(ops jsonpatch.Patch, wipes bool) bool {
 	for _, op := range ops {
-		if path, err := op.Path(); err == nil && op.Kind() != opTest && writesIdentity(path) {
+		if path, err := op.Path(); err == nil && op.Kind() != opTest && writesIdentity(path) &&
+			(!wipes || !wipesAnnotations(op)) {
 			return false
 		}
 		if from, err := op.From(); err == nil && op.Kind() == opMove && writesIdentity(from) {
+			return false
+		}
+	}
+	return true
+}
+
+// wipesAnnotations reports whether a JSON 6902 operation adds or replaces an
+// object's annotations whole with a map that sets no annotation that
+// steersIdentity. It drops the origin and Kustomize's build annotations of
+// what it patches: Kustomize then gives that object the patch transformer's
+// origin, which no generator entry matches, and forgets the names it had
+// before, which matters only where something renamed it first (see
+// wipedMode).
+func wipesAnnotations(op jsonpatch.Operation) bool {
+	path, err := op.Path()
+	if err != nil || op.Kind() != opAdd && op.Kind() != opReplace || !slices.Equal(pointerTokens(path), annotationsPointer) {
+		return false
+	}
+	value, err := op.ValueInterface()
+	annotations, ok := value.(map[string]interface{})
+	if err != nil || !ok {
+		return false
+	}
+	for key := range annotations {
+		if steersIdentity(key) {
 			return false
 		}
 	}

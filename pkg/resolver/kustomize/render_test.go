@@ -1880,9 +1880,21 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode, ambiguous, _ := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
+	if mode, ambiguous, _, _ := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
 		generatedMode(mode, ambiguous, false, "ConfigMap") == renameNone {
 		t.Fatal("a merging generator proved no renaming of what generators make")
+	}
+	entries := map[string]string{}
+	for _, d := range res.Documents {
+		entries[hashSuffix.ReplaceAllString(d.Kustomize.RenderedName, "")] = d.Kustomize.Generator.Name
+	}
+	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "gen-x"}) {
+		t.Fatalf("only the entry nothing merges into answers apart: %v", entries)
+	}
+	var affixed generatorEntries
+	affixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("x", "", false), gen("dev-x", "merge", false)}})
+	if affixed.provesEntry(configMapGeneratorID, &types.GeneratorArgs{Name: "x"}) {
+		t.Fatal("an entry a merge may reach under an affix proved apart")
 	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
@@ -1903,7 +1915,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if mode, _, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
+	if mode, _, _, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
 		t.Fatal("a symlinked kustomization with an affix proved no renaming")
 	}
 }
@@ -4517,6 +4529,9 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		overlay string
 		files   map[string]string
 		kept    bool
+		// wiped is the object a patch drops the origin of, which no source
+		// document answers for.
+		wiped string
 	}{
 		"strategic merge, inline":        {overlay: inline(smp("spec:\n  replicas: 3\n")), kept: true},
 		"strategic merge, file":          {overlay: "patches:\n  - path: p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
@@ -4541,6 +4556,9 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"json, the namespace":            {overlay: json("- op: add\n  path: /metadata/namespace\n  value: other\n")},
 		"json, metadata":                 {overlay: json("- op: replace\n  path: /metadata\n  value: {name: api}\n")},
 		"json, the annotations":          {overlay: json("- op: remove\n  path: /metadata/annotations\n")},
+		"json, all annotations replaced": {overlay: json("- op: add\n  path: /metadata/annotations\n  value: {x: y}\n"), kept: true, wiped: "web"},
+		"json, replaced with the origin": {overlay: json("- op: add\n  path: /metadata/annotations\n  value: {config.kubernetes.io/origin: \"path: x.yaml\"}\n")},
+		"json, replaced past a rename":   {overlay: json("- op: add\n  path: /metadata/annotations\n  value: {x: y}\n"), files: map[string]string{"base/kustomization.yaml": "namePrefix: dev-\nresources: [all.yaml]\n"}},
 		"json, the origin":               {overlay: json("- op: add\n  path: /metadata/annotations/config.kubernetes.io~1origin\n  value: \"path: x.yaml\"\n")},
 		"json, no leading slash":         {overlay: json("- op: replace\n  path: ignored/metadata/name\n  value: api\n")},
 		"json, a build annotation":       {overlay: json("- op: add\n  path: /metadata/annotations/internal.config.kubernetes.io~1allowNameChange\n  value: enabled\n")},
@@ -4574,7 +4592,7 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 			res, err := render(t, writeTree(t, files), "o")
 			require.NoError(t, err)
 			for _, d := range res.Documents {
-				if tc.kept {
+				if tc.kept && d.Kustomize.RenderedName != tc.wiped {
 					want, known := kept[d.Kustomize.SourceName]
 					require.True(t, known, "%s/%s mapped to no source document", d.Kustomize.Kind, d.Kustomize.RenderedName)
 					require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)

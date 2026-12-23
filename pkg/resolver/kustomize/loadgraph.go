@@ -50,6 +50,9 @@ type loadGraph struct {
 	// ambiguousGenerators reports generator entries renameMode could not
 	// prove unambiguous.
 	ambiguousGenerators bool
+	// facts are what renameMode read beyond the render's mode: see
+	// renameFacts.
+	facts renameFacts
 	// loadedDirs are the directories each kustomization was loaded from (see
 	// Result.LoadedDirs), which its transformers entries are relative to.
 	loadedDirs map[string][]string

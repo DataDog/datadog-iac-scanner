@@ -84,9 +84,10 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
 	}
-	mode, ambiguous, renamed := r.renameMode(res.Reads, res.LoadedDirs)
+	mode, ambiguous, renamed, facts := r.renameMode(res.Reads, res.LoadedDirs)
 	g := r.loadGraph(ctx, res.Root, rootKust, closure)
 	g.ambiguousGenerators = ambiguous
+	g.facts = facts
 	g.loadedDirs = res.LoadedDirs
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
@@ -279,15 +280,20 @@ var affixSkipped = map[string]bool{"CustomResourceDefinition": true, "APIService
 // parent's objects). Reads are symlink-resolved: a kustomization is known by
 // its decoded entry whatever the target file is named, and one named as a
 // kustomization without an entry is unproven. ambiguous reports generator
-// entries that are not unambiguous (generatorEntries), which leaves no mode
-// for what generators make or merge into (see generatedMode). A transformer
+// entries that are not unambiguous (generatorEntries): what generators make
+// or merge into is then proven entry by entry (see provesEntry), and the
+// names of the render may be rewritten (see generatedMode). A transformer
 // configuration that renames only objects of the kinds its field specs name
 // leaves mode to the others: renamed holds those kinds, which renameAny
-// applies to (see kindMode).
+// applies to (see kindMode). facts records what may still prove an object's
+// source past ambiguous generators or a patch that replaces annotations
+// whole, which renames nothing but makes Kustomize forget the names an object
+// had.
 func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (mode renameMode, ambiguous bool,
-	renamed map[string]bool) {
+	renamed map[string]bool, facts renameFacts) {
 	mode = renameNone
-	var gens generatorEntries
+	facts = renameFacts{wipers: map[string]bool{}, modes: map[string]renameMode{}}
+	gens := &facts.generators
 	for _, p := range reads {
 		r.cache.mu.Lock()
 		_, decoded := r.cache.kusts[p]
@@ -300,17 +306,17 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 			ambiguous = true
 		}
 		if !ok {
-			return renameAny, true, nil
+			return renameAny, true, nil, facts
 		}
 		dirs := kustomizationDirs(p, loadedDirs)
-		m := r.kustomizationMode(dirs, k, nil)
+		m := r.kustomizationMode(dirs, k, map[string]bool{annotationWipesField: true})
 		if m == renameAny {
 			kinds, ok := r.configurationRenames(dirs, k)
 			if !ok || kinds[""] {
-				return renameAny, ambiguous, nil
+				return renameAny, ambiguous, nil, facts
 			}
-			if m = r.kustomizationMode(dirs, k, map[string]bool{configurationsField: true}); m == renameAny {
-				return renameAny, ambiguous, nil
+			if m = r.kustomizationMode(dirs, k, map[string]bool{configurationsField: true, annotationWipesField: true}); m == renameAny {
+				return renameAny, ambiguous, nil, facts
 			}
 			if renamed == nil {
 				renamed = map[string]bool{}
@@ -320,8 +326,55 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 			}
 		}
 		mode = min(mode, m)
+		facts.modes[p] = m
+		if len(k.Patches) > 0 && !r.keepsIdentity(dirs, k, false) {
+			// Its patches keep identity only by letting wipes through.
+			facts.wipers[p] = true
+		}
 	}
-	return mode, ambiguous, renamed
+	return mode, ambiguous, renamed, facts
+}
+
+// annotationWipesField, set in the fields renames leaves aside, lets a
+// patches entry replace annotations whole (see wipesAnnotations).
+const annotationWipesField = "annotation wipes"
+
+// renameFacts are what renameMode read of a render beyond its mode. wipers
+// are the kustomizations whose patches entries replace an object's
+// annotations whole, and modes how far each kustomization renames by itself.
+// Kustomize applies those entries before the namespace and the affixes of
+// their own kustomization, and forgets the names the objects they patch had:
+// that is safe only for an object nothing renamed first. generators are the
+// generator entries of the kustomizations.
+type renameFacts struct {
+	wipers     map[string]bool
+	modes      map[string]renameMode
+	generators generatorEntries
+}
+
+// wipedMode is mode for an object of file, or renameAny when a kustomization
+// that replaces annotations whole may patch the object after another renamed
+// it: one on the chain to file renames below one that wipes. With wipes, file
+// must be reached by a single chain.
+func (g *loadGraph) wipedMode(mode renameMode, file string) renameMode {
+	if mode == renameAny || len(g.facts.wipers) == 0 {
+		return mode
+	}
+	chain := g.chains[file]
+	if chain == nil || g.count(file) != 1 {
+		return renameAny
+	}
+	for i, p := range chain {
+		if !g.facts.wipers[p] {
+			continue
+		}
+		for _, below := range chain[i+1:] {
+			if m, ok := g.facts.modes[below]; !ok || m != renameNone {
+				return renameAny
+			}
+		}
+	}
+	return mode
 }
 
 // kustomizationMode is how far k, loaded from dirs, can rename, the fields of
@@ -369,29 +422,65 @@ func generatedMode(mode renameMode, ambiguous, generated bool, kind string) rena
 // entry creates (merge and replace keep the base origin under another
 // kustomization's options), and no entry name repeats, in any namespace or
 // level. Entries may hash differently: each is matched by its own hashing.
+// Short of that, it proves one entry, or an object of a generator's kind, apart
+// (see provesEntry and provesObject).
 type generatorEntries struct {
 	names map[string]bool
+	// entries counts the entries of each kind, namespace and name.
+	entries map[generatorKey]int
+	// merging are the names of the entries of each kind that merge or
+	// replace.
+	merging map[string][]string
 }
 
+// generatedKinds are the kinds of what each built-in generator makes.
+var generatedKinds = map[string]string{configMapGeneratorID: "ConfigMap", secretGeneratorID: "Secret"}
+
+// generatorKey is an entry by the kind of what it generates, its namespace
+// and its name.
+type generatorKey struct {
+	kind, namespace, name string
+}
+
+// add records the generator entries of k, and reports whether they leave the
+// graph's entries unambiguous.
 func (g *generatorEntries) add(k *types.Kustomization) bool {
 	if g.names == nil {
-		g.names = map[string]bool{}
+		g.names, g.entries, g.merging = map[string]bool{}, map[generatorKey]int{}, map[string][]string{}
 	}
-	var args []types.GeneratorArgs
-	for i := range k.ConfigMapGenerator {
-		args = append(args, k.ConfigMapGenerator[i].GeneratorArgs)
-	}
-	for i := range k.SecretGenerator {
-		args = append(args, k.SecretGenerator[i].GeneratorArgs)
-	}
-	for i := range args {
-		a := &args[i]
-		if (a.Behavior != "" && a.Behavior != generatorCreate) || g.names[a.Name] {
-			return false
+	ok := true
+	for genKind, kind := range generatedKinds {
+		args := generatorArgs(k, genKind)
+		for i := range args {
+			a := &args[i]
+			if (a.Behavior != "" && a.Behavior != generatorCreate) || g.names[a.Name] {
+				ok = false
+			}
+			if a.Behavior != "" && a.Behavior != generatorCreate {
+				g.merging[kind] = append(g.merging[kind], a.Name)
+			}
+			g.names[a.Name] = true
+			g.entries[generatorKey{kind: kind, namespace: a.Namespace, name: a.Name}]++
 		}
-		g.names[a.Name] = true
 	}
-	return true
+	return ok
+}
+
+// provesEntry reports whether the object a generator entry of genKind
+// renders is that entry's alone: the only entry of its kind, namespace and
+// name, which nothing merges into or replaces (see provesObject).
+func (g *generatorEntries) provesEntry(genKind string, entry *types.GeneratorArgs) bool {
+	kind := generatedKinds[genKind]
+	return g.entries[generatorKey{kind: kind, namespace: entry.Namespace, name: entry.Name}] == 1 &&
+		g.provesObject(kind, entry.Name)
+}
+
+// provesObject reports whether no generator entry merges into or replaces an
+// object of kind first named name. Kustomize merges an entry into the object
+// that has, or had, the entry's name: one named after name by affixes
+// contains it.
+func (g *generatorEntries) provesObject(kind, name string) bool {
+	return !slices.ContainsFunc(g.merging[kind], func(m string) bool { return strings.Contains(m, name) })
 }
 
 // identitySafe are the kustomization fields that cannot change an object's
@@ -446,7 +535,7 @@ func (r *Renderer) renames(dirs []string, k *types.Kustomization, also map[strin
 		}
 		if patchesSafe < 0 {
 			patchesSafe = 0
-			if r.keepsIdentity(dirs, k) {
+			if r.keepsIdentity(dirs, k, also[annotationWipesField]) {
 				patchesSafe = 1
 			}
 		}
@@ -483,9 +572,8 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if mode == renameAffix && attr.Kind == namespaceKind {
 		mode = renameAny
 	}
-	mode = generatedMode(mode, g.ambiguousGenerators, origin != nil && origin.ConfiguredIn != "", attr.Kind)
 
-	r.attributeSource(res, origin, attr, &doc, g, mode)
+	mode = r.attributeSource(res, origin, attr, &doc, g, mode)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), r.readFile(doc.FileName))
 	}
@@ -503,15 +591,17 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 
 // attributeSource maps a rendered resource to the file a developer edits: the
 // generating kustomization entry, its source document, or the root
-// kustomization when the origin is unusable.
+// kustomization when the origin is unusable. It returns mode as it applies
+// to that file (see wipedMode).
 func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *model.KustomizeAttribution,
-	doc *model.ResolvedHelm, g *loadGraph, mode renameMode) {
+	doc *model.ResolvedHelm, g *loadGraph, mode renameMode) renameMode {
 	rootKust := g.rootKust
 	switch {
 	case origin != nil && origin.ConfiguredIn != "":
 		configuredPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.ConfiguredIn)))
 		doc.FileName = r.canonical(configuredPath)
 		attr.SourcePaths = []string{configuredPath, doc.FileName}
+		mode = g.wipedMode(mode, doc.FileName)
 		// Built-in generators record only their kind in the origin: the
 		// namespace comes from the matched entry.
 		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
@@ -534,10 +624,15 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 				attr.Generator.Name = ""
 			}
 			attr.SourceName, attr.SourceNamespace = attr.RenderedName, attr.RenderedNamespace
-			return
+			return mode
 		}
 		attr.SourcePaths = []string{originPath, doc.FileName}
+		mode = g.wipedMode(mode, doc.FileName)
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
+		if idx >= 0 && g.ambiguousGenerators && generatorKinds[attr.Kind] && !g.facts.generators.provesObject(attr.Kind, src.name) {
+			// A generator entry may merge into it, or replace it.
+			return renameAny
+		}
 		doc.SourceDocumentIndex = idx
 		if idx >= 0 {
 			attr.SourceName, attr.SourceNamespace = src.name, src.namespace
@@ -547,6 +642,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		doc.FileName = rootKust
 		attr.SourcePaths = []string{rootKust}
 	}
+	return mode
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
@@ -847,14 +943,19 @@ func generatorsHash(k *types.Kustomization) bool {
 	return false
 }
 
-// matchGenerator returns the generator entry of genKind in file attr renders.
+// matchGenerator returns the generator entry of genKind in file attr renders,
+// unless another entry may make, merge into or replace what it renders.
 func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph, file, genKind string,
 	mode renameMode) *types.GeneratorArgs {
 	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
 	if !ok {
 		return nil
 	}
-	return r.generatorName(file, genKind, attr.RenderedName, prefix, suffix)
+	entry := r.generatorName(file, genKind, attr.RenderedName, prefix, suffix)
+	if entry != nil && g.ambiguousGenerators && !g.facts.generators.provesEntry(genKind, entry) {
+		return nil
+	}
+	return entry
 }
 
 // matchDocument returns the document of file attr renders: by exact identity
