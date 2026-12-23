@@ -425,6 +425,9 @@ type FileMetadata struct {
 	// Reported, when set, is where this file's findings are reported instead of
 	// FilePath (see ResolvedHelm.Reported).
 	Reported *ReportedLocation
+	// Source, when set, places each finding of this generated file in the source
+	// that generated it, such as the AWS CDK app that synthesized a template.
+	Source SourceLocator
 	// Archive is the chart archive the file was rendered from, if any (see
 	// ResolvedHelm.Archive).
 	Archive string
@@ -581,6 +584,7 @@ func (f *FileMetadata) WithoutLineInfoView() *FileMetadata {
 		HasYAMLAliases:      f.HasYAMLAliases,
 		ParseDiagnostics:    f.ParseDiagnostics,
 		Reported:            f.Reported,
+		Source:              f.Source,
 		Archive:             f.Archive,
 		ModuleCallChain:     f.ModuleCallChain,
 		ModuleAttributions:  f.ModuleAttributions,
@@ -1520,6 +1524,21 @@ type ReportedLocation struct {
 	// LineText and Snippet are the content around Line in Path.
 	LineText string
 	Snippet  []CodeLine
+}
+
+// SourceLocator places a finding of a generated file in the source that
+// generated it, from the finding's search key. nil means the finding stays in
+// the generated file.
+type SourceLocator interface {
+	Locate(searchKey string) *ReportedLocation
+}
+
+// LocateInSource moves v to where file's Source places it, if anywhere.
+func (f *FileMetadata) LocateInSource(v *Vulnerability) {
+	if f.Source == nil {
+		return
+	}
+	f.Source.Locate(v.SearchKey).Apply(v)
 }
 
 // PathOr is the reported path, or detected when nothing is reported elsewhere.

@@ -174,12 +174,18 @@ func MappedPlanFinding(file *model.FileMetadata, v *model.Vulnerability) bool {
 	return v.TerraformSource == model.TerraformSourceTFPlan && v.FileName != "" && v.FileName != file.FilePath
 }
 
+// LocatedInSource reports a finding of a generated file that its Source moved
+// to the source that generated it.
+func LocatedInSource(file *model.FileMetadata, v *model.Vulnerability) bool {
+	return file.Source != nil && v.DetectedFileName == file.FilePath && v.FileName != file.FilePath
+}
+
 // FindingPaths lists the paths path filters match a finding against: the file's, plus the file
 // a Terragrunt unit or a Kustomize patch reports it on when it differs. A plan finding mapped to
 // HCL is filtered by the HCL file it was mapped to rather than the plan file; one left in the
 // plan keeps the plan's paths.
 func FindingPaths(file *model.FileMetadata, v *model.Vulnerability) []string {
-	if MappedPlanFinding(file, v) {
+	if MappedPlanFinding(file, v) || LocatedInSource(file, v) {
 		return []string{v.FileName}
 	}
 	paths := file.KnownPaths()

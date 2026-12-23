@@ -16,6 +16,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/cdk"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
@@ -250,6 +251,9 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	ctx = model.WithPlanDir(ctx, planDir)
 	ctx = model.WithCloudFormationJSON(ctx, c.ScanParams.CloudFormationJSON)
+	if c.ScanParams.CloudFormationJSON.Assemblies {
+		ctx = cdk.WithSources(ctx, cdk.NewSources(c.ScanParams.RepoPath))
+	}
 	c.ScanParams.SCIInfo.PlanDir = planDir
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
