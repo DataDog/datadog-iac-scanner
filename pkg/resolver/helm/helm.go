@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"helm.sh/helm/v3/pkg/cli/values"
 	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/release"
+	"helm.sh/helm/v3/pkg/releaseutil"
 )
 
 // credit: https://github.com/helm/helm
@@ -329,6 +331,21 @@ func withHooks(rel *release.Release) string {
 		fmt.Fprintf(&b, "---\n# Source: %s\n%s\n", h.Path, h.Manifest)
 	}
 	return b.String()
+}
+
+// OnlyTestHook reports whether a document whose helm.sh/hook annotation is
+// value is a hook a render leaves out (see withHooks): one run only by
+// `helm test`. Helm parses the annotation, as it does for a render.
+func OnlyTestHook(value string) bool {
+	defer logger.SilenceStdLog()()
+	head, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"annotations": map[string]string{release.HookAnnotation: value}},
+	})
+	if err != nil {
+		return false
+	}
+	hooks, _, err := releaseutil.SortManifests(map[string]string{"hook.yaml": string(head)}, nil, releaseutil.InstallOrder)
+	return err == nil && len(hooks) == 1 && onlyTestHook(hooks[0])
 }
 
 func onlyTestHook(h *release.Hook) bool {

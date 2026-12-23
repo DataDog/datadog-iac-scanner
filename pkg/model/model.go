@@ -1311,6 +1311,17 @@ type ResolvedFiles struct {
 	// are reported at, including those that rendered to nothing. A raw copy of one
 	// is not scanned: the render already covered it.
 	Covered []string
+	// Emitted lists the chart's files outside its templates that the render
+	// emitted unchanged, as the templates that read them through .Files output
+	// them. The caller decides whether the rendered copies stand for the raw ones.
+	Emitted []EmittedFile
+}
+
+// EmittedFile is a chart file a render emitted unchanged, at the path it is
+// reported at, and the templates whose rendered documents hold it.
+type EmittedFile struct {
+	Path string
+	By   []string
 }
 
 // ResolvedHelm keeps the information of a file/template resolved

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 
@@ -17,9 +18,11 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacparser "github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
+	"helm.sh/helm/v3/pkg/release"
 )
 
 var (
@@ -205,8 +208,9 @@ func (s *Service) sinkContent(ctx context.Context, filename, scanID string,
 	shareable := shareableParse(&documents)
 	var sharedDocs []model.Document
 
+	skipTestHooks := skipsTestHooks(unrendered, *content)
 	for docIdx := range documents.Docs {
-		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, shareable,
+		if doc := s.sinkDocument(ctx, filename, scanID, &documents, docIdx, unrendered, skipTestHooks, shareable,
 			c.IsMinified, maxResolverDepth, *content, fileCommands); doc != nil {
 			sharedDocs = append(sharedDocs, doc)
 		}
@@ -236,13 +240,16 @@ func (s *Service) sinkDocument(
 	documents *iacparser.ParsedDocument,
 	docIdx int,
 	unrendered *model.UnrenderedChart,
-	shareable, isMinified bool,
+	skipTestHooks, shareable, isMinified bool,
 	maxResolverDepth int,
 	content []byte,
 	fileCommands model.CommentsCommands,
 ) model.Document {
 	contextLogger := logger.FromContext(ctx)
 	document := documents.Docs[docIdx]
+	if skipTestHooks && testOnlyHook(document) {
+		return nil
+	}
 
 	// Sanitize in place — safe because the tree is exclusively owned (line info is
 	// lazily reparsed) — and reject cycles, as json.Marshal would.
@@ -330,7 +337,11 @@ func (s *Service) sinkSharedParse(
 	content []byte,
 ) error {
 	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
+	skipTestHooks := skipsTestHooks(unrendered, content)
 	for docIdx, sharedDoc := range shared.docs {
+		if skipTestHooks && testOnlyHook(sharedDoc) {
+			continue
+		}
 		docKey := s.documentKey(filename, shared.kind, docIdx)
 		sourceLine := 0
 		if docIdx < len(shared.yamlSourceLines) {
@@ -368,6 +379,26 @@ func (s *Service) sinkSharedParse(
 	s.tracker(filename).TrackFileParseCountLines(shared.countLines - len(shared.ignoreLines))
 	s.tracker(filename).TrackFileIgnoreCountLines(len(shared.ignoreLines))
 	return nil
+}
+
+// controlAction matches a template action that can leave text out of a render.
+var controlAction = regexp.MustCompile(`\{\{-?\s*(if|else|with|range|end|block)\b`)
+
+// skipsTestHooks reports whether a raw template's documents are checked for
+// test-only hooks, once per file: the template belongs to a chart that failed
+// to render and has no condition that could leave the annotation out of a
+// render.
+func skipsTestHooks(unrendered *model.UnrenderedChart, template []byte) bool {
+	return unrendered != nil && !controlAction.Match(template)
+}
+
+// testOnlyHook reports a raw template document that a render would have left
+// out: a hook run only by `helm test`.
+func testOnlyHook(document model.Document) bool {
+	metadata, _ := document["metadata"].(map[string]interface{})
+	annotations, _ := metadata["annotations"].(map[string]interface{})
+	value, ok := annotations[release.HookAnnotation].(string)
+	return ok && helm.OnlyTestHook(value)
 }
 
 // classifyPlatform applies the analyzer path cache, then ClassifyParsedFile.

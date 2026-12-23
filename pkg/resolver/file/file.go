@@ -81,13 +81,13 @@ func isOpenAPI(fileContent []byte) bool {
 	return true
 }
 
-// mayReferenceYAMLFiles reports whether the resolution can change a YAML
+// MayReferenceYAMLFiles reports whether the resolution can change a YAML
 // file: it needs a $ref/include_vars key or a scalar naming an external
 // .yaml/.yml file (findFilePath requires the extension in the value; the
 // serverless ${file(...)} form embeds it too), and each of those leaves a
 // literal in the file bytes. Without any of them the resolution is a full
 // parse and walk that returns an equivalent document, so it is skipped.
-func mayReferenceYAMLFiles(fileContent []byte) bool {
+func MayReferenceYAMLFiles(fileContent []byte) bool {
 	return bytes.Contains(fileContent, []byte("$ref")) ||
 		bytes.Contains(fileContent, []byte("include_vars")) ||
 		bytes.Contains(fileContent, []byte(".yaml")) ||
@@ -129,7 +129,7 @@ func (r *Resolver) ResolveYAML(ctx context.Context, fileContent []byte, path str
 		return nil
 	}
 
-	if isOpenAPI(fileContent) || !mayReferenceYAMLFiles(fileContent) {
+	if isOpenAPI(fileContent) || !MayReferenceYAMLFiles(fileContent) {
 		return nil
 	}
 
@@ -181,7 +181,7 @@ func (r *Resolver) Resolve(ctx context.Context, fileContent []byte, path string,
 	}
 
 	if slices.Contains([]string{".yml", ".yaml"}, filepath.Ext(path)) {
-		if !mayReferenceYAMLFiles(fileContent) {
+		if !MayReferenceYAMLFiles(fileContent) {
 			return fileContent
 		}
 		return r.yamlResolve(ctx, fileContent, path, resolveCount, maxResolverDepth, resolvedFilesCache)
@@ -600,7 +600,7 @@ func (r *Resolver) resolveFileObject(
 			return nil, false
 		}
 		clearYAMLPositions(&obj)
-		if !isOpenAPI(content) && mayReferenceYAMLFiles(content) {
+		if !isOpenAPI(content) && MayReferenceYAMLFiles(content) {
 			obj = r.resolveYAMLDocument(ctx, content, &obj, filePath, resolveCount+1, maxResolverDepth, cache)
 		}
 		if obj.Kind == yaml.DocumentNode && len(obj.Content) == 1 {

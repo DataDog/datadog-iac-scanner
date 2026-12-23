@@ -72,7 +72,7 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		}
 	}()
 	fsys := r.filesystem()
-	splits, loaded, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
+	splits, loaded, emitted, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
 	if err != nil {
 		return model.ResolvedFiles{}, errors.Wrap(err, "failed to render helm chart")
 	}
@@ -98,6 +98,14 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		if _, ok := chartRelativeFromSource(t.key); ok {
 			rfiles.Covered = append(rfiles.Covered, reportedPath(t.key, t.realPath))
 		}
+	}
+	for _, e := range emitted {
+		file := model.EmittedFile{Path: resolvedChartFilePath(filePath, e.name, slashPaths)}
+		for _, i := range e.by {
+			split := &(*splits)[i]
+			file.By = append(file.By, reportedPath(chartSourceKey(split.path), split.realPath))
+		}
+		rfiles.Emitted = append(rfiles.Emitted, file)
 	}
 	contextLogger.Debug().Msgf("Processing %d helm manifest splits from chart '%s'", len(*splits), filePath)
 	archives := newArchiveLocations(fsys)
@@ -160,7 +168,7 @@ func chartYAMLDeclaresLibrary(data []byte) bool {
 // to render with the dependencies attached from elsewhere in the scan is
 // rendered again without them, as it was before they were attached.
 func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string) (
-	*[]splitManifest, []loadedTemplate, []string, error,
+	*[]splitManifest, []loadedTemplate, []emittedChartFile, []string, error,
 ) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("Running helm install")
@@ -173,10 +181,14 @@ func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string
 		manifest, loadedChart, sources, excluded, locator, err = render(false)
 	}
 	if err != nil {
-		return nil, nil, []string{}, err
+		return nil, nil, nil, []string{}, err
 	}
 	splits, loaded := splitManifestYAML(manifest, loadedChart, sources, locator)
-	return splits, loaded, excluded, nil
+	rendered := loadedChart
+	if rendered == nil {
+		rendered = manifest.Chart
+	}
+	return splits, loaded, renderedChartFiles(rendered, *splits), excluded, nil
 }
 
 // loadedTemplate is a template file the render loaded, whether or not it

@@ -18,6 +18,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	iacplatforms "github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
@@ -131,6 +132,7 @@ func prepareSources(ctx context.Context,
 		},
 		func(ctx context.Context, chart *resolvedChart) {
 			coverage.add(chart.files.Covered)
+			coverage.addEmitted(chart.files.Emitted)
 			storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
 		})
 	files, err := src.WalkInventoryWithChartBatches(ctx, unionExtensions(services), render)
@@ -141,6 +143,9 @@ func prepareSources(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Every chart is stored by now: an emitting template whose rendered copy an
+	// earlier chart's render stored, and this one dropped as a repeat, counts.
+	coverage.add(emittedCoverage(ctx, src, services, coverage.emitted, coverage.stored))
 	files = coverage.withoutRaw(files)
 	if d, ok := src.(diskSource); ok {
 		files = renderKustomizeRoots(ctx, d.Kustomize(), d.ChartRoots(), services, files, scanID,
@@ -164,6 +169,33 @@ func prepareSources(ctx context.Context,
 type renderCoverage struct {
 	mu    sync.Mutex
 	paths map[string]struct{}
+	// stored holds the paths of the rendered files stored, by any chart.
+	stored map[string]struct{}
+	// emitted holds the chart files the renders emitted unchanged.
+	emitted []model.EmittedFile
+}
+
+// addStored records rendered files stored: covered, and standing for the
+// files they emit.
+func (s *renderCoverage) addStored(paths []string) {
+	s.add(paths)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stored == nil {
+		s.stored = make(map[string]struct{}, len(paths))
+	}
+	for _, p := range paths {
+		s.stored[filepath.Clean(filepath.FromSlash(p))] = struct{}{}
+	}
+}
+
+func (s *renderCoverage) addEmitted(files []model.EmittedFile) {
+	if len(files) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emitted = append(s.emitted, files...)
 }
 
 func (s *renderCoverage) add(paths []string) {
@@ -197,6 +229,45 @@ func (s *renderCoverage) withoutRaw(files []provider.InventoryFile) []provider.I
 		kept = append(kept, f)
 	}
 	return kept
+}
+
+// emittedCoverage returns the files a render emitted unchanged whose rendered
+// copies stand for them, so their raw copies are not scanned. Every template
+// emitting one must have been stored, which a template no parser reads, such
+// as a .tpl one, is not, and must be in the scope of the scan's path filters,
+// and of those of every rule that reports at the raw file, or the findings on
+// the copies are dropped. The raw file
+// must also be read as Kubernetes, as the copies are, or the findings of its
+// own platform are lost. Any other emitted file is still scanned raw.
+func emittedCoverage(ctx context.Context, src preparedSource, services []*Service,
+	emitted []model.EmittedFile, stored map[string]struct{}) []string {
+	var covered []string
+	for _, f := range emitted {
+		if slices.ContainsFunc(f.By, func(by string) bool {
+			_, ok := stored[filepath.Clean(filepath.FromSlash(by))]
+			return !ok || services[0].outOfScope(by) || services[0].Inspector.RulePathFiltersExclude(by, f.Path)
+		}) {
+			continue
+		}
+		if !strings.EqualFold(rawPlatform(ctx, src, services, f.Path), iacplatforms.Kubernetes) {
+			continue
+		}
+		covered = append(covered, f.Path)
+	}
+	return covered
+}
+
+// rawPlatform is the platform a raw file would be routed to, "" when it is undetermined.
+func rawPlatform(ctx context.Context, src preparedSource, services []*Service, path string) string {
+	memory, ok := src.(memorySource)
+	if !ok {
+		return src.platform(ctx, services, path, nil)
+	}
+	c, contentErr, err := memory.readContent(ctx, path, -1)
+	if c == nil || contentErr != nil || err != nil {
+		return ""
+	}
+	return memory.platform(ctx, services, path, c)
 }
 
 // reportRenderFailure logs a chart that failed to render. A failed Helm chart's
@@ -337,7 +408,7 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 		}
 	}
 	for _, s := range routed {
-		coverage.add(s.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, maxResolverDepth))
+		coverage.addStored(s.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, maxResolverDepth))
 	}
 }
 
