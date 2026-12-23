@@ -7,6 +7,7 @@ package cdk
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,7 @@ const (
 	nodeModules  = "node_modules"
 	packageFile  = "package.json"
 	npmrcFile    = ".npmrc"
+	npmCmd       = "npm"
 	requirements = "requirements.txt"
 
 	registryKey = "registry"
@@ -56,8 +58,7 @@ const (
 	requirementFlag = "-r"
 )
 
-// npmLockfiles are the lockfiles npm ci installs from, in npm's order: with
-// both, it installs from the shrinkwrap.
+// npmLockfiles are the lockfiles npm ci installs from.
 var npmLockfiles = []string{"npm-shrinkwrap.json", "package-lock.json"}
 
 // otherLockfiles mark the root of a project another package manager installs:
@@ -214,34 +215,77 @@ func (d *Dependencies) installNode(ctx context.Context, dir string) *evaluate.Ou
 	if err := checkNpmrc(filepath.Join(dir, npmrcFile)); err != nil {
 		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
 	}
-	if err := checkNpmSources(dir); err != nil {
-		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
-	}
 	scratch, err := os.MkdirTemp("", "cdk-install-")
 	if err != nil {
 		return outcome(evaluate.ReasonInternal, err.Error())
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	// npm refuses one file as both its user and its global configuration.
-	userConfig, globalConfig := filepath.Join(scratch, "user.npmrc"), filepath.Join(scratch, "global.npmrc")
-	for _, config := range []string{userConfig, globalConfig} {
-		if err := os.WriteFile(config, nil, filePerm); err != nil {
-			return outcome(evaluate.ReasonInternal, err.Error())
+	config, err := npmConfig(scratch, dir)
+	if err != nil {
+		return outcome(evaluate.ReasonInternal, err.Error())
+	}
+	locked, workspaces, err := checkNpmSources(dir)
+	if err != nil {
+		return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
+	}
+	if workspaces {
+		if failed := d.checkWorkspaces(ctx, scratch, dir, config); failed != nil {
+			return failed
 		}
 	}
-	// Command line settings win over every .npmrc.
-	// --prefix keeps npm from installing at a workspace root above dir, whose
-	// .npmrc is not checked.
-	args := []string{"--ignore-scripts", "--no-audit", "--no-fund", "--git=" + os.DevNull, "--install-links=false",
-		"--registry=" + npmRegistry,
-		"--prefix=" + dir, "--userconfig=" + userConfig, "--globalconfig=" + globalConfig}
-	if anyFile(dir, npmLockfiles) {
+	args := append([]string{"--ignore-scripts", "--no-audit", "--no-fund", "--git=" + os.DevNull, "--install-links=false"}, config...)
+	if locked {
 		args = append([]string{"ci"}, args...)
 	} else {
 		args = append([]string{installCmd, "--no-save", "--package-lock=false"}, args...)
 	}
-	return d.run(ctx, scratch, &evaluate.Command{Name: "npm", Args: args, Dir: dir},
+	return d.run(ctx, scratch, &evaluate.Command{Name: npmCmd, Args: args, Dir: dir},
 		"npm_config_update_notifier=false")
+}
+
+// npmConfig gives npm the settings of an install of the project at dir, with
+// its user and global configuration empty files of scratch. Command line
+// settings win over every .npmrc. --prefix keeps npm from installing at a
+// workspace root above dir, whose .npmrc is not checked.
+func npmConfig(scratch, dir string) ([]string, error) {
+	// npm refuses one file as both its user and its global configuration.
+	userConfig, globalConfig := filepath.Join(scratch, "user.npmrc"), filepath.Join(scratch, "global.npmrc")
+	for _, config := range []string{userConfig, globalConfig} {
+		if err := os.WriteFile(config, nil, filePerm); err != nil {
+			return nil, err
+		}
+	}
+	return []string{"--registry=" + npmRegistry,
+		"--prefix=" + dir, "--userconfig=" + userConfig, "--globalconfig=" + globalConfig}, nil
+}
+
+// checkWorkspaces refuses the dependencies of the workspaces of the project at
+// dir that npm would fetch from another source than the registry. npm lists
+// them itself, offline: which directories its workspace patterns select is
+// npm's to say, in the version that installs them.
+func (d *Dependencies) checkWorkspaces(ctx context.Context, scratch, dir string, config []string) *evaluate.Outcome {
+	var out bytes.Buffer
+	args := append([]string{"pkg", "get", "dependencies", "devDependencies", "optionalDependencies", "peerDependencies",
+		"--workspaces", "--json", "--offline"}, config...)
+	if failed := d.run(ctx, scratch, &evaluate.Command{Name: npmCmd, Args: args, Dir: dir, Stdout: &out},
+		"npm_config_update_notifier=false"); failed != nil {
+		if failed.Reason == evaluate.ReasonInstallFailed {
+			failed.Reason = evaluate.ReasonUnsupportedDependencies
+		}
+		return failed
+	}
+	var workspaces map[string]npmPackage
+	if err := json.Unmarshal(out.Bytes(), &workspaces); err != nil {
+		return outcome(evaluate.ReasonUnsupportedDependencies, "listing the workspaces: "+err.Error())
+	}
+	for name, workspace := range workspaces {
+		// npm applies only the overrides of the root package.json.
+		workspace.Overrides = nil
+		if err := workspace.checkSpecs("workspace " + truncate(name)); err != nil {
+			return outcome(evaluate.ReasonUnsupportedDependencies, err.Error())
+		}
+	}
+	return nil
 }
 
 func (d *Dependencies) installPython(ctx context.Context, root, dir string) *evaluate.Outcome {
@@ -340,47 +384,39 @@ func checkNpmrc(file string) error {
 }
 
 // checkNpmSources refuses a project npm would fetch a package for from
-// anywhere but the public registry: a lockfile entry, or with no lockfile a
-// dependency of the project or of its workspaces, that names another source.
-func checkNpmSources(dir string) error {
+// another source than the npm registry. With a lockfile, npm installs what it
+// lists: each one there is checked, whichever npm reads. Without one, npm
+// resolves the root package.json, and workspaces says whether it has
+// workspaces, whose package.json npm lists to checkWorkspaces.
+func checkNpmSources(dir string) (locked, workspaces bool, err error) {
 	for _, lock := range npmLockfiles {
 		data, err := evaluate.ReadFileIn(dir, lock)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return err
+			return false, false, err
 		}
 		var lockfile any
 		if err := json.Unmarshal(data, &lockfile); err != nil {
-			return fmt.Errorf("%s: %w", lock, err)
+			return false, false, fmt.Errorf("%s: %w", lock, err)
 		}
-		return checkResolved(lock, lockfile)
+		if err := checkResolved(lock, lockfile); err != nil {
+			return false, false, err
+		}
+		locked = true
+	}
+	if locked {
+		return true, false, nil
 	}
 	manifest, err := readPackage(dir, packageFile)
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	if err := manifest.checkSpecs(packageFile); err != nil {
-		return err
+		return false, false, err
 	}
-	workspaces, err := manifest.workspaces(dir)
-	if err != nil {
-		return err
-	}
-	for _, rel := range workspaces {
-		workspace, err := readPackage(dir, rel)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := workspace.checkSpecs(filepath.ToSlash(rel)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return false, manifest.hasWorkspaces(), nil
 }
 
 // checkResolved refuses a lockfile with a package resolved from a URL other
@@ -435,6 +471,20 @@ func readPackage(dir, rel string) (npmPackage, error) {
 	return pkg, nil
 }
 
+// hasWorkspaces reports whether the package declares a workspace pattern, as
+// a list or as the packages of an object.
+func (p *npmPackage) hasWorkspaces() bool {
+	var patterns []string
+	if json.Unmarshal(p.Workspaces, &patterns) != nil {
+		var nested struct {
+			Packages []string `json:"packages"`
+		}
+		_ = json.Unmarshal(p.Workspaces, &nested)
+		patterns = nested.Packages
+	}
+	return len(patterns) > 0
+}
+
 // checkSpecs refuses a dependency that names anything but a version of a
 // registry package or a local one: a URL, a git repository, a GitHub shorthand.
 func (p *npmPackage) checkSpecs(file string) error {
@@ -473,43 +523,6 @@ func registrySpec(spec string) bool {
 	return strings.HasPrefix(spec, npmAlias) ||
 		slices.ContainsFunc(localSpecs, func(l string) bool { return strings.HasPrefix(spec, l) }) ||
 		!strings.ContainsAny(spec, ":/")
-}
-
-// workspaces lists the package.json of each workspace npm installs with the
-// project at dir: the directories its patterns match, less those a negated
-// pattern (!pattern) matches.
-func (p *npmPackage) workspaces(dir string) ([]string, error) {
-	var patterns []string
-	if json.Unmarshal(p.Workspaces, &patterns) != nil {
-		var nested struct {
-			Packages []string `json:"packages"`
-		}
-		_ = json.Unmarshal(p.Workspaces, &nested)
-		patterns = nested.Packages
-	}
-	included := map[string]bool{}
-	for _, pattern := range patterns {
-		negated := strings.HasPrefix(pattern, "!")
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(pattern, "!"))))
-		if err != nil {
-			return nil, err
-		}
-		for _, match := range matches {
-			rel, err := filepath.Rel(dir, filepath.Join(match, packageFile))
-			if err != nil {
-				return nil, err
-			}
-			included[rel] = !negated
-		}
-	}
-	var workspaces []string
-	for rel, ok := range included {
-		if ok {
-			workspaces = append(workspaces, rel)
-		}
-	}
-	slices.Sort(workspaces)
-	return workspaces, nil
 }
 
 // checkRequirements refuses a requirement file that names anything but

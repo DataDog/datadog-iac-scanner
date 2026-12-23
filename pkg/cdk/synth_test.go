@@ -51,6 +51,8 @@ mv "$d" "$d.old" && ln -s "$o" "$d"`, evaluate.StatusUnevaluated, evaluate.Reaso
 		{"timeout", "sleep 30", evaluate.StatusUnevaluated, evaluate.ReasonTimeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The scratch directory, and what an app moves it to, go with the test.
+			t.Setenv("TMPDIR", t.TempDir())
 			root, out := t.TempDir(), t.TempDir()
 			writeFile(t, root, "app/app.sh", tc.app)
 			writeFile(t, root, "app/cdk.json", `{"app":"sh app.sh","context":{"stage":"dev","aws:cdk:enable-path-metadata":false}}`)

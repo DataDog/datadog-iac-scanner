@@ -91,11 +91,11 @@ func readManifest(read reader) (manifest, error) {
 // asset of the app's own files or their bundles. src, opened before the app
 // ran, confines every read to the assembly. It returns the context keys the
 // app looked up and got placeholders for. A missing manifest is fs.ErrNotExist.
-func copyAssembly(src *os.Root, dst string) ([]string, error) {
+func copyAssembly(src, dst *os.Root) ([]string, error) {
 	return copyNested(src, dst, nil)
 }
 
-func copyNested(src *os.Root, dst string, seen []fs.FileInfo) ([]string, error) {
+func copyNested(src, dst *os.Root, seen []fs.FileInfo) ([]string, error) {
 	self, err := src.Stat(".")
 	if err != nil {
 		return nil, err
@@ -107,9 +107,6 @@ func copyNested(src *os.Root, dst string, seen []fs.FileInfo) ([]string, error) 
 	read := func(name string) ([]byte, error) { return evaluate.ReadRegularIn(src, name) }
 	m, err := readManifest(read)
 	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(dst, dirPerm); err != nil {
 		return nil, err
 	}
 	files, err := m.files(read)
@@ -140,8 +137,9 @@ func copyNested(src *os.Root, dst string, seen []fs.FileInfo) ([]string, error) 
 	return slices.Compact(missing), nil
 }
 
-// copyNestedDir copies the nested assembly dir of src, which it cannot leave.
-func copyNestedDir(src *os.Root, dst, dir string, seen []fs.FileInfo) ([]string, error) {
+// copyNestedDir copies the nested assembly dir of src to dir of dst: neither
+// copy can leave its root.
+func copyNestedDir(src, dst *os.Root, dir string, seen []fs.FileInfo) ([]string, error) {
 	nested, err := src.OpenRoot(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: nested assembly %s was not written", errIncomplete, dir)
@@ -150,7 +148,15 @@ func copyNestedDir(src *os.Root, dst, dir string, seen []fs.FileInfo) ([]string,
 		return nil, fmt.Errorf("%w: nested assembly %q: %w", errIncomplete, dir, err)
 	}
 	defer func() { _ = nested.Close() }()
-	return copyNested(nested, filepath.Join(dst, dir), seen)
+	if err := dst.MkdirAll(dir, dirPerm); err != nil {
+		return nil, err
+	}
+	target, err := dst.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = target.Close() }()
+	return copyNested(nested, target, seen)
 }
 
 // files lists the files of an assembly its stacks need: their templates and
@@ -209,18 +215,20 @@ func (m *manifest) templates(read reader) ([]string, error) {
 	return slices.Compact(templates), nil
 }
 
-// copyNamed copies the file rel of the assembly src, which its manifest names, to dst.
-func copyNamed(src *os.Root, dst, rel string) error {
+// copyNamed copies the file rel of the assembly src, which its manifest names,
+// to rel of dst.
+func copyNamed(src, dst *os.Root, rel string) error {
 	in, err := evaluate.OpenRegularIn(src, rel)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", errIncomplete, rel, err)
 	}
 	defer func() { _ = in.Close() }()
-	target := filepath.Join(dst, rel)
-	if err := os.MkdirAll(filepath.Dir(target), dirPerm); err != nil {
-		return err
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := dst.MkdirAll(dir, dirPerm); err != nil {
+			return err
+		}
 	}
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm) //nolint:gosec // a name the manifest gives, in staging
+	out, err := dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm)
 	if err != nil {
 		return err
 	}

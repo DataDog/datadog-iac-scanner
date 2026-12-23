@@ -29,6 +29,8 @@ type Command struct {
 	// Env is the whole environment: nothing is inherited.
 	Env     []string
 	Timeout time.Duration
+	// Stdout receives the program's output; nil discards it.
+	Stdout io.Writer
 }
 
 // Result is how a program ended.
@@ -41,7 +43,7 @@ type Result struct {
 
 // Run runs cmd in its own process group and kills the whole group when the
 // timeout or ctx ends, and when the program exits, so no child it started
-// outlives it. Standard output is discarded. err reports only a program that
+// outlives it. Standard output goes to cmd.Stdout. err reports only a program that
 // could not be started.
 func Run(ctx context.Context, cmd *Command) (Result, error) {
 	if cmd.Timeout > 0 {
@@ -63,7 +65,7 @@ func Run(ctx context.Context, cmd *Command) (Result, error) {
 	}
 	defer func() { _ = r.Close() }()
 	c.Stderr = w
-	c.Stdout = nil
+	c.Stdout = cmd.Stdout
 	c.WaitDelay = waitDelay
 	isolate(c)
 	err = c.Start()

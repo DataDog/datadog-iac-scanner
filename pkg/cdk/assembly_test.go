@@ -15,6 +15,7 @@ import (
 
 func TestCopyAssembly(t *testing.T) {
 	src, dst := t.TempDir(), filepath.Join(t.TempDir(), AssemblyDir)
+	require.NoError(t, os.Mkdir(dst, 0o700))
 	writeFile(t, src, manifestFile, `{"missing":[{"key":"b"},{"key":"a"},{"key":"b"}],"artifacts":{
 		"Stack":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Stack.template.json"},
 			"additionalMetadataFile":"Stack.metadata.json"},
@@ -35,7 +36,7 @@ func TestCopyAssembly(t *testing.T) {
 		`{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Prod-Stack.template.json"}}}}`)
 	writeFile(t, src, "assembly-Prod/Prod-Stack.template.json", "{}")
 
-	missing, err := copyAssembly(openRoot(t, src), dst)
+	missing, err := copyAssembly(openRoot(t, src), openRoot(t, dst))
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "b"}, missing)
 	var copied []string
@@ -55,7 +56,7 @@ func TestCopyAssembly(t *testing.T) {
 	require.ElementsMatch(t, []string{realFile(t, dst, "Stack.template.json"), realFile(t, dst, "StackInner.nested.template.json"),
 		realFile(t, dst, "assembly-Prod/Prod-Stack.template.json")}, keys(Templates(link)))
 
-	_, err = copyAssembly(openRoot(t, t.TempDir()), filepath.Join(t.TempDir(), AssemblyDir))
+	_, err = copyAssembly(openRoot(t, t.TempDir()), openRoot(t, t.TempDir()))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	// What the manifest names must be there, in the assembly.
@@ -73,9 +74,20 @@ func TestCopyAssembly(t *testing.T) {
 		writeFile(t, src, manifestFile, `{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"S.template.json"}},
 			"N":{"type":"cdk:cloud-assembly","properties":{"directoryName":"nested"}}}}`)
 		template(src)
-		_, err := copyAssembly(openRoot(t, src), filepath.Join(t.TempDir(), AssemblyDir))
+		_, err := copyAssembly(openRoot(t, src), openRoot(t, t.TempDir()))
 		require.ErrorIs(t, err, errIncomplete, name)
 	}
+
+	// A name that stays in the assembly through a link of it is still no name in staging.
+	src = t.TempDir()
+	writeFile(t, src, "a/b/S.template.json", "{}")
+	require.NoError(t, os.Symlink(filepath.Join(src, "a", "b"), filepath.Join(src, "link")))
+	writeFile(t, src, manifestFile, `{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"link/../../a/b/S.template.json"}}}}`)
+	staging := filepath.Join(t.TempDir(), "staging")
+	require.NoError(t, os.Mkdir(staging, 0o700))
+	_, err = copyAssembly(openRoot(t, src), openRoot(t, staging))
+	require.Error(t, err)
+	require.NoFileExists(t, filepath.Join(filepath.Dir(staging), "a", "b", "S.template.json"))
 }
 
 func openRoot(t *testing.T, dir string) *os.Root {

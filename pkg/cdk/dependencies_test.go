@@ -8,10 +8,12 @@ package cdk
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
 	"github.com/stretchr/testify/require"
@@ -86,20 +88,52 @@ func TestCheckNpmSources(t *testing.T) {
 		"tarball elsewhere": {map[string]string{"package-lock.json": `{"packages":{"node_modules/a":{"resolved":"https://example.com/a.tgz"}}}`}, false},
 		"registry specs":    {map[string]string{"package.json": `{"dependencies":{"a":"^1.0.0","b":"npm:@x/b@2","c":"file:../c"}}`}, true},
 		"url spec":          {map[string]string{"package.json": `{"dependencies":{"a":"https://example.com/a.tgz"}}`}, false},
-		"github workspace": {map[string]string{"package.json": `{"workspaces":["packages/*"]}`,
-			"packages/w/package.json": `{"devDependencies":{"a":"user/repo"}}`}, false},
-		"excluded workspace": {map[string]string{"package.json": `{"workspaces":["packages/*","!packages/w"]}`,
-			"packages/w/package.json": `{"devDependencies":{"a":"user/repo"}}`}, true},
-		"url override": {map[string]string{"package.json": `{"overrides":{"a":{"b":"https://example.com/b.tgz"}}}`}, false},
-		// npm installs from the shrinkwrap when both are there.
-		"shrinkwrap first": {map[string]string{"package-lock.json": `{}`,
-			"npm-shrinkwrap.json": `{"packages":{"node_modules/a":{"resolved":"https://example.com/a.tgz"}}}`}, false},
+		"url override":      {map[string]string{"package.json": `{"overrides":{"a":{"b":"https://example.com/b.tgz"}}}`}, false},
+		// Which one npm reads depends on its version: both are checked.
+		"both lockfiles": {map[string]string{"npm-shrinkwrap.json": `{}`,
+			"package-lock.json": `{"packages":{"node_modules/a":{"resolved":"https://example.com/a.tgz"}}}`}, false},
 	} {
 		dir := t.TempDir()
 		for rel, data := range tc.files {
 			writeFile(t, dir, rel, data)
 		}
-		require.Equal(t, tc.ok, checkNpmSources(dir) == nil, name)
+		_, _, err := checkNpmSources(dir)
+		require.Equal(t, tc.ok, err == nil, name)
+	}
+}
+
+func TestCheckWorkspaces(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm lists the workspaces")
+	}
+	for name, tc := range map[string]struct {
+		patterns string
+		ok       bool
+	}{
+		"github dependency": {`["packages/*"]`, false},
+		"excluded":          {`["packages/*","!packages/w"]`, true},
+		// A later pattern brings back what an earlier one excluded.
+		"included again": {`["packages/*","!packages/w","packages/w"]`, false},
+	} {
+		dir := t.TempDir()
+		writeFile(t, dir, packageFile, `{"name":"root","workspaces":`+tc.patterns+`}`)
+		writeFile(t, dir, "packages/w/package.json", `{"name":"w","devDependencies":{"a":"user/repo"}}`)
+		// npm applies no override of a workspace.
+		writeFile(t, dir, "packages/v/package.json", `{"name":"v","overrides":{"b":"https://example.com/b.tgz"}}`)
+		locked, workspaces, err := checkNpmSources(dir)
+		require.NoError(t, err)
+		require.False(t, locked)
+		require.True(t, workspaces)
+		scratch := t.TempDir()
+		config, err := npmConfig(scratch, dir)
+		require.NoError(t, err)
+		failed := (&Dependencies{Timeout: time.Minute}).checkWorkspaces(context.Background(), scratch, dir, config)
+		if tc.ok {
+			require.Nil(t, failed, name)
+		} else {
+			require.NotNil(t, failed, name)
+			require.Equal(t, evaluate.ReasonUnsupportedDependencies, failed.Reason, name)
+		}
 	}
 }
 

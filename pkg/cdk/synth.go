@@ -219,7 +219,12 @@ func publishAssembly(scratch *os.Root, req evaluate.Request, traces map[string][
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(staged) }()
-	missing, err := copyAssembly(synthOut, staged)
+	stagedRoot, err := os.OpenRoot(staged)
+	if err != nil {
+		return nil, err
+	}
+	missing, err := copyAssembly(synthOut, stagedRoot)
+	_ = stagedRoot.Close()
 	if err == nil {
 		err = writeEvaluation(staged, req.Root, req.Project, traces)
 	}
