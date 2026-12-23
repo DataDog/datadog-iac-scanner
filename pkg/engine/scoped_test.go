@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +26,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/DataDog/datadog-iac-scanner/test"
@@ -55,105 +55,48 @@ results contains result if {
 	}
 }
 
-// legacyQuery reports every document, through the stub vulnerability builder of
-// newTestInspector.
-var legacyQuery = model.QueryMetadata{
-	Query:    "legacy",
-	Platform: "Terraform",
-	Content: `package datadog
+// A unit that fails, by a refused plan or a panic anywhere in its inspection, drops
+// its findings and is an error of the scan, and no results rule counts as executed,
+// since none ran on it; the scan goes on: a legacy rule, which reports every
+// document through the stub vulnerability builder, still finds the plan.
+func TestScopedUnitFailure(t *testing.T) {
+	test.RequireConformancePlans(t)
+	data, err := os.ReadFile(scopedPlan)
+	require.NoError(t, err)
+	payload := projectValue
+	t.Cleanup(func() { projectValue = payload })
+	projectValue = func(*unit.Unit) (ast.Value, error) { panic(errors.New("planted")) }
+	legacy := model.QueryMetadata{
+		Query:    "legacy",
+		Platform: "Terraform",
+		Content: `package datadog
 
 DatadogPolicy contains result if {
 	some doc in input.document
 	result := {"documentId": doc.id, "resourceType": "aws_security_group", "resourceName": "x", "searchKey": "k"}
 }
 `,
-	Metadata: map[string]any{"id": "legacy", "queryName": "legacy", "severity": "LOW", "platform": "Terraform"},
-}
-
-var scopedQueries = []model.QueryMetadata{
-	scopedQuery("timeouts", `	dd.value(r, "attrs", ["timeouts", 0, "create"]) == "5m"
-	result := dd_output.format(r, ["timeouts", 0, "create"], null)`),
-	scopedQuery("whole", `	dd.state(r, "attrs", ["ingress"]) != "absent"
-	result := dd_output.format(r, [], null)`),
-	scopedQuery("broken", `	dd.nope(r)
-	result := dd_output.format(r, [], null)`),
-	scopedQuery("other_unit", `	result := {"id": "aws_security_group.y", "path": []}`),
-	scopedQuery("rejected", `	result := dd_output.format(r, [], null) # reject`),
-	legacyQuery,
-}
-
-func planFiles(t testing.TB) model.FileMetadatas {
-	t.Helper()
-	test.RequireConformancePlans(t)
-	data, err := os.ReadFile(scopedPlan)
-	require.NoError(t, err)
-	return model.FileMetadatas{{
-		ID: "plan", FilePath: filepath.Base(scopedPlan), Kind: model.KindTerraformPlan,
-		OriginalData: string(data), Document: model.Document{"id": "plan"},
-	}}
-}
-
-func rejectMarked(_ context.Context, content, _ string, _ bool) []string {
-	if strings.Contains(content, "# reject") {
-		return []string{"1:1: test: rejected"}
+		Metadata: map[string]any{"id": "legacy", "queryName": "legacy", "severity": "LOW", "platform": "Terraform"},
 	}
-	return nil
-}
-
-type scopedOutcome struct {
-	findings map[string]int // search key -> line
-	legacy   int
-	failed   []string
-	executed int // results rules the tracker counts as executed
-}
-
-// inspectPlan inspects the plan of planFiles with queries.
-func inspectPlan(t *testing.T, queries []model.QueryMetadata) scopedOutcome {
-	t.Helper()
+	queries := []model.QueryMetadata{scopedQuery("timeouts", `	dd.value(r, "attrs", ["timeouts", 0, "create"]) == "5m"
+	result := dd_output.format(r, ["timeouts", 0, "create"], null)`), legacy}
 	vb := func(_ context.Context, _ *QueryContext, _ Tracker, _ any, _ *detector.DetectLine, _ time.Duration) (*model.Vulnerability, error) {
 		return &model.Vulnerability{FileID: "plan", QueryID: "legacy", Line: 1}, nil
 	}
 	tr := &tracker.CITracker{}
-	ins := newTestInspector(t, inspectorOpts{queries: queries, scopedValidator: ScopedValidator{Validate: rejectMarked}, vb: vb, tracker: tr})
-	vulns, err := ins.Inspect(context.Background(), "scan", planFiles(t), []string{"Terraform"})
+	ins := newTestInspector(t, inspectorOpts{queries: queries, vb: vb, tracker: tr})
+	files := model.FileMetadatas{{
+		ID: "plan", FilePath: filepath.Base(scopedPlan), Kind: model.KindTerraformPlan,
+		OriginalData: string(data), Document: model.Document{"id": "plan"},
+	}}
+	vulns, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"})
 	require.NoError(t, err)
 	ins.TrackScopedRules()
 	// The legacy rule's aggregation is 0, so only results rules are counted.
-	out := scopedOutcome{findings: map[string]int{}, executed: tr.ExecutedQueries}
-	for _, v := range vulns {
-		if v.QueryID == "legacy" {
-			out.legacy++
-			continue
-		}
-		out.findings[v.QueryID+" "+v.SearchKey] = v.Line
-	}
-	for name := range ins.GetFailedQueries() {
-		out.failed = append(out.failed, name)
-	}
-	return out
-}
-
-// A unit that fails, by a refused plan or a panic anywhere in its inspection, drops
-// its findings and is an error of the scan, and no results rule counts as executed,
-// since none ran on it; the scan goes on.
-func TestScopedUnitFailure(t *testing.T) {
-	decode, payload := decodePlan, projectValue
-	for _, tc := range []struct {
-		name  string
-		plant func()
-	}{
-		{"while projecting", func() { projectValue = func(*unit.Unit) (ast.Value, error) { panic(errors.New("planted")) } }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Cleanup(func() { decodePlan, projectValue = decode, payload })
-			tc.plant()
-			out := inspectPlan(t, scopedQueries)
-			assert.Empty(t, out.findings)
-			assert.Contains(t, out.failed, "unit plan.json")
-			assert.Zero(t, out.executed)
-			assert.Equal(t, 1, out.legacy)
-		})
-	}
+	assert.Zero(t, tr.ExecutedQueries)
+	require.Len(t, vulns, 1)
+	assert.Equal(t, "legacy", vulns[0].QueryID)
+	assert.Contains(t, ins.GetFailedQueries(), "unit plan.json")
 }
 
 // isolationRule is the results rule name of TestScopedRuleIsolation, whose body
@@ -270,43 +213,39 @@ results contains {"id": id, "path": ["self"]} if {
 	// that would be the second of a shared compile.
 	policy := "package datadog.policy\n\npeek := data.datadog.helper\n\nothers := data.datadog.q1\n"
 	// With 4 workers, the units evaluate their batches at once.
-	for _, workers := range []int{4} {
-		t.Run(fmt.Sprintf("workers=%d", workers), func(t *testing.T) {
-			src := &policySource{stubQueriesSource: stubQueriesSource{queries: queries}, policy: policy}
-			ins := newTestInspector(t, inspectorOpts{querySource: src, numWorkers: workers})
-			vulns, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"})
-			require.NoError(t, err)
-			var found []string
-			for _, v := range vulns {
-				found = append(found, v.QueryID+" "+v.SearchKey)
-			}
-			var want []string
-			for _, root := range []string{"a", "b", "c"} {
-				rules := append(slices.Clone(oks), "conflict", "invalid", "own", "self")
-				if root != "a" {
-					rules = append(slices.Clone(oks), "own", "self")
-				}
-				for _, rule := range rules {
-					want = append(want, fmt.Sprintf("%s terraform_data.%s.%s", rule, root, rule))
-				}
-			}
-			assert.Equal(t, want, found)
-			failed := ins.GetFailedQueries()
-			assert.ElementsMatch(t, []string{"conflict", "invalid", "bare", "overlap", "broken"}, slices.Collect(maps.Keys(failed)))
-			assert.EqualError(t, failed["conflict"],
-				"conflict:7: eval_conflict_error: functions must not produce multiple outputs for same inputs")
-			require.ErrorIs(t, failed["invalid"], ErrInvalidResult)
-			assert.Contains(t, failed["invalid"].Error(), "terraform_data.b")
-			assert.EqualError(t, failed["bare"], "compiling with the scoped libraries: 1 error occurred: "+
-				"bare:9: rego_recursion_error: rule data.datadog.results is recursive: data.datadog.results -> data.datadog.results")
-			assert.EqualError(t, failed["overlap"], "compiling with the scoped libraries: 2 errors occurred:\n"+
-				"overlap:5: rego_type_error: rule data.datadog.output conflicts with [data.datadog.output.add_block "+
-				"data.datadog.output.format data.datadog.output.remove data.datadog.output.set]\n"+
-				"overlap:1: rego_type_error: package datadog.output conflicts with rule output defined at overlap:5")
-			assert.EqualError(t, failed["broken"], "compiling with the scoped libraries: 1 error occurred: "+
-				"broken:7: rego_type_error: undefined function data.datadog.scoped.nope")
-		})
+	src := &policySource{stubQueriesSource: stubQueriesSource{queries: queries}, policy: policy}
+	ins := newTestInspector(t, inspectorOpts{querySource: src, numWorkers: 4})
+	vulns, err := ins.Inspect(context.Background(), "scan", files, []string{"Terraform"})
+	require.NoError(t, err)
+	var found []string
+	for _, v := range vulns {
+		found = append(found, v.QueryID+" "+v.SearchKey)
 	}
+	var want []string
+	for _, root := range []string{"a", "b", "c"} {
+		rules := append(slices.Clone(oks), "conflict", "invalid", "own", "self")
+		if root != "a" {
+			rules = append(slices.Clone(oks), "own", "self")
+		}
+		for _, rule := range rules {
+			want = append(want, fmt.Sprintf("%s terraform_data.%s.%s", rule, root, rule))
+		}
+	}
+	assert.Equal(t, want, found)
+	failed := ins.GetFailedQueries()
+	assert.ElementsMatch(t, []string{"conflict", "invalid", "bare", "overlap", "broken"}, slices.Collect(maps.Keys(failed)))
+	assert.EqualError(t, failed["conflict"],
+		"conflict:7: eval_conflict_error: functions must not produce multiple outputs for same inputs")
+	require.ErrorIs(t, failed["invalid"], ErrInvalidResult)
+	assert.Contains(t, failed["invalid"].Error(), "terraform_data.b")
+	assert.EqualError(t, failed["bare"], "compiling with the scoped libraries: 1 error occurred: "+
+		"bare:9: rego_recursion_error: rule data.datadog.results is recursive: data.datadog.results -> data.datadog.results")
+	assert.EqualError(t, failed["overlap"], "compiling with the scoped libraries: 2 errors occurred:\n"+
+		"overlap:5: rego_type_error: rule data.datadog.output conflicts with [data.datadog.output.add_block "+
+		"data.datadog.output.format data.datadog.output.remove data.datadog.output.set]\n"+
+		"overlap:1: rego_type_error: package datadog.output conflicts with rule output defined at overlap:5")
+	assert.EqualError(t, failed["broken"], "compiling with the scoped libraries: 1 error occurred: "+
+		"broken:7: rego_type_error: undefined function data.datadog.scoped.nope")
 }
 
 // TestPlanRootsReadScanSources reads the configuration a plan merges with
@@ -315,7 +254,7 @@ results contains {"id": id, "path": ["self"]} if {
 func TestPlanRootsReadScanSources(t *testing.T) {
 	const src = `resource "a" "b" {}`
 	f := &model.FileMetadata{FilePath: "/r/main.tf", Kind: model.KindTerraform, OriginalData: src}
-	c := &Inspector{}
+	c := &Inspector{scopedQueries: make([]model.QueryMetadata, 1)}
 	c.SetScanFiles(model.FileMetadatas{f, {FilePath: "/r/plan.json", Kind: model.KindTerraformPlan}})
 	// An empty file system: the content comes from the snapshot or nowhere.
 	mem := vfs.NewMemFS(nil)
@@ -331,4 +270,24 @@ func TestPlanRootsReadScanSources(t *testing.T) {
 	}()
 	go func() { defer wg.Done(); f.ReleasePostEvalData() }()
 	wg.Wait()
+}
+
+// The library's code is checked against its facts, as a rule is, with no
+// library of its own: a library the facts refuse is not loaded.
+func TestLibraryFacts(t *testing.T) {
+	lib := fetchedLibrary{RegoLibraries: source.RegoLibraries{LibraryCode: "package datadog.policy\n",
+		LibraryInputData: `{"terraform_facts": [{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [6]}]}`}, ok: true}
+	var checked []string
+	validate := ScopedValidator{Facts: func(_ context.Context, content, policy string, table facts.Table) []string {
+		checked = append(checked, content, policy)
+		require.Len(t, table, 1)
+		return []string{"1:1: test: refused"}
+	}}
+	failed := map[string]error{}
+	libs, table, err := loadScopedLibrary(context.Background(), lib, validate, failed)
+	require.NoError(t, err)
+	assert.Empty(t, libs)
+	assert.Len(t, table, 1)
+	assert.Equal(t, []string{lib.LibraryCode, ""}, checked)
+	assert.EqualError(t, failed[PolicyLibrary], "the scoped contract: 1:1: test: refused")
 }

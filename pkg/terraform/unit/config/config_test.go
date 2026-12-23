@@ -37,8 +37,6 @@ type decodeRow struct {
 	addrs  []string
 	gaps   []string
 	values map[string]string
-	// instances, when set, is the number of instances in place of addrs.
-	instances int
 	// limit, when set, is the instance limit of the unit, in place of
 	// resolver.DefaultMaxInstances.
 	limit int
@@ -259,11 +257,7 @@ func TestDecodeRows(t *testing.T) {
 			}
 			sort.Strings(addrs)
 			sort.Strings(gaps)
-			if row.instances > 0 {
-				if len(addrs) != row.instances {
-					t.Errorf("instances: got %d, want %d", len(addrs), row.instances)
-				}
-			} else if got, want := strings.Join(addrs, "; "), strings.Join(row.addrs, "; "); got != want {
+			if got, want := strings.Join(addrs, "; "), strings.Join(row.addrs, "; "); got != want {
 				if len(addrs) > 10 {
 					got = fmt.Sprintf("%d instances", len(addrs))
 				}
@@ -292,17 +286,10 @@ func keys(n int) string {
 	return strings.Join(out, ", ")
 }
 
-// valueAt is the value at attr, attribute names and indexes joined by dots, or
-// the partial strings of inst for _partial and its open paths for _open.
+// valueAt is the value at attr, attribute names and indexes joined by dots.
 func valueAt(inst *unit.Instance, attr string) string {
 	if inst == nil {
 		return "no instance"
-	}
-	switch attr {
-	case "_partial":
-		return fmt.Sprint(inst.Partial)
-	case "_open":
-		return fmt.Sprint(inst.Open)
 	}
 	var p cty.Path
 	for _, step := range strings.Split(attr, ".") {

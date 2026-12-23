@@ -8,9 +8,10 @@
 # those released within about three years, and the newest.
 locals {
   schema_majors = {
-    "hashicorp/aws"     = ["5.100.0"]
-    "hashicorp/google"  = ["4.85.0", "5.45.2", "7.46.2", "8.12.0"]
-    "hashicorp/azurerm" = ["3.117.1", "5.16.0"]
+    "hashicorp/aws"        = ["5.100.0"]
+    "hashicorp/google"     = ["4.85.0", "5.45.2", "7.46.2", "8.12.0"]
+    "hashicorp/azurerm"    = ["3.117.1", "5.16.0"]
+    "hashicorp/kubernetes" = ["2.38.0"]
   }
 }
 

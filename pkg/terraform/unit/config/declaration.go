@@ -99,7 +99,7 @@ func (d *declarer) declare(dir string, calls []unit.Step, outputs map[string]cty
 			}
 			d.add(inst, block)
 		default:
-			_, count := body.Attributes["count"]
+			_, count := body.Attributes[countAttr]
 			_, forEach := body.Attributes["for_each"]
 			d.add(unit.NewCall(calls, name, read(body, "source").AsString(), read(body, "version").AsString(),
 				count, forEach), block)

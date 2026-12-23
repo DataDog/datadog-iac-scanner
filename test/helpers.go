@@ -14,7 +14,6 @@ import (
 
 const (
 	filePerm     = 0o600
-	dirPerm      = 0o750
 	positive     = "positive.tf"
 	positiveYaml = "test/fixtures/test_critical_custom_queries/amazon_mq_broker_encryption_disabled/test/positive1.yaml"
 )
@@ -354,59 +353,27 @@ var conformancePlans struct {
 	missing []string
 }
 
-// CaseOptions says which files of a conformance case ConformanceCase leaves
-// out.
-type CaseOptions struct {
-	// NoPlan leaves out plan.json.
-	NoPlan bool
-	// NoPrior leaves out prior.tf, the configuration generate.sh applies before
-	// it plans main.tf.
-	NoPrior bool
-}
-
 // ConformanceCase returns the files of the conformance case dir, by their
-// slash-separated path relative to it, as opts selects them.
-func ConformanceCase(t testing.TB, dir string, opts CaseOptions) map[string]string {
+// slash-separated path relative to it.
+func ConformanceCase(t testing.TB, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
 	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || d.IsDir() {
 			return err
 		}
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
-		switch {
-		case d.IsDir(),
-			opts.NoPlan && rel == "plan.json",
-			opts.NoPrior && rel == "prior.tf":
-			return nil
-		}
 		raw, err := os.ReadFile(filepath.Clean(path))
-		files[rel] = string(raw)
+		files[filepath.ToSlash(rel)] = string(raw)
 		return err
 	})
 	if err != nil {
 		t.Fatalf("read the conformance case %s: %v", dir, err)
 	}
 	return files
-}
-
-// StageConformanceCase writes the files of the conformance case dir that
-// opts selects (ConformanceCase) under to, at their paths relative to dir.
-func StageConformanceCase(t testing.TB, dir, to string, opts CaseOptions) {
-	t.Helper()
-	for rel, content := range ConformanceCase(t, dir, opts) {
-		path := filepath.Join(to, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), filePerm); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // missingConformancePlans lists, relative to the repository root, the first

@@ -40,17 +40,32 @@ func TestSelect(t *testing.T) {
 		address string
 		want    int
 	}{
-		{"no constraint", map[string]string{"main.tf": `resource "aws_s3_bucket" "b" {}`}, aws, 0},
-		{"pessimistic", map[string]string{"main.tf": required("aws", "~> 6.0")}, aws, 6},
-		{"admits a newer major", map[string]string{"main.tf": required("google", ">= 5.0")}, google, 0},
-		{"excludes one version", map[string]string{"main.tf": required("google", "!= 6.50.0")}, google, 0},
-		{"prerelease", map[string]string{"main.tf": required("aws", "6.0.0-beta1")}, aws, 6},
+		{"no constraint", map[string]string{"main.tf": `resource "aws_s3_bucket" "b" {}`}, aws, newestMajor(aws)},
+		{"no constraint, unreadable module", map[string]string{"main.tf": registryModule}, aws, 0},
+		{"local name of another source", map[string]string{"main.tf": `terraform {
+  required_providers {
+    aws = { source = "acme/aws" }
+  }
+}
+resource "aws_s3_bucket" "b" {}
+`}, aws, 0},
+		{"named with no version", map[string]string{"main.tf": `terraform {
+  required_providers {
+    aws = { source = "hashicorp/aws" }
+  }
+}
+`}, aws, newestMajor(aws)},
+		{"admits a newer major", map[string]string{"main.tf": required("google", ">= 5.0")}, google, newestMajor(google)},
+		{"admits only newer majors", map[string]string{"main.tf": required("google", ">= 99.0")}, google, 0},
+		{"excludes one version", map[string]string{"main.tf": required("google", "!= 6.50.0")}, google, newestMajor(google)},
 		{"lock admitted", map[string]string{"main.tf": required("aws", "~> 6"), lockFile: lock(aws, "6.10.0")}, aws, 6},
 		{"lock refused", map[string]string{"main.tf": required("aws", "~> 6"), lockFile: lock(aws, "5.100.0")}, aws, 0},
 		{"lock unparsable", map[string]string{"main.tf": required("aws", "~> 6"), lockFile: "provider {"}, aws, 0},
 		{"unreadable module, one major", map[string]string{"main.tf": required("aws", "~> 6") + registryModule}, aws, 6},
-		{"pessimistic major", map[string]string{"main.tf": required("aws", "~> 6")}, aws, 6},
+		{"bounds within one major", map[string]string{"main.tf": required("aws", "~> 6, > 6.2.0, < 6.5")}, aws, 6},
+		{"excluded first release", map[string]string{"main.tf": required("aws", ">= 5.0, < 6.1, != 6.0.0")}, aws, 6},
 		{"unreadable module, two majors", map[string]string{"main.tf": required("aws", ">= 5, < 7") + registryModule}, aws, 0},
+		{"unparsable", map[string]string{"main.tf": required("aws", "not a constraint")}, aws, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,24 +77,5 @@ func TestSelect(t *testing.T) {
 				t.Errorf("Major(%s) = %d, want %d", tt.address, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestAdmitsMajor(t *testing.T) {
-	for _, row := range []struct {
-		cs    []string
-		major int
-		want  bool
-	}{
-		{nil, 6, true},
-		{[]string{"~> 6"}, 6, true},
-		{[]string{"~> 4.0"}, 6, false},
-		{[]string{">= 5.0"}, 6, true},
-		{[]string{"6.75.0"}, 6, true},
-		{[]string{"not a constraint"}, 6, false},
-	} {
-		if got := AdmitsMajor(row.cs, row.major); got != row.want {
-			t.Errorf("AdmitsMajor(%q, %d) = %v, want %v", row.cs, row.major, got, row.want)
-		}
 	}
 }

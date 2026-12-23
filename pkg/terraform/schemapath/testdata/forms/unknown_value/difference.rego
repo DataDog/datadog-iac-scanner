@@ -33,13 +33,13 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	grants := {g.permission | some g in dd.value(r, "attrs", ["grant"])}
+	grants := {g.permission | some g in dd.value(r, "attrs", ["grant"])} # want: schema_path
 	count({"READ"} - grants) > 0 # want: unknown_value
 }
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	count(_required - {k | some k in object.keys(r.attrs.tags)}) > 0 # want: unknown_value
+	count(_required - {k | some k in object.keys(r.attrs.tags)}) > 0 # want: payload_read unknown_value
 }
 
 _required := {"owner", "team"}
@@ -67,7 +67,7 @@ results contains id if some id in _without_policy
 # that call them do so in their heads too.
 results contains r.id if {
 	some r in input.resources.aws_iam_policy
-	_iam_denied(r)
+	_iam_denied(r) # want: payload_read
 }
 
 _iam_denied(r) := count(_iam_uncovered(r)) > 0
@@ -89,3 +89,9 @@ results contains id if some id in _unreviewed_ids
 _unreviewed_ids := _bucket_ids - _reviewed # want: unknown_value
 
 _reviewed := {id | some id in _with_policy}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	grants := dd.value(r, "attrs", ["grantees"]) # want: schema_path
+	count({"owner"} - grants) > 0
+}

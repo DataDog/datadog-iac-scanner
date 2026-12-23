@@ -15,22 +15,16 @@ import (
 	"github.com/open-policy-agent/opa/v1/types"
 )
 
-// The reads of datadog.scoped that results rules make on every resource they
-// read are builtins, which value, state, absent, keys, starts_with and ends_with of
-// scoped.rego call: in Rego, the calls of the functions they were made of
-// cost most of a scan with results rules. Each builtin takes the arguments of
-// its function and the types of input._incomplete, which a builtin cannot
-// read. They answer as the Rego they replace did, on any value: a step of
-// Rego that would be undefined, such as count of a number, makes its
-// condition false.
+// The reads of datadog.scoped (value, state, absent, keys, some_keys,
+// starts_with and ends_with of scoped.rego) are builtins, not Rego functions:
+// OPA caches a Rego call by its arguments (a whole resource) and builds a
+// context per call; these do neither. Each takes the arguments of its
+// function and the types of input._incomplete, which a builtin cannot read,
+// and answers as the Rego function does on any value.
 //
-// They are registered once, for every compiler of the process, so the scan,
-// the custom rule validation, the rule test harness and the tests of this
-// package compile scoped.rego with them. OPA keeps its builtins in globals,
-// which init writes before any compiler reads them. So any rule could call
-// them, but they are internal to data.datadog.scoped and no part of the rule
-// API: Regal rejects a results rule that calls them, and they may change with
-// the library.
+// They are registered once, in init, for every compiler of the process, as
+// OPA keeps its builtins in globals. They are internal to data.datadog.scoped
+// and no part of the rule API: Regal rejects a results rule that calls them.
 func init() { //nolint:gochecknoinits // registration must precede every compiler
 	read := types.NewFunction(types.Args(types.A, types.A, types.A, types.A), types.A)
 	register("datadog_scoped_value", read, func(args []*ast.Term) *ast.Term {
@@ -47,6 +41,9 @@ func init() { //nolint:gochecknoinits // registration must precede every compile
 	})
 	register("datadog_scoped_keys", read, func(args []*ast.Term) *ast.Term {
 		return keys(args[0], args[1], args[2], args[3])
+	})
+	register("datadog_scoped_some_keys", read, func(args []*ast.Term) *ast.Term {
+		return keysAt(args[0], args[1], args[2])
 	})
 	affix := types.NewFunction(types.Args(types.A, types.A, types.A, types.A, types.A), types.A)
 	for _, b := range []struct {
@@ -65,10 +62,7 @@ func init() { //nolint:gochecknoinits // registration must precede every compile
 
 // register registers the builtin name, of the declaration decl, which answers
 // f of its arguments, or is undefined when f returns nil. It reads nothing of
-// the evaluation, so OPA builds no context for its calls (CanSkipBctx), which
-// rego.RegisterBuiltin4 would have it build for each: a scan makes a call for
-// each value its results rules read, and those contexts were about a tenth of
-// what a scan with results rules allocates.
+// the evaluation, so OPA builds no context for its calls (CanSkipBctx).
 func register(name string, decl *types.Function, f func(args []*ast.Term) *ast.Term) {
 	ast.RegisterBuiltin(&ast.Builtin{Name: name, Decl: decl, CanSkipBctx: true})
 	topdown.RegisterBuiltinFunc(name, func(_ topdown.BuiltinContext, args []*ast.Term, iter func(*ast.Term) error) error {
@@ -83,14 +77,8 @@ func register(name string, decl *types.Function, f func(args []*ast.Term) *ast.T
 // it makes each call of value, state, absent, keys, starts_with or ends_with of
 // data.datadog.scoped a call of its builtin with
 // data.datadog.scoped._incomplete_types, which is what the body of the
-// function calls. OPA caches the result of a call of a function of Rego by its
-// arguments, a whole resource among them, though a scan reads each value of a
-// resource once; a builtin is not cached. The functions stay in scoped.rego
-// for a compiler without the stage, such as opa test.
-//
-// Each read of the incomplete types looks up their rule and its cached value,
-// about a quarter of the evaluation of results rules when every call reads
-// them, so a body reads them once (oneTypesRead).
+// function calls, read once per body (oneTypesRead). The Rego functions wrap
+// the builtins, so a compiler without this stage answers the same.
 var CallBuiltins = ast.CompilerStageDefinition{
 	Name:       "CallScopedBuiltins",
 	MetricName: "compile_stage_call_scoped_builtins",
@@ -128,6 +116,7 @@ var builtinOf = map[string]struct {
 	"data.datadog.scoped.state":       {ast.Ref{ast.VarTerm("datadog_scoped_state")}, 3},
 	"data.datadog.scoped.absent":      {ast.Ref{ast.VarTerm("datadog_scoped_absent")}, 3},
 	"data.datadog.scoped.keys":        {ast.Ref{ast.VarTerm("datadog_scoped_keys")}, 3},
+	"data.datadog.scoped.some_keys":   {ast.Ref{ast.VarTerm("datadog_scoped_some_keys")}, 3},
 	"data.datadog.scoped.starts_with": {ast.Ref{ast.VarTerm("datadog_scoped_starts_with")}, 4},
 	"data.datadog.scoped.ends_with":   {ast.Ref{ast.VarTerm("datadog_scoped_ends_with")}, 4},
 }
@@ -247,32 +236,26 @@ func read(r, space, path, incompleteTypes *ast.Term) (st, v *ast.Term) {
 	return st, v
 }
 
-// keys is the set of the keys of the map, or of the indexes of the list, at
-// path in space of r when its keys are known, and nil otherwise. They are
-// known when r has a type that is not incomplete in incompleteTypes, the value
-// is present and not null, the mask of space in r._unknowns is not true at
-// path or at an ancestor of it, and path is
-// not at or above a representative block: a list that holds one is not the
-// list Terraform plans. The mask may be anything else under path: the values
-// under the keys may be unknown. As value, keys answers for a representative
-// and in a representative block, as what they know holds in each thing they
-// stand for. The payload leaves out a value that is unknown, which the mask
-// names, so the keys of a map are those of the value and those its mask at
-// path has an unknown under.
-// A key whose value is null is absent, as value has it, unless the mask names
-// it; the payload leaves out a null value of a map too. The indexes of a list
-// are all of them: an element that is null or unknown keeps its place.
-//
-// A set is a list in the payload. A set with an unknown element has no known
-// length in cty, as two of its elements may turn out equal and merge. But an
-// element with an unknown can only merge with an element equal to it, so
-// each element of the set is one of those of the payload, and every or some
-// over its indexes asks what it would of the set: the indexes of a set are
-// given as those of a list.
+// keys is keys of data.datadog.scoped (docs/scoped-contract.md): the set of
+// the keys of the map, or of the indexes of the list, at path in space of r
+// when they are known, nil otherwise. The payload leaves out an unknown value,
+// which the mask of space in r._unknowns names, so the keys of a map are
+// those of the value and those its mask at path has an unknown under.
 func keys(r, space, path, incompleteTypes *ast.Term) *ast.Term {
 	if !typed(r, incompleteTypes) || unknownAbove(r, space, path) || countsRepresentative(r, space, path) {
 		return nil
 	}
+	return keysAt(r, space, path)
+}
+
+// keysAt is the set of the keys of the map, or of the indexes of the list, the
+// payload holds at path in space of r, whether or not they are all the keys
+// Terraform plans: keys without its guards, which some_keys answers. It holds
+// the index of a representative block, the only element of its list, and of
+// an unknown element, whose place the payload keeps, and the keys of a map
+// whose values are unknown, which the mask names. It is nil when the value
+// is not a map or a list: absent, unknown, left out or of another kind.
+func keysAt(r, space, path *ast.Term) *ast.Term {
 	v := node(get(r, space), path)
 	if v == nil {
 		return nil
@@ -456,21 +439,21 @@ func countsRepresentative(r, space, path *ast.Term) bool {
 // anyRepresentative is true when a member of reps is an array of the steps of
 // a representative block that has the first n steps of steps, or, for n
 // negative, that shares the steps of the shorter of the two. It reads an
-// array of blocks, as the payload has them, without a closure, which the
-// builtins would allocate on each call.
+// array of blocks, as the payload writes them.
 func anyRepresentative(reps *ast.Term, steps *ast.Array, n int) bool {
 	if reps == nil {
 		return false
 	}
-	if a, ok := reps.Value.(*ast.Array); ok {
-		for i := range a.Len() {
-			if representativeMatches(a.Elem(i), steps, n) {
-				return true
-			}
-		}
+	a, ok := reps.Value.(*ast.Array)
+	if !ok {
 		return false
 	}
-	return anyMember(reps, func(block *ast.Term) bool { return representativeMatches(block, steps, n) })
+	for i := range a.Len() {
+		if representativeMatches(a.Elem(i), steps, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // representativeMatches is what anyRepresentative asks of a member block.

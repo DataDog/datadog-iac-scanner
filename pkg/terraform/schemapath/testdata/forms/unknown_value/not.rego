@@ -22,7 +22,7 @@ _unprotected(r) if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	every rule in r.attrs.lifecycle_rule { # want: unknown_value
+	every rule in r.attrs.lifecycle_rule { # want: payload_read unknown_value
 		rule.enabled == false
 	}
 }
@@ -30,7 +30,7 @@ results contains r.id if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	l := dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"])
-	names := [t | some t in l.linked]
+	names := [t | some t in l.certain]
 	every t in names { # want: unknown_value
 		t != r.id
 	}
@@ -38,7 +38,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	_ = [x | x := r.attrs.tags; not x.owner] # want: unknown_value
+	_ = [x | x := r.attrs.tags; not x.owner] # want: payload_read unknown_value
 }
 
 results contains r.id if {
@@ -57,14 +57,14 @@ _canned contains acl if {
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	every p in input.resources.aws_s3_bucket_policy { # want: unknown_value
-		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).linked) > 0
+		count(dd.links(p, "out", "aws_s3_bucket", ["bucket"]).certain) > 0
 	}
 }
 
 # The raw attrs of a value lack its elements that are unknown.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	every k, _ in r.attrs.tags { # want: unknown_value
+	every k, _ in r.attrs.tags { # want: payload_read unknown_value
 		dd.absent(r, "attrs", ["tags", k])
 	}
 }
@@ -79,7 +79,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	listed := "owner" in r.attrs.grantees
+	listed := "owner" in r.attrs.grantees # want: payload_read
 	false == listed # want: unknown_value
 }
 
@@ -98,7 +98,7 @@ results contains r.id if {
 
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	granted := count(r.attrs.grant) > 0
+	granted := count(r.attrs.grant) > 0 # want: payload_read
 	granted = false # want: unknown_value
 }
 
@@ -138,7 +138,7 @@ _any_public if {
 # An object written out with a value that may lack its unknown members.
 results contains r.id if {
 	some r in input.resources.aws_s3_bucket
-	o := {"a": r.attrs.tags}
+	o := {"a": r.attrs.tags} # want: payload_read
 	not o == {"a": {"env": "prod"}} # want: unknown_value
 }
 
@@ -172,4 +172,102 @@ results contains r.id if {
 	some r in input.resources.aws_s3_bucket
 	stmt := {f: v | some f in ["Resource", "Sid"]; v := dd.value(r, "computed", ["policy_doc", f])}
 	_resource_or_sid(stmt) == "sid" # want: unknown_value
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	every grant in dd.value(r, "attrs", ["grant"]) {
+		grant.permission == "FULL_CONTROL" # want: schema_path
+	}
+}
+
+# Called by no rule that reads resources.
+_internal_name(name) if not startswith(name, "aws_")
+
+_private_acls := {"private", "log-delivery-write"}
+
+_canned_acls contains "private"
+
+_canned_acls contains "public-read"
+
+# A comparison to false over a membership or a count that misses no member,
+# as not v in S over a complete S, or over a known scalar, which is undefined
+# when it is unknown.
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	grantees := dd.value(r, "attrs", ["grantees"]) # want: schema_path
+	listed := "owner" in grantees
+	listed == false
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	acl := dd.value(r, "attrs", ["acl"])
+	not acl in _private_acls
+	private := acl in _private_acls
+	false == private
+	not private
+	count(dd.keys(r, "attrs", ["tags"]) & {"owner"}) > 0 == false
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	granted := count(dd.value(r, "attrs", ["grant"])) > 0
+	granted == false
+	contains(dd.value(r, "attrs", ["bucket"]), "$") == false
+	contains(r.attrs.bucket, "$") == false # want: payload_read
+	r.attrs.force_destroy == false # want: payload_read
+	dd.value(r, "attrs", ["acl"]) == "private" == false
+	on := upper(dd.value(r, "attrs", ["object_lock_enabled"])) == "ON"
+	on == false
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	some p in input.resources.aws_s3_bucket_policy
+	linked := p.id in dd.links(r, "in", "aws_s3_bucket_policy", ["bucket"]).possible
+	linked == false
+	acl := dd.value(r, "attrs", ["acl"])
+	canned := acl in _canned_acls
+	canned == true
+}
+
+# The key of raw attrs, and a builtin over raw attrs, are not known.
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	some k, _ in r.attrs.tags # want: payload_read
+	not lower(k) in {"team"}
+	lower(k) == "team" == false
+	cap := r.attrs.acl # want: payload_read
+	not upper(cap) in {"ALL", "NET_RAW"}
+	not upper(dd.value(r, "attrs", ["acl"])) in {"ALL"}
+	b := upper(cap) in {"PRIVATE"}
+	b == false
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	r.attrs.acl == "private" == false # want: payload_read unknown_value
+}
+
+# An object whose fields may be left out, passed to a function that does not
+# read them, or whose every else reads them too.
+_stmt(r) := object.union(
+	{f: v | some f in ["Resource"]; v := dd.value(r, "computed", ["policy_doc", f])},
+	dd.fields(r, "computed", ["policy_doc"], ["Effect"]),
+)
+
+_denies(stmt) if stmt.Effect == "Deny"
+
+_resource_kind(stmt) := "any" if {
+	stmt.Resource == "*"
+} else := "list" if {
+	is_array(stmt.Resource)
+}
+
+results contains r.id if {
+	some r in input.resources.aws_s3_bucket
+	stmt := _stmt(r)
+	not _denies(stmt)
+	_resource_kind(stmt) == "any"
 }

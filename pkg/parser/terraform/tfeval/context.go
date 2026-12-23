@@ -35,6 +35,12 @@ func (e *Evaluator) newModuleScope(
 	return scope
 }
 
+// ContextVariabler is a tracer that gives the context variables of a module,
+// path and terraform, in place of vars, which it must not change.
+type ContextVariabler interface {
+	ContextVariables(vars map[string]cty.Value) map[string]cty.Value
+}
+
 type moduleContextKey struct{ dir, root, view string }
 
 // moduleContext contains only values fixed by the module and root directories.
@@ -55,6 +61,9 @@ func (e *Evaluator) moduleContext(dir, root string, fsys vfs.FS) moduleContext {
 	}
 	if e.tracer != nil {
 		shared.functions = e.tracer.Functions(shared.functions)
+		if v, ok := e.tracer.(ContextVariabler); ok {
+			shared.variables = v.ContextVariables(shared.variables)
+		}
 	}
 	if e.contexts == nil {
 		e.contexts = make(map[moduleContextKey]moduleContext)

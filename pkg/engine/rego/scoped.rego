@@ -16,16 +16,16 @@
 # array of attribute names and list indexes.
 package datadog.scoped
 
-# incomplete is true when the type of a resource may be missing instances: the
+# _incomplete is true when the type of a resource may be missing instances: the
 # unit has a gap for it, or for every type. settled of scoped.go reads
 # _incomplete_types the same way for the builtins, which read values, but for
 # a type that is false there with "*": the unit has read the values of its
 # instances wholly, though it may miss instances of it (unit.Gaps.Settled).
-incomplete(t) if input._incomplete.types[t]
+_incomplete(t) if input._incomplete.types[t]
 
-incomplete(t) if input._incomplete.types["*"]
+_incomplete(t) if input._incomplete.types["*"]
 
-# _incomplete_types are the types incomplete reads, which the builtins below
+# _incomplete_types are the types _incomplete reads, which the builtins below
 # are given: a builtin cannot read input. It is internal, so a results rule can
 # neither read it nor replace it.
 default _incomplete_types := {}
@@ -70,19 +70,14 @@ fields(r, space, path, names) := {n: v |
 value(r, space, path) := datadog_scoped_value(r, space, path, _incomplete_types)
 
 # keys is the set of the keys of the map, or of the indexes of the list, at
-# path, when the set is known, whatever the values under them: every key whose
-# value is false or unknown included, but not one whose value is null, which
-# is absent, as value has it; a list has every index. It is undefined
-# otherwise: when the value is absent, or of another kind, or unknown at path
-# or above it, when the type is incomplete,
-# and when path is at or above a representative block, as a list that holds
-# one is not the list Terraform plans. As value, it answers for a
-# representative and in a representative block. An empty map or list has the
-# empty set of keys. A set is a list
-# here: a set with an unknown element has no known length, but that element
-# can only merge with an element equal to it, so every and some over its
-# indexes ask what they would of the set. datadog_scoped_keys answers it in Go.
+# path, when the set is known; see docs/scoped-contract.md. datadog_scoped_keys
+# answers it in Go.
 keys(r, space, path) := datadog_scoped_keys(r, space, path, _incomplete_types)
+
+# some_keys is the keys at path the payload holds, possibly not all of them,
+# only a domain of some k in; see docs/scoped-contract.md.
+# datadog_scoped_some_keys answers it in Go.
+some_keys(r, space, path) := datadog_scoped_some_keys(r, space, path, _incomplete_types)
 
 # starts_with is true or false for a known string, and undefined when the
 # value is unknown, unless the start the unit knows of the unknown string
@@ -114,92 +109,79 @@ present(t) if {
 instances(t) := object.get(object.get(input, "resources", {}), t, {}) if {
 	is_string(t)
 	t != "*"
-	not incomplete(t)
-	not has_representative(t)
+	not _incomplete(t)
+	not _has_representative(t)
 }
 
-has_representative(t) if {
+_has_representative(t) if {
 	some r in object.get(object.get(input, "resources", {}), t, {})
 	r._maybe
 }
 
 # links answers whether r refers to resources of type t ("out"), or resources
-# of type t refer to r ("in"), through the values under path: a prefix of
-# attribute names on the referring side, with no index. t is "*" for any type.
-# The answer is {linked, candidates}:
-#
-# - linked is the ids of the resources certainly linked: the referring value
-#   equals an attribute that identifies the target, in every plan, or the
-#   values of a join key the payload lists are known and equal
-#   (pkg/terraform/project/joins.go).
-# - candidates is the ids of every resource that may be linked, linked
-#   included. It is defined only when the links are closed: no referring value
-#   under path may refer to a resource no edge names, as one read from an
-#   unknown variable may, and no type the links read may be incomplete.
-#
-# So a resource is linked when count(linked) > 0, and none is when
-# count(candidates) == 0, which is undefined when the links are open.
+# of type t refer to r ("in"), through the values under path, as
+# {certain, possible}; see docs/scoped-contract.md.
 links(r, direction, t, path) := object.union(
-	{"linked": linked},
-	candidates_of(edges, closed_links(r, direction, t, path)),
+	{"certain": certain},
+	_possible_of(edges, _closed_links(r, direction, t, path)),
 ) if {
-	edges := link_edges(r, direction, t, path)
-	linked := {peer(e) | some e in edges; e.certain}
+	edges := _link_edges(r, direction, t, path)
+	certain := {_peer(e) | some e in edges; e.certain}
 }
 
-# link_edges are the edges of r in direction to or from type t whose referring
+# _link_edges are the edges of r in direction to or from type t whose referring
 # path overlaps path: an edge from a whole object, such as a nested attribute,
 # may be from the value at path in it. They are those of _edges, and the
-# candidates of the edges via their target and of the literals, which
+# possible links of the edges via their target and of the literals, which
 # datadog_scoped_link_edges resolves in Go (pkg/engine/rego/links.go).
-link_edges(r, direction, t, path) := datadog_scoped_link_edges(
+_link_edges(r, direction, t, path) := datadog_scoped_link_edges(
 	r, direction, t, path,
 	object.get(input, "resources", {}), object.get(input, "_literals", {}),
 )
 
-peer(e) := e.to
+_peer(e) := e.to
 
-peer(e) := e.from
+_peer(e) := e.from
 
-# overlaps is true when one of p and q is a prefix of the other.
-overlaps(p, q) if {
+# _overlaps is true when one of p and q is a prefix of the other.
+_overlaps(p, q) if {
 	n := min([count(p), count(q)])
 	array.slice(p, 0, n) == array.slice(q, 0, n)
 }
 
-default closed_links(_, _, _, _) := false
+default _closed_links(_, _, _, _) := false
 
-closed_links(r, direction, t, path) if not open_links(r, direction, t, path)
+_closed_links(r, direction, t, path) if not _open_links(r, direction, t, path)
 
-# open_links is true when the links of r may be to or from resources no edge
+# _open_links is true when the links of r may be to or from resources no edge
 # names: an open path of r, or of a referrer of type t, overlaps path, or a type
 # the links read is incomplete. A referrer of an incomplete type may hold edges
 # the unit did not read, and so may a target of one.
-open_links(r, "out", _, path) if {
+_open_links(r, "out", _, path) if {
 	some p in r._open
-	overlaps(p, path)
+	_overlaps(p, path)
 }
 
-open_links(r, "out", _, _) if incomplete(r.type)
+_open_links(r, "out", _, _) if _incomplete(r.type)
 
-open_links(_, _, t, _) if incomplete_type(t)
+_open_links(_, _, t, _) if _incomplete_type(t)
 
-open_links(_, "in", t, path) if {
-	some p in open_in(t)
-	overlaps(p, path)
+_open_links(_, "in", t, path) if {
+	some p in _open_in(t)
+	_overlaps(p, path)
 }
 
-incomplete_type("*") if count(input._incomplete.types) > 0
+_incomplete_type("*") if count(input._incomplete.types) > 0
 
-incomplete_type(t) if {
+_incomplete_type(t) if {
 	t != "*"
-	incomplete(t)
+	_incomplete(t)
 }
 
-open_in("*") := [p | some paths in object.get(input._incomplete, "open_in", {}); some p in paths]
+_open_in("*") := [p | some paths in object.get(input._incomplete, "open_in", {}); some p in paths]
 
-open_in(t) := object.get(object.get(input._incomplete, "open_in", {}), t, []) if t != "*"
+_open_in(t) := object.get(object.get(input._incomplete, "open_in", {}), t, []) if t != "*"
 
-candidates_of(edges, true) := {"candidates": {peer(e) | some e in edges}}
+_possible_of(edges, true) := {"possible": {_peer(e) | some e in edges}}
 
-candidates_of(_, false) := {}
+_possible_of(_, false) := {}

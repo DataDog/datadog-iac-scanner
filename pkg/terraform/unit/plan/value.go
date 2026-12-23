@@ -78,6 +78,12 @@ func parseAddress(s string) (unit.Addr, error) {
 	return a, nil
 }
 
+// PlannedValue decodes v, a value of a plan as encoding/json reads it, with
+// mask, its after_unknown tree, with the types the plan's values have.
+func PlannedValue(v, mask any) (cty.Value, error) {
+	return decodeValue(v, cty.DynamicPseudoType, mask)
+}
+
 // decodeValue decodes v, a value of the plan as encoding/json reads it, with
 // numbers as json.Number, as type t. mask is a tree of after_unknown shape:
 // true marks an unknown value, and a map or array descends into an object or a

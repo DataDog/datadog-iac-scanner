@@ -14,40 +14,16 @@ import (
 
 	"github.com/open-policy-agent/opa/v1/ast"
 	"github.com/open-policy-agent/opa/v1/types"
-	"github.com/zclconf/go-cty/cty"
-
-	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 )
 
-// The forms check is the half of the checker that keeps a results rule from
-// concluding from a value it does not know. A value may be unknown, and
-// data.datadog.scoped leaves an unknown undefined, so a form that is true
-// when its operand is undefined, empty or lacks members raises a finding on
-// a value that may be set. Each term that reads resources is one of two
-// kinds:
-//
-//   - certain: undefined unless all it reads is known, and exact when
-//     defined: value, keys, instances, absent, present, starts_with,
-//     ends_with, fields and the candidates of links, a resource of
-//     instances, its id and type, a builtin over certain scalars;
-//   - partial: it may be defined while it lacks unknown members, or hold
-//     null for an unknown element of a list: a value of attrs or computed
-//     read as a ref, but an attribute whose schema type is a string, a
-//     number or a boolean, input.resources.<type>, the linked of links, a
-//     comprehension or a partial set rule whose body reads resources itself.
-//
-// A positive use of either is sound: it is undefined, so false, when what it
-// reads is unknown. The checked forms are those true when an operand is
-// undefined or lacks members: not, a rule's else or default used as a
-// value, count compared other than as one that only grows, a set difference,
-// every, !=, a comparison or membership used as a value, an aggregate (a
-// builtin whose parameter is not a scalar), and an equality or an order with
-// a partial side, whose other side must then be a scalar. A partial operand
-// of a checked form is rejected; a certain one passes, since OPA evaluates
-// the operands of a call or a comparison before the form, so the form is
-// undefined when they are. A function of the module or
-// of the shared library is checked at each call, with its parameters what
-// the caller passes, as the paths are.
+// The forms check rejects the forms a results rule could conclude from on a
+// value it does not know (unknown_value). docs/scoped-contract.md lists the
+// rejected forms for rule authors. Each term that reads resources is tainted
+// certain or partial; a checked form (one true when an operand is undefined
+// or lacks members) rejects a partial operand and accepts a certain one,
+// since OPA evaluates the operands before the form. A function of the module
+// or of the shared library is checked at each call with the caller's
+// arguments, as the paths are.
 
 // taint is what a term reads.
 type taint uint8
@@ -64,9 +40,13 @@ type class struct {
 	// handle is one resource; handles a collection of them, partial for
 	// input.resources[t] and certain for instances(t).
 	handle, handles bool
-	// links is the answer of links; cand its candidates, linked its linked.
-	links, cand, linked bool
-	num, scalar         bool
+	// links is the answer of links; possible its possible links, sure its
+	// certain ones.
+	links, possible, sure bool
+	// id is an id of a resource, or a value built from one, which a rule
+	// never parses (parsed_id).
+	id          bool
+	num, scalar bool
 	// cmpElem is set on a collection written out with a comparison over
 	// resources as a member, fbElem with a fallback as one.
 	cmpElem, fbElem bool
@@ -81,11 +61,9 @@ type class struct {
 	elem   *class
 	fields map[string]class
 	items  []class
-	// raw is a value of a resource's attrs or computed, read as a ref: a list
-	// element may be null for an unknown one.
-	raw bool
-	// bare is a ref that is undefined when what it reads is unknown, which
-	// OPA does not evaluate before == under not: not ref == x is true then.
+	// bare is a field of an object comprehension that is left out when what
+	// it reads is unknown, which OPA does not evaluate before == under not:
+	// not ref == x is true then.
 	bare bool
 	// fb are the constants of the else or default of a rule that stand for
 	// an unknown, and fbOpen one that is not a constant.
@@ -107,6 +85,18 @@ func (a *class) unsure() bool {
 	return a.bad() || a.links || (a.handles && a.t == partial)
 }
 
+// unsureCmp is a comparison or membership used as a value, bound to a
+// variable, given by a rule or passed to a function, whose operands may lack
+// their unknown members: true or false then says nothing.
+func (a *class) unsureCmp() bool {
+	for i := range a.cmp {
+		if a.cmp[i].unsure() || (a.cmp[i].count != nil && a.cmp[i].count.unsure()) {
+			return true
+		}
+	}
+	return false
+}
+
 // by is test of a, or, for an object of known fields, of any of its fields:
 // such an object lacks what its fields lack, and a field that may be left
 // out is bare, which a read of it tells (clsSteps).
@@ -122,20 +112,17 @@ func (a *class) by(test func(*class) bool) bool {
 	return false
 }
 
-// lacks is a term that may lack its unknown members: partial.
-func (a *class) lacks() bool { return a.t == partial }
-
 //nolint:gocyclo,gocritic // one line per field of a class, a value the forms check builds
 func join(a, b class) class {
 	o := a
 	o.t = max(a.t, b.t)
 	o.handle, o.handles, o.links = a.handle || b.handle, a.handles || b.handles, a.links || b.links
-	o.cand, o.linked = a.cand || b.cand, a.linked || b.linked
+	o.possible, o.sure, o.id = a.possible || b.possible, a.sure || b.sure, a.id || b.id
 	o.num, o.empty, o.scalar = a.num && b.num, a.empty && b.empty, a.scalar && b.scalar
 	if a.lit == nil || b.lit == nil || !a.lit.Equal(b.lit) {
 		o.lit = nil
 	}
-	o.unk, o.fbOpen, o.gated, o.raw = a.unk || b.unk, a.fbOpen || b.fbOpen, a.gated || b.gated, a.raw || b.raw
+	o.unk, o.fbOpen, o.gated = a.unk || b.unk, a.fbOpen || b.fbOpen, a.gated || b.gated
 	o.fb = append(slices.Clip(a.fb), b.fb...)
 	if o.cmp == nil {
 		o.cmp = b.cmp
@@ -169,9 +156,15 @@ func (a *class) key() string {
 	if a == nil {
 		return "?"
 	}
+	// A nil lit is written out here: fmt would call String on it and recover
+	// from the panic, which costs more than the rest of the check.
+	lit := "<nil>"
+	if a.lit != nil {
+		lit = a.lit.String()
+	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d%t%t%t%t%t%t%t%t%t%t%t%t%v%t%t%v%t%t%t", a.t, a.handle, a.handles, a.links, a.cand, a.linked, a.num, a.scalar,
-		a.cmpElem, a.fbElem, a.empty, a.unk, a.raw, a.lit, a.bare, a.gated, a.fb, a.fbOpen, a.cmp != nil, a.fields != nil)
+	fmt.Fprintf(&sb, "%d%t%t%t%t%t%t%t%t%t%t%t%t%s%t%t%v%t%t%t", a.t, a.handle, a.handles, a.links, a.possible, a.sure, a.id, a.num, a.scalar,
+		a.cmpElem, a.fbElem, a.empty, a.unk, lit, a.bare, a.gated, a.fb, a.fbOpen, a.cmp != nil, a.fields != nil)
 	for i := range a.cmp {
 		sb.WriteString("<" + a.cmp[i].key() + ">")
 	}
@@ -194,7 +187,7 @@ func (a *class) key() string {
 // form is a checked form the check rejects, at a term of the module.
 type form struct {
 	loc            *ast.Location
-	name, reason   string
+	reason         string
 	code, via, txt string
 }
 
@@ -243,7 +236,7 @@ func (c *checker) rejectCode(code, name string, at *ast.Location, text string, o
 	k := at.String() + " " + code + " " + name + via
 	s := c.fs.sites[k]
 	if s == nil {
-		s = &siteState{f: form{loc: at, name: name, code: code, via: via, txt: text}, ok: true}
+		s = &siteState{f: form{loc: at, code: code, via: via, txt: text}, ok: true}
 		c.fs.sites[k] = s
 		c.fs.order = append(c.fs.order, k)
 	}
@@ -264,42 +257,6 @@ func (c *checker) forms() []Problem {
 		out = append(out, Problem{Location: s.f.loc, Code: s.f.code, Path: text, Reason: s.f.reason + s.f.via})
 	}
 	return out
-}
-
-// guard makes certain a raw variable body passes, outside a negation, to a
-// builtin whose parameter there is a string, number or boolean, or to a test
-// of one of these types that is the expression itself: a raw value that is
-// one is not the null of an unknown element.
-//
-//nolint:gocyclo // a walk of the calls of each expression of a body
-func guard(vars env, body ast.Body) {
-	for _, e := range body {
-		terms, ok := e.Terms.([]*ast.Term)
-		if e.Negated || !ok {
-			continue
-		}
-		var visit func(call ast.Call, top bool)
-		visit = func(call ast.Call, top bool) {
-			op := call[0].String()
-			decl := ast.BuiltinMap[op]
-			typeTest := top && (op == opIsString || op == opIsNumber || op == opIsBoolean)
-			for i, a := range call[1:] {
-				switch x := a.Value.(type) {
-				case ast.Var:
-					b, ok := vars[x]
-					switch {
-					case !ok || b.cl == nil:
-					case b.cl.raw && b.cl.t == partial && (scalarParam(decl, i) || typeTest):
-						b.cl = &class{t: certain, scalar: true}
-						vars[x] = b
-					}
-				case ast.Call:
-					visit(x, false)
-				}
-			}
-		}
-		visit(ast.Call(terms), true)
-	}
 }
 
 // groundClass is what a ground term holds: its members and fields.
@@ -350,7 +307,7 @@ func elemOf(d *class) class {
 	case d.elem != nil:
 		return *d.elem
 	}
-	return class{t: d.t, unk: d.unk, raw: d.raw}
+	return class{t: d.t, unk: d.unk}
 }
 
 // keyOf is what a key of d holds.
@@ -361,7 +318,8 @@ func keyOf(d *class) class {
 	if d.t == pure && !d.unk {
 		return class{scalar: true}
 	}
-	return class{t: certain, unk: d.unk, scalar: true}
+	// the key of a resource in the resources of its type is its address
+	return class{t: certain, unk: d.unk, scalar: true, id: d.handles}
 }
 
 // formBody checks the expressions of body, whose variables vars binds.
@@ -384,10 +342,10 @@ func (c *checker) formExpr(vars env, e *ast.Expr) {
 		d := c.cls(vars, t.Domain)
 		ok := !d.unsure() && (!d.handle || d.t == pure)
 		c.reject("every", e.Location, e.String(), ok, "every over a domain that is not certain is true when it lacks the members "+
-			"that are unknown: iterate dd.value(…), dd.keys(…), dd.instances(…) or links(…).candidates")
-		if d.linked {
-			c.rejectCode(codeCandidates, "every-linked", t.Domain.Location, t.Domain.String(), false,
-				"this asserts every target in links(…).linked, which holds when no link is known")
+			"that are unknown: iterate dd.value(…), dd.keys(…) or dd.instances(…)")
+		if d.sure {
+			c.rejectCode(codePossible, "every-certain", t.Domain.Location, t.Domain.String(), false,
+				"this asserts every target in links(…).certain, which holds when no link is known")
 		}
 		for _, inner := range c.bindElement(vars, t.Key, t.Value, t.Domain) {
 			for _, body := range c.scope(inner, t.Body) {
@@ -398,8 +356,8 @@ func (c *checker) formExpr(vars env, e *ast.Expr) {
 		for _, s := range t.Symbols {
 			if call, ok := s.Value.(ast.Call); ok && len(call) >= 3 {
 				domain := call[len(call)-1]
-				if d := c.cls(vars, domain); d.cand {
-					c.rejectCode(codeCandidates, "candidates", domain.Location, domain.String(), false, candidatesReason)
+				if d := c.cls(vars, domain); d.possible {
+					c.rejectCode(codePossible, "possible", domain.Location, domain.String(), false, possibleReason)
 				}
 			}
 		}
@@ -419,8 +377,8 @@ func (c *checker) formExpr(vars env, e *ast.Expr) {
 			c.formCompare(e, opEqual, c.cls(vars, t[1]), c.cls(vars, t[2]))
 			return
 		case len(t) == 3 && isOperator(t[0], walkRef):
-			if x := c.cls(vars, t[1]); x.links || x.cand {
-				c.rejectCode(codeCandidates, "walk", t[1].Location, t[1].String(), false, candidatesReason)
+			if x := c.cls(vars, t[1]); x.links || x.possible {
+				c.rejectCode(codePossible, "walk", t[1].Location, t[1].String(), false, possibleReason)
 			}
 			return
 		case len(t) == 3 && compareOps[t[0].String()]:
@@ -433,9 +391,20 @@ func (c *checker) formExpr(vars env, e *ast.Expr) {
 		c.formAlone(e, &x)
 	case *ast.Term:
 		x := c.cls(vars, t)
+		if x.unsureCmp() {
+			// a variable, a rule or a call that holds a comparison: written in
+			// the body it would be checked as one
+			c.reject("bound", e.Location, e.String(), false, boundReason)
+			return
+		}
 		c.formAlone(e, &x)
 	}
 }
+
+// boundReason says why a comparison over a partial term may not be used as a
+// value.
+const boundReason = "a comparison or membership over a term that may lack its unknown members, bound to a variable, given by a " +
+	"rule or passed to a function, is true or false when it lacks them: compare certain terms in the body"
 
 // formAlone checks an expression that is a term alone: a rule whose else or
 // default gives a truthy value when what it reads is unknown is true then.
@@ -468,7 +437,7 @@ func (c *checker) formCompare(e *ast.Expr, op string, a, b class) {
 		monotone := (op == opGt && left && zero) || (op == opLt && !left && zero) || (op == opGte && left && one) ||
 			(op == opLte && !left && one) || (op == opNeq && zero)
 		c.reject(opCount, at, text, ok || monotone, "a count of a collection that may lack its unknown members, compared other than "+
-			"count(x) > 0: count a certain collection (dd.value(…), dd.keys(…), dd.instances(…), links(…).candidates)")
+			"count(x) > 0: count a certain collection (dd.value(…), dd.keys(…), dd.instances(…), links(…).possible)")
 		return
 	}
 	if len(a.fb) > 0 || len(b.fb) > 0 || a.fbOpen || b.fbOpen {
@@ -497,6 +466,22 @@ func (c *checker) formCompare(e *ast.Expr, op string, a, b class) {
 			"is true when it lacks them: compare certain terms")
 		return
 	}
+	if op == opEqual && (a.cmp != nil || b.cmp != nil) {
+		// A comparison compared to a value, as true = count(x) == 0 is, asks
+		// what the comparison asks, out of the checks of a comparison alone:
+		// its operands must be certain.
+		x := a
+		if b.cmp != nil {
+			x = b
+		}
+		ok := !x.unk
+		for i := range x.cmp {
+			ok = ok && !x.cmp[i].unsure() && (x.cmp[i].count == nil || !x.cmp[i].count.unsure())
+		}
+		c.reject("eqcmp", at, text, ok, "a comparison or membership over a term that may lack its unknown members, compared to a "+
+			"value: compare certain terms in the body")
+		return
+	}
 	if op == opEqual && (a.empty || b.empty) {
 		x := a
 		if a.empty {
@@ -508,20 +493,18 @@ func (c *checker) formCompare(e *ast.Expr, op string, a, b class) {
 		return
 	}
 	if op == opNeq {
-		// x != null is false on the null that stands for an unknown element.
-		nullSide := isLit(a.lit, ast.Null{}) || isLit(b.lit, ast.Null{})
-		ok := nullSide || (!a.bad() && !b.bad() && !a.handles && !b.handles && (!a.lacks() || b.scalar) && (!b.lacks() || a.scalar))
-		c.reject(opNeq, at, text, ok, "!= over a term that may lack its unknown members, or hold null for one, is true then: compare "+
+		ok := !a.bad() && !b.bad() && !a.handles && !b.handles && (a.t != partial || b.scalar) && (b.t != partial || a.scalar)
+		c.reject(opNeq, at, text, ok, "!= over a term that may lack its unknown members is true then: compare "+
 			"certain terms, as v := dd.value(…) then v != …")
 		return
 	}
-	if a.lacks() || b.lacks() || a.unk || b.unk {
+	if a.t == partial || b.t == partial || a.unk || b.unk {
 		x, o := a, b
-		if b.lacks() || b.unk {
+		if b.t == partial || b.unk {
 			x, o = b, a
 		}
-		// A partial collection equals no scalar, and a raw scalar is exact:
-		// only a scalar on the other side is sound.
+		// A partial collection equals no scalar: only a scalar on the other
+		// side is sound.
 		name := "eqcoll"
 		if op != opEqual {
 			name = "order"
@@ -544,7 +527,7 @@ func (c *checker) formNot(vars env, e *ast.Expr) {
 		i := c.cls(vars, t)
 		v, isVar := t.Value.(ast.Var)
 		b, bound := vars[v]
-		ok := (isVar && bound && b.cl != nil && !i.unk) || (i.t == pure && !i.unk && !i.gated)
+		ok := ((isVar && bound && b.cl != nil && !i.unk) || (i.t == pure && !i.unk && !i.gated)) && !i.unsureCmp()
 		c.reject("not", at, text, ok, why+": negate a comparison of certain terms, ask dd.absent(…), or ask whether "+
 			"v := dd.value(…) is outside a constant set with not v in {…}")
 	case []*ast.Term:
@@ -564,7 +547,7 @@ func (c *checker) formNot(vars env, e *ast.Expr) {
 			ok = ok && !x.by(func(f *class) bool {
 				// a function is checked with what it is passed: one that reads
 				// a field that may be left out is gated
-				return f.bad() || f.links || (f.handles && f.t == partial) || !isFn && eq && f.bare
+				return f.bad() || f.links || (f.handles && f.t == partial) || !isFn && eq && f.bare || f.unsureCmp()
 			})
 		}
 		if isFn {
@@ -698,11 +681,12 @@ func joinElem(o, x class) class {
 		o.cmpElem = true
 	}
 	o.t = max(o.t, x.t)
-	o.unk, o.raw = o.unk || x.unk, o.raw || x.raw
+	o.unk = o.unk || x.unk
 	if x.handle || x.handles {
 		o.t = max(o.t, certain)
 	}
 	o.fbElem = o.fbElem || len(x.fb) > 0 || x.fbOpen
+	o.id = o.id || x.id
 	o.lit = nil
 	return o
 }
@@ -735,9 +719,6 @@ func (c *checker) clsComp(outer env, body ast.Body, heads ...*ast.Term) class {
 			o = joinElem(o, x)
 			if i == len(heads)-1 {
 				e := x
-				if e.t == partial || e.raw {
-					e.t = partial
-				}
 				if elem == nil {
 					elem = &e
 				} else {
@@ -762,7 +743,7 @@ func (c *checker) clsComp(outer env, body ast.Body, heads ...*ast.Term) class {
 		o.t = partial
 	}
 	c.member(heads[len(heads)-1], &o, "comprehension")
-	o.lit, o.empty, o.elem, o.raw = nil, false, elem, false
+	o.lit, o.empty, o.elem = nil, false, elem
 	return o
 }
 
@@ -868,6 +849,10 @@ func (c *checker) clsRef(vars env, term *ast.Term, ref ast.Ref) class {
 	switch n := c.policyLen(ref); {
 	case ref[0].Equal(ast.InputRootDocument):
 		c.fs.gate = true
+		if len(ref) == 2 && isString(ref[1], "resources") {
+			// the resources of each type, by type
+			return class{t: partial, elem: &class{t: partial, handles: true}}
+		}
 		if len(ref) < 3 || !isString(ref[1], "resources") {
 			return class{t: partial}
 		}
@@ -882,45 +867,7 @@ func (c *checker) clsRef(vars env, term *ast.Term, ref ast.Ref) class {
 	default:
 		o = c.clsSteps(vars, c.cls(vars, ref[0]), ref, 1)
 	}
-	if o.raw && o.t == partial && c.primitive(vars, term) {
-		return class{t: certain, scalar: true, bare: true}
-	}
 	return o
-}
-
-// primitive reports whether term reads, under the attrs of a resource of a
-// type the schema has, an attribute or a field whose type is a string, a
-// number or a boolean, at its name: such a value is exact when it is defined,
-// as the payload leaves out an unknown one and writes no attrs for a type
-// whose values may be incomplete. It is bare: compared to null, it may be the
-// null of a representative, which absent does not take for absent. An element
-// of a list may be the null of an unknown one.
-func (c *checker) primitive(vars env, term *ast.Term) bool {
-	b, ok := c.resolve(vars, term)
-	if !ok || b.kind != value || len(b.alts) == 0 {
-		return false
-	}
-	for _, a := range b.alts {
-		if a.opaque || len(a.types) == 0 || len(a.path) == 0 {
-			return false
-		}
-		if _, named := a.path[len(a.path)-1].(string); !named {
-			return false
-		}
-		for _, typ := range a.types {
-			res, ok := schema.LookupType(typ, 0)
-			if !ok {
-				return false
-			}
-			// the path ends at a value of each name a wildcard takes
-			prim, leaves := true, 0
-			if walkBlock(res.Block, a.path, false, func(t cty.Type) { prim, leaves = prim && t.IsPrimitiveType(), leaves+1 }) != "" ||
-				leaves == 0 || !prim {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func (c *checker) clsStep(vars env, step *ast.Term, base *class) {
@@ -948,14 +895,12 @@ func (c *checker) clsSteps(vars env, b class, ref ast.Ref, from int) class {
 			c.clsStep(vars, s, &class{})
 			b = class{t: certain, handle: true}
 		case b.handle:
-			switch {
-			case isString(s, "attrs") || isString(s, "computed"):
+			if isString(s, "id") || isString(s, "type") {
+				b = class{t: certain, scalar: true, id: isString(s, "id")}
+			} else {
+				// attrs, computed or an internal field, which the payload
+				// check reports
 				c.fs.gate = true
-				b = class{t: partial, raw: true}
-			case isString(s, "id") || isString(s, "type"):
-				b = class{t: certain, scalar: true}
-			default:
-				// a field of the payload the internal-field check reports
 				b = class{t: partial}
 			}
 		case b.fields != nil && isStringTerm(s) && s.Value.Compare(ast.String("")) != 0:
@@ -972,18 +917,19 @@ func (c *checker) clsSteps(vars env, b class, ref ast.Ref, from int) class {
 			b = f
 		case b.links:
 			switch {
-			case isString(s, "candidates"):
-				b = class{t: certain, cand: true, elem: &class{t: certain, scalar: true}}
-			case isString(s, "linked"):
-				// the ids certainly linked: the set may lack some, each is exact
-				b = class{t: partial, linked: true, elem: &class{t: certain, scalar: true}}
+			case isString(s, "possible"):
+				b = class{t: certain, possible: true, elem: &class{t: certain, scalar: true, id: true}}
+			case isString(s, "certain"):
+				// the ids certainly linked: the set may lack some, each is exact,
+				// so that one is not in it says nothing
+				b = class{t: partial, sure: true, elem: &class{t: certain, scalar: true, id: true}}
 			default:
-				c.rejectCode(codeCandidates, linksFunction, s.Location, s.String(), false,
-					"this reads the answer of links other than by .candidates or .linked, at a literal step")
+				c.rejectCode(codePossible, linksFunction, s.Location, s.String(), false,
+					"this reads the answer of links other than by .possible or .certain, at a literal step")
 				b = class{t: partial}
 			}
-		case b.cand:
-			c.rejectCode(codeCandidates, "candidates", s.Location, s.String(), false, candidatesReason)
+		case b.possible:
+			c.rejectCode(codePossible, "possible", s.Location, s.String(), false, possibleReason)
 			c.clsStep(vars, s, &b)
 			b = *b.elem
 		case b.elem != nil:
@@ -992,14 +938,14 @@ func (c *checker) clsSteps(vars env, b class, ref ast.Ref, from int) class {
 			b = *b.elem
 		default:
 			c.clsStep(vars, s, &b)
-			b = class{t: b.t, unk: b.unk, raw: b.raw}
+			b = class{t: b.t, unk: b.unk}
 		}
 	}
 	return b
 }
 
-const candidatesReason = "this iterates links(…).candidates, every target a reference may point to, so a finding about one may be " +
-	"about a target that is not linked: ask whether a target is outside it with not x in …candidates, or iterate linked"
+const possibleReason = "this iterates links(…).possible, every target a reference may point to, so a finding about one may be " +
+	"about a target that is not linked: ask whether a target is outside it with not x in …possible, or iterate certain"
 
 func isStringTerm(t *ast.Term) bool { _, ok := t.Value.(ast.String); return ok }
 
@@ -1022,7 +968,7 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 		case !ruleAPI[name]:
 			c.rejectCode(codePayload, "api", term.Location, term.String(), false, fmt.Sprintf("%s is not a function a rule calls: "+
 				"ask value, absent, keys, fields, starts_with, ends_with, present, instances or links, each undefined "+
-				"unless it knows", name))
+				"unless it knows, or iterate some_keys", name))
 			return class{unk: true}
 		case name == fieldsFunction:
 			// the fields of names at path that are present, each known; with
@@ -1040,17 +986,27 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 			return class{t: certain, scalar: true}
 		case certainScoped[name]:
 			return class{t: certain}
+		case name == someKeysFunction:
+			// the keys the payload holds, which may lack some: the payload
+			// check keeps it to the domain of some
+			return class{t: partial}
 		}
 		return class{unk: true}
 	}
 	if c.isOutput(call) {
+		// The parts of a finding read nothing themselves, but hold what they
+		// are given: a set of a partial value is partial, and a fallback
+		// stays one, so comparing them is checked as comparing what they hold.
 		rec := c.fs.record
 		c.fs.record = false
+		var o class
 		for _, a := range call[1:] {
-			c.cls(vars, a)
+			x := c.cls(vars, a)
+			o.t, o.unk, o.id = max(o.t, x.t), o.unk || x.unk, o.id || x.id
+			o.fb, o.fbOpen = append(o.fb, x.fb...), o.fbOpen || x.fbOpen
 		}
 		c.fs.record = rec
-		return class{}
+		return o
 	}
 	if name, mod, rules, ok := c.callee(call); ok {
 		return c.invoke(vars, term, name, mod, rules, call[1:]).cl
@@ -1067,8 +1023,8 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 	switch op {
 	case opMember:
 		x, set := args[0], args[1]
-		if set.cand {
-			// x in candidates asks whether x may be linked: a positive use.
+		if set.possible {
+			// x in possible asks whether x may be linked: a positive use.
 			return class{t: all.t, unk: all.unk, cmp: args}
 		}
 		if len(x.fb) > 0 || x.fbOpen {
@@ -1083,7 +1039,7 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 			}
 			c.reject("fallback", term.Location, term.String(), ok, "a rule whose else or default stands for an unknown value, tested "+
 				"for membership in a set that holds that value")
-		} else if x.lacks() && !x.unk {
+		} else if x.t == partial && !x.unk {
 			// a partial collection may equal a member it lacks members of
 			c.reject("member", term.Location, term.String(), set.elem != nil && set.elem.scalar, "a term that may lack its unknown "+
 				"members, tested for membership in a set that may hold collections: test it in a set of scalars")
@@ -1117,13 +1073,13 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 			"that may lack its unknown members shows the left's value for them")
 		return class{t: all.t, unk: all.unk}
 	case "or", "and", "array.concat":
-		o := class{t: all.t, unk: all.unk}
+		o := class{t: all.t, unk: all.unk, id: all.id}
 		if len(args) == 2 && args[0].elem != nil && args[1].elem != nil {
 			e := join(*args[0].elem, *args[1].elem)
 			o.elem = &e
 		}
 		return o
-	case "net.cidr_merge", "graph.reachable", "graph.reachable_paths":
+	case "net.cidr_merge", "graph.reachable":
 		return class{t: all.t, unk: all.unk}
 	case opObjectGet:
 		o := args[0]
@@ -1145,14 +1101,6 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 		return class{t: max(all.t, certain), unk: all.unk}
 	}
 	if readsNothing[op] {
-		if op == "is_null" || op == "type_name" {
-			c.reject("typetest", term.Location, term.String(), all.t != partial, "a value that may lack its unknown members may hold "+
-				"null for an unknown element: test the type of a certain term, or ask dd.absent(…)")
-		}
-		if strings.HasPrefix(op, "is_") {
-			// a test, false when the value may be the null of an unknown one
-			return class{t: all.t, unk: all.unk, cmp: args}
-		}
 		return class{t: all.t, unk: all.unk}
 	}
 	decl := ast.BuiltinMap[op]
@@ -1160,6 +1108,10 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 		// a function no module defines: the compiler rejects the rule
 		return class{unk: true}
 	}
+	// A count of a partial collection is only compared, as count(x) > 0: a
+	// builtin over it, even one of numbers as floor or to_number, may turn
+	// a count that grows into one that does not.
+	c.countArith(term, args)
 	for i := range args {
 		a := &args[i]
 		switch {
@@ -1169,16 +1121,18 @@ func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
 		case len(a.fb) > 0 || a.fbOpen:
 			c.reject("fallback", term.Location, term.String(), false, "the value of a rule's else or default, which stands for an "+
 				"unknown, passed to "+op)
-		case (a.lacks() || a.unk || a.handle || a.handles || a.links) && !scalarParam(decl, i):
+		case (a.t == partial || a.unk || a.handle || a.handles || a.links) && !scalarParam(decl, i):
 			c.reject("agg", term.Location, term.String(), false, fmt.Sprintf("a term that may lack its unknown members passed to %s, "+
 				"which reads it whole: pass a certain term", op))
 		}
 	}
-	o := class{unk: all.unk}
+	// a string built from an id, as sprintf and concat build one, is one too,
+	// and so are the keys of the resources of a type
+	o := class{unk: all.unk, id: all.id || op == "object.keys" && args[0].handles}
 	if all.t != pure {
 		o.t = certain
 	}
-	if decl != nil && decl.Decl != nil && scalarType(decl.Decl.Result()) {
+	if decl.Decl != nil && scalarType(decl.Decl.Result()) {
 		o.scalar = true
 	}
 	return o

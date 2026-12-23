@@ -538,7 +538,7 @@ func (d decoder) documents(attr *hcl.Attribute) ([]policyDocument, bool) {
 }
 
 // parse reads the policy document s as JSON: as the provider does for the
-// decoder of Documents (parsePlannedJSON), and in the shapes main's rule
+// decoder of Documents (parsePlannedJSON), and in the shapes the legacy rule
 // documents read otherwise (parsePolicyJSON).
 func (d decoder) parse(s string) (policyDocument, bool) {
 	if d.planned() {

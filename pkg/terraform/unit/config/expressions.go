@@ -105,7 +105,7 @@ func withDocuments(encoded map[string]cty.Value, lookup string, body hcl.Body, c
 
 // documentContext is a child of ctx, the context the decoder evaluates a
 // body in, that binds data as tfeval does, data the variable of its own
-// context: with the attributes main's localdata computes, which a document a
+// context: with the attributes localdata computes, which a document a
 // data source renders reads as the provider reads them, in the unit's
 // documents (unit.Instance.Encoded) of the data sources it reads.
 func documentContext(ctx, data *hcl.EvalContext) *hcl.EvalContext {
@@ -201,7 +201,7 @@ func suffix(expr hcl.Expression, ctx *hcl.EvalContext, root string) string {
 		return ""
 	}
 	text := string(t.text)
-	i := strings.LastIndex(text, hole)
+	i := max(strings.LastIndex(text, hole), strings.LastIndex(text, holeOfMany))
 	if i < 0 {
 		return ""
 	}

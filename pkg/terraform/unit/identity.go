@@ -15,19 +15,29 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 )
 
-// Target is an attribute of an instance that identifies it (schema.Identifies).
+// Target is an attribute of an instance that identifies it (IdentitiesOf) or
+// may name it (NamesOf).
 type Target struct {
 	Addr Addr
 	Attr string
 }
 
-// Identities indexes the instances of a unit by the known value of each
-// attribute that identifies them.
+// Identities indexes the instances of a unit by the known values of some of
+// their attributes: those that identify them (IdentitiesOf) or those that may
+// name them (NamesOf).
 type Identities map[string][]Target
 
-// IdentitiesOf indexes the instances of u. A declaration is not an instance a
-// value can refer to.
-func IdentitiesOf(u *Unit) Identities {
+// IdentitiesOf indexes the instances of u by the known value of each
+// attribute that identifies them (schema.Identifies): the index a certain
+// edge is read from. A declaration is not an instance a value can refer to.
+func IdentitiesOf(u *Unit) Identities { return indexOf(u, schema.Identifies) }
+
+// NamesOf indexes the instances of u by each string that may name them
+// (schema.Names): the index of the candidates of literals (AddLiterals). It
+// holds IdentitiesOf and more, so it never makes an edge certain.
+func NamesOf(u *Unit) Identities { return indexOf(u, schema.Names) }
+
+func indexOf(u *Unit, names func(typ string, major int, attr string) bool) Identities {
 	ids := Identities{}
 	for _, inst := range u.Instances {
 		if inst.Addr.Declaration() || !inst.Value.Type().IsObjectType() || !inst.Value.IsKnown() || inst.Value.IsNull() {
@@ -36,7 +46,7 @@ func IdentitiesOf(u *Unit) Identities {
 		lookup := inst.Addr.TypeKey()
 		for name := range inst.Value.Type().AttributeTypes() {
 			v := inst.Value.GetAttr(name)
-			if v.Type() != cty.String || !v.IsKnown() || v.IsNull() || !schema.Identifies(lookup, inst.Major, name) {
+			if v.Type() != cty.String || !v.IsKnown() || v.IsNull() || !names(lookup, inst.Major, name) {
 				continue
 			}
 			ids[v.AsString()] = append(ids[v.AsString()], Target{Addr: inst.Addr, Attr: name})

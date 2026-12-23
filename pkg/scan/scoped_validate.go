@@ -6,6 +6,7 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/open-policy-agent/opa/v1/ast"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schemapath"
 )
 
@@ -35,23 +37,32 @@ func IsScopedRuleSource(content string) bool {
 // the library: the checks follow its constants and functions.
 func schemaPathErrors(module *ast.Module, policy string) []RegoValidationError {
 	var errs []RegoValidationError
-	add := func(code, message string, loc *ast.Location) {
-		e := RegoValidationError{Code: code, Message: message}
-		if loc != nil {
-			e.StartLine, e.StartCol = loc.Row, loc.Col
-			e.EndLine, e.EndCol = loc.Row, loc.Col+len(loc.Text)
-		}
-		errs = append(errs, e)
-	}
-	paths, forms := schemapath.Analyze(module, policyModule(policy))
-	for _, p := range append(paths, forms...) {
-		code := p.Code
-		if code == "" {
-			code = codeSchemaPath
-		}
-		add(code, p.String(), p.Location)
+	for _, p := range schemapath.Analyze(module, policyModule(policy)) {
+		errs = append(errs, problemError(cmp.Or(p.Code, codeSchemaPath), p.String(), p.Location))
 	}
 	return errs
+}
+
+// absentFactErrors returns a diagnostic for each read of absent in module that
+// table refuses, as ValidateScopedFacts does for a scan.
+func absentFactErrors(module *ast.Module, policy string, table facts.Table) []RegoValidationError {
+	if len(table) == 0 {
+		return nil
+	}
+	var errs []RegoValidationError
+	for _, p := range schemapath.Absents(module, policyModule(policy), table) {
+		errs = append(errs, problemError(codeAbsentFact, fmt.Sprintf("%s.%s: %s", p.Type, p.Path, p.Reason), p.Location))
+	}
+	return errs
+}
+
+func problemError(code, message string, loc *ast.Location) RegoValidationError {
+	e := RegoValidationError{Code: code, Message: message}
+	if loc != nil {
+		e.StartLine, e.StartCol = loc.Row, loc.Col
+		e.EndLine, e.EndCol = loc.Row, loc.Col+len(loc.Text)
+	}
+	return e
 }
 
 // lastPolicy is the shared library policyModule parsed last, and its code: a
@@ -113,9 +124,63 @@ func ValidateScopedModuleWithPolicy(ctx context.Context, content, policy string,
 	return messages
 }
 
+// codeAbsentFact is the code of a read of absent the facts make never true.
+const codeAbsentFact = "absent_fact"
+
+// codeProviderFact is the code of a read the facts gate refuses
+// (schemapath.Unfacted): an attribute a configuration may omit, with no row
+// of the facts for what its provider then plans.
+const codeProviderFact = "provider_fact"
+
+// ValidateScopedFacts returns the reads of absent of content, a results rule
+// that imports the library whose code is policy, or the library with policy
+// "", that table refuses (schemapath.Absents): absent of an attribute the
+// provider plans a value for when it is omitted is never true of an omitted
+// value. A rule that does not parse has none: ValidateScopedModuleWithPolicy
+// reports it.
+func ValidateScopedFacts(_ context.Context, content, policy string, table facts.Table) []string {
+	module, _ := parseRegoModule(content)
+	if module == nil {
+		return nil
+	}
+	return factsMessages(codeAbsentFact, schemapath.Absents(module, policyModule(policy), table), nil)
+}
+
+// ValidateUnfacted is the facts gate of the rule harness, the Facts of its
+// engine.ScopedValidator: it returns the reads of content, a results rule
+// that imports the library whose code is policy, or the library with policy
+// "", that table has no row for (schemapath.Unfacted), the reads of absent
+// ValidateScopedFacts refuses included, but those skip accepts: a harness
+// skips a major no plan of its fixtures proves a row at. A rule that does not
+// parse has none: ValidateScopedModuleWithPolicy reports it.
+func ValidateUnfacted(content, policy string, table facts.Table, skip func(schemapath.Problem) bool) []string {
+	module, _ := parseRegoModule(content)
+	if module == nil {
+		return nil
+	}
+	return factsMessages(codeProviderFact, schemapath.Unfacted(module, policyModule(policy), table), skip)
+}
+
+// factsMessages writes the problems of a facts check but those skip accepts,
+// as ValidateScopedModuleWithPolicy writes its own.
+func factsMessages(code string, problems []schemapath.Problem, skip func(schemapath.Problem) bool) []string {
+	var out []string
+	for _, p := range problems {
+		if skip != nil && skip(p) {
+			continue
+		}
+		row, col := 0, 0
+		if p.Location != nil {
+			row, col = p.Location.Row, p.Location.Col
+		}
+		out = append(out, fmt.Sprintf("%d:%d: %s: %s.%s: %s", row, col, code, p.Type, p.Path, p.Reason))
+	}
+	return out
+}
+
 // ScopedContract is the engine.ScopedValidator of a scan, of test-rules and
 // of the rule harness: ValidateScopedModuleWithPolicy, for every rule, default
 // or custom.
 func ScopedContract() engine.ScopedValidator {
-	return engine.ScopedValidator{Validate: ValidateScopedModuleWithPolicy}
+	return engine.ScopedValidator{Validate: ValidateScopedModuleWithPolicy, Facts: ValidateScopedFacts}
 }

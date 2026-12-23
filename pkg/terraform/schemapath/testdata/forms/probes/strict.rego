@@ -7,7 +7,7 @@ import data.datadog.scoped as dd
 # included: the raw one may lack its unknown members.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	b.attrs.tags == dd.value(b, "attrs", ["tags_all"]) # want: unknown_value
+	b.attrs.tags == dd.value(b, "attrs", ["tags_all"]) # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -15,14 +15,14 @@ _want := json.unmarshal(`{"env": "prod"}`)
 
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	b.attrs.tags == _want # want: unknown_value
+	b.attrs.tags == _want # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
 results contains result if {
 	some b in input.resources.aws_s3_bucket
 	w := object.union({}, {"env": "prod"})
-	b.attrs.tags == w # want: unknown_value
+	b.attrs.tags == w # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -30,7 +30,7 @@ results contains result if {
 results contains result if {
 	some b in input.resources.aws_s3_bucket
 	acl := dd.value(b, "attrs", ["acl"])
-	strings.replace_n(b.attrs.tags, acl) == acl # want: unknown_value
+	strings.replace_n(b.attrs.tags, acl) == acl # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -42,7 +42,7 @@ results contains result if {
 	q := _pick(b)
 	some k, v in q # want: schema_path
 	k == "_unknowns"
-	v.attrs # want: schema_path
+	v.attrs # want: payload_read
 	result := dd_output.format(b, [], null)
 }
 

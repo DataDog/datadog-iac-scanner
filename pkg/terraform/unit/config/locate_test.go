@@ -17,19 +17,10 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	"github.com/zclconf/go-cty/cty"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
-
-// elem is a step of a locate row's path into the element of a set whose
-// attribute name is value: the payload orders a set as cty does, which a row
-// cannot spell.
-type elem struct {
-	name  string
-	value cty.Value
-}
 
 const lifecycle = `resource "aws_s3_bucket_lifecycle_configuration" "x" {
   bucket = "b"
@@ -69,40 +60,6 @@ func decodeRowInstance(t *testing.T, files map[string]string, addr string) (*uni
 	}
 	t.Fatalf("no instance %s", addr)
 	return nil, nil
-}
-
-// rowPaths is the payload paths of inst that path, a path of a row, stands
-// for: a set step stands for each element with its value.
-func rowPaths(t *testing.T, inst *unit.Instance, path []any) [][]any {
-	t.Helper()
-	paths := [][]any{nil}
-	var p cty.Path
-	for _, step := range path {
-		e, ok := step.(elem)
-		if !ok {
-			for i := range paths {
-				paths[i] = append(paths[i], step)
-			}
-			if s, ok := step.(string); ok {
-				p = p.GetAttr(s)
-			}
-			continue
-		}
-		set, err := p.Apply(inst.Value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var next [][]any
-		for j, x := range set.AsValueSlice() {
-			if x.GetAttr(e.name).RawEquals(e.value) {
-				for _, q := range paths {
-					next = append(next, append(append([]any{}, q...), j))
-				}
-			}
-		}
-		paths = next
-	}
-	return paths
 }
 
 // fixRow is a root module, by file name, an address, a payload path of its
@@ -220,15 +177,11 @@ func TestFixRows(t *testing.T) {
 	for _, row := range fixRows {
 		t.Run(row.name, func(t *testing.T) {
 			u, inst := decodeRowInstance(t, row.files, row.addr)
-			paths := rowPaths(t, inst, row.path)
-			if len(paths) != 1 {
-				t.Fatalf("%d paths", len(paths))
-			}
 			src := func(file string) ([]byte, bool) {
 				data, err := os.ReadFile(file)
 				return data, err == nil
 			}
-			edit, err := Fix(u, inst, paths[0], row.fix, NewFiles(src))
+			edit, err := Fix(u, inst, row.path, row.fix, NewFiles(src))
 			if row.no != "" {
 				if !errors.Is(err, ErrNoFix) || !strings.Contains(err.Error(), row.no) {
 					t.Fatalf("got %v, want no fix: %s", err, row.no)

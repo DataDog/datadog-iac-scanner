@@ -183,12 +183,8 @@ var versionsTF []byte
 // the pinned one, by source, in order, as versions.tf names them: gen writes
 // each, and the tests check that providersGz is written from versions.tf.
 var otherMajors = sync.OnceValue(func() map[string][]int {
-	versions, _, err := wire.OtherMajors(versionsTF)
-	if err != nil {
-		panic("schema: versions.tf: " + err.Error())
-	}
 	out := map[string][]int{}
-	for source, vs := range versions {
+	for source, vs := range versionsFile().majors {
 		for _, v := range vs {
 			out[source] = append(out[source], majorOf(v))
 		}
@@ -197,21 +193,57 @@ var otherMajors = sync.OnceValue(func() map[string][]int {
 	return out
 })
 
+// versionsInfo is what wire.OtherMajors reads of versions.tf: the versions of
+// the other majors to embed, by source, and its required_version.
+type versionsInfo struct {
+	majors   map[string][]string
+	required string
+}
+
+// versionsFile reads versionsTF once.
+var versionsFile = sync.OnceValue(func() versionsInfo {
+	majors, required, err := wire.OtherMajors(versionsTF)
+	if err != nil {
+		panic("schema: versions.tf: " + err.Error())
+	}
+	return versionsInfo{majors, required}
+})
+
+// TerraformVersion returns the required_version of versions.tf: the Terraform
+// that writes the embedded schemas, and the plans of the rules' fixtures.
+func TerraformVersion() string {
+	return versionsFile().required
+}
+
 // majorKey is a provider by its source and a major of it.
 type majorKey struct {
 	source string
 	major  int
 }
 
-// lazyProvider is the index of another major of a provider, read once from
-// providersGz on its first lookup: a scan reads few of them, if any.
-type lazyProvider struct {
-	once sync.Once
-	p    *provider
-}
-
-// others holds a *lazyProvider by majorKey.
-var others sync.Map
+// othersIndex indexes the other majors providersGz holds, by majorKey, in one
+// read of it: the validation of the results rules reads every major of every
+// provider they name, and a read of one major alone would decompress and skip
+// everything before it.
+var othersIndex = sync.OnceValue(func() map[majorKey]*provider {
+	out := map[majorKey]*provider{}
+	mustRead(func(source, major string, dec *json.Decoder) (bool, error) {
+		if major == "" {
+			return true, skip(dec)
+		}
+		m, err := strconv.Atoi(major)
+		if err != nil {
+			return false, err
+		}
+		var rp rawProvider
+		if err := dec.Decode(&rp); err != nil {
+			return false, err
+		}
+		out[majorKey{source, m}] = rp.index()
+		return true, nil
+	})
+	return out
+})
 
 // providerAt returns the schemas of the provider with the given source at
 // major: those of the version versions.tf pins when major is 0, its major, or
@@ -221,23 +253,7 @@ func providerAt(source string, major int) *provider {
 	if p == nil || major == 0 || major == majorOf(p.version) || !slices.Contains(otherMajors()[source], major) {
 		return p
 	}
-	v, _ := others.LoadOrStore(majorKey{source, major}, &lazyProvider{})
-	l := v.(*lazyProvider)
-	l.once.Do(func() {
-		want := strconv.Itoa(major)
-		mustRead(func(s, m string, dec *json.Decoder) (bool, error) {
-			if s != source || m != want {
-				return true, skip(dec)
-			}
-			var rp rawProvider
-			if err := dec.Decode(&rp); err != nil {
-				return false, err
-			}
-			l.p = rp.index()
-			return false, nil
-		})
-	})
-	return l.p
+	return othersIndex()[majorKey{source, major}]
 }
 
 // sections reads gz, a gzipped wire.File, in order, and calls read with the
@@ -296,6 +312,7 @@ func entries(dec *json.Decoder, entry func(key string) (bool, error)) (bool, err
 // of a process does otherwise, so a caller can index them while it does other
 // work.
 func Preload() {
+	go othersIndex()
 	pinned()
 }
 
@@ -331,6 +348,24 @@ func Majors(source string) []int {
 	return out
 }
 
+// ResourceTypes returns, sorted, the resource types (not the data sources)
+// of the embedded schema of the provider with the given source at major, a
+// major of Majors; none for a provider with no embedded schema.
+func ResourceTypes(source string, major int) []string {
+	p := providerAt(source, major)
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for typ := range p.types {
+		if !strings.HasPrefix(typ, "data.") {
+			out = append(out, typ)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // majorOf is the major of version, 0 when it has none.
 func majorOf(version string) int {
 	m, _ := strconv.Atoi(strings.SplitN(version, ".", 2)[0])
@@ -349,11 +384,36 @@ func LockFile() []byte {
 	return []byte(b.String())
 }
 
+// ProviderVersions returns the version versions.tf pins of each provider it
+// embeds the schemas of, by source ("hashicorp/aws").
+func ProviderVersions() map[string]string {
+	out := map[string]string{}
+	for source, p := range pinned() {
+		out[source] = p.version
+	}
+	return out
+}
+
 // ProviderVersion returns the version versions.tf pins of the provider with
 // the given source ("hashicorp/aws"), "" for a provider with none.
 func ProviderVersion(source string) string {
 	if p, ok := pinned()[source]; ok {
 		return p.version
+	}
+	return ""
+}
+
+// MajorVersion returns the version of the embedded schema of the provider
+// with the given source ("hashicorp/aws") at major, a major of Majors: the
+// pin of versions.tf, or the release schema_majors names; "" for another.
+func MajorVersion(source string, major int) string {
+	if p := pinned()[source]; p != nil && majorOf(p.version) == major {
+		return p.version
+	}
+	for _, v := range versionsFile().majors[source] {
+		if majorOf(v) == major {
+			return v
+		}
 	}
 	return ""
 }
@@ -395,6 +455,20 @@ func ProviderAddress(typ string) string {
 		return source
 	}
 	return "registry.terraform.io/" + source
+}
+
+// TypeMajors returns the majors LookupType reads typ at: each embedded major of
+// its provider (Majors), or 0 alone for a type of the builtin provider or of a
+// provider with no embedded schema.
+func TypeMajors(typ string) []int {
+	source, ok := sourceOf(typ)
+	if !ok || source == BuiltinSource {
+		return []int{0}
+	}
+	if majors := Majors(source); len(majors) > 0 {
+		return majors
+	}
+	return []int{0}
 }
 
 // NestedBlockOf returns the nested block name of b, if b is a block and name
@@ -440,12 +514,65 @@ func FromAccount(typ string, major int, attr string) bool {
 	return true
 }
 
+// Names reports whether a known string of attribute attr of typ may name an
+// instance of typ, so that an equal string in another resource is a candidate
+// link to it: an attribute that identifies it, or the attribute the
+// configuration sets to its own name (selfName). The parts of an identity
+// that name a parent, such as resource_group_name, and the names of other
+// things, such as parameter_group_name, are not its name. A candidate only
+// adds to what may be linked.
+func Names(typ string, major int, attr string) bool {
+	return Identifies(typ, major, attr) || selfName(typ, major) == attr
+}
+
+// selfName is the attribute of typ that holds the name the configuration
+// gives an instance: the first of name, identifier, <last>_name and
+// <last>_identifier, <last> being the last word of the type, that is a string
+// the configuration may set and is not sensitive, or else the one such
+// attribute <x> with a <x>_prefix sibling, the pattern of a name the provider
+// generates from a prefix (bucket of aws_s3_bucket, key_name of aws_key_pair).
+// Another attribute named for the type is the instance's content or another
+// instance, as the policy of aws_vpc_endpoint_policy, the member of
+// google_project_iam_member or the virtual_machine_id of
+// azurerm_mssql_virtual_machine, which the schema does not tell from a name;
+// an identity schema tells it (Identifies). "" when there is none.
+func selfName(typ string, major int) string {
+	r, ok := LookupType(typ, major)
+	if !ok {
+		return ""
+	}
+	last := typ[strings.LastIndex(typ, "_")+1:]
+	named := func(attr string) bool {
+		a := r.Block.Attributes[attr]
+		return a != nil && !a.Sensitive && a.ImpliedType() == cty.String && (a.Required || a.Optional)
+	}
+	for _, attr := range []string{"name", "identifier", last + "_name", last + "_identifier"} {
+		if named(attr) {
+			return attr
+		}
+	}
+	// The one attribute with a <x>_prefix sibling.
+	prefixed := ""
+	for attr := range r.Block.Attributes {
+		if named(attr) && named(attr+"_prefix") {
+			if prefixed != "" {
+				return ""
+			}
+			prefixed = attr
+		}
+	}
+	return prefixed
+}
+
 // Identifies reports whether attribute attr of typ identifies an instance of
-// typ at major, as LookupType names types and reads majors: id, the one attribute of the block that its
-// identity schema requires for import, as name for aws_iam_role, or a string
-// only the provider sets, such as an arn, but not the output of
-// terraform_data, of any type, which copies its input. A type with no schema
-// is identified by its id only.
+// typ at major, as LookupType names types and reads majors: id, a string only
+// the provider sets, such as an arn, but not the output of terraform_data, of
+// any type, which copies its input, or the one attribute of the block that the
+// type's identity schema requires for import, as name for aws_iam_role. A
+// major whose schema has no identity, as aws 5, takes it from the newest
+// major whose schema has one, when that attribute is in its block too: what
+// identifies an instance does not change with the provider's major. A type
+// with no schema is identified by its id only.
 func Identifies(typ string, major int, attr string) bool {
 	if attr == "id" {
 		return true
@@ -461,20 +588,43 @@ func Identifies(typ string, major int, attr string) bool {
 	if a.Computed && !a.Optional && !a.Required {
 		return a.ImpliedType() == cty.String
 	}
+	id := identityAttribute(typ, major, r)
+	return id != "" && id == attr
+}
+
+// identityAttribute is the one attribute of the block of r, typ at major,
+// that the identity schema of typ requires for import, "" when there is none
+// or more than one. The identity is that of r, or else that of the newest
+// major of typ that has one, read against the block of that major.
+func identityAttribute(typ string, major int, r *Resource) string {
+	idr := r
 	if r.Identity == nil {
-		return false
+		idr = nil
+		majors := TypeMajors(typ)
+		for i := len(majors) - 1; i >= 0; i-- {
+			if o, ok := LookupType(typ, majors[i]); ok && majors[i] != major && o.Identity != nil {
+				idr = o
+				break
+			}
+		}
+		if idr == nil {
+			return ""
+		}
 	}
 	// Identity attributes that are not in the block, such as account_id and
 	// region on most aws types, come from the provider configuration.
 	required := ""
-	for name, ia := range r.Identity.Attributes {
-		if !ia.Required || r.Block.Attributes[name] == nil {
+	for name, ia := range idr.Identity.Attributes {
+		if !ia.Required || idr.Block.Attributes[name] == nil {
 			continue
 		}
 		if required != "" {
-			return false
+			return ""
 		}
 		required = name
 	}
-	return required == attr
+	if r.Block.Attributes[required] == nil {
+		return ""
+	}
+	return required
 }

@@ -6,9 +6,11 @@
 package engine
 
 import (
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
@@ -135,18 +137,7 @@ func (t *RuleTargets) Matches(resourceType string) bool {
 func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...string) *RuleTargets {
 	targets := RuleTargets{types: make(map[string]bool)}
 	prefixes := make(map[string]bool)
-	collect := func(source string) {
-		for _, pattern := range []*regexp.Regexp{
-			resourceFieldPattern, resourceIndexPattern, dataFieldPattern, dataIndexPattern, typeLiteralPattern,
-		} {
-			for _, m := range pattern.FindAllStringSubmatch(source, -1) {
-				targets.types[m[1]] = true
-			}
-		}
-		for _, m := range typePrefixPattern.FindAllStringSubmatch(source, -1) {
-			prefixes[m[1]] = true
-		}
-	}
+	collect := func(source string) { collectTargets(source, targets.types, prefixes) }
 	for i := range queries {
 		if dynamicResourcePattern.MatchString(queries[i].Content) &&
 			!typePrefixPattern.MatchString(queries[i].Content) {
@@ -159,9 +150,9 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 		collect(queries[i].Content)
 		collect(queries[i].InputData)
 	}
-	for _, library := range libraries {
-		collect(library)
-	}
+	libTypes, libPrefixes := libraryTargets(libraries)
+	maps.Copy(targets.types, libTypes)
+	maps.Copy(prefixes, libPrefixes)
 	if len(targets.types) == 0 {
 		return nil
 	}
@@ -170,6 +161,46 @@ func RuleTargetedResourceTypes(queries []model.QueryMetadata, libraries ...strin
 	}
 	sort.Strings(targets.prefixes)
 	return &targets
+}
+
+// collectTargets adds to types the resource types source names, and to
+// prefixes the provider prefixes it tests.
+func collectTargets(source string, types, prefixes map[string]bool) {
+	for _, pattern := range []*regexp.Regexp{
+		resourceFieldPattern, resourceIndexPattern, dataFieldPattern, dataIndexPattern, typeLiteralPattern,
+	} {
+		for _, m := range pattern.FindAllStringSubmatch(source, -1) {
+			types[m[1]] = true
+		}
+	}
+	for _, m := range typePrefixPattern.FindAllStringSubmatch(source, -1) {
+		prefixes[m[1]] = true
+	}
+}
+
+// libraryCache holds the types and prefixes of the libraries of the last
+// call of libraryTargets: the libraries are large, and the inspectors of a
+// process read the same ones.
+var libraryCache struct {
+	sync.Mutex
+	key             uint64
+	types, prefixes map[string]bool
+}
+
+// libraryTargets returns the resource types and provider prefixes libraries
+// name (collectTargets). The maps are shared: callers only read them.
+func libraryTargets(libraries []string) (types, prefixes map[string]bool) {
+	key := hashFields(libraries...)
+	libraryCache.Lock()
+	defer libraryCache.Unlock()
+	if libraryCache.types == nil || libraryCache.key != key {
+		types, prefixes = map[string]bool{}, map[string]bool{}
+		for _, library := range libraries {
+			collectTargets(library, types, prefixes)
+		}
+		libraryCache.key, libraryCache.types, libraryCache.prefixes = key, types, prefixes
+	}
+	return libraryCache.types, libraryCache.prefixes
 }
 
 // platformRuleLibraries returns the Rego library for a platform so type names

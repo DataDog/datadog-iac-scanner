@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -60,8 +61,10 @@ type scopedRoots struct {
 	// called holds the directories a local module call names, which are no
 	// roots, and reached those a unit decoded an instance of: a called
 	// directory no unit reached, as one only a count of 0 calls, is
-	// evaluated on its own once the roots are, as main's evaluation does.
-	called    map[string]bool
+	// evaluated on its own once the roots are, as the legacy evaluation does.
+	called map[string]bool
+	// calls holds the directories each directory's module calls name.
+	calls     map[string][]string
 	reachedMu sync.Mutex
 	reached   map[string]bool
 	// byDeclares holds the roots by what they declare (rootDeclarations,
@@ -133,12 +136,14 @@ func (r *scopedRoots) find(ctx context.Context, c *Inspector) []string {
 			})
 		called := map[string]bool{}
 		r.called = called
-		for _, ds := range calls {
+		r.calls = make(map[string][]string, len(calls))
+		for i, ds := range calls {
 			for _, d := range ds {
+				r.calls[dirList[i]] = append(r.calls[dirList[i]], filepath.Clean(d))
 				called[filepath.Clean(d)] = true
 			}
 		}
-		// A module the scan fetched is no root, as for main's evaluation: its
+		// A module the scan fetched is no root, as for the legacy evaluation: its
 		// instances are those of the calls reaching it.
 		for dir := range r.dirs {
 			if !called[dir] && !c.isExternalModulePath(dir) {
@@ -148,6 +153,29 @@ func (r *scopedRoots) find(ctx context.Context, c *Inspector) []string {
 		sort.Strings(r.roots)
 	})
 	return r.roots
+}
+
+// reachOf returns the module directories each of roots reaches through the
+// module calls of r's directories, itself excluded.
+func (r *scopedRoots) reachOf(roots []string) map[string][]string {
+	out := make(map[string][]string, len(roots))
+	for _, root := range roots {
+		seen := map[string]bool{root: true}
+		stack := slices.Clone(r.calls[root])
+		var dirs []string
+		for len(stack) > 0 {
+			dir := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[dir] {
+				continue
+			}
+			seen[dir] = true
+			dirs = append(dirs, dir)
+			stack = append(stack, r.calls[dir]...)
+		}
+		out[root] = dirs
+	}
+	return out
 }
 
 // reach records the directories of the instances of u.
@@ -182,7 +210,7 @@ func (r *scopedRoots) unreached(c *Inspector) []string {
 // lists its resources in the inventory. It returns the findings, in the order
 // of the roots, and the number of roots, or of directories of configuration
 // when no results rule loaded: then no root is decoded, since no rule would
-// run on its unit and every row its inventory would list is one main's
+// run on its unit and every row its inventory would list is one the legacy
 // evaluation lists. Without a results rule in the rules it inspects nothing.
 func (c *Inspector) inspectConfigUnits(
 	ctx context.Context, scanID string, roots *scopedRoots,
@@ -200,10 +228,10 @@ func (c *Inspector) inspectConfigUnits(
 	// The roots of a scan read the provider constraints of the modules they
 	// share once (facts.WithModules),
 	ctx = facts.WithModules(ctx)
-	// parse the modules they share once (config.WithParse), and resolve the
+	// parse the modules they share once (config.WithParseReach), and resolve the
 	// directories they share once (pathutil.WithResolvedPathCache), as a scan
 	// does, when the caller did not, as PrepareRule's.
-	ctx = config.WithParse(ctx, roots.fsys)
+	ctx = config.WithParseReach(ctx, roots.fsys, roots.reachOf(dirsOfRoots))
 	ctx = pathutil.WithResolvedPathCache(ctx)
 	inspect := func(dirs []string) {
 		found := make([][]model.Vulnerability, len(dirs))
@@ -227,7 +255,7 @@ func (c *Inspector) inspectConfigUnits(
 
 // inspectScopedConfigs adds the findings of the configuration units to vulns,
 // those of the plans, and records that results rules ran, for
-// TrackScopedRules. It runs after the platform hook, so that main's evaluation has listed
+// TrackScopedRules. It runs after the platform hook, so that the legacy evaluation has listed
 // the resources of the configurations, which their units do not list again.
 func (c *Inspector) inspectScopedConfigs(
 	ctx context.Context, scanID string, roots *scopedRoots, vulns []model.Vulnerability, plans int,
@@ -288,10 +316,15 @@ func (c *Inspector) inspectConfigUnit(
 			}
 			return places, nil
 		},
-		fix: func(f *scopedFinding) (*model.SarifFix, error) {
+		fix: func(f *scopedFinding, file *model.FileMetadata) (*model.SarifFix, error) {
 			edit, err := config.Fix(u, f.inst, f.path, f.fix, files)
 			if err != nil {
 				return nil, err
+			}
+			// A SARIF fix edits the file of its finding: an edit of another
+			// file, as of a value an override file writes, has no fix.
+			if byPath[edit.Range.Filename] != file {
+				return nil, fmt.Errorf("the fix edits %s, not the file of the finding %s", edit.Range.Filename, file.FilePath)
 			}
 			return &model.SarifFix{
 				Description: model.FixMessage{Text: "Apply the fix of " + f.rule.query.Query},
@@ -324,7 +357,7 @@ func configPlace(byPath map[string]*model.FileMetadata, r hcl.Range) place {
 // recordingSink is the inventory of a scan that inspects scoped units. It
 // records each Terraform row it is given in the inspector's inventoried, under
 // its root module and address, so a scoped unit does not list again a
-// resource main's evaluation listed: main lists an address once per root, in
+// resource the legacy evaluation listed: it lists an address once per root, in
 // the first file that declares it.
 type recordingSink struct {
 	InventorySink

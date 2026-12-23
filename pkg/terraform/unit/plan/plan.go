@@ -23,7 +23,10 @@
 package plan
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha1" //nolint:gosec // the digest a provider stores, not a security use
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +37,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schema"
 	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/unit"
 )
@@ -58,9 +62,13 @@ type rawPlan struct {
 // declaredModule is a module of the configuration of a plan, with what it
 // declares. Terraform writes no type and no nullable of a variable, and the
 // count and for_each of a module call as expressions, never their values.
+// The expressions of a resource are raw: terraform-json decodes a null
+// constant as it decodes an expression with no constant and no reference,
+// such as a call of a function of constants.
 type declaredModule struct {
 	Resources []struct {
-		Address string `json:"address"`
+		Address     string                     `json:"address"`
+		Expressions map[string]json.RawMessage `json:"expressions"`
 	} `json:"resources"`
 	Variables map[string]struct {
 		Default     json.RawMessage `json:"default"`
@@ -113,21 +121,92 @@ func DecodeRoot(data []byte) (*unit.Unit, *Root, error) {
 	}
 
 	// A source that gives no instance is skipped.
-	for _, s := range sources(&p) {
-		inst, err := decodeInstance(&s, u)
-		if err != nil {
-			return nil, nil, fmt.Errorf("plan: %s: %w", s.address, err)
-		}
-		if inst != nil {
-			u.Instances = append(u.Instances, inst)
-		}
+	srcs := sources(&p)
+	majors := planMajors(&p, srcs)
+	prior, err := decodeInstances(srcs, u, p.Config, majors)
+	if err != nil {
+		return nil, nil, err
 	}
 	if err := declarations(&raw, u); err != nil {
 		return nil, nil, fmt.Errorf("plan: %w", err)
 	}
 	addEdges(&p, u)
 	addProvisioners(&p, u)
-	return u, rootOf(&p, &raw), nil
+	r := rootOf(&p, &raw)
+	if r != nil {
+		r.prior, r.alone = prior, aloneInstances(&p, &raw, u)
+	}
+	return u, r, nil
+}
+
+// aloneInstances returns, of each managed and data instance of u, the unit of
+// the plan p, whose provider's version constraints in the configuration
+// admit one major, an embedded one, that major and the top-level attributes
+// its block in the configuration writes (Root.alone): an attribute written
+// null, which Terraform reads as omitted, is not written. raw is p as
+// rawPlan reads it.
+func aloneInstances(p *tfjson.Plan, raw *rawPlan, u *unit.Unit) map[*unit.Instance]aloneOf {
+	if p.Config == nil || p.Config.RootModule == nil {
+		return nil
+	}
+	constraints := planConstraints(p)
+	out := map[*unit.Instance]aloneOf{}
+	for _, inst := range u.Instances {
+		if inst.Addr.Mode != unit.Managed && inst.Addr.Mode != unit.Data {
+			continue
+		}
+		// The plan has no lock file: only constraints that admit one major,
+		// an embedded one, tell the major the plan was made with.
+		address := schema.ProviderAddress(inst.Addr.TypeKey())
+		cs := constraints[address]
+		if len(cs) == 0 {
+			continue
+		}
+		majors := facts.Admitted(address, cs)
+		if len(majors) != 1 || !slices.Contains(schema.Majors(strings.TrimPrefix(address, "registry.terraform.io/")), majors[0]) {
+			continue
+		}
+		_, res := scopeOf(p.Config.RootModule, &inst.Addr)
+		if res == nil {
+			continue
+		}
+		nulls := nullConstants(&raw.Configuration.RootModule, &inst.Addr)
+		written := make(map[string]bool, len(res.Expressions))
+		for name := range res.Expressions {
+			written[name] = !nulls[name]
+		}
+		out[inst] = aloneOf{major: majors[0], written: written, exprs: res.Expressions}
+	}
+	return out
+}
+
+// jsonNull is the JSON of null.
+const jsonNull = "null"
+
+// nullConstants returns the attributes the block of addr in m, the root
+// module of a plan's configuration, writes as the constant null.
+func nullConstants(m *declaredModule, addr *unit.Addr) map[string]bool {
+	for _, step := range addr.Module {
+		call, ok := m.ModuleCalls[step.Name]
+		if !ok {
+			return nil
+		}
+		m = &call.Module
+	}
+	local := (&unit.Addr{Mode: addr.Mode, Type: addr.Type, Name: addr.Name}).String()
+	out := map[string]bool{}
+	for _, res := range m.Resources {
+		if res.Address != local {
+			continue
+		}
+		for name, e := range res.Expressions {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(e, &fields) == nil && len(fields) == 1 && string(fields["constant_value"]) == jsonNull {
+				out[name] = true
+			}
+		}
+	}
+	return out
 }
 
 // rootOf is the root module the plan p was made from, raw what terraform-json
@@ -219,6 +298,31 @@ type source struct {
 	sensitive json.RawMessage
 }
 
+// decodeInstances adds to u the instances of srcs (decodeInstance), and
+// returns the state's value of those the plan updates or leaves (Root.prior):
+// the managed resources whose change neither creates nor replaces them.
+func decodeInstances(srcs []source, u *unit.Unit, cfg *tfjson.Config, majors map[string]int) (map[*unit.Instance]any, error) {
+	prior := map[*unit.Instance]any{}
+	for _, s := range srcs {
+		inst, err := decodeInstance(&s, u, cfg, majors)
+		if err != nil {
+			return nil, fmt.Errorf("plan: %s: %w", s.address, err)
+		}
+		if inst == nil {
+			continue
+		}
+		u.Instances = append(u.Instances, inst)
+		switch {
+		case inst.Addr.Mode != unit.Managed:
+		case s.change == nil:
+			prior[inst] = s.values
+		case !s.change.Actions.Create() && !s.change.Actions.Replace():
+			prior[inst] = s.change.Before
+		}
+	}
+	return prior, nil
+}
+
 // sources lists the instances of the plan once each: planned values first, then
 // the resource changes and prior-state data sources the planned values lack. A
 // change that only deletes is not an instance; Terraform leaves its resource out
@@ -291,32 +395,32 @@ func walkResources(m *tfjson.StateModule, ptr string, visit func(r *tfjson.State
 // a gap of the unit. A value the schema disagrees with is decoded with the
 // plan's types, which is not a gap. An instance whose value is null or unknown
 // as a whole gives no instance: the scanner cannot see its values, so its type
-// is a gap.
-func decodeInstance(s *source, u *unit.Unit) (*unit.Instance, error) {
+// is a gap. The constants of its block in cfg, the plan's configuration, give
+// the values the plan does not (withConstants). It decodes with the major of
+// its provider in majors (planMajors), and the pinned one for a provider not
+// there.
+func decodeInstance(s *source, u *unit.Unit, cfg *tfjson.Config, majors map[string]int) (*unit.Instance, error) {
 	addr, err := parseAddress(s.address)
 	if err != nil {
 		return nil, err
 	}
 	lookup := addr.TypeKey()
-	// A plan does not record the versions of its providers: it is decoded
-	// with the schemas of the pinned versions.
-	res, _ := schema.LookupType(lookup, 0)
-
 	after, afterUnknown, afterSensitive, err := planOf(s)
 	if err != nil {
 		return nil, err
 	}
-	mask := afterUnknown
-	t := cty.DynamicPseudoType
-	if res != nil {
-		mask = merge(mask, writeOnly(res.Block, after))
-		t = res.Block.ImpliedType()
-	} else {
-		u.Gaps.Types[lookup] = true
-	}
-	v, err := decodeValue(after, t, mask)
+	// A plan does not record the versions of its providers: it is decoded
+	// with the major the plan tells (planMajors), and again with that of the
+	// root module it merges with (withMajors). A key the schema lacks keeps
+	// the plan's own type (objectValue).
+	major := majors[schema.ProviderAddress(lookup)]
+	after, afterUnknown = withConstants(cfg, &addr, after, afterUnknown)
+	v, typed, err := decodeAs(lookup, major, after, afterUnknown)
 	if err != nil {
 		return nil, err
+	}
+	if !typed {
+		u.Gaps.Types[lookup] = true
 	}
 	if !v.IsKnown() || v.IsNull() {
 		u.Gaps.Types[lookup] = true
@@ -326,10 +430,106 @@ func decodeInstance(s *source, u *unit.Unit) (*unit.Instance, error) {
 	return &unit.Instance{
 		Addr:      addr,
 		Provider:  cmp.Or(s.provider, schema.ProviderAddress(lookup)),
+		Major:     major,
 		Value:     v,
 		Sensitive: sensitivePaths(afterSensitive, v.Type(), nil),
 		Origin:    unit.Origin{Pointer: s.pointer},
 	}, nil
+}
+
+// withConstants returns after, the plan's value of the instance at addr, and
+// after_unknown, its mask, with the constant of each attribute the block of
+// the instance writes in cfg, the plan's configuration, where the plan has no
+// value of it: one after_unknown marks unknown, one after leaves out, and a
+// string the plan holds as the SHA-1 digest of the constant, which a provider
+// that stores the digest of what it applies plans (the user_data of an
+// aws_instance). Every instance of a block, whatever its key, has the
+// constants of the block in its module (scopeOf). An expression that
+// references anything, a nested block, a write-only attribute (decodeAs) and a
+// block the configuration does not declare keep the plan's value.
+func withConstants(cfg *tfjson.Config, addr *unit.Addr, after, mask any) (withAfter, withMask any) {
+	values, ok := after.(map[string]any)
+	if cfg == nil || cfg.RootModule == nil || !ok {
+		return after, mask
+	}
+	_, res := scopeOf(cfg.RootModule, addr)
+	if res == nil {
+		return after, mask
+	}
+	unknown, _ := mask.(map[string]any)
+	var outValues, outMask map[string]any
+	for name, e := range res.Expressions {
+		c, ok := constantOf(e)
+		if !ok {
+			continue
+		}
+		if v, has := values[name]; has && unknown[name] != true && !isDigest(v, c) {
+			continue
+		}
+		if outValues == nil {
+			outValues, outMask = maps.Clone(values), maps.Clone(unknown)
+		}
+		outValues[name] = c
+		delete(outMask, name)
+	}
+	if outValues == nil {
+		return after, mask
+	}
+	if unknown == nil {
+		return outValues, mask
+	}
+	return outValues, outMask
+}
+
+// constantOf is the constant_value of e, an expression of an attribute, as
+// the plan's values are decoded, and false for an expression that references
+// anything, a nested block or a null.
+func constantOf(e *tfjson.Expression) (any, bool) {
+	if e == nil || e.ExpressionData == nil || e.NestedBlocks != nil || e.ConstantValue == nil ||
+		e.ConstantValue == tfjson.UnknownConstantValue {
+		return nil, false
+	}
+	return planJSON(e.ConstantValue)
+}
+
+// planJSON is v, a value terraform-json decoded, as the plan's values are
+// decoded, with numbers as json.Number.
+func planJSON(v any) (any, bool) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var out any
+	return out, d.Decode(&out) == nil
+}
+
+// isDigest reports whether v is the hexadecimal SHA-1 digest of c, a string.
+func isDigest(v, c any) bool {
+	vs, ok := v.(string)
+	cs, ok2 := c.(string)
+	if !ok || !ok2 {
+		return false
+	}
+	sum := sha1.Sum([]byte(cs)) //nolint:gosec // the digest a provider stores, not a security use
+	return vs == hex.EncodeToString(sum[:])
+}
+
+// decodeAs decodes after, a value of the plan with its after_unknown mask, as
+// a value of lookup by the schema of major (schema.LookupType), and reports
+// whether the schema has the type: a write-only attribute is unknown, and a
+// type with no schema has the plan's own types.
+func decodeAs(lookup string, major int, after, afterUnknown any) (v cty.Value, typed bool, err error) {
+	res, _ := schema.LookupType(lookup, major)
+	mask := afterUnknown
+	t := cty.DynamicPseudoType
+	if res != nil {
+		mask = merge(mask, writeOnly(res.Block, after))
+		t = res.Block.ImpliedType()
+	}
+	v, err = decodeValue(after, t, mask)
+	return v, res != nil, err
 }
 
 // planOf returns the values of a source as the plan has them: after,
@@ -390,7 +590,7 @@ func declared(m *declaredModule, calls []unit.Step, pointer string, u *unit.Unit
 	for _, name := range slices.Sorted(maps.Keys(m.Variables)) {
 		v := m.Variables[name]
 		def := cty.NullVal(cty.DynamicPseudoType)
-		if len(v.Default) > 0 && string(v.Default) != "null" {
+		if len(v.Default) > 0 && string(v.Default) != jsonNull {
 			var err error
 			if def, err = jsonValue(v.Default); err != nil {
 				return fmt.Errorf("variable %s: %w", name, err)

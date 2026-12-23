@@ -18,7 +18,9 @@ import (
 // declare, as the gaps of the unit key them, from the headers of its top-level
 // blocks, read lexically: the type of each resource block, "data." and the
 // type of each data block, and terraform.output for an output block. A locals,
-// moved, import or removed block declares no type; what reads one of them
+// moved, import, removed or check block declares no type, a data block in a
+// check block being scoped to it, which nothing outside reads; what reads one
+// of them
 // does not evaluate, and its type is
 // a gap of its own. Any other block may change any type: a variable, which
 // terraform.tfvars, the scan's inputs or a caller may still set, a module
@@ -132,7 +134,7 @@ const (
 
 // noTypeBlocks are the top-level blocks that declare no type of the unit.
 var noTypeBlocks = map[string]bool{
-	"locals": true, "moved": true, "import": true, "removed": true,
+	"locals": true, "moved": true, "import": true, "removed": true, "check": true,
 }
 
 // opens and closes are the tokens that open and close a bracket, a quote, a

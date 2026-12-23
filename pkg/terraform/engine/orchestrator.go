@@ -106,7 +106,7 @@ func (o *Orchestrator) SetTerraformRootVars(vars map[string]cty.Value) {
 
 // TerraformRootVars implements engine.TerraformRoots: the inputs of
 // SetTerraformRootVars, which the root modules of the results rules read as
-// main's evaluation does.
+// the legacy evaluation does.
 func (o *Orchestrator) TerraformRootVars() map[string]cty.Value {
 	return o.rootVars
 }

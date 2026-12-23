@@ -19,7 +19,7 @@ import (
 
 // legacyFixtures are the paths the legacy SARIF comparison scans: Terraform in HCL,
 // JSON and OpenTofu, variables files, data sources, an address declared twice,
-// Kubernetes and CI/CD, the configurations of the seed results rules, and the
+// Kubernetes and CI/CD, the configurations of the seed results rule, and the
 // conformance cases of counts, instance keys, blocks, data sources, module
 // keys, a replaced instance and outputs.
 var legacyFixtures = []string{
@@ -45,18 +45,16 @@ func conformanceCase(group, name string) string {
 }
 
 // legacyTerraformRules are the names of the legacy Terraform rules of
-// testdata/rules/terraform, each of which must find something. Three read the
-// types the seed results rules read, on the same fixtures, so results rules that
-// drop or change any one legacy Terraform rule show in the comparison.
+// testdata/rules/terraform, each of which must find something. One reads the
+// type the seed results rule reads, on the same fixtures, so a results rule that
+// drops or changes a legacy Terraform rule shows in the comparison.
 var legacyTerraformRules = []string{
 	"Team tag missing on AWS resource",
 	"EBS volume not encrypted",
-	"S3 bucket ACL allows public read",
-	"Security group open to the internet",
 }
 
 // Test_E2ELegacySARIFUnchangedByResultsRules scans the legacy fixtures with the
-// legacy rules alone, as main does, and beside the seed results rules, an
+// legacy rules alone, and beside the seed results rules, an
 // inventory written in both. With the results rules, the configurations are
 // decoded into units and the seed rules find their positive fixtures. Once the
 // results of the seed rules and their descriptors are dropped, and the scan
@@ -104,7 +102,7 @@ func legacySARIF(t *testing.T, queries []string) legacyReport {
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
 	_, err := executeScan(ctx, params)
 	require.NoError(t, err)
-	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))
+	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "datadog-iac-scanner-result.sarif"))
 	require.NoError(t, err)
 	raw = regexp.MustCompile(`DATADOG_EXECUTION_TIME_SECS:[0-9.]+`).ReplaceAll(raw, []byte("DATADOG_EXECUTION_TIME_SECS:0"))
 

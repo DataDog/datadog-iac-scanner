@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -68,15 +69,24 @@ var embeddedScopedModules = sync.OnceValues(func() ([]*ast.Module, error) {
 
 // ScopedLibrary returns the library of src that results rules import besides
 // the embedded ones: terraform_policy, when src serves it, and false when src
-// fails to give it or gives it empty.
-func ScopedLibrary(ctx context.Context, src source.QueriesSource) (source.RegoLibraries, bool) {
+// has none or gives it with neither code nor facts. A library with facts and
+// no code is returned: the decoder reads its facts all the same. The error is
+// that of a fetch that failed for another reason than the library being
+// absent, which a caller reports, as the rules then run without the library.
+func ScopedLibrary(ctx context.Context, src source.QueriesSource) (source.RegoLibraries, bool, error) {
 	lib, err := src.GetQueryLibrary(ctx, PolicyLibrary)
-	if err != nil || lib.LibraryCode == "" {
-		contextLogger := logger.FromContext(ctx)
-		contextLogger.Debug().Msgf("no %s library: %v", PolicyLibrary, err)
-		return source.RegoLibraries{}, false
+	if err != nil {
+		if errors.Is(err, source.ErrLibraryNotFound) {
+			contextLogger := logger.FromContext(ctx)
+			contextLogger.Debug().Msgf("no %s library: %v", PolicyLibrary, err)
+			return source.RegoLibraries{}, false, nil
+		}
+		return source.RegoLibraries{}, false, fmt.Errorf("fetching library %s: %w", PolicyLibrary, err)
 	}
-	return lib, true
+	if lib.LibraryCode == "" && lib.LibraryInputData == "" {
+		return source.RegoLibraries{}, false, nil
+	}
+	return lib, true, nil
 }
 
 // ScopedCompilerHook prepares the compiler of a results rule, as
@@ -87,22 +97,22 @@ func ScopedCompilerHook(c *ast.Compiler) {
 }
 
 // ScopedModules returns the modules a results rule compiles with: the embedded
-// output and scoped libraries, in the order of their names, then libs parsed in
-// order. It is the one loader of the scan, the custom rule validation and the
-// rule test harness, so a rule sees the same libraries in each.
-func ScopedModules(libs []string) ([]*ast.Module, error) {
+// output and scoped libraries, in the order of their names, then the shared
+// library of code, none when code is "". It is the one loader of the scan, the
+// custom rule validation and the rule test harness, so a rule sees the same
+// libraries in each.
+func ScopedModules(code string) ([]*ast.Module, error) {
 	embedded, err := embeddedScopedModules()
 	if err != nil {
 		return nil, err
 	}
 	mods := append([]*ast.Module{}, embedded...)
-	for i, code := range libs {
-		name := fmt.Sprintf("library%d.rego", i)
-		mod, err := ast.ParseModuleWithOpts(name, code, ast.ParserOptions{RegoVersion: ast.RegoV1})
-		if err != nil {
-			return nil, fmt.Errorf("parsing scoped library %d: %w", i, err)
-		}
-		mods = append(mods, mod)
+	if code == "" {
+		return mods, nil
 	}
-	return mods, nil
+	mod, err := ast.ParseModuleWithOpts(PolicyLibrary+".rego", code, ast.ParserOptions{RegoVersion: ast.RegoV1})
+	if err != nil {
+		return nil, fmt.Errorf("parsing the scoped library: %w", err)
+	}
+	return append(mods, mod), nil
 }

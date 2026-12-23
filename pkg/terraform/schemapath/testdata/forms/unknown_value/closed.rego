@@ -7,9 +7,9 @@ import data.datadog.scoped as dd
 # equal the literal.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	b.attrs.tags == {"env": "prod"} # want: unknown_value
-	object.union(b.attrs.tags, {}) == {"env": "prod"} # want: unknown_value
-	b.attrs.tags in {{"env": "prod"}} # want: unknown_value
+	b.attrs.tags == {"env": "prod"} # want: payload_read unknown_value
+	object.union(b.attrs.tags, {}) == {"env": "prod"} # want: payload_read unknown_value
+	b.attrs.tags in {{"env": "prod"}} # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -17,7 +17,7 @@ results contains result if {
 # of a function of the module.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	m := "prod" in b.attrs.tags
+	m := "prod" in b.attrs.tags # want: payload_read
 	c := m
 	c == false # want: unknown_value
 	result := dd_output.format(b, ["tags"], null)
@@ -27,7 +27,7 @@ _has_prod(r) := "prod" in r.attrs.tags
 
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	_has_prod(b) == false # want: unknown_value
+	_has_prod(b) == false # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -68,7 +68,7 @@ results contains result if {
 	some b in input.resources.aws_s3_bucket
 	_wrapped(b) == "unset" # want: unknown_value
 	_carried(b) == "unset" # want: unknown_value
-	_guarded(b) == "unset" # want: unknown_value
+	_guarded(b) == "unset" # want: payload_read unknown_value
 	result := dd_output.format(b, ["acl"], null)
 }
 
@@ -102,7 +102,7 @@ _n_prod(r) := n if {
 
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	_n_prod(b) == 0 # want: unknown_value
+	_n_prod(b) == 0 # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }
 
@@ -113,14 +113,51 @@ _seen(r) := {v | some v in r.attrs.tags}
 
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	count(_diff({"prod"}, _seen(b))) > 0
+	count(_diff({"prod"}, _seen(b))) > 0 # want: payload_read
 	result := dd_output.format(b, ["tags"], null)
 }
 
 # Builtins that take a collection of strings.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	strings.any_prefix_match(b.attrs.tags, "prod") # want: unknown_value
-	count(net.cidr_contains_matches(b.attrs.tags, "10.0.0.1")) > 0 # want: unknown_value
+	strings.any_prefix_match(b.attrs.tags, "prod") # want: payload_read unknown_value
+	count(net.cidr_contains_matches(b.attrs.tags, "10.0.0.1")) > 0 # want: payload_read unknown_value
+	result := dd_output.format(b, ["tags"], null)
+}
+
+# The controls of the review: a raw value compared with a scalar or a strict
+# term, a comparison compared to false where it is made, a fallback compared
+# to another constant, a not x in written out, which OPA leaves undefined
+# when a member is, and counts of value(…) and keys(…), which are exact.
+results contains result if {
+	some b in input.resources.aws_s3_bucket
+	b.attrs.acl == "private" # want: payload_read
+	b.attrs.acl == dd.value(b, "attrs", ["acl"]) # want: payload_read unknown_value
+	b.attrs.acl in {"private", "public-read"} # want: payload_read
+	listed := "prod" in dd.value(b, "attrs", ["tags"])
+	listed == false
+	v := _acl(b)
+	v == "private"
+	_acl(b) in {"private", "public-read"}
+	not "private" in {b.attrs.acl} # want: payload_read unknown_value
+	not "private" in {dd.value(b, "attrs", ["acl"])}
+	count(dd.value(b, "attrs", ["tags"])) < 2
+	count(dd.keys(b, "attrs", ["tags"])) == 0
+	dd.value(b, "attrs", ["to_port"]) - dd.value(b, "attrs", ["from_port"]) > 255 # want: schema_path
+	result := dd_output.format(b, ["acl"], null)
+}
+
+# A destructured element, ids written out, and a difference of numbers.
+_pairs(r) := {[k, v] | some k, v in dd.value(r, "attrs", ["tags"])}
+
+_ids contains [r.id, r.type] if some r in input.resources.aws_s3_bucket
+
+results contains result if {
+	some b in input.resources.aws_s3_bucket
+	some [k, v] in _pairs(b)
+	lower(k) == "env"
+	upper(v) == "PROD"
+	[b.id, b.type] in _ids
+	abs(b.attrs.to_port - b.attrs.from_port) > 255 # want: payload_read unknown_value
 	result := dd_output.format(b, ["tags"], null)
 }

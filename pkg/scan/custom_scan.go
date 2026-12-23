@@ -6,6 +6,7 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -168,11 +170,9 @@ func validateParsedModule(
 		return nil, err
 	}
 	if scoped {
-		policy := ""
-		if len(libs.scoped) > 0 {
-			policy = libs.scoped[0]
-		}
-		contractErrs = append(contractErrs, schemaPathErrors(module, policy)...)
+		contractErrs = append(contractErrs, schemaPathErrors(module, libs.scoped)...)
+		// As a scan does, a rule is checked against the facts of the library.
+		contractErrs = append(contractErrs, absentFactErrors(module, libs.scoped, libs.facts)...)
 	}
 
 	compileErrs := compileAgainstLibraries(ctx, regoContent, module, libs, scoped)
@@ -244,7 +244,8 @@ func shiftLines(errs []RegoValidationError, delta int) {
 type regoLibraries struct {
 	common   string
 	platform string
-	scoped   []string
+	scoped   string
+	facts    facts.Table
 }
 
 func loadLibraries(
@@ -261,8 +262,15 @@ func loadLibraries(
 	}
 
 	libs := regoLibraries{common: commonLib.LibraryCode, platform: platformLib.LibraryCode}
-	if lib, ok := engine.ScopedLibrary(ctx, libSource); ok {
-		libs.scoped = []string{lib.LibraryCode}
+	lib, ok, err := engine.ScopedLibrary(ctx, libSource)
+	if err != nil {
+		return regoLibraries{}, err
+	}
+	if ok {
+		libs.scoped = lib.LibraryCode
+		if libs.facts, err = facts.Parse([]byte(cmp.Or(lib.LibraryInputData, "{}"))); err != nil {
+			return regoLibraries{}, fmt.Errorf("library %s: %w", engine.PolicyLibrary, err)
+		}
 	}
 	return libs, nil
 }

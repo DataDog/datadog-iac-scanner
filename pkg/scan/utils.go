@@ -119,9 +119,9 @@ func (c *Client) prepareAndAnalyzePaths(ctx context.Context) (provider.Extracted
 // planExtension is the extension of the Terraform plans the plan pass looks for.
 const planExtension = ".json"
 
-// analyzePlanDir analyzes the Terraform plans under --plan-dir that main left out: no path
-// filter or .gitignore drops them. Files main lists and the scan's own outputs are skipped.
-// exempt also holds the plans main lists there, which the file provider may still match by
+// analyzePlanDir analyzes the Terraform plans under --plan-dir that the main analysis left out: no
+// path filter or .gitignore drops them. Files it lists and the scan's own outputs are skipped.
+// exempt also holds the plans it lists there, which the file provider may still match by
 // another spelling.
 func (c *Client) analyzePlanDir(
 	ctx context.Context, main *analyzer.Analyzer, paths []string, mainPaths *model.AnalyzedPaths,

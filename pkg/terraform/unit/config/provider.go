@@ -29,11 +29,12 @@ type providerConfigs struct {
 // provider argument names, or the default configuration of the local name
 // its type starts with. A configuration the root module does not declare is
 // empty, as Terraform configures it. A child module inherits the default
-// configurations of the root, but one that declares a provider block of its
-// own, or whose module call passes providers, or a resource of a child module
-// with a provider argument, reads one the unit does not resolve: unknown. So
-// is a configuration two files declare, a sensitive one, and one whose name
-// is unknown.
+// configurations of the root, but one that declares a default provider block
+// (with no alias) of its own or is called through a module that does, or
+// whose module call passes providers, or a resource of a child module with
+// an aliased provider argument, reads one the unit does not resolve:
+// unknown. So is a configuration two files declare, a sensitive one, and one
+// whose name is unknown.
 func (pc *providerConfigs) of(r *tfeval.ResolvedResource) cty.Value {
 	local, alias, ok := providerOf(r)
 	if !ok {
@@ -46,6 +47,11 @@ func (pc *providerConfigs) of(r *tfeval.ResolvedResource) cty.Value {
 		}
 		for i := range calls {
 			if calls[i].Body == nil || calls[i].Body.Attributes["providers"] != nil {
+				return cty.DynamicVal
+			}
+			// a module between the root and r that declares the provider
+			// passes its own configuration down
+			if i > 0 && declaresProvider(calls[i].Caller, local) {
 				return cty.DynamicVal
 			}
 		}
@@ -104,15 +110,16 @@ func providerOf(r *tfeval.ResolvedResource) (local, alias string, ok bool) {
 	return local, "", true
 }
 
-// declaresProvider reports whether the module of scope declares a provider
-// block of the local name.
+// declaresProvider reports whether the module of scope declares a default
+// provider block of the local name, one without an alias: an aliased block
+// configures only the resources that name its alias.
 func declaresProvider(scope *tfeval.ModuleScope, local string) bool {
 	if scope == nil {
 		return true
 	}
 	for _, body := range scope.Bodies {
 		for _, b := range body.Blocks {
-			if b.Type == "provider" && len(b.Labels) > 0 && b.Labels[0] == local {
+			if b.Type == "provider" && len(b.Labels) > 0 && b.Labels[0] == local && b.Body.Attributes["alias"] == nil {
 				return true
 			}
 		}

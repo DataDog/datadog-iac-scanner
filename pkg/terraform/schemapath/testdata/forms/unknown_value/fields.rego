@@ -29,7 +29,7 @@ results contains result if {
 # fields of names that are not ground is a read the schema paths cannot follow.
 results contains result if {
 	some b in input.resources.aws_s3_bucket
-	names := [n | some n, _ in b.attrs.tags]
+	names := [n | some n, _ in b.attrs.tags] # want: payload_read
 	not dd.fields(b, "attrs", ["tags"], names).env == "prod" # want: schema_path
 	result := dd_output.format(b, ["tags"], null)
 }

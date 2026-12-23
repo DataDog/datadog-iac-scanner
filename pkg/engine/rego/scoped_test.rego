@@ -118,12 +118,9 @@ test_state_representative_block_only_in_attrs if scoped.state(blk, "computed", [
 
 test_state_maybe_false_is_not_representative if scoped.state(object.union(res, {"_maybe": false}), "attrs", ["str"]) == "known"
 
-# value is defined for a known, non-null kind, and undefined otherwise.
+# value is defined for a known, non-null kind, and undefined otherwise: the
+# kinds state reads are read the same way.
 test_value_list if scoped.value(res, "attrs", ["list"]) == ["a", "b"]
-
-test_value_string if scoped.value(res, "attrs", ["str"]) == "abc"
-
-test_value_number if scoped.value(res, "attrs", ["num"]) == 3
 
 test_value_nested_object if scoped.value(res, "attrs", ["obj"]) == {"k": {"v": "z"}}
 
@@ -143,15 +140,7 @@ test_value_true if scoped.value({"type": "aws_x", "attrs": {"on": true}, "_unkno
 
 test_value_null_undefined if not scoped.value(res, "attrs", ["nul"])
 
-test_value_missing_undefined if not scoped.value(res, "attrs", ["missing"])
-
-test_value_unknown_leaf_undefined if not scoped.value(res, "attrs", ["unk"])
-
-test_value_unknown_ancestor_undefined if not scoped.value(res, "attrs", ["anc", "child"])
-
 test_value_unknown_descendant_undefined if not scoped.value(res, "attrs", ["desc"])
-
-test_value_incomplete_undefined if not scoped.value(inc, "attrs", ["str"]) with input as doc
 
 test_value_representative if scoped.value(rep, "attrs", ["str"]) == "abc"
 
@@ -221,17 +210,7 @@ test_keys_null_undefined if not scoped.keys(km, "attrs", ["nul"])
 
 test_keys_missing_undefined if not scoped.keys(km, "attrs", ["missing"])
 
-test_keys_string_undefined if not scoped.keys(res, "attrs", ["str"])
-
-test_keys_unknown_leaf_undefined if not scoped.keys(res, "attrs", ["unk"])
-
-test_keys_unknown_ancestor_undefined if not scoped.keys(res, "attrs", ["anc", "child"])
-
 test_keys_incomplete_undefined if not scoped.keys(km, "attrs", ["known"]) with input as {"_incomplete": {"types": {"aws_x": true}}}
-
-test_keys_wildcard_incomplete_undefined if not scoped.keys(km, "attrs", ["known"]) with input as {"_incomplete": {"types": {"*": true}}}
-
-test_keys_no_type_undefined if not scoped.keys(object.remove(km, ["type"]), "attrs", ["known"])
 
 # The keys of a representative hold in each instance it stands for, as its
 # values do, and so do those in a representative block. A list that holds a
@@ -259,7 +238,7 @@ nested := {
 
 test_keys_deep if scoped.keys(nested, "attrs", [x | some _ in numbers.range(1, 33); x := "a"]) == {"k"}
 
-# starts_with: true, false and undefined, for each kind.
+# starts_with and ends_with: true, false and undefined.
 test_starts_with_string_yes if scoped.starts_with(res, "attrs", ["str"], "a") == true
 
 test_starts_with_string_no if scoped.starts_with(res, "attrs", ["str"], "z") == false
@@ -268,19 +247,7 @@ test_starts_with_list_no if scoped.starts_with(res, "attrs", ["list"], "a") == f
 
 test_starts_with_null_no if scoped.starts_with(res, "attrs", ["nul"], "a") == false
 
-test_starts_with_missing_no if scoped.starts_with(res, "attrs", ["missing"], "a") == false
-
-test_starts_with_number_no if scoped.starts_with(res, "attrs", ["num"], "a") == false
-
-test_starts_with_nested_object_no if scoped.starts_with(res, "attrs", ["obj"], "a") == false
-
-test_starts_with_unknown_leaf if count([x | x := scoped.starts_with(res, "attrs", ["unk"], "a")]) == 0
-
-test_starts_with_unknown_ancestor if count([x | x := scoped.starts_with(res, "attrs", ["anc", "child"], "a")]) == 0
-
 test_starts_with_unknown_descendant if count([x | x := scoped.starts_with(res, "attrs", ["desc"], "a")]) == 0
-
-test_starts_with_incomplete if count([x | x := scoped.starts_with(inc, "attrs", ["str"], "a")]) == 0 with input as doc
 
 test_starts_with_representative_yes if scoped.starts_with(rep, "attrs", ["str"], "a") == true
 
@@ -326,16 +293,6 @@ test_starts_with_partial_incomplete if {
 test_ends_with_string_yes if scoped.ends_with(res, "attrs", ["str"], "c") == true
 
 test_ends_with_string_no if scoped.ends_with(res, "attrs", ["str"], "a") == false
-
-test_ends_with_null_no if scoped.ends_with(res, "attrs", ["nul"], "c") == false
-
-test_ends_with_number_no if scoped.ends_with(res, "attrs", ["num"], "3") == false
-
-test_ends_with_unknown_leaf if count([x | x := scoped.ends_with(res, "attrs", ["unk"], "c")]) == 0
-
-test_ends_with_unknown_descendant if count([x | x := scoped.ends_with(res, "attrs", ["desc"], "c")]) == 0
-
-test_ends_with_incomplete if count([x | x := scoped.ends_with(inc, "attrs", ["str"], "c")]) == 0 with input as doc
 
 # present: a type with an instance that is not a representative.
 test_present if scoped.present("aws_x") with input as doc

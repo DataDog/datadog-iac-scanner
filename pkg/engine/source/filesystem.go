@@ -105,7 +105,7 @@ func (s *FilesystemSource) GetQueryLibrary(ctx context.Context, platform string)
 	contextLogger := logger.FromContext(ctx)
 	libraryFilePath := getLibraryInDir(ctx, strings.ToLower(platform), s.Library)
 	if libraryFilePath == "" {
-		return RegoLibraries{}, fmt.Errorf("no library found for platform %q in %q", platform, s.Library)
+		return RegoLibraries{}, fmt.Errorf("no library found for platform %q in %q: %w", platform, s.Library, ErrLibraryNotFound)
 	}
 
 	libraryCode, err := os.ReadFile(filepath.Clean(libraryFilePath))

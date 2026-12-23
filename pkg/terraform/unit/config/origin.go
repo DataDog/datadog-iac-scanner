@@ -34,7 +34,21 @@ import (
 // attribute or at its computed <attribute>_doc, is on the line of the deepest
 // step of it the document writes, a key or an element, when the
 // configuration writes the document as jsonencode of constructors or as the
-// JSON text of a template (locateDocument), and else on the attribute's.
+// JSON text of a template (locateDocument), and else on the attribute's, as
+// for a document a data source renders or one of a Terraform JSON file. The
+// path reads the document as computed has it: a key in another case, as a
+// condition key is lower-case, and the element 0 of a value that is no array
+// are found.
+//
+// An override file, a dynamic block, a map key and a multi-line value each
+// have their own range. Of several blocks, the first is in the file that
+// declares the resource, then in source order. A path at ["provisioner"],
+// the blocks of computed.provisioners, is on the provisioner block, the first
+// without an index, an argument of one on its line, and a connection block
+// on its own (metaOrigin); a plan has them in the configuration of the
+// instance's block (provisionerPointer). The region of the finding, and the
+// point a fix of a missing attribute goes, the end of the block, are the
+// Terraform detector's (DetectKindLine.LocateLine), as for a legacy finding.
 func Locate(inst *unit.Instance, path []any) hcl.Range {
 	if r, ok := locateDocument(inst, path); ok {
 		return r

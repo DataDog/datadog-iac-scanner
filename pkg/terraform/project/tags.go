@@ -18,8 +18,10 @@ import (
 // tagging is how a provider adds the tags of its configuration to those of a
 // resource: in the attribute merged, which the provider sets to the tags
 // of the resource, own, merged over the map at path of its configuration.
+// owns are the names own may have, the first the schema of a type has.
 type tagging struct {
 	own, merged string
+	owns        []string
 	path        []string
 	// added are tags the provider adds too, unless its configuration sets
 	// off to false.
@@ -32,19 +34,15 @@ type tagging struct {
 	emptyUnknown bool
 }
 
-// autoscalingGroup is the type whose tags are tag blocks, which no rule
-// reads under computed.
-const autoscalingGroup = "aws_autoscaling_group"
-
 // taggings are the providers that add tags of their configuration: the AWS
 // provider's default_tags, and Google Cloud's default_labels and attribution
 // label.
 var taggings = map[string]tagging{
 	"registry.terraform.io/hashicorp/aws": {
-		own: "tags", merged: "tags_all", path: []string{"default_tags", "tags"}, emptyUnknown: true,
+		owns: []string{"tags"}, merged: "tags_all", path: []string{"default_tags", "tags"}, emptyUnknown: true,
 	},
 	"registry.terraform.io/hashicorp/google": {
-		own: "labels", merged: "effective_labels", path: []string{"default_labels"},
+		owns: []string{"labels", "resource_labels"}, merged: "effective_labels", path: []string{"default_labels"},
 		added: map[string]any{"goog-terraform-provisioned": "true"}, off: "add_terraform_attribution_label",
 	},
 }
@@ -57,30 +55,17 @@ var taggings = map[string]tagging{
 // provider's configuration (unit.Instance.ProviderConfig) as the provider
 // does, with an unknown per tag; they are unknown when the configuration is,
 // and when the AWS provider ignores tags of it (ignore_tags), which the
-// merged attribute lacks. An autoscaling group, whose tags are tag blocks,
-// has them unknown: no rule reads them. A type of another provider has its
-// own tags, or its labels, and a type whose provider adds none at its major,
-// its own (a Google Cloud type before 5, its labels); a type with neither has
-// no key. No tags is an empty map.
+// merged attribute lacks. A type whose tags are tag blocks has them unknown.
+// A type of another provider has its own tags, or its labels, and a type
+// whose provider adds none at its major, its own (a Google Cloud type before
+// 5, its labels); a type with neither has no key. No tags is an empty map.
 func effectiveTags(inst *unit.Instance, b *schema.Block, computed, unknowns map[string]any) {
-	if inst.Addr.TypeKey() == autoscalingGroup {
+	t, blocks, ok := taggingOf(inst.Provider, b)
+	if blocks {
 		unknowns["effective_tags"] = true
-		return
 	}
-	t, ok := taggings[inst.Provider]
-	if !ok || b.Attributes[t.merged] == nil {
-		// Before 5, a Google Cloud type's tags are network tags, not labels.
-		own := t.own
-		if !ok {
-			own = "tags"
-			if b.Attributes[own] == nil {
-				own = "labels"
-			}
-		}
-		if b.Attributes[own] == nil {
-			return
-		}
-		t = tagging{own: own}
+	if blocks || !ok {
+		return
 	}
 	tags, mask := t.tags(inst)
 	if mask == true {
@@ -91,6 +76,42 @@ func effectiveTags(inst *unit.Instance, b *schema.Block, computed, unknowns map[
 	if mask != nil {
 		unknowns["effective_tags"] = mask
 	}
+}
+
+// taggingOf is how the provider source adds tags to a type of schema b, ok
+// when the type has effective tags: own is the first of the provider's owns
+// b has, and merged is dropped when b lacks it. blocks is set when its tags
+// are tag blocks, which give no map.
+func taggingOf(source string, b *schema.Block) (t tagging, blocks, ok bool) {
+	if b.Blocks["tag"] != nil && b.Attributes["tags"] == nil {
+		return tagging{}, true, true
+	}
+	t, tagged := taggings[source]
+	if !tagged {
+		t = tagging{owns: []string{"tags", "labels"}}
+	}
+	for _, name := range t.owns {
+		if b.Attributes[name] != nil {
+			t.own = name
+			break
+		}
+	}
+	if b.Attributes[t.merged] == nil {
+		// Before 5, a Google Cloud type's tags are network tags, not labels.
+		t = tagging{own: t.own}
+	}
+	return t, false, t.own != "" || t.merged != ""
+}
+
+// TagAttribute is the attribute of schema b, a type of the provider source,
+// that holds the tags of its configuration (tags, labels, resource_labels),
+// or "" when its tags are tag blocks or it has none.
+func TagAttribute(source string, b *schema.Block) string {
+	t, blocks, _ := taggingOf(source, b)
+	if blocks {
+		return ""
+	}
+	return t.own
 }
 
 // tags are the effective tags of inst under t, with their mask.

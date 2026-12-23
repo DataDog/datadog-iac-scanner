@@ -56,6 +56,14 @@ var ErrNoFix = errors.New("no fix")
 // write as a literal; the removal of an argument or a nested block an
 // override file writes; a JSON file or a file the scan does not have; and a
 // path that is not an attribute or a block of the schema.
+//
+// So it also refuses: a type with no schema; a block set by its attributes;
+// a set or remove of a value the configuration does not write exactly, as
+// one written by more than one range or not written at all; the removal of
+// a required attribute; an add_block of a block the configuration already
+// writes, or into a block it does not write; and a file that does not parse.
+// The finding is reported all the same. The fix of a merged plan finding is
+// its root's; a plan read alone has none.
 func Fix(u *unit.Unit, inst *unit.Instance, path []any, fix any, files *Files) (Edit, error) {
 	typ := inst.Addr.TypeKey()
 	if u.Gaps.Types["*"] || u.Gaps.Types[typ] {
@@ -196,13 +204,18 @@ func (f *fixer) addBlock(body map[string]any) (Edit, error) {
 }
 
 // writeBody writes body, an object of the attributes and nested blocks of b,
-// into out.
+// into out. It refuses a body that omits a Required attribute of b, which
+// Terraform refuses: the embedded schemas do not record the nested blocks a
+// block requires (min_items), so a body that omits one is written.
 func writeBody(out *hclwrite.Body, b *schema.Block, body map[string]any) error {
 	names := make([]string, 0, len(body))
 	for name := range body {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	if required := omitted(b, body); len(required) > 0 {
+		return refused("the body of the block omits %v, which it requires", required)
+	}
 	// The attributes come first, then the blocks.
 	var blocks []string
 	for _, name := range names {
@@ -237,6 +250,19 @@ func writeBody(out *hclwrite.Body, b *schema.Block, body map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// omitted returns the Required attributes of b that body does not write,
+// sorted.
+func omitted(b *schema.Block, body map[string]any) []string {
+	var out []string
+	for name, a := range b.Attributes {
+		if v, ok := body[name]; a.Required && (!ok || v == nil) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // parentSchema is the schema of the block that holds the path.
@@ -295,11 +321,11 @@ func attributeAt(b *schema.Block, path []any) *schema.Attribute {
 func (f *fixer) insert(text []byte) (Edit, error) {
 	var blk *hclsyntax.Block
 	if parent := f.path[:len(f.path)-1]; len(parent) == 0 {
-		body, err := f.parse(f.inst.Origin.Range.Filename)
+		p, err := f.parse(f.inst.Origin.Range.Filename)
 		if err != nil {
 			return Edit{}, err
 		}
-		blk = instanceBlock(body, f.inst, f.inst.Origin.Range.Start.Line)
+		blk = instanceBlock(p.body, f.inst, f.inst.Origin.Range.Start.Line)
 	} else if w, ok := f.inst.Origin.Ranges[unit.PathKey(parent)]; ok {
 		n, err := f.written(w)
 		if err != nil {
@@ -375,50 +401,56 @@ func (f *fixer) written(w unit.Written) (node, error) {
 	if !w.Exact {
 		return node{}, refused("%s is not the only range that writes the value", w.Range)
 	}
-	body, err := f.parse(w.Range.Filename)
+	p, err := f.parse(w.Range.Filename)
 	if err != nil {
 		return node{}, err
 	}
-	is := func(r hcl.Range) bool { return r.Start.Byte == w.Range.Start.Byte && r.End.Byte == w.Range.End.Byte }
-	var n node
-	found := false
-	_ = hclsyntax.VisitAll(body, func(x hclsyntax.Node) hcl.Diagnostics {
-		if !found {
-			n, found = nodeAt(x, is)
-		}
-		return nil
-	})
+	n, found := p.nodes[[2]int{w.Range.Start.Byte, w.Range.End.Byte}]
 	if !found {
 		return node{}, refused("nothing at %s writes the value", w.Range)
 	}
 	return n, nil
 }
 
-// nodeAt returns the node x is, or of the items or elements of x, whose range
-// is says it is.
-func nodeAt(x hclsyntax.Node, is func(hcl.Range) bool) (node, bool) {
-	var items []hcl.Range
-	switch x := x.(type) {
-	case *hclsyntax.Attribute:
-		return node{attr: x, expr: x.Expr}, is(x.SrcRange)
-	case *hclsyntax.Block:
-		return node{block: x}, is(x.DefRange())
-	case *hclsyntax.ObjectConsExpr:
-		for _, item := range x.Items {
-			items = append(items, hcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range()))
-		}
-		if i := slices.IndexFunc(items, is); i >= 0 {
-			return node{expr: x.Items[i].ValueExpr, items: items, at: i, close: closeOf(x.SrcRange)}, true
-		}
-	case *hclsyntax.TupleConsExpr:
-		for _, e := range x.Exprs {
-			items = append(items, e.Range())
-		}
-		if i := slices.IndexFunc(items, is); i >= 0 {
-			return node{expr: x.Exprs[i], items: items, at: i, close: closeOf(x.SrcRange)}, true
+// nodesOf indexes the nodes of body that write a value by the start and end
+// bytes of their range: an attribute, a block by its definition, an item of
+// an object or an element of a tuple. A range keeps its first node in
+// depth-first order. The index is built once per file, so each fix finds its
+// node without walking the file again.
+func nodesOf(body *hclsyntax.Body) map[[2]int]node {
+	nodes := map[[2]int]node{}
+	add := func(r hcl.Range, n node) {
+		k := [2]int{r.Start.Byte, r.End.Byte}
+		if _, ok := nodes[k]; !ok {
+			nodes[k] = n
 		}
 	}
-	return node{}, false
+	_ = hclsyntax.VisitAll(body, func(x hclsyntax.Node) hcl.Diagnostics {
+		switch x := x.(type) {
+		case *hclsyntax.Attribute:
+			add(x.SrcRange, node{attr: x, expr: x.Expr})
+		case *hclsyntax.Block:
+			add(x.DefRange(), node{block: x})
+		case *hclsyntax.ObjectConsExpr:
+			items := make([]hcl.Range, len(x.Items))
+			for i, item := range x.Items {
+				items[i] = hcl.RangeBetween(item.KeyExpr.Range(), item.ValueExpr.Range())
+			}
+			for i, r := range items {
+				add(r, node{expr: x.Items[i].ValueExpr, items: items, at: i, close: closeOf(x.SrcRange)})
+			}
+		case *hclsyntax.TupleConsExpr:
+			items := make([]hcl.Range, len(x.Exprs))
+			for i, e := range x.Exprs {
+				items[i] = e.Range()
+			}
+			for i, r := range items {
+				add(r, node{expr: x.Exprs[i], items: items, at: i, close: closeOf(x.SrcRange)})
+			}
+		}
+		return nil
+	})
+	return nodes
 }
 
 // closeOf is the position of the closing brace or bracket of a constructor
@@ -428,16 +460,16 @@ func closeOf(r hcl.Range) hcl.Pos {
 }
 
 // parse reads and parses the file the fix edits.
-func (f *fixer) parse(file string) (*hclsyntax.Body, error) {
+func (f *fixer) parse(file string) (parsedFile, error) {
 	if tfpath.IsJSONConfig(file) {
-		return nil, refused("%s is a JSON file", file)
+		return parsedFile{}, refused("%s is a JSON file", file)
 	}
 	p := f.files.parse(file)
 	if p.err != nil {
-		return nil, p.err
+		return parsedFile{}, p.err
 	}
 	f.data = p.data
-	return p.body, nil
+	return p, nil
 }
 
 // Files are the files of a unit its fixes edit: each is read and parsed once,
@@ -450,9 +482,10 @@ type Files struct {
 
 // parsedFile is a file of Files, parsed, or why a fix cannot edit it.
 type parsedFile struct {
-	body *hclsyntax.Body
-	data []byte
-	err  error
+	body  *hclsyntax.Body
+	nodes map[[2]int]node
+	data  []byte
+	err   error
 }
 
 // NewFiles returns the Files src reads: the content of a file of the unit, or
@@ -474,6 +507,7 @@ func (fs *Files) parse(file string) parsedFile {
 		p.err = refused("%s does not parse", file)
 	} else {
 		p.body, _ = parsed.Body.(*hclsyntax.Body)
+		p.nodes = nodesOf(p.body)
 		p.data = data
 	}
 	fs.parsed[file] = p

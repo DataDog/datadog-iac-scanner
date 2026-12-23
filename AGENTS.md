@@ -62,7 +62,7 @@ Run every command from the repository root.
 |---|---|---|
 | Build | `go build -o bin/datadog-iac-scanner ./cmd/scanner` | About 30 s; `bin/` is git-ignored |
 | Release-style build | `make build` | Runs `go mod tidy` and `go generate` first, so `go.mod` and `go.sum` may change |
-| Conformance plans | `TERRAFORM=<terraform of pkg/terraform/schema/versions.tf> TF_PLUGIN_CACHE_DIR=<dir> make conformance-plans` | Writes the Terraform plans of `testdata/conformance` and of the seed rules of `test/e2e`, and the applied states of the cases of `testdata/conformance/links` (the first run downloads aws 6.75.0). They are git-ignored, and CI generates them before the tests. Without them, the tests that read them skip and print this command. Under CI, or with `CI_REQUIRE_CONFORMANCE_PLANS=1`, they fail. |
+| Conformance plans | `TERRAFORM=<terraform of pkg/terraform/schema/versions.tf> TF_PLUGIN_CACHE_DIR=<dir> make conformance-plans` | Writes the Terraform plans of `testdata/conformance` and of the seed rules of `test/e2e`, and the applied states of the cases of `testdata/conformance/links` (the first run downloads aws 6.75.0). See `test/README.md`. |
 | Unit tests (as in CI) | `go test $(go list ./... \| grep -v /e2e) -count=1` | Every package prints `ok`, no `FAIL` line (about 80 s on a laptop). Both end-to-end packages are excluded. Generate the conformance plans first. |
 | In-process end-to-end tests | `go test ./test/e2e -count=1` | `ok` (about 30 s) |
 | One test | `go test ./pkg/scan/ -run TestName -count=1 -v` | `--- PASS` |

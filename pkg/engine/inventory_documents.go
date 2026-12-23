@@ -28,7 +28,7 @@ type InventorySink interface {
 // Reporting changes nothing in the scan.
 func (c *Inspector) SetInventory(sink InventorySink) {
 	// Only the units of root modules, decoded for results rules, list
-	// resources main's evaluation may have listed.
+	// resources the legacy evaluation may have listed.
 	if sink != nil && len(c.scopedRules) > 0 {
 		sink = recordingSink{InventorySink: sink, c: c}
 	}

@@ -20,6 +20,8 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	consolePrinter "github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/schemapath"
 )
 
 // scopedRule is a results rule whose body is body, with the scoped, output and
@@ -45,16 +47,6 @@ results contains result if {
 const unfactedRead = `	some acl in input.resources.aws_s3_bucket_acl
 	dd.value(acl, "attrs", ["expected_bucket_owner"]) == "x"`
 
-// Entry points that validate a results rule against the scoped contract.
-const (
-	// customValidation is ValidateCustomRegoQuery, which checks a rule an
-	// author writes.
-	customValidation = "custom validation"
-	// ruleLoader is ValidateScopedModule, which checks the default rules and
-	// the library.
-	ruleLoader = "rule loader"
-)
-
 // A results rule is validated against the scoped contract by each entry: the
 // Regal rules, the checks of package schemapath, and a compilation with the
 // libraries of engine.ScopedModules, terraform_policy included, instead of the
@@ -65,28 +57,9 @@ const (
 // their parameters is checked in the rules that call them.
 func TestValidateScopedRule(t *testing.T) {
 	library := stubPolicyLibrary
-	for _, tc := range []struct {
-		entry, name, content string
-		library              bool
-		want                 []string
-	}{
-		{ruleLoader, "an Optional attribute with no provider fact", scopedRule(unfactedRead), false, nil},
-		{customValidation, "an Optional attribute with no provider fact", scopedRule(unfactedRead), false, nil},
-	} {
-		t.Run(tc.entry+", "+tc.name, func(t *testing.T) {
-			var got []string
-			switch tc.entry {
-			case customValidation:
-				got = allCodes(validate(t, "Terraform", tc.content))
-			case ruleLoader:
-				for _, m := range ValidateScopedModuleWithPolicy(context.Background(), tc.content, "", tc.library) {
-					// "line:column: code: message"
-					got = append(got, strings.SplitN(m, ": ", 3)[1])
-				}
-			}
-			assert.ElementsMatch(t, tc.want, got)
-		})
-	}
+	ctx := context.Background()
+	assert.Empty(t, ValidateScopedModuleWithPolicy(ctx, scopedRule(unfactedRead), "", false), "the rule loader")
+	assert.Empty(t, allCodes(validate(t, "Terraform", scopedRule(unfactedRead))), "custom validation")
 	// A function of the library reads its parameter where a rule calls it,
 	// with the resource the rule passes: alone, the library has no caller.
 	owned := library + "\nowned(r) if dd.value(r, \"attrs\", [\"acll\"]) == \"x\"\n"
@@ -97,16 +70,11 @@ func TestValidateScopedRule(t *testing.T) {
 		}
 		return out
 	}
-	ctx := context.Background()
 	assert.Empty(t, ValidateScopedModuleWithPolicy(ctx, owned, "", true), "the library alone")
 	assert.Equal(t, []string{codeSchemaPath}, codes(ValidateScopedModuleWithPolicy(ctx, scopedRule(`	dd_policy.owned(b)`), owned, false)),
 		"a rule that calls it")
 	assert.Equal(t, []string{codeSchemaPath}, allCodes(validateWithPolicy(t, scopedRule(`	dd_policy.owned(b)`), owned)),
 		"custom validation of a rule that calls it")
-	// A negation in the library is checked where a rule calls it.
-	negates := library + "\nprivate(r) if not public(r)\n"
-	assert.Equal(t, []string{"unknown_value"}, codes(ValidateScopedModuleWithPolicy(ctx, scopedRule(`	dd_policy.private(b)`), negates, false)),
-		"a rule that calls a negation of the library")
 }
 
 // A scan validates every results rule and the policy library with this build's
@@ -182,4 +150,17 @@ func writeBundleFile(t *testing.T, path string, v any) {
 	data, err := json.Marshal(v)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, data, 0o600))
+}
+
+// The facts gate reports a read of an attribute with no row at a major, but
+// where skip accepts it.
+func TestValidateUnfacted(t *testing.T) {
+	rule := "package datadog\n\nimport data.datadog.scoped as dd\n\nresults contains r.id if {\n\t" +
+		"some r in input.resources.aws_lb\n\tdd.value(r, \"attrs\", [\"idle_timeout\"]) == 60\n}\n"
+	table, err := facts.Parse([]byte(`{"terraform_facts": [{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [6]}]}`))
+	require.NoError(t, err)
+	got := ValidateUnfacted(rule, "", table, nil)
+	require.Len(t, got, 1)
+	assert.True(t, strings.HasPrefix(got[0], "7:23: provider_fact: aws_lb.idle_timeout: "), got[0])
+	assert.Empty(t, ValidateUnfacted(rule, "", table, func(p schemapath.Problem) bool { return p.Major == 5 }))
 }

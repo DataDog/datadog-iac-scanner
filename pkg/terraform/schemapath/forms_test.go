@@ -26,8 +26,9 @@ var wantCodes = regexp.MustCompile(`# want: (.+)$`)
 // TestFormsFixtures checks each module under testdata/forms, with the
 // library.rego of its directory as the shared library when there is one.
 // Every line marked "# want: <code>…" must get problems of exactly those
-// codes from the forms and payload checks, and from the reads the checker
-// cannot follow (schema_path), and an unmarked line none.
+// codes from the schema path, forms and payload checks (a path the schema
+// lacks, or a read the checker cannot follow, is schema_path), and an
+// unmarked line none.
 func TestFormsFixtures(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("testdata", "forms", "*", "*.rego"))
 	require.NoError(t, err)
@@ -51,12 +52,12 @@ func TestFormsFixtures(t *testing.T) {
 			}
 			var got []string
 			seen := map[string]bool{}
-			for _, p := range analyzed(module, library) {
+			for _, p := range Analyze(module, library) {
 				code := p.Code
-				switch {
-				case code == "" && !p.Unresolved:
-					continue // a path the schema lacks: TestCheckFixtures
-				case code == "":
+				switch code {
+				case codeWholeRead:
+					continue // TestWholeReads
+				case "":
 					code = "schema_path"
 				}
 				t.Logf("%d: %s", p.Location.Row, p)
