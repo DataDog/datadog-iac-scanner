@@ -185,28 +185,34 @@ func changesKey(n *model.KustomizePatchNode, list *keyedList) bool {
 	return len(n.Path) == at+1 || n.Path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, n.Path[at+1].Key)
 }
 
-// pinElements tells, from the rendered object obj, the name of the list
-// elements JSON patches pick by position: the element there, when no other
-// patch may have moved the list's elements since, and it alone has its name.
+// pinElements tells, from the rendered object obj, what the number tokens of
+// JSON patches pick: a key, in a mapping; in a list, the name of the element
+// at that position, when no other patch may have moved the list's elements
+// since and it alone has its name.
 func (w *patchWriter) pinElements(obj map[string]any) {
 	pin := func(path []model.KustomizePatchStep, group int) []model.KustomizePatchStep {
 		pinned := path
-		for i, step := range path {
-			list, ok := renderedAt(obj, path[:i]).([]any)
-			if !ok {
-				continue
-			}
-			if step.Kind != model.PatchNumber || step.Index >= len(list) || w.movedByOther(path[:i], group) {
-				continue
-			}
-			index, name := step.Index, uniqueName(list, step.Index)
-			if name == "" {
-				continue
-			}
+		set := func(i int, step model.KustomizePatchStep) {
 			if &pinned[0] == &path[0] {
 				pinned = append([]model.KustomizePatchStep(nil), path...)
 			}
-			pinned[i] = model.KustomizePatchStep{Kind: model.PatchElement, Index: index, Key: name}
+			pinned[i] = step
+		}
+		for i, step := range path {
+			if step.Kind != model.PatchNumber {
+				continue
+			}
+			switch parent := renderedAt(obj, path[:i]).(type) {
+			case map[string]any:
+				set(i, model.KustomizePatchStep{Key: step.Key})
+			case []any:
+				if step.Index >= len(parent) || w.movedByOther(path[:i], group) {
+					continue
+				}
+				if name := uniqueName(parent, step.Index); name != "" {
+					set(i, model.KustomizePatchStep{Kind: model.PatchElement, Index: step.Index, Key: name})
+				}
+			}
 		}
 		return pinned
 	}

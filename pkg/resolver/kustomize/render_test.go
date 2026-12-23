@@ -5028,6 +5028,11 @@ func TestRenderPatchWrites(t *testing.T) {
 				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),
 			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 overlay"},
 		},
+		"a number token that is a key": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/metadata/labels/0\n      value: x\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(identityDeployment, "  template:\n", "  template:\n    metadata:\n      labels: {\"0\": a, b: c}\n", 1)}),
+			want: []string{"spec.template.metadata.labels.0 set o/kustomization.yaml:7 overlay"},
+		},
 		"a position another patch moves": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, image: x}\n", nil),
