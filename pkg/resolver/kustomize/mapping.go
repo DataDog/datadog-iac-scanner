@@ -507,38 +507,126 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 	if attr.Generator != nil {
 		return
 	}
+	levels, ok := r.writerLevels(chain, loadedDirs)
+	proven = proven && ok
 	// A transformer configuration may write fields of the object's kind,
 	// which no entry or patch accounts for.
 	configured := g.configuredFor(attr.Kind)
 	if mode != renameAny {
-		w := orWriters(r.fieldWriters(g, chain, proven, true, chainFollowed{}), configured)
+		w := orWriters(r.fieldWriters(g, levels, proven, true, chainFollowed{}), configured)
 		if !w.Any {
 			if g.patches == nil {
 				g.patches = newRenderPatches()
 				g.patches.declared = g.declared
 			}
-			if patches, followed, ok := r.patchWrites(rs, attr, chain, loadedDirs, g.patches, w, object); ok {
-				attr.Writers, attr.Patches = orWriters(r.fieldWriters(g, chain, proven, true, followed), configured), patches
+			if patches, followed, ok := r.patchWrites(rs, attr, levels, loadedDirs, g.patches, w, object); ok {
+				attr.Writers, attr.Patches = orWriters(r.fieldWriters(g, levels, proven, true, followed), configured), patches
 				return
 			}
 		}
 	}
-	attr.Writers = orWriters(r.fieldWriters(g, chain, proven, false, chainFollowed{}), configured)
+	attr.Writers = orWriters(r.fieldWriters(g, levels, proven, false, chainFollowed{}), configured)
 }
 
-// fieldWriters summarizes which fields the kustomizations of chain, the ones
-// above a source, may write: their patches aside when patchesApart, and their
-// images, replicas, labels and annotations aside when followed. An unproven chain, or
-// a source loaded through several, may be written by anything. Names and
-// namespaces are also written from outside the chain: a generator's hash or a
-// rename in a sibling base rewrites the references to it from every object the
-// render root loads.
-func (r *Renderer) fieldWriters(g *loadGraph, chain []string, proven, patchesApart bool, followed chainFollowed) model.KustomizeWriters {
-	if chain == nil || !proven {
+// writerLevel is a kustomization that may write an object, at path, and
+// whether it is an overlay of the object (see model.KustomizePatchNode.Overlay).
+type writerLevel struct {
+	path    string
+	overlay bool
+}
+
+// maxComponentDepth bounds how deep components nest under one level: past it,
+// the levels are not told.
+const maxComponentDepth = 32
+
+// writerLevels returns the kustomizations that may write an object whose
+// source chain lists, outermost first: those of chain, and the components
+// that apply to the object in between. A kustomization applies its
+// components to what its resources and generators made, in the order it lists
+// them, before its own transformers, and a component does the same with its
+// own components: a level's components follow it, the last one listed first.
+// Of the components of a level the chain goes through by one of them, only
+// those listed after that one apply. A component is an overlay of the object
+// when the level that lists it is: the source's own kustomization is not, and
+// every one above it is. ok is false when a kustomization cannot be read, or
+// a component's kustomization file is not the only one of its directory or is
+// loaded from several directories.
+func (r *Renderer) writerLevels(chain []string, loadedDirs map[string][]string) ([]writerLevel, bool) {
+	var levels []writerLevel
+	var expand func(path string, overlay bool, from int, depth int) bool
+	// expand adds the kustomization at path, then the components it lists from
+	// index from on that apply after the chain's next level.
+	expand = func(path string, overlay bool, from, depth int) bool {
+		k, ok := r.Kustomization(path)
+		if !ok || depth > maxComponentDepth {
+			return false
+		}
+		levels = append(levels, writerLevel{path: path, overlay: overlay})
+		for i := len(k.Components) - 1; i >= from; i-- {
+			c, ok := r.componentKustomization(path, k.Components[i], loadedDirs)
+			if !ok || !expand(c, overlay, 0, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	for i, p := range chain {
+		overlay := i == 0 || i < len(chain)-1
+		from := 0
+		if i+1 < len(chain) {
+			k, ok := r.Kustomization(p)
+			if !ok {
+				return nil, false
+			}
+			// The next level, reached through a component of p, is applied
+			// after the components before it.
+			for j, e := range k.Components {
+				if c, ok := r.componentKustomization(p, e, loadedDirs); ok && c == chain[i+1] {
+					from = j + 1
+				}
+			}
+		}
+		if !expand(p, overlay, from, 0) {
+			return nil, false
+		}
+	}
+	return levels, true
+}
+
+// componentKustomization returns the kustomization file of the component entry
+// e of the kustomization at kust, as the load graph reaches it: the only one
+// in the directory e names, loaded from that directory alone.
+func (r *Renderer) componentKustomization(kust, e string, loadedDirs map[string][]string) (string, bool) {
+	dir := r.canonical(filepath.Join(filepath.Dir(kust), filepath.FromSlash(e)))
+	found := ""
+	for _, name := range KustomizationFileNames {
+		child := r.canonical(filepath.Join(dir, name))
+		if _, ok := r.Kustomization(child); !ok {
+			continue
+		}
+		if found != "" || filepath.Dir(child) != dir || len(loadedDirs[child]) > 1 {
+			return "", false
+		}
+		found = child
+	}
+	return found, found != ""
+}
+
+// fieldWriters summarizes which fields the kustomizations of levels, the ones
+// above a source and the components applied to it, may write: their patches
+// aside when patchesApart, and their images, replicas, labels and annotations
+// aside when followed. An unproven chain, or a source loaded through several,
+// may be written by anything. Names and namespaces are also written from
+// outside the chain: a generator's hash or a rename in a sibling base rewrites
+// the references to it from every object the render root loads.
+func (r *Renderer) fieldWriters(g *loadGraph, levels []writerLevel, proven, patchesApart bool,
+	followed chainFollowed) model.KustomizeWriters {
+	if levels == nil || !proven {
 		return model.KustomizeWriters{Any: true}
 	}
 	var w model.KustomizeWriters
-	for _, p := range chain {
+	for _, at := range levels {
+		p := at.path
 		k, ok := r.Kustomization(p)
 		if !ok {
 			return model.KustomizeWriters{Any: true}
@@ -668,7 +756,9 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	w.Any = slices.ContainsFunc(k.Labels, func(l types.Label) bool { return len(l.FieldSpecs) > 0 })
 	rest := *k
 	rest.TypeMeta, rest.MetaData = types.TypeMeta{}, nil
-	rest.Resources, rest.Bases = nil, nil //nolint:staticcheck // legacy bases
+	// Components write what their own fields do, as levels of their own (see
+	// writerLevels).
+	rest.Resources, rest.Bases, rest.Components = nil, nil, nil //nolint:staticcheck // legacy bases
 	rest.GeneratorOptions, rest.SortOptions, rest.OpenAPI = nil, nil, nil
 	rest.HelmGlobals, rest.HelmCharts, rest.HelmChartInflationGenerator = nil, nil, nil //nolint:staticcheck // legacy chart inflation
 	rest.Images, rest.ImageTags, rest.Replicas = nil, nil, nil                          //nolint:staticcheck // legacy imageTags
