@@ -153,6 +153,19 @@ func TestSourceMapOfTemplateTestedThroughHelper(t *testing.T) {
 	require.Equal(t, 4, findingLine(t, files, "templates/cm.yaml", "kind: ConfigMap", "metadata.name"))
 }
 
+// A literal that names both a helper and a template by its path names both:
+// the caller is never marked with the template.
+func TestSourceMapOfIncludeNamingHelperAndTemplate(t *testing.T) {
+	pod := "\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n"
+	files := map[string]string{
+		"templates/_helpers.tpl": `{{- define "/cm.yaml" -}}x{{- end -}}`,
+		"templates/cm.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		"templates/pod.yaml": `{{- if contains "metadata:\n  name: cm" (include (print $.Template.BasePath "/cm.yaml") .) }}` +
+			pod + "{{- else }}" + pod + "{{- end }}\n",
+	}
+	require.Equal(t, 5, findingLine(t, files, "templates/pod.yaml", "kind: Pod", "metadata.name"))
+}
+
 // A template still unmapped after a render that marked it with others is
 // rendered again on its own, even when one of them stays unmapped too: X
 // tests Y's output through a value the include graph cannot read, and Y
@@ -204,6 +217,14 @@ func TestSourceMapOfRepeatedDocuments(t *testing.T) {
 	docs, ok = mapDocuments(c+"\n---\n"+a+"\n---\n"+a+"\n", nil, nil, []string{a, a, c}, nil)
 	require.True(t, ok)
 	require.Len(t, docs, 3)
+	// A hook the scan leaves out is no document of the order; identical
+	// hooks are never told apart.
+	hook := "kind: K\nmetadata:\n  annotations:\n    helm.sh/hook: test\nx: h"
+	docs, ok = mapDocuments(hook+"\n---\n"+a+"\n---\n"+a+"\n", nil, nil, []string{a, a}, nil)
+	require.True(t, ok)
+	require.Len(t, docs, 2)
+	_, ok = mapDocuments(hook+"\n---\n"+hook+"\n", nil, nil, []string{hook, hook}, nil)
+	require.False(t, ok)
 }
 
 // Helm trims the whitespace that ends a CRD document: its last line still

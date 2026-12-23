@@ -14,6 +14,7 @@ import (
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
 	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
 	"sigs.k8s.io/yaml"
 )
@@ -509,8 +510,10 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 	// one it wrote otherwise, such as with another random value, is not. The
 	// documents of one content are mapped, in order, only when the render
 	// wrote as many as the scan has, and, when there are several, the
-	// documents of their kind in the same order: Helm sorts the documents of
-	// a release by kind only, so otherwise which is which is unknown.
+	// ordinary documents of their kind in the same order: Helm sorts the
+	// manifest of a release by kind only, so otherwise which is which is
+	// unknown. Hooks are left out of that order: the scan may drop them or
+	// sort them apart, so several identical hooks are never mapped.
 	wanted := map[string]int{}
 	for _, w := range want {
 		wanted[w]++
@@ -525,39 +528,80 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 	for _, d := range mapped {
 		done[d.content] = true
 	}
+	var order *kindOrder
 	var added []mappedDocument
 	for _, d := range docs {
 		n := wanted[d.content]
 		if n == 0 || n != written[d.content] || done[d.content] {
 			continue
 		}
-		if n > 1 && !slices.Equal(ofKind(contents, documentKind(d.content)), ofKind(want, documentKind(d.content))) {
-			continue
+		if n > 1 {
+			if order == nil {
+				order = newKindOrder(contents, want)
+			}
+			if !order.same(d.content) {
+				continue
+			}
 		}
 		added = append(added, d)
 	}
 	return added, len(added) > 0
 }
 
-// documentKind returns the kind of a rendered document as Helm reads it to
-// sort a release.
-func documentKind(content string) string {
-	var head releaseutil.SimpleHead
-	if err := yaml.Unmarshal([]byte(content), &head); err != nil {
-		return ""
-	}
-	return head.Kind
+// documentHead is what Helm reads of a document to sort a release: its kind
+// and whether it is a hook.
+type documentHead struct {
+	kind string
+	hook bool
 }
 
-// ofKind returns the documents of docs whose kind is kind, in order.
-func ofKind(docs []string, kind string) []string {
-	var same []string
-	for _, d := range docs {
-		if documentKind(d) == kind {
-			same = append(same, d)
-		}
+func readDocumentHead(content string) documentHead {
+	var head releaseutil.SimpleHead
+	if err := yaml.Unmarshal([]byte(content), &head); err != nil {
+		return documentHead{}
 	}
-	return same
+	h := documentHead{kind: head.Kind}
+	if head.Metadata != nil {
+		_, h.hook = head.Metadata.Annotations[release.HookAnnotation]
+	}
+	return h
+}
+
+// kindOrder compares, kind by kind, the order of the ordinary documents of a
+// marked render and of the scan. Each document is read once.
+type kindOrder struct {
+	heads map[string]documentHead
+	equal map[string]bool
+}
+
+func newKindOrder(rendered, scanned []string) *kindOrder {
+	o := &kindOrder{heads: map[string]documentHead{}, equal: map[string]bool{}}
+	byKind := func(docs []string) map[string][]string {
+		groups := map[string][]string{}
+		for _, d := range docs {
+			h, ok := o.heads[d]
+			if !ok {
+				h = readDocumentHead(d)
+				o.heads[d] = h
+			}
+			if !h.hook {
+				groups[h.kind] = append(groups[h.kind], d)
+			}
+		}
+		return groups
+	}
+	r, w := byKind(rendered), byKind(scanned)
+	for kind, docs := range w {
+		o.equal[kind] = slices.Equal(r[kind], docs)
+	}
+	return o
+}
+
+// same reports whether the repeated documents of content can be told apart:
+// it is no hook, and the documents of its kind come in the same order.
+func (o *kindOrder) same(content string) bool {
+	h := o.heads[content]
+	return !h.hook && o.equal[h.kind]
 }
 
 // placedMarker is a marker left in stripped output: its offset there and its

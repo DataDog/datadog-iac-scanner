@@ -95,25 +95,26 @@ func includedTemplates(ch *chart.Chart, files map[string]*chart.File, vals map[s
 
 // addCallees adds to called the templates r may call.
 func (r templateRefs) addCallees(called map[string]bool, refs map[string][]templateRefs, files map[string]*chart.File) {
-	resolve := func(lit string) (string, bool) {
+	// A literal may name a template both as it is and below the chart's
+	// templates: each one it names may be called.
+	addCalled := func(lit string) bool {
+		named := false
 		for _, candidate := range []string{lit, path.Join(r.base, strings.TrimPrefix(lit, "/"))} {
 			if _, ok := refs[candidate]; ok && candidate != valuesTemplate {
-				return candidate, true
+				called[candidate] = true
+				named = true
 			}
 		}
-		return "", false
+		return named
 	}
 	anything := r.anything
 	for _, lit := range r.literals {
-		if name, ok := resolve(lit); ok {
-			called[name] = true
-		}
+		addCalled(lit)
 	}
 	for _, include := range r.includes {
 		named := false
 		for _, lit := range include {
-			_, ok := resolve(lit)
-			named = named || ok
+			named = addCalled(lit) || named
 		}
 		anything = anything || !named
 	}
