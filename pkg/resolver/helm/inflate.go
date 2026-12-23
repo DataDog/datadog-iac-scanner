@@ -50,9 +50,6 @@ func (in *Inflation) configure(client *action.Install, ch *chart.Chart) error {
 		client.APIVersions = chartutil.VersionSet(in.APIVersions)
 	}
 	client.IncludeCRDs = in.IncludeCRDs
-	// A values schema may $ref a document at a URL or outside the scan: it is
-	// not validated, so the render stays offline and confined.
-	client.SkipSchemaValidation = true
 	return action.CheckDependencies(ch, ch.Metadata.Dependencies)
 }
 

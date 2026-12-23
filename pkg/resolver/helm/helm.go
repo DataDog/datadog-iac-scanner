@@ -366,6 +366,9 @@ func newClient(ctx context.Context) *action.Install {
 	client.ClientOnly = true
 	client.APIVersions = chartutil.VersionSet([]string{})
 	client.IncludeCRDs = true
+	// A values schema may $ref a document at a URL or outside the scan: it is
+	// not validated, so the render stays offline and confined.
+	client.SkipSchemaValidation = true
 
 	contextLogger.Debug().Msgf("Configured helm client - DryRun: %t, ClientOnly: %t, IncludeCRDs: %t, ReleaseName: '%s'",
 		client.DryRun, client.ClientOnly, client.IncludeCRDs, client.ReleaseName)

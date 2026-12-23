@@ -3224,7 +3224,7 @@ func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
 	patch := "patches:\n  - patch: |-\n      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n      spec:\n        replicas: 3\n"
 	rename := "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: /metadata/name\n        value: api\n"
 	replacement := "replacements:\n  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-		"      - select: {kind: Deployment, name: web}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n"
+		"      - select: {kind: Deployment, name: web}\n        fieldPaths: [metadata.name]\n"
 	single := configMap + "---\n" + deployment("web")
 	for name, tc := range map[string]struct {
 		overlay string
@@ -4555,7 +4555,8 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"replacement, a field":           {overlay: replace("        fieldPaths: [spec.template.metadata.labels.settings]\n        options: {create: true}\n"), kept: true},
 		"replacement, the name":          {overlay: replace("        fieldPaths: [metadata.name]\n")},
 		"replacement, no field paths":    {overlay: replace("")},
-		"replacement, an annotation":     {overlay: replace("        fieldPaths: [metadata.annotations.x]\n        options: {create: true}\n")},
+		"replacement, an annotation":     {overlay: replace("        fieldPaths: [\"metadata.annotations.[example.com/x]\"]\n        options: {create: true}\n"), kept: true},
+		"replacement, the annotations":   {overlay: replace("        fieldPaths: [metadata.annotations]\n        options: {create: true}\n")},
 		"replacement, the kind":          {overlay: replace("        fieldPaths: [kind]\n")},
 		"replacement file":               {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\ntargets:\n- select: {kind: Deployment, name: web}\n  fieldPaths: [spec.template.metadata.labels.settings]\n  options: {create: true}\n"}, kept: true},
 		"replacement file, the name":     {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "- source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n"}},
@@ -6110,6 +6111,9 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
 			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},
 		"prefix": {"kind: PrefixTransformer\nprefix: x-\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{Any: true}},
+		// A label an image is written to may change what patches select.
+		"image tag in a label": {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\nfieldSpecs:\n  - path: metadata/labels/image\n",
+			"", model.KustomizeWriters{Images: true, Metadata: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := objectOf(t, map[string]string{

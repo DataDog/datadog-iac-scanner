@@ -108,3 +108,12 @@ func TestConfineRead(t *testing.T) {
 		require.NoError(t, ConfineRead(t.Context(), mem, "app", "shared/a.env"))
 	})
 }
+
+// A confinement to the filesystem root serves the files below it.
+func TestConfineToFilesystemRoot(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.yaml")
+	require.NoError(t, os.WriteFile(file, []byte("a: 1\n"), 0o600))
+	root := filepath.VolumeName(file) + string(filepath.Separator)
+	_, _, ok := ConfineTo(t.Context(), DiskFS{}, root).Resolve(file)
+	require.True(t, ok)
+}

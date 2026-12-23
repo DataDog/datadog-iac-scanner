@@ -265,7 +265,7 @@ func (p *KustomizePatches) movesPosition(q []KustomizePatchStep) bool {
 			// A list above or below q[:i] holds another of q's steps.
 			switch relate(q[:i], list.Path) {
 			case relEqual:
-				if !p.writesOnly(q, list.Group) {
+				if !p.writesOnly(q, i, list.Group) {
 					return true
 				}
 			case relUnknown:
@@ -293,8 +293,11 @@ func (p *KustomizePatches) Reorders(path []KustomizePatchStep) bool {
 	return false
 }
 
-// writesOnly reports whether every node touching q is of group.
-func (p *KustomizePatches) writesOnly(q []KustomizePatchStep, group int) bool {
+// writesOnly reports whether every node touching q is of group, and one of
+// them writes the element q picks at step at, or below it: a merge into what
+// holds the list, which the patch writes on its way to another element, does
+// not tell where the element q picks went.
+func (p *KustomizePatches) writesOnly(q []KustomizePatchStep, at, group int) bool {
 	found := false
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
@@ -304,7 +307,7 @@ func (p *KustomizePatches) writesOnly(q []KustomizePatchStep, group int) bool {
 		if n.Group != group {
 			return false
 		}
-		found = true
+		found = found || len(n.Path) > at
 	}
 	return found
 }
