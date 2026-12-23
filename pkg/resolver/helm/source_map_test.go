@@ -121,6 +121,47 @@ func TestSourceMapOfTemplateWhoseOutputIsTested(t *testing.T) {
 	require.Equal(t, 4, findingLine(t, files, "templates/cm.yaml", "kind: ConfigMap", "metadata.name"))
 }
 
+// A template is never marked in a render with one it may include, even
+// through a third: B tests A's output, and C hashes B's.
+func TestSourceMapOfChainedIncludes(t *testing.T) {
+	pod := "\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n"
+	files := map[string]string{
+		"templates/a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
+		"templates/b.yaml": `{{- if contains "metadata:\n  name: cm" (include "app/templates/a.yaml" .) }}` + pod +
+			"{{- else }}" + pod + "{{- end }}\n",
+		"templates/c.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n  annotations:\n" +
+			"    checksum: {{ include \"app/templates/b.yaml\" . | sha256sum }}\n",
+	}
+	require.Equal(t, 5, findingLine(t, files, "templates/b.yaml", "kind: Pod", "metadata.name"))
+	require.Equal(t, 4, findingLine(t, files, "templates/a.yaml", "kind: ConfigMap", "metadata.name"))
+	require.Equal(t, 6, findingLine(t, files, "templates/c.yaml", "kind: Secret", "metadata.annotations.checksum"))
+}
+
+// A document another template's markers reached, through an include no
+// string names, is mapped again in a render where only its template is
+// marked; its template's other documents keep their maps.
+func TestSourceMapRetriesUnmappedDocuments(t *testing.T) {
+	files := map[string]string{
+		"templates/y.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: y\n",
+		"templates/x.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n---\napiVersion: v1\nkind: Secret\n" +
+			"metadata:\n  name: s\ndata:\n  y: {{ include (printf \"%s/templates/%s\" .Chart.Name .Values.t) . | b64enc }}\n",
+		"values.yaml": "t: y.yaml\n",
+	}
+	require.Equal(t, 4, findingLine(t, files, "templates/x.yaml", "kind: Pod", "metadata.name"))
+	require.Equal(t, 11, findingLine(t, files, "templates/x.yaml", "kind: Secret", "data.y"))
+}
+
+// Documents of one content are mapped only when the marked render wrote as
+// many as the scan has: otherwise which one is which is unknown.
+func TestSourceMapOfRepeatedDocuments(t *testing.T) {
+	docs, ok := mapDocuments("a: 1\n---\na: 2\n", nil, nil, []string{"a: 2", "a: 2"})
+	require.False(t, ok)
+	require.Empty(t, docs)
+	docs, ok = mapDocuments("a: 1\n---\na: 2\n---\na: 2\n", nil, nil, []string{"a: 1", "a: 2", "a: 2"})
+	require.True(t, ok)
+	require.Len(t, docs, 3)
+}
+
 // Helm trims the whitespace that ends a CRD document: its last line still
 // maps to the file's.
 func TestCRDSourceMapOfTrimmedLastLine(t *testing.T) {

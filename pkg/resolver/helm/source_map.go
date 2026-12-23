@@ -127,19 +127,28 @@ func mapSources(ch *chart.Chart, client *action.Install, vals map[string]interfa
 	options := chartutil.ReleaseOptions{Name: client.ReleaseName, Namespace: client.Namespace, Revision: 1, IsInstall: true}
 
 	maps := sourceMaps{}
-	unmapped := func(skip map[*chart.File]bool) map[*chart.File]bool {
-		set := map[*chart.File]bool{}
-		for key, f := range files {
-			if _, mapped := maps[key]; !mapped && len(want[key]) > 0 && !skip[f] {
-				set[f] = true
+	includes := includedTemplates(ch, files)
+	keys := mapKeys(files)
+	sort.Strings(keys)
+	var rendered []map[*chart.File]bool
+	// Every template is mapped, then retried while documents of it are
+	// unmapped, as when another template's markers reached them, in renders
+	// that mark no template together with one it may include: their markers
+	// would reach what the include computes.
+	for range 2 {
+		var pending []*chart.File
+		for _, key := range keys {
+			if len(unmappedDocuments(want[key], maps[chartSourceKey(key)])) > 0 {
+				pending = append(pending, files[key])
 			}
 		}
-		return set
-	}
-	first := unmapped(includedTemplates(ch, files))
-	renderMarked(ch, caps, options, vals, files, first, written, want, maps)
-	if second := unmapped(nil); len(second) > 0 && !sameFiles(first, second) {
-		renderMarked(ch, caps, options, vals, files, second, written, want, maps)
+		for _, marked := range independentSets(pending, includes) {
+			if slices.ContainsFunc(rendered, func(done map[*chart.File]bool) bool { return sameFiles(done, marked) }) {
+				continue
+			}
+			rendered = append(rendered, marked)
+			renderMarked(ch, caps, options, vals, files, marked, written, want, maps)
+		}
 	}
 	return maps
 }
@@ -156,8 +165,50 @@ func sameFiles(a, b map[*chart.File]bool) bool {
 	return true
 }
 
+// independentSets splits files, in order, into sets none of which holds a
+// file with one it may include.
+func independentSets(files []*chart.File, includes map[*chart.File]map[*chart.File]bool) []map[*chart.File]bool {
+	var sets []map[*chart.File]bool
+	for _, f := range files {
+		placed := false
+		for _, set := range sets {
+			conflict := false
+			for g := range set {
+				if includes[f][g] || includes[g][f] {
+					conflict = true
+					break
+				}
+			}
+			if !conflict {
+				set[f], placed = true, true
+				break
+			}
+		}
+		if !placed {
+			sets = append(sets, map[*chart.File]bool{f: true})
+		}
+	}
+	return sets
+}
+
+// unmappedDocuments returns the documents of want that docs does not map. A
+// content is mapped for all of its documents or none.
+func unmappedDocuments(want []string, docs []mappedDocument) []string {
+	mapped := map[string]bool{}
+	for _, d := range docs {
+		mapped[d.content] = true
+	}
+	var rest []string
+	for _, w := range want {
+		if !mapped[w] {
+			rest = append(rest, w)
+		}
+	}
+	return rest
+}
+
 // renderMarked renders the chart with markers in the files of marked and adds
-// to maps the templates whose documents are those of want.
+// to maps the documents of want they render unchanged.
 func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartutil.ReleaseOptions,
 	vals map[string]interface{}, files map[string]*chart.File, marked map[*chart.File]bool,
 	written writtenSources, want map[string][]string, maps sourceMaps) {
@@ -198,11 +249,13 @@ func renderMarked(ch *chart.Chart, caps *chartutil.Capabilities, options chartut
 		return
 	}
 	for key, f := range files {
-		if !instrumented[f] || len(want[key]) == 0 {
+		if !instrumented[f] {
 			continue
 		}
-		if docs, ok := mapDocuments(rendered[key], f, markers, want[key]); ok {
-			maps[chartSourceKey(key)] = docs
+		source := chartSourceKey(key)
+		rest := unmappedDocuments(want[key], maps[source])
+		if docs, ok := mapDocuments(rendered[key], f, markers, rest); ok {
+			maps[source] = append(maps[source], docs...)
 		}
 	}
 }
@@ -241,13 +294,13 @@ func renderedTemplates(ch *chart.Chart) map[string]*chart.File {
 // include "chart/templates/configmap.yaml" .
 var quotedName = regexp.MustCompile(`"/?([^"\s]+)"`)
 
-// includedTemplates returns the templates of ch that a template, partials
-// included, names in a string: by the name Helm renders it under, or by its
-// path below its chart's templates. An include of one may test its output,
-// which its markers would change, so these are first mapped with the other
-// templates unmarked.
-func includedTemplates(ch *chart.Chart, files map[string]*chart.File) map[*chart.File]bool {
-	included := map[*chart.File]bool{}
+// includedTemplates returns, for each template of files, the templates of
+// files it may include whole, directly or through another: those it names in
+// a string, by the name Helm renders them under or by their path below their
+// chart's templates, and those any partial of ch names, as it may call it.
+func includedTemplates(ch *chart.Chart, files map[string]*chart.File) map[*chart.File]map[*chart.File]bool {
+	direct := map[*chart.File]map[*chart.File]bool{}
+	fromPartials := map[*chart.File]bool{}
 	var walk func(c *chart.Chart)
 	walk = func(c *chart.Chart) {
 		for _, dep := range c.Dependencies() {
@@ -258,18 +311,40 @@ func includedTemplates(ch *chart.Chart, files map[string]*chart.File) map[*chart
 			if t == nil {
 				continue
 			}
+			named := fromPartials
+			if _, rendered := files[path.Join(c.ChartFullPath(), t.Name)]; rendered {
+				named = map[*chart.File]bool{}
+				direct[t] = named
+			}
 			for _, m := range quotedName.FindAllSubmatch(t.Data, -1) {
 				name := string(m[1])
-				if target, ok := files[name]; ok {
-					included[target] = true
-				}
-				if target, ok := files[path.Join(base, name)]; ok {
-					included[target] = true
+				for _, candidate := range []string{name, path.Join(base, name)} {
+					if target, ok := files[candidate]; ok && target != t {
+						named[target] = true
+					}
 				}
 			}
 		}
 	}
 	walk(ch)
+	included := map[*chart.File]map[*chart.File]bool{}
+	for f := range direct {
+		reach := map[*chart.File]bool{}
+		next := []*chart.File{f}
+		for len(next) > 0 {
+			g := next[len(next)-1]
+			next = next[:len(next)-1]
+			for _, set := range []map[*chart.File]bool{direct[g], fromPartials} {
+				for h := range set {
+					if h != f && !reach[h] {
+						reach[h] = true
+						next = append(next, h)
+					}
+				}
+			}
+		}
+		included[f] = reach
+	}
 	return included
 }
 
@@ -481,16 +556,21 @@ func mapDocuments(output string, file *chart.File, markers []marker, want []stri
 		})
 	}
 	// A scanned document is mapped when the marked render wrote it unchanged;
-	// one it wrote otherwise, such as with another random value, is not.
-	claimed := make([]bool, len(docs))
-	var mapped []mappedDocument
+	// one it wrote otherwise, such as with another random value, is not. The
+	// documents of one content are mapped, in order, only when the render
+	// wrote as many as the scan has: otherwise which is which is unknown.
+	wanted := map[string]int{}
 	for _, w := range want {
-		for i := range docs {
-			if !claimed[i] && docs[i].content == w {
-				claimed[i] = true
-				mapped = append(mapped, docs[i])
-				break
-			}
+		wanted[w]++
+	}
+	written := map[string]int{}
+	for _, d := range docs {
+		written[d.content]++
+	}
+	var mapped []mappedDocument
+	for _, d := range docs {
+		if wanted[d.content] > 0 && wanted[d.content] == written[d.content] {
+			mapped = append(mapped, d)
 		}
 	}
 	return mapped, len(mapped) > 0
