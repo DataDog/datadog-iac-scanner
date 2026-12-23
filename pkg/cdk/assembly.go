@@ -9,12 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
 )
 
 const (
@@ -80,7 +81,8 @@ func copyAssembly(src, dst string) ([]string, error) {
 		case d.IsDir():
 			return os.MkdirAll(filepath.Join(dst, rel), dirPerm)
 		case d.Type().IsRegular() && kept(d.Name()):
-			return copyFile(p, filepath.Join(dst, rel))
+			_, err := evaluate.CopyFile(p, filepath.Join(dst, rel), filePerm)
+			return err
 		}
 		return nil // links and every other file are left out
 	})
@@ -90,23 +92,6 @@ func copyAssembly(src, dst string) ([]string, error) {
 	}
 	slices.Sort(missing)
 	return slices.Compact(missing), err
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src) //nolint:gosec // a regular file of the assembly the app just wrote
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm) //nolint:gosec // under the output directory
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
 }
 
 // readAssemblyFile reads the file rel of the assembly at dir. Only a regular

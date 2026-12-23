@@ -1394,12 +1394,8 @@ func TestAnalyze_CloudFormationJSON(t *testing.T) {
 		want []string
 	}{
 		"not read by default": {ctx: withPlanDir},
-		"repository templates": {
-			ctx:  model.WithCloudFormationJSON(withPlanDir, model.CloudFormationJSON{Repository: true}),
-			want: []string{filepath.ToSlash(repoTemplate), filepath.ToSlash(stagedTemplate)},
-		},
 		"assembly templates only in the plan directory": {
-			ctx:  model.WithCloudFormationJSON(withPlanDir, model.CloudFormationJSON{Assemblies: true}),
+			ctx:  model.WithCDKAssemblies(withPlanDir, true),
 			want: []string{filepath.ToSlash(stagedTemplate)},
 		},
 	}

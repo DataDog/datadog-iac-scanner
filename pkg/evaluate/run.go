@@ -9,11 +9,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"syscall"
 	"time"
 )
 
@@ -31,13 +29,7 @@ type Command struct {
 	// Env is the whole environment: nothing is inherited.
 	Env     []string
 	Timeout time.Duration
-	// NoNetwork runs the program without any network (Linux only). A program
-	// that cannot be isolated is not run: Run returns ErrNetworkIsolation.
-	NoNetwork bool
 }
-
-// ErrNetworkIsolation reports a program that was not run because it could not be cut off the network.
-var ErrNetworkIsolation = errors.New("the program cannot be run without network")
 
 // Result is how a program ended.
 type Result struct {
@@ -74,18 +66,9 @@ func Run(ctx context.Context, cmd *Command) (Result, error) {
 	c.Stdout = nil
 	c.WaitDelay = waitDelay
 	isolate(c)
-	if cmd.NoNetwork {
-		if err := withoutNetwork(c); err != nil {
-			_ = w.Close()
-			return Result{}, err
-		}
-	}
 	err = c.Start()
 	_ = w.Close()
 	if err != nil {
-		if cmd.NoNetwork && noUserNamespaces(err) {
-			return Result{}, fmt.Errorf("%w: %w", ErrNetworkIsolation, err)
-		}
 		return Result{}, err
 	}
 	stderr := &tailBuffer{limit: detailBytes}
@@ -132,12 +115,6 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 }
 
 func (t *tailBuffer) String() string { return string(bytes.TrimSpace(t.buf)) }
-
-// noUserNamespaces reports a start that failed because the host allows no user
-// namespace: refused (EPERM), none left to create (ENOSPC) or none at all (EINVAL).
-func noUserNamespaces(err error) bool {
-	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EINVAL)
-}
 
 // BaseEnv is the environment a program starts from: the PATH of this process,
 // a locale, and HOME and TMPDIR in fresh directories under scratch, so that no

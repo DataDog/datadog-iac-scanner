@@ -88,13 +88,11 @@ var hashOptions = regexp.MustCompile(`(\s+--hash=\S+)+$`)
 // It installs into the project, as the app expects: run it on a copy of the
 // repository (evaluate.Workspace).
 type Dependencies struct {
-	// Timeout bounds one install; zero means DefaultInstallTimeout.
+	// Timeout bounds one install; zero means none.
 	Timeout time.Duration
 	// installed holds the outcome of each directory already installed.
 	installed map[string]*evaluate.Outcome
 }
-
-var _ evaluate.Installer = (*Dependencies)(nil)
 
 // Install installs the dependencies of the app of req.Project.
 func (d *Dependencies) Install(ctx context.Context, req evaluate.Request) *evaluate.Outcome {
@@ -257,9 +255,6 @@ func (d *Dependencies) run(ctx context.Context, scratch string, cmd *evaluate.Co
 	base = append(base, env...)
 	cmd.Env = base
 	cmd.Timeout = d.Timeout
-	if cmd.Timeout == 0 {
-		cmd.Timeout = DefaultInstallTimeout
-	}
 	res, err := evaluate.Run(ctx, cmd)
 	switch {
 	case err != nil:

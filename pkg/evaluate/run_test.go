@@ -7,7 +7,6 @@ package evaluate
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"testing"
 	"time"
@@ -44,20 +43,4 @@ func TestRunKillsWhatTheProgramLeaves(t *testing.T) {
 	require.False(t, res.TimedOut)
 	require.Equal(t, 0, res.ExitCode)
 	require.Less(t, time.Since(start), 3*time.Second)
-}
-
-func TestRunWithoutNetwork(t *testing.T) {
-	env, err := BaseEnv(t.TempDir())
-	require.NoError(t, err)
-	// Only a loopback interface: no route anywhere.
-	res, err := Run(context.Background(), &Command{
-		Name: "sh", Args: []string{"-c", "cat /proc/net/dev | tail -n +3 | grep -v '^ *lo:' >&2; true"},
-		Env: env, Timeout: 10 * time.Second, NoNetwork: true,
-	})
-	if runtime.GOOS != "linux" || errors.Is(err, ErrNetworkIsolation) {
-		require.ErrorIs(t, err, ErrNetworkIsolation)
-		t.Skip("no network isolation here")
-	}
-	require.NoError(t, err)
-	require.Empty(t, res.Stderr)
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -26,22 +25,9 @@ const (
 	defaultGateTimeout = 2 * time.Minute
 )
 
-// evaluators are the tools iac-eval can run, by name.
-var evaluators = map[string]evaluate.Evaluator{
-	cdk.Tool: cdk.Evaluator{},
-}
-
-// installers install the dependencies of each tool's projects, by name.
-var installers = map[string]func(timeout time.Duration) evaluate.Installer{
-	cdk.Tool: func(timeout time.Duration) evaluate.Installer { return &cdk.Dependencies{Timeout: timeout} },
-}
-
-// iacEvalAction runs the programs of program-based infrastructure as code, such
-// as AWS CDK apps, to produce what scan reads. It runs code from the repository:
-// run it only where that code may run, such as a sandbox with no network.
-// The programs run in a copy of the repository. It exits with
-// constants.RepositoryModifiedCode, and writes no outcome, if the repository
-// changed meanwhile: what the scan would read is no longer what was committed.
+// iacEvalAction runs the AWS CDK apps of a repository to produce what scan
+// reads. It runs code from the repository: only in a sandbox whose host takes
+// the network away at the offline gate.
 var iacEvalAction = &cli.Command{
 	Name:   "iac-eval",
 	Usage:  "Runs the AWS CDK apps of a repository to write their templates (experimental)",
@@ -51,14 +37,11 @@ var iacEvalAction = &cli.Command{
 		&cli.StringFlag{Name: iacEvalPathFlag, Aliases: []string{"p"}, Usage: "the repository", Required: true},
 		&cli.StringFlag{Name: iacEvalOutputFlag, Aliases: []string{"o"},
 			Usage: "an empty directory in the repository for the output, then scanned with scan --plan-dir and --x-cdk"},
-		&cli.BoolFlag{Name: "list", Usage: "only print the projects found, as JSON; runs nothing"},
 		&cli.DurationFlag{Name: "timeout", Usage: "how long one project may run", Value: cdk.DefaultTimeout},
-		&cli.BoolFlag{Name: "allow-network",
-			Usage: "run the apps with the host's network; without it they run with none, which needs Linux"},
 		&cli.BoolFlag{Name: iacEvalInstallFlag,
 			Usage: "first install the apps' dependencies from the public registries, running none of their code"},
 		&cli.DurationFlag{Name: "install-timeout", Usage: "how long one install may run", Value: cdk.DefaultInstallTimeout},
-		&cli.StringFlag{Name: iacEvalGateFlag,
+		&cli.StringFlag{Name: iacEvalGateFlag, Required: true,
 			Usage: "a directory where, once the dependencies are installed, the host is told to take the network away " +
 				"and answers; the apps then run with the host's network as it is"},
 		&cli.DurationFlag{Name: "offline-gate-timeout", Usage: "how long to wait for the host's answer", Value: defaultGateTimeout},
@@ -72,21 +55,14 @@ func iacEval(ctx context.Context, c *cli.Command) error {
 	// Stopped, the command still kills the apps and removes its copy of the repository.
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	evaluator, err := newEvaluator(c)
-	if err != nil {
-		return err
+	if tool := c.String("tool"); tool != cdk.Tool {
+		return fmt.Errorf("unknown tool %q", tool)
 	}
+	evaluator := cdk.Evaluator{Timeout: c.Duration("timeout")}
 	// Resolved: a link to the repository would be walked as a file.
 	repo, err := resolvedPath(c.String(iacEvalPathFlag))
 	if err != nil {
 		return err
-	}
-	if c.Bool("list") {
-		projects, err := evaluator.Detect(repo)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(os.Stdout).Encode(map[string][]string{"projects": projects})
 	}
 	if runtime.GOOS == "windows" {
 		// Nothing there stops what the programs start once they are over.
@@ -129,20 +105,6 @@ func iacEval(ctx context.Context, c *cli.Command) error {
 		return errorWithExitCode(ctx.Err(), constants.SignalInterruptCode)
 	}
 	return nil
-}
-
-func newEvaluator(c *cli.Command) (evaluate.Evaluator, error) {
-	evaluator, ok := evaluators[c.String("tool")]
-	if !ok {
-		return nil, fmt.Errorf("unknown tool %q", c.String("tool"))
-	}
-	if e, ok := evaluator.(cdk.Evaluator); ok {
-		e.Timeout = c.Duration("timeout")
-		// Behind the gate, the host has taken the network away.
-		e.AllowNetwork = c.Bool("allow-network") || c.String(iacEvalGateFlag) != ""
-		evaluator = e
-	}
-	return evaluator, nil
 }
 
 // outputDir returns the resolved output directory, which must be empty and in
@@ -194,7 +156,7 @@ func newWorkspace(repo, out string) (*evaluate.Workspace, error) {
 
 // evaluateWorkspace runs the projects of the copy of the repository at root,
 // each into its directory under out.
-func evaluateWorkspace(ctx context.Context, c *cli.Command, evaluator evaluate.Evaluator, root, out string) ([]evaluate.Outcome, error) {
+func evaluateWorkspace(ctx context.Context, c *cli.Command, evaluator cdk.Evaluator, root, out string) ([]evaluate.Outcome, error) {
 	projects, err := evaluator.Detect(root)
 	if err != nil {
 		return nil, err
@@ -211,13 +173,15 @@ func evaluateWorkspace(ctx context.Context, c *cli.Command, evaluator evaluate.E
 
 // evaluateAll installs the dependencies of every project if asked, waits for
 // the offline gate if there is one, then runs each project.
-func evaluateAll(ctx context.Context, c *cli.Command, evaluator evaluate.Evaluator, requests []evaluate.Request) []evaluate.Outcome {
+func evaluateAll(ctx context.Context, c *cli.Command, evaluator cdk.Evaluator, requests []evaluate.Request) []evaluate.Outcome {
 	failed := make([]*evaluate.Outcome, len(requests))
-	if newInstaller, ok := installers[evaluator.Tool()]; ok && c.Bool(iacEvalInstallFlag) {
-		installer := newInstaller(c.Duration("install-timeout"))
+	if c.Bool(iacEvalInstallFlag) {
+		installer := &cdk.Dependencies{Timeout: c.Duration("install-timeout")}
 		for i := range requests {
 			failed[i] = interrupted(ctx, installer.Install(ctx, requests[i]))
 		}
+		// Nothing an installer left running may outlive the network.
+		_ = evaluate.KillDescendants()
 	}
 	var offline error
 	if gate := c.String(iacEvalGateFlag); gate != "" {
@@ -227,17 +191,15 @@ func evaluateAll(ctx context.Context, c *cli.Command, evaluator evaluate.Evaluat
 	for i, req := range requests {
 		switch {
 		case failed[i] != nil:
-			outcomes = append(outcomes, withProject(failed[i], evaluator, req.Project))
+			outcomes = append(outcomes, withProject(failed[i], req.Project))
 		case offline != nil:
 			outcomes = append(outcomes, withProject(interrupted(ctx, &evaluate.Outcome{
 				Status: evaluate.StatusUnevaluated, Reason: evaluate.ReasonIsolationUnavailable, Detail: offline.Error(),
-			}), evaluator, req.Project))
+			}), req.Project))
 		default:
 			out := evaluator.Evaluate(ctx, req)
 			outcomes = append(outcomes, *interrupted(ctx, &out))
 		}
-		// An app's processes that left its process group end with it too.
-		_ = evaluate.KillDescendants()
 	}
 	return outcomes
 }
@@ -253,9 +215,9 @@ func interrupted(ctx context.Context, out *evaluate.Outcome) *evaluate.Outcome {
 	return &o
 }
 
-func withProject(out *evaluate.Outcome, evaluator evaluate.Evaluator, project string) evaluate.Outcome {
+func withProject(out *evaluate.Outcome, project string) evaluate.Outcome {
 	o := *out
-	o.Tool, o.Format, o.Project = evaluator.Tool(), evaluator.Format(), project
+	o.Tool, o.Format, o.Project = cdk.Tool, cdk.Format, project
 	return o
 }
 

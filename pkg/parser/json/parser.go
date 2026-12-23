@@ -21,7 +21,7 @@ type Parser struct {
 	// FS supplies referenced files. Nil uses the real filesystem.
 	FS vfs.FS
 	// SkipPlans leaves Terraform plans unparsed, for a scan that reads JSON only as
-	// CloudFormation (see model.CloudFormationJSON).
+	// CloudFormation (see model.WithCDKAssemblies).
 	SkipPlans bool
 }
 

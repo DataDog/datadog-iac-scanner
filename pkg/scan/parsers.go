@@ -31,9 +31,9 @@ type ParserOptions struct {
 	SCIInfo model.SCIInfo
 	// IncludeJSON reads Terraform plans.
 	IncludeJSON bool
-	// CloudFormationJSON reads CloudFormation JSON templates.
-	CloudFormationJSON bool
-	Types              []string
+	// CDKAssemblies reads the CloudFormation JSON templates of CDK assemblies.
+	CDKAssemblies bool
+	Types         []string
 	// Terragrunt makes the Terraform parser accept terragrunt.hcl units.
 	Terragrunt bool
 	// Registry receives the HCL block addresses that plan findings map to. Nil
@@ -63,7 +63,7 @@ func BuildDefaultParsers(ctx context.Context, opts *ParserOptions) ([]*parser.Pa
 		Add(&ansibleConfigParser.Parser{}).
 		Add(&ansibleHostsParser.Parser{})
 
-	if opts.IncludeJSON || opts.CloudFormationJSON {
+	if opts.IncludeJSON || opts.CDKAssemblies {
 		b.Add(&jsonParser.Parser{FS: opts.FS, SkipPlans: !opts.IncludeJSON})
 	}
 

@@ -66,7 +66,7 @@ func NewWorkspace(source, parent string, skip ...string) (*Workspace, error) {
 			w.files[rel] = entry{mode: info.Mode().Type(), digest: sha256.Sum256([]byte(link))}
 			return os.Symlink(w.copiedLink(rel, link), target)
 		default:
-			digest, err := copyFile(filepath.Join(source, rel), target, info.Mode().Perm())
+			digest, err := CopyFile(filepath.Join(source, rel), target, info.Mode().Perm())
 			w.files[rel] = entry{mode: info.Mode(), digest: digest}
 			return err
 		}
@@ -182,14 +182,16 @@ func (w *Workspace) walk(fn func(rel string, info fs.FileInfo) error) error {
 	})
 }
 
-func copyFile(source, target string, perm fs.FileMode) ([sha256.Size]byte, error) {
+// CopyFile copies the regular file source to target, which must not exist,
+// and returns the digest of what it copied.
+func CopyFile(source, target string, perm fs.FileMode) ([sha256.Size]byte, error) {
 	var digest [sha256.Size]byte
-	in, err := os.Open(source) //nolint:gosec // a file of the repository being copied
+	in, err := os.Open(source) //nolint:gosec // a regular file the caller chose
 	if err != nil {
 		return digest, err
 	}
 	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm) //nolint:gosec // under the workspace
+	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm) //nolint:gosec // a new file the caller chose
 	if err != nil {
 		return digest, err
 	}

@@ -66,21 +66,13 @@ var offlineContext = map[string]any{
 
 // Evaluator synthesizes AWS CDK apps.
 type Evaluator struct {
-	// Timeout bounds one synth; zero means DefaultTimeout.
+	// Timeout bounds one synth; zero means none.
 	Timeout time.Duration
-	// AllowNetwork runs apps with the host's network. Without it, an app that
-	// cannot be cut off the network (outside Linux) is not run.
-	AllowNetwork bool
 }
 
-var _ evaluate.Evaluator = Evaluator{}
-
-func (Evaluator) Tool() string   { return Tool }
-func (Evaluator) Format() string { return Format }
-
-// skippedDirs are never searched for projects.
 const gitDir = ".git"
 
+// skippedDirs are never searched for projects.
 var skippedDirs = map[string]bool{gitDir: true, "node_modules": true, AssemblyDir: true, venvDirs[0]: true, venvDirs[1]: true}
 
 // venvDirs are where a Python project keeps its virtual environment.
@@ -146,18 +138,11 @@ func (e Evaluator) evaluate(ctx context.Context, req evaluate.Request) evaluate.
 		return unevaluated(evaluate.ReasonInternal, err.Error())
 	}
 	env = append(env, "PYTHONPATH="+filepath.Dir(traceFile), traceFileEnv+"="+traceFile, "PYTHONDONTWRITEBYTECODE=1")
-	timeout := e.Timeout
-	if timeout == 0 {
-		timeout = DefaultTimeout
-	}
 	res, err := evaluate.Run(ctx, &evaluate.Command{
-		Name: "sh", Args: []string{flagC, cfg.App}, Dir: dir, Env: env, Timeout: timeout, NoNetwork: !e.AllowNetwork,
+		Name: "sh", Args: []string{flagC, cfg.App}, Dir: dir, Env: env, Timeout: e.Timeout,
 	})
 	if errors.Is(err, syscall.E2BIG) {
 		return unevaluated(evaluate.ReasonInvalidProject, "the project's context is too large to pass to the app")
-	}
-	if errors.Is(err, evaluate.ErrNetworkIsolation) {
-		return unevaluated(evaluate.ReasonIsolationUnavailable, err.Error())
 	}
 	if err != nil {
 		return unevaluated(evaluate.ReasonMissingRuntime, err.Error())
@@ -319,10 +304,6 @@ func installTraceHook(scratch string) (string, error) {
 
 // readTraces reads what the hook wrote, nil when it wrote nothing usable.
 func readTraces(file string) map[string][]string {
-	info, err := os.Lstat(file)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
 	data, err := readRegular(file)
 	if err != nil {
 		return nil

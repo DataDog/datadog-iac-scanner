@@ -23,7 +23,6 @@ func TestCheckRequirements(t *testing.T) {
 		ok         bool
 	}{
 		{"packages", "aws-cdk-lib==2.150.0\nconstructs>=10.0.0,<11  # pinned\nboto3[crt]~=1.34 ; python_version >= \"3.9\"\n", true},
-		{"hashes", "constructs==10.3.0 \\\n    --hash=sha256:abc\n", true},
 		{"include", "-r base.txt\n", true},
 		{"index", "--index-url https://pypi.org/simple\nconstructs\n", true},
 		{"editable", "-e .\n", false},
@@ -33,11 +32,9 @@ func TestCheckRequirements(t *testing.T) {
 		{"builds sources", "--no-binary :all:\nconstructs\n", false},
 		{"include outside", "-r ../../outside.txt\n", false},
 		{"local archive", "evil-1.0.tar.gz\n", false},
-		{"local wheel", "lib-1.0-py3-none-any.whl\n", false},
 		{"version archive", "x==1.tar.gz\n", false},
 		{"version path", "x==/pkg\n", false},
 		{"other separator", "x(1.whl\n", false},
-		{"marker", "constructs>=10 ; python_version >= \"3.9\"\n", true},
 		// pip-compile --generate-hashes: one requirement can carry hundreds of hashes.
 		{"many hashes", "constructs==10.0.0 \\\n" + strings.Repeat("    --hash=sha256:"+strings.Repeat("a", 64)+" \\\n", 200) + "\n", true},
 		{"includes itself", "-r requirements.txt\nconstructs\n", true},

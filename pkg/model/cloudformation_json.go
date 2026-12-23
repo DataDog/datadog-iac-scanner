@@ -10,42 +10,25 @@ import (
 	"path/filepath"
 )
 
-// CloudFormationJSON says which JSON files a scan reads as CloudFormation templates. JSON is
-// otherwise only read as Terraform plans.
-type CloudFormationJSON struct {
-	// Repository reads every CloudFormation JSON template of the repository.
-	Repository bool
-	// Assemblies reads the templates of the AWS CDK cloud assemblies staged in the plan
-	// directory, whose findings are reported in the app's source (see pkg/cdk).
-	Assemblies bool
+type cdkAssembliesKey struct{}
+
+// WithCDKAssemblies makes the scan of ctx read the CloudFormation JSON templates of the AWS
+// CDK cloud assemblies staged in the plan directory (see pkg/cdk). JSON is otherwise only
+// read as Terraform plans.
+func WithCDKAssemblies(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, cdkAssembliesKey{}, on)
 }
 
-// Enabled reports whether the scan reads any JSON file as CloudFormation.
-func (c CloudFormationJSON) Enabled() bool {
-	return c.Repository || c.Assemblies
-}
-
-type cloudFormationJSONKey struct{}
-
-// WithCloudFormationJSON attaches c to ctx.
-func WithCloudFormationJSON(ctx context.Context, c CloudFormationJSON) context.Context {
-	return context.WithValue(ctx, cloudFormationJSONKey{}, c)
-}
-
-// CloudFormationJSONFromContext returns what WithCloudFormationJSON attached; zero when nothing was.
-func CloudFormationJSONFromContext(ctx context.Context) CloudFormationJSON {
-	c, _ := ctx.Value(cloudFormationJSONKey{}).(CloudFormationJSON)
-	return c
+// CDKAssembliesFromContext reports whether WithCDKAssemblies turned assemblies on.
+func CDKAssembliesFromContext(ctx context.Context) bool {
+	on, _ := ctx.Value(cdkAssembliesKey{}).(bool)
+	return on
 }
 
 // AllowsCloudFormationJSON reports whether the scan of ctx reads the JSON file at path as a
-// CloudFormation template.
+// CloudFormation template: a template of an assembly in the plan directory.
 func AllowsCloudFormationJSON(ctx context.Context, path string) bool {
-	c := CloudFormationJSONFromContext(ctx)
-	if c.Repository {
-		return true
-	}
-	if !c.Assemblies {
+	if !CDKAssembliesFromContext(ctx) {
 		return false
 	}
 	abs, err := filepath.Abs(path)

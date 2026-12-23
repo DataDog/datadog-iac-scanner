@@ -132,7 +132,7 @@ func (c *Client) analyzePlanDir(
 		return model.AnalyzedPaths{}, nil, nil
 	}
 	outputs := sameFileSet(c.outputPaths())
-	isPlan := planDirFile(model.CloudFormationJSONFromContext(ctx).Assemblies)
+	isPlan := planDirFile(model.CDKAssembliesFromContext(ctx))
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, r := range roots {
 		rootSet[model.PathKey(r)] = struct{}{}

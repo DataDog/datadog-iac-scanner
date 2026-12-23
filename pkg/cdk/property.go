@@ -12,10 +12,10 @@ import (
 
 // propertyLine returns the line where the call at line and col (one-based;
 // col 0 is the start of the line) writes property, or 0. The props are an
-// object literal argument, as in TypeScript, Go or C# (bucketName: or
-// BucketName =), or keyword arguments, as in Python (bucket_name=). Names match
-// whatever their case and underscores. A property the call does not write
-// itself, through a variable or a spread, is not found.
+// object literal argument, as in TypeScript (bucketName:), or keyword
+// arguments, as in Python (bucket_name=). Names match whatever their case and
+// underscores. A property the call does not write itself, through a variable
+// or a spread, is not found.
 func propertyLine(data []byte, ext string, line, col int, property string) int {
 	s := newScanner(data, ext == ".py")
 	if !s.seek(line, col) || !s.toCall() {

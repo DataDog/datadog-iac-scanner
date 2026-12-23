@@ -56,7 +56,7 @@ func TestEvaluate(t *testing.T) {
 			projects, err := Evaluator{}.Detect(root)
 			require.NoError(t, err)
 			require.Equal(t, []string{"app"}, projects)
-			got := Evaluator{Timeout: time.Second, AllowNetwork: runtime.GOOS != "linux"}.Evaluate(context.Background(), evaluate.Request{Root: root, Project: "app", OutDir: out})
+			got := Evaluator{Timeout: time.Second}.Evaluate(context.Background(), evaluate.Request{Root: root, Project: "app", OutDir: out})
 			require.Equal(t, tc.status, got.Status, got.Detail)
 			require.Equal(t, tc.reason, got.Reason)
 			if tc.status != evaluate.StatusEvaluated {

@@ -12,8 +12,6 @@
 // hosted evaluation runs it in a sandbox with no network.
 package evaluate
 
-import "context"
-
 // Status says whether a project was evaluated.
 type Status string
 
@@ -38,7 +36,7 @@ const (
 	ReasonTimeout Reason = "timeout"
 	// ReasonNoOutput: the program succeeded but wrote nothing that can be scanned.
 	ReasonNoOutput Reason = "no_output"
-	// ReasonIsolationUnavailable: the program could not be cut off the network, so it was not run.
+	// ReasonIsolationUnavailable: the host did not take the network away, so the program was not run.
 	ReasonIsolationUnavailable Reason = "isolation_unavailable"
 	// ReasonUnsupportedDependencies: the project's dependencies are declared in
 	// a way that cannot be installed without running code or leaving the public registries.
@@ -77,25 +75,4 @@ type Outcome struct {
 	// answered with placeholders, such as the VPC an AWS CDK app looks up.
 	Unresolved []string `json:"unresolved,omitempty"`
 	DurationMS int64    `json:"duration_ms"`
-}
-
-// Evaluator is one tool's way to evaluate its projects.
-type Evaluator interface {
-	// Tool names the tool, such as "cdk".
-	Tool() string
-	// Format names the output format, such as "cdk-assembly/v1".
-	Format() string
-	// Detect lists the project directories under root, as slash paths relative to it.
-	// It reads files only.
-	Detect(root string) ([]string, error)
-	// Evaluate runs one project.
-	Evaluate(ctx context.Context, req Request) Outcome
-}
-
-// Installer installs what the projects of an Evaluator import, without
-// running any of their code, into the projects of a Workspace.
-type Installer interface {
-	// Install installs the dependencies of req.Project. A project that cannot
-	// be evaluated gets its outcome; nil means it is ready to run.
-	Install(ctx context.Context, req Request) *Outcome
 }

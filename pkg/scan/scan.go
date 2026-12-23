@@ -250,8 +250,8 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = vfs.WithReadRoot(ctx, c.ScanParams.RepoPath)
 	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	ctx = model.WithPlanDir(ctx, planDir)
-	ctx = model.WithCloudFormationJSON(ctx, c.ScanParams.CloudFormationJSON)
-	if c.ScanParams.CloudFormationJSON.Assemblies {
+	ctx = model.WithCDKAssemblies(ctx, c.ScanParams.CDKAssemblies)
+	if c.ScanParams.CDKAssemblies {
 		ctx = cdk.WithSources(ctx, cdk.NewSources(c.ScanParams.RepoPath))
 	}
 	c.ScanParams.SCIInfo.PlanDir = planDir
@@ -402,13 +402,13 @@ func (c *Client) createService(
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
-		FS:                 c.fsys,
-		SCIInfo:            c.ScanParams.SCIInfo,
-		Registry:           c.addressRegistry,
-		IncludeJSON:        c.ScanParams.ShouldScanTfPlans,
-		CloudFormationJSON: c.ScanParams.CloudFormationJSON.Enabled(),
-		Terragrunt:         c.ScanParams.ShouldScanTerragrunt,
-		Types:              types,
+		FS:            c.fsys,
+		SCIInfo:       c.ScanParams.SCIInfo,
+		Registry:      c.addressRegistry,
+		IncludeJSON:   c.ScanParams.ShouldScanTfPlans,
+		CDKAssemblies: c.ScanParams.CDKAssemblies,
+		Terragrunt:    c.ScanParams.ShouldScanTerragrunt,
+		Types:         types,
 	})
 	if err != nil {
 		return nil, err

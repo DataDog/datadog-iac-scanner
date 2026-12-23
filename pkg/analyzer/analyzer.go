@@ -859,7 +859,7 @@ func classifyByContent(ctx context.Context, fsys vfs.FS, path string, content []
 }
 
 // scansJSON reports whether a JSON file classified as endReturnType is scanned: Terraform plans
-// are, and CloudFormation templates where the scan reads them (see model.CloudFormationJSON).
+// are, and CloudFormation templates where the scan reads them (see model.AllowsCloudFormationJSON).
 func scansJSON(ctx context.Context, path, returnType, endReturnType string) bool {
 	switch endReturnType {
 	case terraform:
