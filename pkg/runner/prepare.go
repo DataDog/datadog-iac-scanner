@@ -132,8 +132,8 @@ func prepareSources(ctx context.Context,
 		},
 		func(ctx context.Context, chart *resolvedChart) {
 			coverage.add(chart.files.Covered)
-			coverage.add(emittedCoverage(ctx, src, services, chart.files.Emitted))
-			storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
+			stored := storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
+			coverage.add(emittedCoverage(ctx, src, services, chart.files.Emitted, stored))
 		})
 	files, err := src.WalkInventoryWithChartBatches(ctx, unionExtensions(services), render)
 	if err != nil {
@@ -203,15 +203,19 @@ func (s *renderCoverage) withoutRaw(files []provider.InventoryFile) []provider.I
 
 // emittedCoverage returns the files a render emitted unchanged whose rendered
 // copies stand for them, so their raw copies are not scanned. Every template
-// emitting one must be in the path filters' scope, or the findings on the
-// copies are dropped, and the raw file must be read as Kubernetes, as the
-// copies are, or the findings of its own platform are lost. Any other emitted
-// file is still scanned raw.
+// emitting one must have been stored, which a template no parser reads, such
+// as a .tpl one, is not, and must be in the scope of the scan's and of every
+// rule's path filters, or the findings on the copies are dropped. The raw file
+// must also be read as Kubernetes, as the copies are, or the findings of its
+// own platform are lost. Any other emitted file is still scanned raw.
 func emittedCoverage(ctx context.Context, src preparedSource, services []*Service,
-	emitted []model.EmittedFile) []string {
+	emitted []model.EmittedFile, stored map[string]struct{}) []string {
 	var covered []string
 	for _, f := range emitted {
-		if slices.ContainsFunc(f.By, func(by string) bool { return services[0].outOfScope(by) }) {
+		if slices.ContainsFunc(f.By, func(by string) bool {
+			_, ok := stored[by]
+			return !ok || services[0].outOfScope(by) || services[0].Inspector.RulePathFiltersExclude(by)
+		}) {
 			continue
 		}
 		if !strings.EqualFold(rawPlatform(ctx, src, services, f.Path), iacplatforms.Kubernetes) {
@@ -355,8 +359,10 @@ func resolveChart(
 	return resolvedChart{path: chartPath, kind: kind, files: resFiles}, true
 }
 
+// storeChart stores a chart's rendered files and returns the paths of those stored.
 func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, scanID string,
-	maxResolverDepth int, coverage *renderCoverage) {
+	maxResolverDepth int, coverage *renderCoverage) (stored map[string]struct{}) {
+	stored = make(map[string]struct{})
 	// A panic while storing leaves documents already stored: the chart still
 	// counts as rendered, so its raw templates are not scanned on top of them.
 	defer func() {
@@ -372,8 +378,13 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 		}
 	}
 	for _, s := range routed {
-		coverage.add(s.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, maxResolverDepth))
+		paths := s.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, maxResolverDepth)
+		coverage.add(paths)
+		for _, p := range paths {
+			stored[p] = struct{}{}
+		}
 	}
+	return stored
 }
 
 // dispatchFile feeds one listed file's content to the services whose parser

@@ -1882,6 +1882,21 @@ func LookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig,
 	return config.IacRuleConfig{}, false
 }
 
+// RulePathFiltersExclude reports whether a rule's own path filters drop a
+// finding at path, for any rule.
+func (c *Inspector) RulePathFiltersExclude(path string) bool {
+	if c == nil {
+		return false
+	}
+	for _, rc := range c.ruleConfigs {
+		if (len(rc.IgnorePaths) > 0 || len(rc.OnlyPaths) > 0) &&
+			c.rulePathsExcluded([]string{path}, rc.IgnorePaths, rc.OnlyPaths) {
+			return true
+		}
+	}
+	return false
+}
+
 // RulePathExcluded returns true if the file should be dropped for a given rule
 // based on its ignore-paths and only-paths lists.
 func RulePathExcluded(filePath string, ignorePaths, onlyPaths []string) bool {

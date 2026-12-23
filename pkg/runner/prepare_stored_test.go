@@ -12,7 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DataDog/datadog-iac-scanner/internal/tracker"
+	"github.com/DataDog/datadog-iac-scanner/pkg/config"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
+	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -46,11 +51,12 @@ func scanOnDisk(t *testing.T, files map[string]string, roots ...string) ([]*Serv
 // server scan does. It returns the services.
 func scanInMemory(t *testing.T, files map[string]string) []*Service {
 	t.Helper()
-	return scanInMemoryOnly(t, files, nil)
+	return scanInMemoryOnly(t, files, nil, nil)
 }
 
 // scanInMemoryOnly is scanInMemory with findings kept only under only, when set.
-func scanInMemoryOnly(t *testing.T, files map[string]string, only []string) []*Service {
+func scanInMemoryOnly(t *testing.T, files map[string]string, only []string,
+	rules map[string]config.IacRuleConfig) []*Service {
 	t.Helper()
 	ctx := context.Background()
 	pushed := make(map[string][]byte, len(files))
@@ -63,6 +69,25 @@ func scanInMemoryOnly(t *testing.T, files map[string]string, only []string) []*S
 	if only != nil {
 		for _, s := range services {
 			s.Scope = scope.New(provider.NewLexicalPathFilter(nil, only), nil, nil, nil, "")
+		}
+	}
+	if rules != nil {
+		trk, err := tracker.NewTracker(1)
+		require.NoError(t, err)
+		inspector, err := engine.NewInspector(ctx, &engine.InspectorOptions{
+			QueriesSource: &emptyQuerySource{},
+			VulnBuilder:   engine.DefaultVulnerabilityBuilder,
+			Tracker:       trk,
+			QueryParams:   &source.QueryInspectorParameters{},
+			RepoPath:      ".",
+			NumWorkers:    1,
+			FlagEvaluator: featureflags.NewLocalEvaluator(),
+			FS:            memfs,
+			RuleConfigs:   rules,
+		})
+		require.NoError(t, err)
+		for _, s := range services {
+			s.Inspector = inspector
 		}
 	}
 	src, ok := MemorySourceProvider(services)
@@ -110,29 +135,36 @@ func TestPrepareDiskSources_TemplateNoRenderStoredIsNotReported(t *testing.T) {
 // of its rendered copy, unless the copy cannot stand for it: the path filters
 // drop the findings on the template, or the raw file belongs to another platform.
 func TestPrepareMemorySources_EmittedFilesAreNotScannedTwice(t *testing.T) {
-	chart := func(payload, body string) map[string]string {
+	chart := func(template, payload, body string) map[string]string {
 		return map[string]string{
-			"web/Chart.yaml":          "apiVersion: v2\nname: web\nversion: 1.0.0\n",
-			"web/templates/emit.yaml": "{{ .Files.Get \"files/" + payload + "\" }}\n",
-			"web/files/" + payload:    body,
+			"web/Chart.yaml":            "apiVersion: v2\nname: web\nversion: 1.0.0\n",
+			"web/templates/" + template: "{{ .Files.Get \"files/" + payload + "\" }}\n",
+			"web/files/" + payload:      body,
 		}
 	}
-	pod := chart("pod.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n")
+	const podYAML = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n"
+	pod := chart("emit.yaml", "pod.yaml", podYAML)
 	tests := []struct {
-		name  string
-		files map[string]string
-		only  []string
-		raw   string
+		name     string
+		files    map[string]string
+		only     []string
+		rules    map[string]config.IacRuleConfig
+		raw      string
+		rendered int
 	}{
-		{name: "emitted unchanged", files: pod},
-		{name: "template outside only-paths", files: pod, only: []string{"web/files"}, raw: "web/files/pod.yaml"},
-		{name: "another platform", files: chart("compose.yaml", "services:\n  web:\n    image: nginx\n"),
-			raw: "web/files/compose.yaml"},
+		{name: "emitted unchanged", files: pod, rendered: 1},
+		{name: "template outside only-paths", files: pod, only: []string{"web/files"}, raw: "web/files/pod.yaml",
+			rendered: 1},
+		{name: "template outside a rule's path filters", files: pod, raw: "web/files/pod.yaml", rendered: 1,
+			rules: map[string]config.IacRuleConfig{"rule": {IgnorePaths: []string{"**/templates/**"}}}},
+		{name: "another platform", files: chart("emit.yaml", "compose.yaml", "services:\n  web:\n    image: nginx\n"),
+			raw: "web/files/compose.yaml", rendered: 1},
+		{name: "template no parser reads", files: chart("emit.tpl", "pod.yaml", podYAML), raw: "web/files/pod.yaml"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stored := storedFiles(t, scanInMemoryOnly(t, tt.files, tt.only), ".")
-			require.Equal(t, 1, stored["web/templates/emit.yaml"])
+			stored := storedFiles(t, scanInMemoryOnly(t, tt.files, tt.only, tt.rules), ".")
+			require.Equal(t, tt.rendered, stored["web/templates/emit.yaml"])
 			for rel := range stored {
 				if strings.HasPrefix(rel, "web/files/") {
 					require.Equal(t, tt.raw, rel, "only a file the render cannot stand for is scanned raw")
