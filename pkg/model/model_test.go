@@ -308,6 +308,14 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom")), Kind: PatchOpaque, Group: 1}},
 			q:     under(key("env"), key("valueFrom")), verdict: PatchUnknown,
 		},
+		"a key against a JSON patch position, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(number(1), key("env"), number(0), key("valueFrom")), Kind: PatchOpaque, Group: 1}},
+			q:     under(name("app"), key("env"), key("valueFrom"), key("secretKeyRef")), verdict: PatchUnknown,
+		},
+		"a key against a JSON patch position": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("rules"), number(0), key("http")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("rules"), key("http"), key("paths"), key("backend")), verdict: PatchUnknown,
+		},
 		"an element against an element, then a key against an element": {
 			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom"), key("fieldRef"), key("fieldPath")), Kind: PatchOpaque, Group: 1}},
 			q:     under(index(0), key("env"), key("valueFrom"), key("fieldRef")), verdict: PatchUnknown,

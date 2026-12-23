@@ -371,11 +371,18 @@ func relateStep(a, b KustomizePatchStep) pathRelation {
 	return equalOr(a.Key == b.Key)
 }
 
-// relateNumber compares step a to a JSON patch number token b.
+// relateNumber compares step a to a JSON patch number token b. A key other
+// than the number may still be the same node: the token may be a position in
+// a list a search key leaves out.
 func relateNumber(a, b KustomizePatchStep) pathRelation {
 	switch a.Kind {
-	case PatchNumber, PatchKey:
+	case PatchNumber:
 		return equalOr(a.Key == b.Key)
+	case PatchKey:
+		if a.Key == b.Key {
+			return relEqual
+		}
+		return relUnknown
 	case PatchIndex, PatchElement:
 		// The JSON patch library reads a position as a number: 01 is 1.
 		return equalOr(a.Index == b.Index)
