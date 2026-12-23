@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 )
 
@@ -199,12 +200,8 @@ func (s *Sources) assembly(dir string) *assemblyIndex {
 }
 
 func readAssemblyIndex(dir string) *assemblyIndex {
-	data, err := readAssemblyFile(dir, manifestFile)
+	m, err := readManifest(dir)
 	if err != nil {
-		return nil
-	}
-	var m manifest
-	if json.Unmarshal(data, &m) != nil {
 		return nil
 	}
 	e := readEvaluation(dir)
@@ -218,7 +215,7 @@ func readAssemblyIndex(dir string) *assemblyIndex {
 	for _, a := range m.Artifacts {
 		metadata := a.Metadata
 		if a.AdditionalMetadataFile != "" {
-			if data, err := readAssemblyFile(dir, a.AdditionalMetadataFile); err == nil {
+			if data, err := evaluate.ReadFileIn(dir, a.AdditionalMetadataFile); err == nil {
 				var extra map[string][]metadataEntry
 				if json.Unmarshal(data, &extra) == nil {
 					metadata = extra
@@ -412,11 +409,9 @@ func (s *Sources) read(rel string) ([]byte, bool) {
 	if data, ok := s.files[rel]; ok {
 		return data, data != nil
 	}
-	var data []byte
-	if resolved, err := filepath.EvalSymlinks(filepath.Join(s.repo, filepath.FromSlash(rel))); err == nil && s.within(resolved) {
-		if d, err := readRegular(resolved); err == nil {
-			data = d
-		}
+	data, err := evaluate.ReadFileIn(s.repo, filepath.FromSlash(rel))
+	if err != nil {
+		data = nil
 	}
 	s.files[rel] = data
 	return data, data != nil

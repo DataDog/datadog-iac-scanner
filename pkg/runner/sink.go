@@ -19,7 +19,6 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacparser "github.com/DataDog/datadog-iac-scanner/pkg/parser"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
-	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/helm"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/pkg/errors"
@@ -386,15 +385,14 @@ func (s *Service) sinkSharedParse(
 }
 
 // sourceLocator places the findings of file in the source that generated it:
-// a CloudFormation template of a CDK assembly in the plan directory, when the
-// scan maps assemblies, in the app that synthesized it.
+// a CloudFormation template of a CDK assembly, in the app that synthesized it.
 func sourceLocator(ctx context.Context, file *model.FileMetadata) model.SourceLocator {
 	sources := cdk.SourcesFromContext(ctx)
-	if sources == nil || file.Platform != platforms.CloudFormation || file.Kind != model.KindJSON {
+	if sources == nil || !model.IsCloudFormationTemplate(ctx, file.FilePath) {
 		return nil
 	}
 	path, err := filepath.Abs(file.FilePath)
-	if err != nil || !model.PlanDirFromContext(ctx).Contains(path) {
+	if err != nil {
 		return nil
 	}
 	return sources.For(path, file.Document)

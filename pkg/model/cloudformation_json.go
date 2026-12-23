@@ -10,30 +10,27 @@ import (
 	"path/filepath"
 )
 
-type cdkAssembliesKey struct{}
+type templatesKey struct{}
 
-// WithCDKAssemblies makes the scan of ctx read the CloudFormation JSON templates of the AWS
-// CDK cloud assemblies staged in the plan directory (see pkg/cdk). JSON is otherwise only
-// read as Terraform plans.
-func WithCDKAssemblies(ctx context.Context, on bool) context.Context {
-	return context.WithValue(ctx, cdkAssembliesKey{}, on)
+// WithCloudFormationTemplates makes the scan of ctx read the JSON files in
+// templates, by real path, as CloudFormation templates: those the AWS CDK
+// cloud assemblies in the plan directory name (see cdk.Templates). JSON is
+// otherwise only read as Terraform plans.
+func WithCloudFormationTemplates(ctx context.Context, templates map[string]bool) context.Context {
+	return context.WithValue(ctx, templatesKey{}, templates)
 }
 
-// CDKAssembliesFromContext reports whether WithCDKAssemblies turned assemblies on.
-func CDKAssembliesFromContext(ctx context.Context) bool {
-	on, _ := ctx.Value(cdkAssembliesKey{}).(bool)
-	return on
-}
-
-// AllowsCloudFormationJSON reports whether the scan of ctx reads the JSON file at path as a
-// CloudFormation template: a template of an assembly in the plan directory.
-func AllowsCloudFormationJSON(ctx context.Context, path string) bool {
-	if !CDKAssembliesFromContext(ctx) {
+// IsCloudFormationTemplate reports whether the scan of ctx reads the file at
+// path as a CloudFormation template, whatever its content looks like.
+func IsCloudFormationTemplate(ctx context.Context, path string) bool {
+	templates, _ := ctx.Value(templatesKey{}).(map[string]bool)
+	if len(templates) == 0 {
 		return false
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return false
 	}
-	return PlanDirFromContext(ctx).Contains(abs)
+	resolved, err := filepath.EvalSymlinks(abs)
+	return err == nil && templates[resolved]
 }

@@ -31,27 +31,55 @@ const (
 	gatePollTime = 200 * time.Millisecond
 )
 
-// ErrStillOnline reports a gate the host did not close in time, or refused to close.
+// GateTimeout is how long the host has to answer.
+const GateTimeout = 2 * time.Minute
+
+// ErrStillOnline reports a gate the host did not close in time, or refused to
+// close, or a network the command could not check.
 var ErrStillOnline = errors.New("the host did not take the network away")
 
-// AwaitOffline signals at dir that the dependencies are installed and waits up
-// to timeout for the host's answer. It returns nil only once the host wrote
-// GateOffline and none of probes, host:port addresses that were reachable
-// before, accepts a connection.
-func AwaitOffline(ctx context.Context, dir string, timeout time.Duration, probes []string) error {
-	// Only an answer to this signal counts.
-	for _, name := range []string{GateOffline, GateRefused} {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+// Gate is the offline gate of a session.
+type Gate struct {
+	dir string
+}
+
+// Gate returns the offline gate at dir: an empty directory, made for this
+// run, outside the repository, whose files would otherwise be verified.
+func (s *Session) Gate(dir string) (*Gate, error) {
+	if dir == "" {
+		return nil, errors.New("the offline gate names no directory")
 	}
-	// The addresses are resolved while the network is on: once it is off a
-	// name may no longer resolve while its addresses are still reachable.
-	addresses, err := resolve(ctx, probes)
+	dir, err := realPath(dir)
+	if err != nil {
+		return nil, err
+	}
+	if rel, err := filepath.Rel(s.repo, dir); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return nil, fmt.Errorf("the offline gate %s is in the repository", dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	// An answer already there would answer a signal not yet given.
+	if len(entries) > 0 {
+		return nil, fmt.Errorf("the offline gate %s is not empty", dir)
+	}
+	return &Gate{dir: dir}, nil
+}
+
+// AwaitOffline signals that the dependencies are installed and waits up to
+// timeout for the host's answer. It returns nil only once the host wrote
+// GateOffline and each of probes, host:port addresses that accept a
+// connection before the signal, refuses one after the answer.
+func (g *Gate) AwaitOffline(ctx context.Context, timeout time.Duration, probes []string) error {
+	// The addresses are resolved and dialed while the network is on: once it is
+	// off a name may no longer resolve while its addresses are still reachable,
+	// and a probe unreachable before proves nothing after.
+	addresses, err := reachable(ctx, probes)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, GateInstalled), []byte("1\n"), gatePerm); err != nil {
+	if err := os.WriteFile(filepath.Join(g.dir, GateInstalled), []byte("1\n"), gatePerm); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -59,10 +87,10 @@ func AwaitOffline(ctx context.Context, dir string, timeout time.Duration, probes
 	ticker := time.NewTicker(gatePollTime)
 	defer ticker.Stop()
 	for {
-		if _, err := os.Stat(filepath.Join(dir, GateRefused)); err == nil {
+		if _, err := os.Stat(filepath.Join(g.dir, GateRefused)); err == nil {
 			return ErrStillOnline
 		}
-		if _, err := os.Stat(filepath.Join(dir, GateOffline)); err == nil {
+		if _, err := os.Stat(filepath.Join(g.dir, GateOffline)); err == nil {
 			// Each probe gets its whole timeout, even when the answer came late:
 			// a probe the gate's deadline cut short has checked nothing.
 			return stillReachable(context.WithoutCancel(ctx), addresses)
@@ -78,9 +106,11 @@ func AwaitOffline(ctx context.Context, dir string, timeout time.Duration, probes
 // probeTimeout bounds one connection attempt to a probe.
 const probeTimeout = 3 * time.Second
 
-// resolve lists the IP addresses of each host:port probe. A probe that does
-// not resolve now could not be checked later, so it is an error.
-func resolve(ctx context.Context, probes []string) ([]string, error) {
+// reachable lists the IP addresses of each host:port probe that accept a
+// connection now. A probe none of whose addresses does could not show that
+// the network went away, so it is an error.
+func reachable(ctx context.Context, probes []string) ([]string, error) {
+	dialer := net.Dialer{Timeout: probeTimeout}
 	var addresses []string
 	for _, probe := range probes {
 		host, port, err := net.SplitHostPort(probe)
@@ -88,11 +118,19 @@ func resolve(ctx context.Context, probes []string) ([]string, error) {
 			return nil, err
 		}
 		ips, err := net.DefaultResolver.LookupHost(ctx, host)
-		if err != nil || len(ips) == 0 {
+		if err != nil {
 			return nil, fmt.Errorf("%w: %s does not resolve before the gate", ErrStillOnline, host)
 		}
+		found := len(addresses)
 		for _, ip := range ips {
-			addresses = append(addresses, net.JoinHostPort(ip, port))
+			address := net.JoinHostPort(ip, port)
+			if conn, err := dialer.DialContext(ctx, "tcp", address); err == nil {
+				_ = conn.Close()
+				addresses = append(addresses, address)
+			}
+		}
+		if len(addresses) == found {
+			return nil, fmt.Errorf("%w: %s is unreachable before the gate", ErrStillOnline, probe)
 		}
 	}
 	return addresses, nil

@@ -9,6 +9,7 @@ package scan
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
@@ -250,9 +251,11 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = vfs.WithReadRoot(ctx, c.ScanParams.RepoPath)
 	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	ctx = model.WithPlanDir(ctx, planDir)
-	ctx = model.WithCDKAssemblies(ctx, c.ScanParams.CDKAssemblies)
-	if c.ScanParams.CDKAssemblies {
-		ctx = cdk.WithSources(ctx, cdk.NewSources(c.ScanParams.RepoPath))
+	if c.ScanParams.CDKAssemblies && c.ScanParams.PlanDir != "" {
+		if dir, err := filepath.Abs(c.ScanParams.PlanDir); err == nil {
+			ctx = model.WithCloudFormationTemplates(ctx, cdk.Templates(dir))
+			ctx = cdk.WithSources(ctx, cdk.NewSources(c.ScanParams.RepoPath))
+		}
 	}
 	c.ScanParams.SCIInfo.PlanDir = planDir
 	contextLogger := logger.FromContext(ctx)

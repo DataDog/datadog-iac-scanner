@@ -21,8 +21,20 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
 )
 
-// DefaultInstallTimeout bounds one install.
-const DefaultInstallTimeout = 10 * time.Minute
+// InstallTimeout bounds one install.
+const InstallTimeout = 5 * time.Minute
+
+// The dependencies come from the public registries and nowhere else: npm's
+// and PyPI's, which refuses packages that depend on a URL, so that pip can
+// only install wheels.
+const (
+	npmRegistry = "https://registry.npmjs.org/"
+	pypiIndex   = "https://pypi.org/simple"
+)
+
+// Registries are the host:port addresses an install reaches: once the host
+// took the network away, none may accept a connection.
+var Registries = []string{"registry.npmjs.org:443", "pypi.org:443", "files.pythonhosted.org:443"}
 
 const (
 	nodeModules  = "node_modules"
@@ -62,10 +74,11 @@ var npmrcKeys = map[string]bool{
 	"save": true, "save-dev": true, "omit": true, "include": true, "install-strategy": true,
 }
 
-// pipOptions are the requirement file options that only choose packages from
-// an index, with whether they take a value. Others build or read local code
-// (-e, --find-links) or let pip build packages (--no-binary, --only-binary).
-var pipOptions = map[string]bool{"-i": true, "--index-url": true, "--extra-index-url": true, "--pre": false, "--prefer-binary": false}
+// pipOptions are the requirement file options that only choose among the
+// packages of PyPI, with whether they take a value. Others name another index,
+// build or read local code (-e, --find-links) or let pip build packages
+// (--no-binary, --only-binary).
+var pipOptions = map[string]bool{"--pre": false, "--prefer-binary": false}
 
 // pipIncludes are the options that read another requirement file.
 var pipIncludes = map[string]bool{requirementFlag: true, "--requirement": true, flagC: true, "--constraint": true}
@@ -155,7 +168,7 @@ func installs(dir, lock, pkg string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := readRegular(filepath.Join(dir, lock))
+	data, err := evaluate.ReadFileIn(dir, lock)
 	if err != nil {
 		return false
 	}
@@ -195,6 +208,7 @@ func (d *Dependencies) installNode(ctx context.Context, dir string) *evaluate.Ou
 	// --prefix keeps npm from installing at a workspace root above dir, whose
 	// .npmrc is not checked.
 	args := []string{"--ignore-scripts", "--no-audit", "--no-fund", "--git=" + os.DevNull, "--install-links=false",
+		"--registry=" + npmRegistry,
 		"--prefix=" + dir, "--userconfig=" + userConfig, "--globalconfig=" + globalConfig}
 	if anyFile(dir, npmLockfiles) {
 		args = append([]string{"ci"}, args...)
@@ -240,7 +254,7 @@ func (d *Dependencies) installPython(ctx context.Context, root, dir string) *eva
 	}
 	return d.run(ctx, scratch, &evaluate.Command{
 		Name: filepath.Join(venv, "bin", "python"),
-		Args: []string{isolatedFlag, moduleFlag, "pip", installCmd, "--only-binary=:all:", "--no-input",
+		Args: []string{isolatedFlag, moduleFlag, "pip", installCmd, "--only-binary=:all:", "--index-url=" + pypiIndex, "--no-input",
 			"--disable-pip-version-check", requirementFlag, file},
 		Dir: scratch,
 	}, "PIP_CONFIG_FILE="+os.DevNull)
@@ -298,15 +312,19 @@ func checkNpmrc(file string) error {
 // checkRequirements refuses a requirement file that names anything but
 // packages of an index, following the files it includes under root, each once.
 func checkRequirements(root, file string, seen map[string]bool) error {
-	resolved, err := withinRoot(root, file)
+	rel, err := filepath.Rel(root, file)
 	if err != nil {
 		return err
+	}
+	resolved, err := evaluate.FileIn(root, rel)
+	if err != nil {
+		return fmt.Errorf("requirement file %s: %w", filepath.ToSlash(rel), err)
 	}
 	if seen[resolved] {
 		return nil
 	}
 	seen[resolved] = true
-	data, err := readRegular(resolved)
+	data, err := os.ReadFile(resolved) //nolint:gosec // a regular file of the repository
 	if err != nil {
 		return err
 	}
@@ -356,22 +374,6 @@ func optionLine(line string) (include string, err error) {
 
 // urlScheme matches a value pip reads as a URL, such as https: or file:.
 var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
-
-// withinRoot resolves the links of file, which must stay under root.
-func withinRoot(root, file string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(file)
-	if err != nil {
-		return "", err
-	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", err
-	}
-	if rel, err := filepath.Rel(realRoot, resolved); err != nil || !filepath.IsLocal(rel) {
-		return "", errors.New("a requirement file is outside the repository")
-	}
-	return resolved, nil
-}
 
 // archiveMarkers are in the name of a requirement that pip takes for a local
 // archive, which it builds whatever --only-binary says.

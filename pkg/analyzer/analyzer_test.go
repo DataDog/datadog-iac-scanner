@@ -1383,10 +1383,19 @@ func TestAnalyze_CloudFormationJSON(t *testing.T) {
 	staged := filepath.Join(dir, "staged")
 	require.NoError(t, os.MkdirAll(staged, 0o700))
 	template := []byte(`{"AWSTemplateFormatVersion":"2010-09-09","Resources":{"B":{"Type":"AWS::S3::Bucket"}}}`)
-	repoTemplate := filepath.Join(dir, "template.json")
-	stagedTemplate := filepath.Join(staged, "Stack.template.json")
-	require.NoError(t, os.WriteFile(repoTemplate, template, 0o600))
-	require.NoError(t, os.WriteFile(stagedTemplate, template, 0o600))
+	// A manifest a Kubernetes resource of the stack embeds: the template is still CloudFormation.
+	withManifest := []byte(`{"Resources":{"M":{"Type":"Custom::AWSCDK-EKS-KubernetesResource",
+		"Properties":{"Manifest":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}}}}}`)
+	files := map[string][]byte{
+		filepath.Join(dir, "template.json"):               template,
+		filepath.Join(staged, "Stack.template.json"):      withManifest,
+		filepath.Join(staged, "Standalone.template.json"): template,
+	}
+	for p, content := range files {
+		require.NoError(t, os.WriteFile(p, content, 0o600))
+	}
+	named, err := filepath.EvalSymlinks(filepath.Join(staged, "Stack.template.json"))
+	require.NoError(t, err)
 	withPlanDir := model.WithPlanDir(context.Background(), model.NewPlanDir(dir, staged))
 
 	cases := map[string]struct {
@@ -1394,9 +1403,9 @@ func TestAnalyze_CloudFormationJSON(t *testing.T) {
 		want []string
 	}{
 		"not read by default": {ctx: withPlanDir},
-		"assembly templates only in the plan directory": {
-			ctx:  model.WithCDKAssemblies(withPlanDir, true),
-			want: []string{filepath.ToSlash(stagedTemplate)},
+		"only the templates an assembly names": {
+			ctx:  model.WithCloudFormationTemplates(withPlanDir, map[string]bool{named: true}),
+			want: []string{filepath.ToSlash(filepath.Join(staged, "Stack.template.json"))},
 		},
 	}
 	for name, tc := range cases {

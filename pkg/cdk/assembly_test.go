@@ -15,15 +15,19 @@ import (
 
 func TestCopyAssembly(t *testing.T) {
 	src, dst := t.TempDir(), filepath.Join(t.TempDir(), AssemblyDir)
-	writeFile(t, src, manifestFile, `{"missing":[{"key":"b"},{"key":"a"},{"key":"b"}]}`)
+	writeFile(t, src, manifestFile, `{"missing":[{"key":"b"},{"key":"a"},{"key":"b"}],"artifacts":{
+		"Stack":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Stack.template.json"},
+			"additionalMetadataFile":"Stack.metadata.json"},
+		"Prod":{"type":"cdk:cloud-assembly","properties":{"directoryName":"assembly-Prod"}},
+		"Tree":{"type":"cdk:tree","properties":{"file":"tree.json"}}}}`)
 	writeFile(t, src, "Stack.template.json", "{}")
 	writeFile(t, src, "Stack.metadata.json", "{}")
 	writeFile(t, src, "tree.json", "{}")
 	writeFile(t, src, "asset.1234/Dockerfile", "FROM scratch")
-	writeFile(t, src, "asset.5678.template.json", "{}")
-	writeFile(t, src, "assembly-Prod/"+manifestFile, "{}")
+	writeFile(t, src, "Other.template.json", "{}")
+	writeFile(t, src, "assembly-Prod/"+manifestFile,
+		`{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Prod-Stack.template.json"}}}}`)
 	writeFile(t, src, "assembly-Prod/Prod-Stack.template.json", "{}")
-	require.NoError(t, os.Symlink("/etc/hosts", filepath.Join(src, "Linked.template.json")))
 
 	missing, err := copyAssembly(src, dst)
 	require.NoError(t, err)
@@ -37,32 +41,38 @@ func TestCopyAssembly(t *testing.T) {
 		return err
 	}))
 	require.ElementsMatch(t, []string{manifestFile, "Stack.template.json", "Stack.metadata.json",
-		"asset.5678.template.json", "assembly-Prod/" + manifestFile, "assembly-Prod/Prod-Stack.template.json"}, copied)
+		"assembly-Prod/" + manifestFile, "assembly-Prod/Prod-Stack.template.json"}, copied)
+
+	require.ElementsMatch(t, []string{realFile(t, dst, "Stack.template.json"),
+		realFile(t, dst, "assembly-Prod/Prod-Stack.template.json")}, keys(Templates(filepath.Dir(dst))))
 
 	_, err = copyAssembly(t.TempDir(), filepath.Join(t.TempDir(), AssemblyDir))
 	require.ErrorIs(t, err, os.ErrNotExist)
-}
 
-func TestReadAssemblyFile(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, dir, "Stack.template.json", "{}")
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "dir.json"), 0o700))
-	require.NoError(t, os.Symlink("/etc/hosts", filepath.Join(dir, "outside.json")))
-
-	data, err := readAssemblyFile(dir, "Stack.template.json")
-	require.NoError(t, err)
-	require.Equal(t, "{}", string(data))
-	for _, rel := range []string{"../x.json", "/etc/hosts", "outside.json", "dir.json"} {
-		_, err := readAssemblyFile(dir, rel)
-		require.Error(t, err, rel)
+	// A template the manifest names must be there, a regular file of the assembly.
+	for name, template := range map[string]func(dir string){
+		"missing": func(string) {},
+		"outside": func(dir string) { require.NoError(t, os.Symlink("/etc/hosts", filepath.Join(dir, "S.template.json"))) },
+	} {
+		src := t.TempDir()
+		writeFile(t, src, manifestFile,
+			`{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"S.template.json"}}}}`)
+		template(src)
+		_, err := copyAssembly(src, filepath.Join(t.TempDir(), AssemblyDir))
+		require.ErrorIs(t, err, errIncomplete, name)
 	}
 }
 
-func TestReadRegular(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Symlink(os.DevNull, filepath.Join(dir, contextFile)))
-	_, err := readRegular(filepath.Join(dir, contextFile))
-	require.Error(t, err)
-	_, err = readRegular(filepath.Join(dir, "missing.json"))
-	require.ErrorIs(t, err, os.ErrNotExist)
+func realFile(t *testing.T, dir, rel string) string {
+	p, err := filepath.EvalSymlinks(filepath.Join(dir, rel))
+	require.NoError(t, err)
+	return p
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

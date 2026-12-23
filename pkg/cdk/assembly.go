@@ -13,13 +13,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/evaluate"
 )
 
 const (
 	manifestFile = "manifest.json"
+	// stackArtifact and nestedAssembly are the artifact types the scan reads.
+	stackArtifact  = "aws:cloudformation:stack"
+	nestedAssembly = "cdk:cloud-assembly"
 	// EvaluationFile, at the top of an assembly iac-eval wrote, says where the
 	// repository was when the app ran, so stack traces map to its files.
 	EvaluationFile = "evaluation.json"
@@ -37,7 +39,10 @@ type manifest struct {
 type artifact struct {
 	Type       string `json:"type"`
 	Properties struct {
+		// TemplateFile is the template of a stack artifact.
 		TemplateFile string `json:"templateFile"`
+		// DirectoryName is the directory of a nested assembly artifact.
+		DirectoryName string `json:"directoryName"`
 	} `json:"properties"`
 	Metadata               map[string][]metadataEntry `json:"metadata"`
 	AdditionalMetadataFile string                     `json:"additionalMetadataFile"`
@@ -49,91 +54,123 @@ type metadataEntry struct {
 	Trace []string        `json:"trace"`
 }
 
-// kept reports whether an assembly file is copied: what the scan reads, never
-// an asset, which is the app's own files (code, Dockerfiles) or their bundles.
-func kept(name string) bool {
-	return name == manifestFile || strings.HasSuffix(name, ".template.json") || strings.HasSuffix(name, ".metadata.json")
+// errIncomplete reports an assembly whose manifest names a file the app did
+// not write: its stacks would be scanned only in part.
+var errIncomplete = errors.New("the assembly is incomplete")
+
+// readManifest reads the manifest of the assembly at dir. A missing manifest is fs.ErrNotExist.
+func readManifest(dir string) (manifest, error) {
+	var m manifest
+	data, err := evaluate.ReadFileIn(dir, manifestFile)
+	if err == nil {
+		err = json.Unmarshal(data, &m)
+	}
+	return m, err
 }
 
-// copyAssembly copies the scanned files of the assembly in src, and of its
-// nested assemblies, to dst. It returns the context keys the app looked up and
+// copyAssembly copies to dst what the scan reads of the assembly at src, as
+// its manifest names it: the manifest, each stack's template and metadata, and
+// its nested assemblies, the same way; never an asset, which is the app's own
+// files or their bundles. It returns the context keys the app looked up and
 // got placeholders for. A missing src manifest is fs.ErrNotExist.
 func copyAssembly(src, dst string) ([]string, error) {
-	data, err := readAssemblyFile(src, manifestFile)
+	return copyNested(src, dst, map[string]bool{})
+}
+
+func copyNested(src, dst string, seen map[string]bool) ([]string, error) {
+	m, err := readManifest(src)
 	if err != nil {
 		return nil, err
 	}
-	var m manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil || seen[resolved] {
+		return nil, fmt.Errorf("%w: an assembly nests itself", errIncomplete)
+	}
+	seen[resolved] = true
+	if err := os.MkdirAll(dst, dirPerm); err != nil {
 		return nil, err
 	}
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, p)
-		if err != nil {
-			return err
-		}
-		switch {
-		case d.IsDir() && strings.HasPrefix(d.Name(), "asset."):
-			return filepath.SkipDir
-		case d.IsDir():
-			return os.MkdirAll(filepath.Join(dst, rel), dirPerm)
-		case d.Type().IsRegular() && kept(d.Name()):
-			_, err := evaluate.CopyFile(p, filepath.Join(dst, rel), filePerm)
-			return err
-		}
-		return nil // links and every other file are left out
-	})
+	if err := copyNamed(src, dst, manifestFile); err != nil {
+		return nil, err
+	}
 	missing := make([]string, 0, len(m.Missing))
 	for _, entry := range m.Missing {
 		missing = append(missing, entry.Key)
 	}
+	for _, a := range m.Artifacts {
+		switch a.Type {
+		case stackArtifact:
+			if err := copyStack(src, dst, &a); err != nil {
+				return nil, err
+			}
+		case nestedAssembly:
+			dir := a.Properties.DirectoryName
+			if !filepath.IsLocal(dir) {
+				return nil, fmt.Errorf("%w: nested assembly %q is outside it", errIncomplete, dir)
+			}
+			nested, err := copyNested(filepath.Join(src, dir), filepath.Join(dst, dir), seen)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					err = fmt.Errorf("%w: nested assembly %s was not written", errIncomplete, dir)
+				}
+				return nil, err
+			}
+			missing = append(missing, nested...)
+		}
+	}
 	slices.Sort(missing)
-	return slices.Compact(missing), err
+	return slices.Compact(missing), nil
 }
 
-// readAssemblyFile reads the file rel of the assembly at dir. Only a regular
-// file that resolves into the assembly is read: not a link out of it, nor a
-// pipe that would block. A missing file is fs.ErrNotExist.
-func readAssemblyFile(dir, rel string) ([]byte, error) {
-	if !filepath.IsLocal(rel) {
-		return nil, fmt.Errorf("%s is outside the assembly", rel)
+// copyStack copies the template of the stack artifact a and its metadata.
+func copyStack(src, dst string, a *artifact) error {
+	if err := copyNamed(src, dst, a.Properties.TemplateFile); err != nil {
+		return err
 	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, err
+	if a.AdditionalMetadataFile == "" {
+		return nil
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Join(dir, rel))
-	if err != nil {
-		return nil, err
-	}
-	if r, err := filepath.Rel(realDir, resolved); err != nil || !filepath.IsLocal(r) {
-		return nil, fmt.Errorf("%s is outside the assembly", rel)
-	}
-	if !isRegular(resolved) {
-		return nil, fmt.Errorf("%s is not a regular file", rel)
-	}
-	return os.ReadFile(resolved) //nolint:gosec // a regular file of the assembly
+	return copyNamed(src, dst, a.AdditionalMetadataFile)
 }
 
-// readRegular reads name if it is a regular file, never a device or a pipe it
-// may link to.
-func readRegular(name string) ([]byte, error) {
-	info, err := os.Stat(name)
+// copyNamed copies the file rel of the assembly at src, which its manifest names, to dst.
+func copyNamed(src, dst, rel string) error {
+	data, err := evaluate.ReadFileIn(src, rel)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("%w: %s: %w", errIncomplete, rel, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(name))
+	target := filepath.Join(dst, rel)
+	if err := os.MkdirAll(filepath.Dir(target), dirPerm); err != nil {
+		return err
 	}
-	return os.ReadFile(name) //nolint:gosec // a regular file of the project or its assembly
+	return os.WriteFile(target, data, filePerm)
 }
 
-func isRegular(name string) bool {
-	info, err := os.Stat(name)
-	return err == nil && info.Mode().IsRegular()
+// Templates lists the CloudFormation templates of the cloud assemblies under
+// dir, as their manifests name them, by real path: the JSON files a scan reads
+// as CloudFormation. A JSON file no manifest names is not one, whatever it holds.
+func Templates(dir string) map[string]bool {
+	templates := map[string]bool{}
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != manifestFile || !d.Type().IsRegular() {
+			return nil //nolint:nilerr // an unreadable directory names no template
+		}
+		assembly := filepath.Dir(p)
+		m, err := readManifest(assembly)
+		if err != nil {
+			return nil //nolint:nilerr // not an assembly manifest
+		}
+		for _, a := range m.Artifacts {
+			if a.Type != stackArtifact {
+				continue
+			}
+			if template, err := evaluate.FileIn(assembly, a.Properties.TemplateFile); err == nil {
+				templates[template] = true
+			}
+		}
+		return nil
+	})
+	return templates
 }
 
 type evaluation struct {
@@ -164,7 +201,7 @@ func writeEvaluation(dir, root, project string, traces map[string][]string) erro
 // only frames under the scanned repository.
 func readEvaluation(dir string) evaluation {
 	for {
-		data, err := readAssemblyFile(dir, EvaluationFile)
+		data, err := evaluate.ReadFileIn(dir, EvaluationFile)
 		if err == nil {
 			var e evaluation
 			if json.Unmarshal(data, &e) != nil {
@@ -176,9 +213,15 @@ func readEvaluation(dir string) evaluation {
 			return e
 		}
 		parent := filepath.Dir(dir)
-		if !errors.Is(err, fs.ErrNotExist) || parent == dir || !isRegular(filepath.Join(parent, manifestFile)) {
+		if !errors.Is(err, fs.ErrNotExist) || parent == dir || !isAssembly(parent) {
 			return evaluation{} // dir is the top assembly
 		}
 		dir = parent
 	}
+}
+
+// isAssembly reports whether dir holds an assembly manifest.
+func isAssembly(dir string) bool {
+	_, err := evaluate.FileIn(dir, manifestFile)
+	return err == nil
 }

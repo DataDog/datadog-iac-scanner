@@ -39,8 +39,8 @@ const (
 	// AssemblyDir is the directory of a project's output that holds its assembly.
 	AssemblyDir = "cdk.out"
 
-	// DefaultTimeout bounds one synth.
-	DefaultTimeout = 10 * time.Minute
+	// SynthTimeout bounds one synth.
+	SynthTimeout = 5 * time.Minute
 
 	// placeholderAccount and placeholderRegion are the environment of stacks that
 	// do not set one; nothing is deployed.
@@ -147,16 +147,15 @@ func (e Evaluator) evaluate(ctx context.Context, req evaluate.Request) evaluate.
 	if err != nil {
 		return unevaluated(evaluate.ReasonMissingRuntime, err.Error())
 	}
-	// Nothing the app left running may change its output while it is read.
-	if err := evaluate.KillDescendants(); err != nil {
-		return unevaluated(evaluate.ReasonInternal, err.Error())
-	}
 	if failed := classify(res); failed != nil {
 		return *failed
 	}
 	missing, err := publishAssembly(synthOut, req, readTraces(traceFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return unevaluated(evaluate.ReasonNoOutput, "the app wrote no cloud assembly")
+	}
+	if errors.Is(err, errIncomplete) {
+		return unevaluated(evaluate.ReasonNoOutput, err.Error())
 	}
 	if err != nil {
 		return unevaluated(evaluate.ReasonInternal, err.Error())
@@ -187,7 +186,7 @@ func publishAssembly(synthOut string, req evaluate.Request, traces map[string][]
 // cdk.json's, then cdk.context.json's over it, then the scanner's over both.
 func readProject(dir string) (projectConfig, map[string]any, error) {
 	var cfg projectConfig
-	data, err := readRegular(filepath.Join(dir, projectFile))
+	data, err := evaluate.ReadFileIn(dir, projectFile)
 	if err != nil {
 		return cfg, nil, err
 	}
@@ -199,7 +198,7 @@ func readProject(dir string) (projectConfig, map[string]any, error) {
 	}
 	merged := map[string]any{}
 	maps.Copy(merged, cfg.Context)
-	if data, err := readRegular(filepath.Join(dir, contextFile)); err == nil {
+	if data, err := evaluate.ReadFileIn(dir, contextFile); err == nil {
 		var saved map[string]any
 		if err := json.Unmarshal(data, &saved); err != nil {
 			return cfg, nil, errors.New(contextFile + ": " + err.Error())
@@ -304,7 +303,7 @@ func installTraceHook(scratch string) (string, error) {
 
 // readTraces reads what the hook wrote, nil when it wrote nothing usable.
 func readTraces(file string) map[string][]string {
-	data, err := readRegular(file)
+	data, err := evaluate.ReadFileIn(filepath.Dir(file), filepath.Base(file))
 	if err != nil {
 		return nil
 	}

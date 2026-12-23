@@ -27,7 +27,7 @@ func writeFile(t *testing.T, dir, rel, data string) {
 
 // synthApp writes a cloud assembly with the context it was given as its template.
 const synthApp = `mkdir -p "$CDK_OUTDIR" &&
-printf '{"artifacts":{}}' > "$CDK_OUTDIR/manifest.json" &&
+printf '{"artifacts":{"S":{"type":"aws:cloudformation:stack","properties":{"templateFile":"Stack.template.json"}}}}' > "$CDK_OUTDIR/manifest.json" &&
 printf '%s' "$CDK_CONTEXT_JSON" > "$CDK_OUTDIR/Stack.template.json" &&
 printf '%s' "$HOME" > "$CDK_OUTDIR/home.txt"`
 

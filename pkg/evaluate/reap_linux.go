@@ -9,7 +9,6 @@
 package evaluate
 
 import (
-	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -54,7 +53,7 @@ func KillDescendants() error {
 			}
 		}
 		if time.Now().After(deadline) {
-			return errors.New("programs kept starting processes after they ended")
+			return ErrProcessesSurvived
 		}
 		time.Sleep(reapPause)
 	}

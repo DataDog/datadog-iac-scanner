@@ -132,7 +132,7 @@ func (c *Client) analyzePlanDir(
 		return model.AnalyzedPaths{}, nil, nil
 	}
 	outputs := sameFileSet(c.outputPaths())
-	isPlan := planDirFile(model.CDKAssembliesFromContext(ctx))
+	isPlan := planDirFile
 	rootSet := make(map[string]struct{}, len(roots))
 	for _, r := range roots {
 		rootSet[model.PathKey(r)] = struct{}{}
@@ -180,13 +180,11 @@ func (c *Client) analyzePlanDir(
 	return plans, append(exempt, plans.Inventory...), nil
 }
 
-// planDirFile reports whether a file of the plan directory is scanned: a Terraform plan, or with
-// assemblies read, the CloudFormation template of a CDK assembly staged there.
-func planDirFile(assemblies bool) func(path, platform string) bool {
-	return func(path, platform string) bool {
-		return utils.ExtensionFromPath(path) == planExtension &&
-			(platform == platforms.Terraform || assemblies && platform == platforms.CloudFormation)
-	}
+// planDirFile reports whether a file of the plan directory is scanned: a Terraform plan, or a
+// CloudFormation template a CDK assembly staged there names (the only JSON the analyzer gives that platform).
+func planDirFile(path, platform string) bool {
+	return utils.ExtensionFromPath(path) == planExtension &&
+		(platform == platforms.Terraform || platform == platforms.CloudFormation)
 }
 
 // withinAny reports whether the slash path p is one of roots, keyed by model.PathKey, or lies below one.

@@ -24,7 +24,7 @@ func TestCheckRequirements(t *testing.T) {
 	}{
 		{"packages", "aws-cdk-lib==2.150.0\nconstructs>=10.0.0,<11  # pinned\nboto3[crt]~=1.34 ; python_version >= \"3.9\"\n", true},
 		{"include", "-r base.txt\n", true},
-		{"index", "--index-url https://pypi.org/simple\nconstructs\n", true},
+		{"another index", "--index-url https://example.invalid/simple\nconstructs\n", false},
 		{"editable", "-e .\n", false},
 		{"path", "./vendor/lib\n", false},
 		{"url", "https://example.invalid/lib.whl\n", false},
@@ -38,10 +38,10 @@ func TestCheckRequirements(t *testing.T) {
 		// pip-compile --generate-hashes: one requirement can carry hundreds of hashes.
 		{"many hashes", "constructs==10.0.0 \\\n" + strings.Repeat("    --hash=sha256:"+strings.Repeat("a", 64)+" \\\n", 200) + "\n", true},
 		{"includes itself", "-r requirements.txt\nconstructs\n", true},
-		{"second option on an index line", "--index-url https://pypi.org/simple --no-binary :all:\nconstructs\n", false},
+		{"second option on an option line", "--pre --no-binary :all:\nconstructs\n", false},
 		{"second option on an include line", "-r base.txt --no-binary :all:\n", false},
 		{"flag with a value", "--pre --no-binary\n", false},
-		{"index url with equals", "--index-url=https://pypi.org/simple\nconstructs\n", true},
+		{"extra index", "--extra-index-url=https://example.invalid/simple\nconstructs\n", false},
 		// pip downloads it, even when the repository holds a file of that path.
 		{"include by URL", "-r https://example.invalid/base.txt\n", false},
 		{"include by absolute path", "-c /etc/hosts\n", false},

@@ -8,9 +8,16 @@
 
 package evaluate
 
-// AdoptDescendants does nothing: only Linux lets a process adopt its orphans.
-// Elsewhere each program's process group is still killed when it ends.
-func AdoptDescendants() error { return nil }
+import (
+	"fmt"
+	"runtime"
+)
 
-// KillDescendants does nothing; see AdoptDescendants.
+// AdoptDescendants fails: only Linux lets a process adopt the processes its
+// children leave, so that none outlives the programs that started it.
+func AdoptDescendants() error {
+	return fmt.Errorf("programs are run only on Linux, not %s: elsewhere what they leave running cannot be killed", runtime.GOOS)
+}
+
+// KillDescendants does nothing: no session opens outside Linux.
 func KillDescendants() error { return nil }
