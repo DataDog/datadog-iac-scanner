@@ -1882,15 +1882,17 @@ func LookupRuleConfig(ruleConfigs map[string]config.IacRuleConfig,
 	return config.IacRuleConfig{}, false
 }
 
-// RulePathFiltersExclude reports whether a rule's own path filters drop a
-// finding at path, for any rule.
-func (c *Inspector) RulePathFiltersExclude(path string) bool {
+// RulePathFiltersExclude reports whether a rule's own path filters drop its
+// findings at path but not at another path that holds the same documents, for
+// any rule.
+func (c *Inspector) RulePathFiltersExclude(path, other string) bool {
 	if c == nil {
 		return false
 	}
 	for _, rc := range c.ruleConfigs {
 		if (len(rc.IgnorePaths) > 0 || len(rc.OnlyPaths) > 0) &&
-			c.rulePathsExcluded([]string{path}, rc.IgnorePaths, rc.OnlyPaths) {
+			c.rulePathsExcluded([]string{path}, rc.IgnorePaths, rc.OnlyPaths) &&
+			!c.rulePathsExcluded([]string{other}, rc.IgnorePaths, rc.OnlyPaths) {
 			return true
 		}
 	}

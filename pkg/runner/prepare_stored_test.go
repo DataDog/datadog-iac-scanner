@@ -157,6 +157,8 @@ func TestPrepareMemorySources_EmittedFilesAreNotScannedTwice(t *testing.T) {
 			rendered: 1},
 		{name: "template outside a rule's path filters", files: pod, raw: "web/files/pod.yaml", rendered: 1,
 			rules: map[string]config.IacRuleConfig{"rule": {IgnorePaths: []string{"**/templates/**"}}}},
+		{name: "a rule's path filters exclude the raw file too", files: pod, rendered: 1,
+			rules: map[string]config.IacRuleConfig{"rule": {OnlyPaths: []string{"terraform/**"}}}},
 		{name: "another platform", files: chart("emit.yaml", "compose.yaml", "services:\n  web:\n    image: nginx\n"),
 			raw: "web/files/compose.yaml", rendered: 1},
 		{name: "template no parser reads", files: chart("emit.tpl", "pod.yaml", podYAML), raw: "web/files/pod.yaml"},
@@ -175,6 +177,21 @@ func TestPrepareMemorySources_EmittedFilesAreNotScannedTwice(t *testing.T) {
 			}
 		})
 	}
+}
+
+// app renders lib, its dependency, first: lib's own render drops the
+// repeated rendered template, which app's render stored, and that copy still
+// stands for lib's payload.
+func TestPrepareMemorySources_EmittedFileStoredByAnEarlierRender(t *testing.T) {
+	files := map[string]string{
+		"app/Chart.yaml": "apiVersion: v2\nname: app\nversion: 1.0.0\n" +
+			"dependencies:\n- name: lib\n  version: 1.0.0\n  repository: file://../lib\n",
+		"lib/Chart.yaml":          "apiVersion: v2\nname: lib\nversion: 1.0.0\n",
+		"lib/templates/emit.yaml": "{{ .Files.Get \"files/pod.yaml\" }}\n",
+		"lib/files/pod.yaml":      "apiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n",
+	}
+	stored := storedFiles(t, scanInMemory(t, files), ".")
+	require.Equal(t, map[string]int{"lib/templates/emit.yaml": 1}, stored)
 }
 
 // withoutRaw keeps every raw file that no render stored, and drops the others.

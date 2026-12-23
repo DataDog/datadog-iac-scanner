@@ -132,8 +132,8 @@ func prepareSources(ctx context.Context,
 		},
 		func(ctx context.Context, chart *resolvedChart) {
 			coverage.add(chart.files.Covered)
-			stored := storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
-			coverage.add(emittedCoverage(ctx, src, services, chart.files.Emitted, stored))
+			coverage.addEmitted(chart.files.Emitted)
+			storeChart(ctx, services, chart, scanID, maxResolverDepth, coverage)
 		})
 	files, err := src.WalkInventoryWithChartBatches(ctx, unionExtensions(services), render)
 	if err != nil {
@@ -143,6 +143,9 @@ func prepareSources(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Every chart is stored by now: an emitting template whose rendered copy an
+	// earlier chart's render stored, and this one dropped as a repeat, counts.
+	coverage.add(emittedCoverage(ctx, src, services, coverage.emitted, coverage.stored))
 	files = coverage.withoutRaw(files)
 	if d, ok := src.(diskSource); ok {
 		files = renderKustomizeRoots(ctx, d.Kustomize(), d.ChartRoots(), services, files, scanID,
@@ -166,6 +169,33 @@ func prepareSources(ctx context.Context,
 type renderCoverage struct {
 	mu    sync.Mutex
 	paths map[string]struct{}
+	// stored holds the paths of the rendered files stored, by any chart.
+	stored map[string]struct{}
+	// emitted holds the chart files the renders emitted unchanged.
+	emitted []model.EmittedFile
+}
+
+// addStored records rendered files stored: covered, and standing for the
+// files they emit.
+func (s *renderCoverage) addStored(paths []string) {
+	s.add(paths)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stored == nil {
+		s.stored = make(map[string]struct{}, len(paths))
+	}
+	for _, p := range paths {
+		s.stored[filepath.Clean(filepath.FromSlash(p))] = struct{}{}
+	}
+}
+
+func (s *renderCoverage) addEmitted(files []model.EmittedFile) {
+	if len(files) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emitted = append(s.emitted, files...)
 }
 
 func (s *renderCoverage) add(paths []string) {
@@ -204,8 +234,9 @@ func (s *renderCoverage) withoutRaw(files []provider.InventoryFile) []provider.I
 // emittedCoverage returns the files a render emitted unchanged whose rendered
 // copies stand for them, so their raw copies are not scanned. Every template
 // emitting one must have been stored, which a template no parser reads, such
-// as a .tpl one, is not, and must be in the scope of the scan's and of every
-// rule's path filters, or the findings on the copies are dropped. The raw file
+// as a .tpl one, is not, and must be in the scope of the scan's path filters,
+// and of those of every rule that reports at the raw file, or the findings on
+// the copies are dropped. The raw file
 // must also be read as Kubernetes, as the copies are, or the findings of its
 // own platform are lost. Any other emitted file is still scanned raw.
 func emittedCoverage(ctx context.Context, src preparedSource, services []*Service,
@@ -213,8 +244,8 @@ func emittedCoverage(ctx context.Context, src preparedSource, services []*Servic
 	var covered []string
 	for _, f := range emitted {
 		if slices.ContainsFunc(f.By, func(by string) bool {
-			_, ok := stored[by]
-			return !ok || services[0].outOfScope(by) || services[0].Inspector.RulePathFiltersExclude(by)
+			_, ok := stored[filepath.Clean(filepath.FromSlash(by))]
+			return !ok || services[0].outOfScope(by) || services[0].Inspector.RulePathFiltersExclude(by, f.Path)
 		}) {
 			continue
 		}
@@ -359,10 +390,8 @@ func resolveChart(
 	return resolvedChart{path: chartPath, kind: kind, files: resFiles}, true
 }
 
-// storeChart stores a chart's rendered files and returns the paths of those stored.
 func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, scanID string,
-	maxResolverDepth int, coverage *renderCoverage) (stored map[string]struct{}) {
-	stored = make(map[string]struct{})
+	maxResolverDepth int, coverage *renderCoverage) {
 	// A panic while storing leaves documents already stored: the chart still
 	// counts as rendered, so its raw templates are not scanned on top of them.
 	defer func() {
@@ -378,13 +407,8 @@ func storeChart(ctx context.Context, services []*Service, chart *resolvedChart, 
 		}
 	}
 	for _, s := range routed {
-		paths := s.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, maxResolverDepth)
-		coverage.add(paths)
-		for _, p := range paths {
-			stored[p] = struct{}{}
-		}
+		coverage.addStored(s.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, maxResolverDepth))
 	}
-	return stored
 }
 
 // dispatchFile feeds one listed file's content to the services whose parser
