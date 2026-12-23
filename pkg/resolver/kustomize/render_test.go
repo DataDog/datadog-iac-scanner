@@ -1569,8 +1569,9 @@ func TestRenderAffixSameKind(t *testing.T) {
 // can change a kind, else at the root entry that loads the file, never on the
 // file's first line, which is another object's.
 func TestRenderUnmappedObjectDocument(t *testing.T) {
-	// A configuration naming a name as a field may rename.
-	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n        kind: Deployment\n"
+	// A configuration naming a name as a field of every kind may rename
+	// anything.
+	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n"
 	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
 	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
 	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
@@ -1666,7 +1667,7 @@ func TestRenderLabelsAsAnnotationsUnmapped(t *testing.T) {
 // TestRenderVarsKeepMapping maps the objects of a root with variables to their
 // documents: a variable writes only where a $(NAME) reference is, on its
 // built-in field specs, none of which is a name. A configuration that adds
-// one may rename, and the objects stay unmapped.
+// one may rename the objects of its kind, which stay unmapped, and no other.
 func TestRenderVarsKeepMapping(t *testing.T) {
 	const all = "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n---\n" +
 		"apiVersion: v1\nkind: Pod\nmetadata:\n  name: $(DB)\nspec:\n  containers:\n    - name: c\n      image: busybox\n" +
@@ -1674,12 +1675,13 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 	const root = "namePrefix: dev-\nresources:\n  - all.yaml\nvars:\n  - name: DB\n    objref: {kind: Service, name: db, apiVersion: v1}\n"
 	for name, tc := range map[string]struct {
 		kustomization string
-		mapped        bool
+		// unmapped is the kind left unmapped, if any.
+		unmapped string
 	}{
-		"built-in field specs":          {root, true},
-		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", false},
+		"built-in field specs":          {root, ""},
+		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", "Pod"},
 		// Kustomize matches keys in any case and drops a sequence hint.
-		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", false},
+		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", "Pod"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/all.yaml": all,
@@ -1689,13 +1691,13 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, res.Documents, 2)
 			for _, d := range res.Documents {
-				if !tc.mapped {
+				if d.Kustomize.Kind == tc.unmapped {
 					require.Negative(t, d.SourceDocumentIndex, d.Kustomize.RenderedName)
 					continue
 				}
 				require.Equal(t, map[string]int{"Service": 0, "Pod": 1}[d.Kustomize.Kind], d.SourceDocumentIndex, d.Kustomize.RenderedName)
 			}
-			require.Equal(t, !tc.mapped, res.MappingFailures > 0)
+			require.Equal(t, tc.unmapped != "", res.MappingFailures > 0)
 		})
 	}
 }
@@ -1878,7 +1880,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode, ambiguous := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
+	if mode, ambiguous, _ := r0.renameMode(res.Reads, res.LoadedDirs); generatedMode(mode, ambiguous, true, "") == renameNone ||
 		generatedMode(mode, ambiguous, false, "ConfigMap") == renameNone {
 		t.Fatal("a merging generator proved no renaming of what generators make")
 	}
@@ -1901,7 +1903,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if _, err := r.Render(context.Background(), filepath.Join(dir, "o"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if mode, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
+	if mode, _, _ := r.renameMode([]string{filepath.Join(dir, "o", "real.yml")}, nil); mode == renameNone {
 		t.Fatal("a symlinked kustomization with an affix proved no renaming")
 	}
 }
@@ -3777,8 +3779,29 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 overlay")
 	})
 	t.Run("replacements", func(t *testing.T) {
-		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
+		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name]\n", nil))
 		require.True(t, w.Any)
+		// One that writes no identity writes its field paths, at no line, in
+		// the objects of the kinds it selects.
+		a := deploymentOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n"+
+			"  - select: {kind: Deployment}\n    fieldPaths:\n    - spec.template.spec.containers.[name=c].image\n"+
+			"  - select: {kind: Service}\n    fieldPaths:\n    - spec.selector.app\n", nil))
+		require.Equal(t, model.KustomizeWriters{Names: true}, a.Writers)
+		require.Equal(t, []string{"spec.template.spec.containers.[*].image opaque o/kustomization.yaml:0 overlay"}, patchedNodes(a))
+		// Any container's image may be written, no container's other fields.
+		container := func(key string) model.KustomizePatchVerdict {
+			v, _ := a.Patches.Locate([]model.KustomizePatchStep{{Key: "spec"}, {Key: "template"}, {Key: "spec"}, {Key: "containers"},
+				{Kind: model.PatchIndex}, {Key: key}})
+			return v
+		}
+		require.Equal(t, model.PatchUnknown, container("image"))
+		require.Equal(t, model.PatchUntouched, container("resources"))
+		// One that writes a container's name writes all of it: the container
+		// may answer to another's name.
+		a = deploymentOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n"+
+			"  - select: {kind: Deployment}\n    fieldPaths:\n    - spec.template.spec.containers.0.name\n", nil))
+		require.Equal(t, []string{"spec.template.spec.containers.[*] opaque o/kustomization.yaml:0 overlay"}, patchedNodes(a))
+		require.Equal(t, model.PatchUnknown, container("resources"))
 	})
 	t.Run("component", func(t *testing.T) {
 		// A component writes in its parent's objects what its own fields
@@ -4541,6 +4564,7 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"replacement, an annotation":     {overlay: replace("        fieldPaths: [\"metadata.annotations.[example.com/x]\"]\n        options: {create: true}\n"), kept: true},
 		"replacement, the annotations":   {overlay: replace("        fieldPaths: [metadata.annotations]\n        options: {create: true}\n")},
 		"replacement, the kind":          {overlay: replace("        fieldPaths: [kind]\n")},
+		"replacement, the apiVersion":    {overlay: replace("        fieldPaths: [apiVersion]\n")},
 		"replacement file":               {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\ntargets:\n- select: {kind: Deployment, name: web}\n  fieldPaths: [spec.template.metadata.labels.settings]\n  options: {create: true}\n"}, kept: true},
 		"replacement file, the name":     {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "- source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n"}},
 		"a component's patch":            {overlay: "components: [c]\n", files: map[string]string{"o/c/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: p.yaml\n", "o/c/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
@@ -5004,6 +5028,11 @@ func TestRenderPatchWrites(t *testing.T) {
 				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),
 			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 overlay"},
 		},
+		"a number token that is a key": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/metadata/labels/0\n      value: x\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(identityDeployment, "  template:\n", "  template:\n    metadata:\n      labels: {\"0\": a, b: c}\n", 1)}),
+			want: []string{"spec.template.metadata.labels.0 set o/kustomization.yaml:7 overlay"},
+		},
 		"a position another patch moves": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, image: x}\n", nil),
@@ -5012,6 +5041,27 @@ func TestRenderPatchWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 overlay",
 				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 overlay",
 				"spec.template.spec.containers.[0=side].image set o/kustomization.yaml:12 overlay",
+			},
+		},
+		"a token below a position another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/args/0\n      value: b\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, args: {\"0\": z}}\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a]\n"}),
+			want: []string{
+				"spec.template.spec.containers.#0.args.#0 set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].args set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].args.0 set o/kustomization.yaml:12 overlay",
+			},
+		},
+		"a number token in an element whose own list another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/resources/limits/0\n      value: b\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: z\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a]\n        resources:\n          limits: {\"0\": a, mode: c}\n"}),
+			want: []string{
+				"spec.template.spec.containers.#0.resources.limits.0 set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=c].args.[*] set o/kustomization.yaml:12 overlay",
 			},
 		},
 		"a JSON patch renaming an element": {

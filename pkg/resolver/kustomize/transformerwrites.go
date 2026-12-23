@@ -407,7 +407,7 @@ func imageDocument(obj map[string]any, leaf []model.KustomizePatchStep, value st
 	}
 	rendered, _ := obj[metadataField].(map[string]any)
 	meta["name"] = rendered["name"]
-	doc["apiVersion"], doc[kindField] = obj["apiVersion"], obj[kindField]
+	doc[apiVersionField], doc[kindField] = obj[apiVersionField], obj[kindField]
 	return doc, at
 }
 

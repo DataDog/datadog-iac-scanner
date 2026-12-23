@@ -121,6 +121,28 @@ func (r *Renderer) configurationsKeepIdentity(dirs []string, k *types.Kustomizat
 	return true
 }
 
+// configurationRenames returns the kinds of the objects whose name or
+// namespace the transformer configurations of k, loaded from dirs, may write:
+// a field spec writes only in the objects of its kind. "" stands for every
+// kind, also when a field spec may write a kind, which changes what an object
+// is. ok is false when a configuration cannot be read.
+func (r *Renderer) configurationRenames(dirs []string, k *types.Kustomization) (kinds map[string]bool, ok bool) {
+	specs, ok := r.configurationSpecs(dirs, k.Configurations)
+	if !ok {
+		return nil, false
+	}
+	kinds = map[string]bool{}
+	for _, s := range specs {
+		switch {
+		case s.path == "" || s.path == kindField:
+			kinds[""] = true
+		case s.writesIdentity():
+			kinds[s.kind] = true
+		}
+	}
+	return kinds, true
+}
+
 // writesIdentity reports whether a field spec may write an object's identity:
 // its path is one of identityPaths or an annotation that steersIdentity, or
 // its label or annotation section adds a map to the annotations, which may
