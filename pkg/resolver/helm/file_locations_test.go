@@ -187,7 +187,7 @@ func TestHelm_Resolve_PushedPackagedDependencyNamesArchive(t *testing.T) {
 // A template that renders to nothing is still covered by the render, so its raw
 // copy is not scanned, while a template that renders is covered as well. So is
 // a file read through .Files that the render emits unchanged, however the
-// template names it; one emitted transformed is not.
+// template names it; one emitted transformed, or that does not parse, is not.
 func TestHelm_Resolve_CoversTemplatesThatRenderNothing(t *testing.T) {
 	memfs := vfs.NewMemFS(map[string][]byte{
 		"web/Chart.yaml":        []byte("apiVersion: v2\nname: web\nversion: 1.0.0\n"),
@@ -200,6 +200,8 @@ func TestHelm_Resolve_CoversTemplatesThatRenderNothing(t *testing.T) {
 		"web/manifests/payload.yaml": []byte("# payload\napiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n" +
 			"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: b\n"),
 		"web/manifests/config.yaml": []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: c\n"),
+		// A file that does not parse is never covered.
+		"web/manifests/broken.yaml": []byte("kind: [unclosed\n"),
 	})
 	got, err := NewResolver(memfs).Resolve(context.Background(), "web")
 	require.NoError(t, err)
