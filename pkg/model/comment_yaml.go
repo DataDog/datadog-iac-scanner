@@ -82,14 +82,22 @@ func processCommentYAML(comment *comment, position int, content *yaml.Node, kind
 	return
 }
 
-func getSeqLastLine(content *yaml.Node) int {
-	if len(content.Content) == 0 {
-		return content.Line
+// lastLine returns the last source line a node spans. A literal or folded
+// scalar spans the lines of its value, which is a lower bound for a folded one.
+func lastLine(node *yaml.Node) int {
+	line := node.Line
+	if node.Kind == yaml.ScalarNode && node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 && node.Value != "" {
+		line += strings.Count(strings.TrimSuffix(node.Value, "\n"), "\n") + 1
 	}
-
-	return content.Content[len(content.Content)-1].Line
+	for _, child := range node.Content {
+		line = max(line, lastLine(child))
+	}
+	return line
 }
 
+// getFootComments returns the lines of a foot comment: the lines after the
+// node that owns it, and after the value of a key that owns it, up to the
+// next entry. Lines inside the value would hide its findings.
 func getFootComments(comment string, content *yaml.Node, position, commentsNumber int) (linesIgnore []int) {
 	for { // get the right position where the comment is a foot comment
 		// nolint:staticcheck
@@ -99,20 +107,23 @@ func getFootComments(comment string, content *yaml.Node, position, commentsNumbe
 		position--
 	}
 
-	line := content.Content[position].Line
-
-	if content.Content[position+1].Kind == yaml.SequenceNode {
-		// get the last line of the sequence through the sequence after the content that has the comment as a foot comment
+	owner, next := content.Content[position], position+1
+	line := lastLine(owner)
+	if content.Kind == yaml.MappingNode && position%2 == 0 && next < len(content.Content) {
 		// example:
-		// - proto: tcp  // content.Content[position]
-		//   ports:      // content.Content[position+1]
+		// - proto: tcp  // content.Content[position-2]
+		//   ports:      // content.Content[position], the key owning the comment
 		//     - 80
-		//     - 443    //  last line of the sequence
+		//     - 443     // last line of its value
 		//   # public ALB 80 + 443 must be access able from everywhere
-		line = getSeqLastLine(content.Content[position+1])
+		line = max(line, lastLine(content.Content[next]))
+		next++
 	}
 
 	for i := 1; i <= commentsNumber; i++ {
+		if next < len(content.Content) && line+i >= content.Content[next].Line {
+			break
+		}
 		linesIgnore = append(linesIgnore, line+i)
 	}
 

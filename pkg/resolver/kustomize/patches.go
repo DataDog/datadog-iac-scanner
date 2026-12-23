@@ -208,7 +208,7 @@ func steersIdentity(annotation string) bool {
 // patches select it. Writing an annotation that
 // steersIdentity can too.
 var identityPointers = [][]string{
-	{}, {"apiVersion"}, {kindField}, {metadataField}, {metadataField, "name"}, {metadataField, "namespace"}, annotationsPointer,
+	{}, {apiVersionField}, {kindField}, {metadataField}, {metadataField, "name"}, {metadataField, "namespace"}, annotationsPointer,
 }
 
 // annotationsPointer is the JSON pointer path, as a token list, of an
@@ -321,7 +321,7 @@ func decodeReplacements(content []byte) ([]types.Replacement, bool) {
 }
 
 // replacementKeepsIdentity reports whether no target of a replacement writes
-// an object's kind, name, namespace or annotations. A target without field
+// an object's apiVersion, kind, name, namespace or annotations. A target without field
 // paths writes metadata.name, Kustomize's default.
 func replacementKeepsIdentity(rep *types.Replacement) bool {
 	for _, target := range rep.Targets {
@@ -338,8 +338,10 @@ func replacementKeepsIdentity(rep *types.Replacement) bool {
 }
 
 // fieldPathWritesIdentity reports whether a replacement field path, split as
-// Kustomize splits it, starts at kind, at metadata or its name, namespace or
-// annotations, or at a wildcard.
+// Kustomize splits it, starts at apiVersion or kind, by which later
+// replacements select the object, at metadata or its name, namespace or
+// annotations, or at a wildcard. One annotation, named, is written alone, as
+// a JSON patch writes it (writesIdentity): only one that steersIdentity can.
 func fieldPathWritesIdentity(fieldPath string) bool {
 	parts := kyamlutils.SmarterPathSplitter(fieldPath, ".")
 	for i := range parts {
@@ -349,9 +351,12 @@ func fieldPathWritesIdentity(fieldPath string) bool {
 		return true
 	}
 	switch parts[0] {
-	case kindField, "*":
+	case apiVersionField, kindField, "*":
 		return true
 	case metadataField:
+		if len(parts) == 3 && slices.Equal(parts[:2], annotationsPointer) {
+			return parts[2] == "*" || steersIdentity(parts[2])
+		}
 		return len(parts) == 1 || parts[1] == "name" || parts[1] == "namespace" || parts[1] == "annotations" || parts[1] == "*"
 	}
 	return false

@@ -704,3 +704,49 @@ func Test_value(t *testing.T) {
 		})
 	}
 }
+
+// A foot comment after a key's multi-line value covers its own lines, not the
+// value's: a commented-out block must not hide the findings above it.
+func TestGetIgnoreLines_footCommentAfterValue(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    []int
+	}{
+		{
+			name: "mapping and list value",
+			content: `spec:
+  template:
+    spec:
+      containers:
+        - name: a
+          image: b
+  # volumes:
+  #   - name: x
+
+  replicas: 1
+`,
+			want: []int{7, 8},
+		},
+		{
+			name: "literal block scalar value",
+			content: `data:
+  script: |
+    echo one
+    echo two
+  # old: |
+  #   echo zero
+
+  name: x
+`,
+			want: []int{5, 6},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := GetIgnoreLines(&FileMetadata{FilePath: "deploy.yaml", OriginalData: tt.content})
+			sort.Ints(got)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

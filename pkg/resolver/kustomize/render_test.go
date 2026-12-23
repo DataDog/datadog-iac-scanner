@@ -3236,7 +3236,7 @@ func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
 	patch := "patches:\n  - patch: |-\n      apiVersion: apps/v1\n      kind: Deployment\n      metadata:\n        name: web\n      spec:\n        replicas: 3\n"
 	rename := "patches:\n  - target: {kind: Deployment, name: web}\n    patch: |-\n      - op: replace\n        path: /metadata/name\n        value: api\n"
 	replacement := "replacements:\n  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-		"      - select: {kind: Deployment, name: web}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n"
+		"      - select: {kind: Deployment, name: web}\n        fieldPaths: [metadata.name]\n"
 	single := configMap + "---\n" + deployment("web")
 	for name, tc := range map[string]struct {
 		overlay string
@@ -3791,7 +3791,7 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		require.Contains(t, patchedNodes(a), "spec.template.spec.containers.[0=c].securityContext.privileged set o/fix.yaml:11 overlay")
 	})
 	t.Run("replacements", func(t *testing.T) {
-		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.annotations.a]\n    options: {create: true}\n", nil))
+		w := writersOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name]\n", nil))
 		require.True(t, w.Any)
 		// One that writes no identity writes its field paths, at no line, in
 		// the objects of the kinds it selects.
@@ -3808,6 +3808,12 @@ func TestRenderWritersFollowTheChain(t *testing.T) {
 		}
 		require.Equal(t, model.PatchUnknown, container("image"))
 		require.Equal(t, model.PatchUntouched, container("resources"))
+		// One that writes a container's name writes all of it: the container
+		// may answer to another's name.
+		a = deploymentOf(t, with("configMapGenerator:\n- name: x\n  literals: [A=b]\nreplacements:\n- source: {kind: ConfigMap, fieldPath: data.A}\n  targets:\n"+
+			"  - select: {kind: Deployment}\n    fieldPaths:\n    - spec.template.spec.containers.0.name\n", nil))
+		require.Equal(t, []string{"spec.template.spec.containers.[*] opaque o/kustomization.yaml:0 overlay"}, patchedNodes(a))
+		require.Equal(t, model.PatchUnknown, container("resources"))
 	})
 	t.Run("component", func(t *testing.T) {
 		// A component writes in its parent's objects what its own fields
@@ -4573,8 +4579,10 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"replacement, a field":           {overlay: replace("        fieldPaths: [spec.template.metadata.labels.settings]\n        options: {create: true}\n"), kept: true},
 		"replacement, the name":          {overlay: replace("        fieldPaths: [metadata.name]\n")},
 		"replacement, no field paths":    {overlay: replace("")},
-		"replacement, an annotation":     {overlay: replace("        fieldPaths: [metadata.annotations.x]\n        options: {create: true}\n")},
+		"replacement, an annotation":     {overlay: replace("        fieldPaths: [\"metadata.annotations.[example.com/x]\"]\n        options: {create: true}\n"), kept: true},
+		"replacement, the annotations":   {overlay: replace("        fieldPaths: [metadata.annotations]\n        options: {create: true}\n")},
 		"replacement, the kind":          {overlay: replace("        fieldPaths: [kind]\n")},
+		"replacement, the apiVersion":    {overlay: replace("        fieldPaths: [apiVersion]\n")},
 		"replacement file":               {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\ntargets:\n- select: {kind: Deployment, name: web}\n  fieldPaths: [spec.template.metadata.labels.settings]\n  options: {create: true}\n"}, kept: true},
 		"replacement file, the name":     {overlay: "replacements:\n  - path: r.yaml\n", files: map[string]string{"o/r.yaml": "- source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n  targets:\n  - select: {kind: Deployment, name: web}\n    fieldPaths: [metadata.name]\n"}},
 		"a component's patch":            {overlay: "components: [c]\n", files: map[string]string{"o/c/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n  - path: p.yaml\n", "o/c/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
@@ -5038,6 +5046,11 @@ func TestRenderPatchWrites(t *testing.T) {
 				map[string]string{"base/deploy.yaml": identityDeployment + "        env:\n        - {name: A, value: \"1\"}\n        - {name: A, value: \"2\"}\n"}),
 			want: []string{"spec.template.spec.containers.[0=c].env.#0.value set o/kustomization.yaml:7 overlay"},
 		},
+		"a number token that is a key": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/metadata/labels/0\n      value: x\n",
+				map[string]string{"base/deploy.yaml": strings.Replace(identityDeployment, "  template:\n", "  template:\n    metadata:\n      labels: {\"0\": a, b: c}\n", 1)}),
+			want: []string{"spec.template.metadata.labels.0 set o/kustomization.yaml:7 overlay"},
+		},
 		"a position another patch moves": {
 			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/image\n      value: y\n"+
 				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, image: x}\n", nil),
@@ -5046,6 +5059,27 @@ func TestRenderPatchWrites(t *testing.T) {
 				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 overlay",
 				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 overlay",
 				"spec.template.spec.containers.[0=side].image set o/kustomization.yaml:12 overlay",
+			},
+		},
+		"a token below a position another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/args/0\n      value: b\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0\n      value: {name: side, args: {\"0\": z}}\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a]\n"}),
+			want: []string{
+				"spec.template.spec.containers.#0.args.#0 set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=side] set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].name set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].args set o/kustomization.yaml:12 overlay",
+				"spec.template.spec.containers.[0=side].args.0 set o/kustomization.yaml:12 overlay",
+			},
+		},
+		"a number token in an element whose own list another patch moves": {
+			files: tree("patches:\n- target: {kind: Deployment}\n  patch: |-\n    - op: replace\n      path: /spec/template/spec/containers/0/resources/limits/0\n      value: b\n"+
+				"- target: {kind: Deployment}\n  patch: |-\n    - op: add\n      path: /spec/template/spec/containers/0/args/-\n      value: z\n",
+				map[string]string{"base/deploy.yaml": identityDeployment + "        args: [a]\n        resources:\n          limits: {\"0\": a, mode: c}\n"}),
+			want: []string{
+				"spec.template.spec.containers.#0.resources.limits.0 set o/kustomization.yaml:7 overlay",
+				"spec.template.spec.containers.[0=c].args.[*] set o/kustomization.yaml:12 overlay",
 			},
 		},
 		"a JSON patch renaming an element": {
@@ -6128,6 +6162,9 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 		"after a labels entry": {"kind: LabelTransformer\nlabels: {a: b}\nfieldSpecs:\n  - path: metadata/labels\n",
 			"labels:\n  - pairs: {a: b}\n", model.KustomizeWriters{Metadata: true}},
 		"prefix": {"kind: PrefixTransformer\nprefix: x-\nfieldSpecs:\n  - path: metadata/name\n", "", model.KustomizeWriters{Any: true}},
+		// A label an image is written to may change what patches select.
+		"image tag in a label": {"kind: ImageTagTransformer\nimageTag: {name: nginx, newTag: v2}\nfieldSpecs:\n  - path: metadata/labels/image\n",
+			"", model.KustomizeWriters{Images: true, Metadata: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := objectOf(t, map[string]string{

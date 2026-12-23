@@ -1714,6 +1714,24 @@ func Test_E2EKustomize(t *testing.T) {
 		require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", 17}}, got)
 	})
 
+	t.Run("a configuration keeps the finding's line only when its section's flag covers its path", func(t *testing.T) {
+		for path, line := range map[string]int{
+			"spec/template/spec/sidecars[]/image":           17,
+			"spec/template/spec/sidecars[]/securityContext": 6,
+			// The escaped slash is part of the key, which is not an image.
+			`spec/template/spec/sidecars[]/custom\/image`: 6,
+		} {
+			got, _ := scanKustomize(t, map[string]string{
+				"app/kustomization.yaml": "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n",
+				"app/cfg.yaml":           "images:\n  - path: " + path + "\n    kind: Deployment\n",
+				"app/all.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
+			}, true, []model.KustomizeIdentity{{RenderRoot: "app", ResourceID: "apps/Deployment||dev-web"}})
+			// An image path writes only images: the privileged flag keeps its
+			// line. Any other path may write the flag: the document's start.
+			require.Equal(t, []kustomizeFinding{{"app/all.yaml", "app", line}}, got, path)
+		}
+	})
+
 	t.Run("a merging generator keeps another kind's finding line", func(t *testing.T) {
 		got, _ := scanKustomize(t, map[string]string{
 			"base/kustomization.yaml": "configMapGenerator:\n  - name: gen\n    literals: [A=b]\n",
@@ -2145,7 +2163,7 @@ func Test_E2EKustomize(t *testing.T) {
 			"replaced/all.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n" + privilegedDeployment,
 			"replaced/kustomization.yaml": "resources:\n  - all.yaml\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
+				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
 		// A replacement may rename or rewrite anything, so no name or kind proves which document
 		// the object came from: the finding is reported at the root entry that loads the file
@@ -2179,7 +2197,7 @@ func Test_E2EKustomize(t *testing.T) {
 		got = scanKustomizeDetected(t, with(map[string]string{
 			"overlays/replaced/kustomization.yaml": "resources:\n  - ../../base\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
-				"      - select: {kind: Deployment}\n        fieldPaths: [metadata.annotations.settings]\n        options: {create: true}\n",
+				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
 		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/replaced/kustomization.yaml", line: 2}, "base/all.yaml:1"}}, got)
 	})

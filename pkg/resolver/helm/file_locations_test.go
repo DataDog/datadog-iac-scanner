@@ -185,17 +185,38 @@ func TestHelm_Resolve_PushedPackagedDependencyNamesArchive(t *testing.T) {
 }
 
 // A template that renders to nothing is still covered by the render, so its raw
-// copy is not scanned, while a template that renders is covered as well.
+// copy is not scanned, while a template that renders is covered as well. A file
+// read through .Files that the render emits unchanged, however the template
+// names it, is reported with the template emitting it. One emitted transformed,
+// that does not parse, that the scanner reads otherwise, or that may reference
+// another file is not.
 func TestHelm_Resolve_CoversTemplatesThatRenderNothing(t *testing.T) {
 	memfs := vfs.NewMemFS(map[string][]byte{
 		"web/Chart.yaml":        []byte("apiVersion: v2\nname: web\nversion: 1.0.0\n"),
 		"web/templates/cm.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"),
 		"web/templates/off.yaml": []byte("# {{- if .Values.enabled }}\napiVersion: v1\nkind: ConfigMap\n" +
 			"metadata:\n  name: off\n# {{- end }}\n"),
+		"web/templates/payload.yaml": []byte("{{- $path := \"manifests/payload.yaml\" }}\n{{ .Files.Get $path }}\n" +
+			"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: config\ndata:\n  pod.yaml: |\n" +
+			"{{ .Files.Get \"manifests/config.yaml\" | indent 4 }}\n" +
+			"---\n{{ .Files.Get \"manifests/ref.yaml\" }}\n" +
+			"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: d\n  annotations:\n    mode: true\n"),
+		"web/manifests/payload.yaml": []byte("# payload\napiVersion: v1\nkind: Pod\nmetadata:\n  name: a\n" +
+			"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: b\n"),
+		"web/manifests/config.yaml": []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: c\n"),
+		// A file that does not parse is never covered.
+		"web/manifests/broken.yaml": []byte("kind: [unclosed\n"),
+		// YAML 1.1 reads on as true, the scanner as the string "on".
+		"web/manifests/on.yaml": []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: d\n  annotations:\n    mode: on\n"),
+		// The raw scan resolves the reference from manifests/.
+		"web/manifests/ref.yaml": []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: e\nspec: settings.yaml\n"),
 	})
 	got, err := NewResolver(memfs).Resolve(context.Background(), "web")
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"web/templates/cm.yaml", "web/templates/off.yaml"}, got.Covered)
+	require.ElementsMatch(t, []string{"web/templates/cm.yaml", "web/templates/off.yaml",
+		"web/templates/payload.yaml"}, got.Covered)
+	require.Equal(t, []model.EmittedFile{{Path: "web/manifests/payload.yaml",
+		By: []string{"web/templates/payload.yaml", "web/templates/payload.yaml"}}}, got.Emitted)
 }
 
 func TestReportedLocation_Apply(t *testing.T) {

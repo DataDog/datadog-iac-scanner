@@ -301,9 +301,37 @@ func TestKustomizePatchesLocate(t *testing.T) {
 			nodes: []KustomizePatchNode{set(under(KustomizePatchStep{Kind: PatchNumber, Key: "01", Index: 1}, key("image")), 1, 2)},
 			q:     under(index(1), key("image")), verdict: PatchWritten, line: 2,
 		},
-		"a JSON patch token for a key":      {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
-		"an element a patch cannot tell":    {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
-		"a key against an element":          {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},
+		"a JSON patch token for a key":   {nodes: []KustomizePatchNode{set(path(key("data"), number(0)), 1, 2)}, q: path(key("data"), key("0")), verdict: PatchWritten, line: 2},
+		"an element a patch cannot tell": {nodes: []KustomizePatchNode{set(under(any, key("image")), 1, 2)}, q: under(name("web"), key("image")), verdict: PatchUnknown},
+		"a key against an element":       {nodes: []KustomizePatchNode{set(under(key("web")), 1, 2)}, q: under(index(0)), verdict: PatchUnknown},
+		"a key against an element, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom")), Kind: PatchOpaque, Group: 1}},
+			q:     under(key("env"), key("valueFrom")), verdict: PatchUnknown,
+		},
+		"a key against a JSON patch position, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(number(1), key("env"), number(0), key("valueFrom")), Kind: PatchOpaque, Group: 1}},
+			q:     under(name("app"), key("env"), key("valueFrom"), key("secretKeyRef")), verdict: PatchUnknown,
+		},
+		"a key against a JSON patch position": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("rules"), number(0), key("http")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("rules"), key("http"), key("paths"), key("backend")), verdict: PatchUnknown,
+		},
+		"a field a patch writes, of the element a search key selects by it": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("ports"), any, key("port")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("ports"), KustomizePatchStep{Kind: PatchAnyElement, Key: "port"}, key("protocol")), verdict: PatchUnknown,
+		},
+		"another field a patch writes, of an element a search key selects": {
+			nodes: []KustomizePatchNode{{Path: path(key("spec"), key("ports"), any, key("targetPort")), Kind: PatchOpaque, Group: 1}},
+			q:     path(key("spec"), key("ports"), KustomizePatchStep{Kind: PatchAnyElement, Key: "port"}, key("protocol")), verdict: PatchUntouched,
+		},
+		"an element against an element, then a key against an element": {
+			nodes: []KustomizePatchNode{{Path: under(any, key("env"), any, key("valueFrom"), key("fieldRef"), key("fieldPath")), Kind: PatchOpaque, Group: 1}},
+			q:     under(index(0), key("env"), key("valueFrom"), key("fieldRef")), verdict: PatchUnknown,
+		},
+		"an element against an element, then other keys": {
+			nodes: []KustomizePatchNode{{Path: under(any, key("image")), Kind: PatchOpaque, Group: 1}},
+			q:     under(index(0), key("resources")), verdict: PatchUntouched,
+		},
 		"a position another patch may move": {
 			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 2}},
 			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchUnknown,
@@ -311,6 +339,10 @@ func TestKustomizePatchesLocate(t *testing.T) {
 		"a position the patch writing it moves": {
 			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 1}},
 			q: under(index(0), key("securityContext"), key("privileged")), verdict: PatchWritten, line: 6,
+		},
+		"another position the patch writing an element moves": {
+			nodes: oneSet, reordered: []KustomizePatchList{{Path: containers, Group: 1}},
+			q: under(index(1), key("securityContext"), key("privileged")), verdict: PatchUnknown,
 		},
 		"a source position in a moved list": {
 			reordered: []KustomizePatchList{{Path: containers, Group: 1}}, q: under(index(1), key("image")), verdict: PatchUnknown,
@@ -369,8 +401,8 @@ func TestKustomizeWritersMayWrite(t *testing.T) {
 		return append(path, keys("image", "reference")...)
 	}
 	for name, path := range map[string]SourcePath{
-		"a pod's image volume":           ref("spec", "volumes"),
-		"a pod template's image volume":  ref("spec", "template", "spec", "volumes"),
+		"a pod's image volume":             ref("spec", "volumes"),
+		"a pod template's image volume":    ref("spec", "template", "spec", "volumes"),
 		"as a search key picks the volume": append(keys("spec", "volumes"), keys("image", "reference")...),
 	} {
 		require.True(t, KustomizeWriters{Images: true}.MayWrite(path), name)

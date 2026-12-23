@@ -25,17 +25,18 @@ const (
 	generatorCreate  = "create"
 	// The fields of an object that pick it, and the YAML tags of a null, a
 	// string and a merge key.
-	kindField     = "kind"
-	metadataField = "metadata"
-	nullTag       = "!!null"
-	strTag        = "!!str"
-	mergeTag      = "!!merge"
-	mergeKey      = "<<"
-	opAdd         = "add"
-	opTest        = "test"
-	opMove        = "move"
-	opReplace     = "replace"
-	opRemove      = "remove"
+	apiVersionField = "apiVersion"
+	kindField       = "kind"
+	metadataField   = "metadata"
+	nullTag         = "!!null"
+	strTag          = "!!str"
+	mergeTag        = "!!merge"
+	mergeKey        = "<<"
+	opAdd           = "add"
+	opTest          = "test"
+	opMove          = "move"
+	opReplace       = "replace"
+	opRemove        = "remove"
 )
 
 type sourceDoc struct {
@@ -101,7 +102,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 		return err
 	}
 	g.renames = renames
-	g.configured = r.configuredKinds(res.Reads, res.LoadedDirs)
+	g.configured = r.configuredWriters(res.Reads, res.LoadedDirs)
 	for _, rs := range m.Resources() {
 		if expired() {
 			return &RenderError{Reason: ReasonTimeout}
@@ -580,10 +581,6 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	file, index := doc.FileName, doc.SourceDocumentIndex
 	r.attributeWriters(attr, rs, res.LoadedDirs, g, g.record(attr, file), g.count(file) == 1, mode,
 		sourceRef{r: r, file: file, index: index})
-	if attr.Generator == nil && (g.configured[""] || g.configured[attr.Kind]) {
-		// A transformer configuration names a field of the object.
-		attr.Writers, attr.Patches = model.KustomizeWriters{Any: true}, nil
-	}
 	attr.CallSite, attr.CallSiteIgnored = r.callSite(g, doc.FileName)
 	doc.OriginalData, _ = r.Source(doc.FileName)
 	return doc, true
@@ -657,20 +654,23 @@ func (r *Renderer) attributeWriters(attr *model.KustomizeAttribution, rs *resour
 	}
 	levels, ok := r.writerLevels(chain, loadedDirs)
 	proven = proven && ok
+	// A transformer configuration may write fields of the object's kind,
+	// which no entry or patch accounts for.
+	configured := g.configuredFor(attr.Kind)
 	if mode != renameAny {
-		w := r.fieldWriters(g, levels, proven, true, chainFollowed{})
+		w := orWriters(r.fieldWriters(g, levels, proven, true, chainFollowed{}), configured)
 		if !w.Any {
 			if g.patches == nil {
 				g.patches = newRenderPatches()
 				g.patches.declared = g.declared
 			}
 			if patches, followed, ok := r.patchWrites(rs, attr, levels, loadedDirs, g.patches, w, object); ok {
-				attr.Writers, attr.Patches = r.fieldWriters(g, levels, proven, true, followed), patches
+				attr.Writers, attr.Patches = orWriters(r.fieldWriters(g, levels, proven, true, followed), configured), patches
 				return
 			}
 		}
 	}
-	attr.Writers = r.fieldWriters(g, levels, proven, false, chainFollowed{})
+	attr.Writers = orWriters(r.fieldWriters(g, levels, proven, false, chainFollowed{}), configured)
 }
 
 // writerLevel is a kustomization that may write an object, at path, and
@@ -911,6 +911,9 @@ func kustomizationWriters(k *types.Kustomization, patchesApart bool) model.Kusto
 	rest.ConfigMapGenerator, rest.SecretGenerator = nil, nil
 	// What transformers write is added by fieldWriters, which reads them.
 	rest.Transformers = nil
+	// What configurations write is added by attributeWriters, for the kinds
+	// they name (configuredWriters).
+	rest.Configurations = nil
 	rest.Labels, rest.CommonLabels, rest.CommonAnnotations, rest.BuildMetadata = nil, nil, nil, nil //nolint:staticcheck // legacy commonLabels
 	if patchesApart {
 		// Replacements are followed with the patches (see patchWriter.replacements).
