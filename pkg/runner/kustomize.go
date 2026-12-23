@@ -87,7 +87,7 @@ func renderKustomizeRoots(ctx context.Context, settings *provider.KustomizeSetti
 		stats.docs += len(resFiles.File)
 		storeStart := time.Now()
 		for _, s := range k8s {
-			s.storeResolvedFiles(ctx, resFiles, model.KindKUSTOMIZE, scanID, maxResolverDepth)
+			s.storeResolvedFiles(ctx, &resFiles, model.KindKUSTOMIZE, scanID, maxResolverDepth)
 		}
 		stats.storeNs += time.Since(storeStart)
 		consumed.rendered(renderer.GeneratorInputs(reads, res.LoadedDirs), reads, res.Documents, resFiles.File)

@@ -76,7 +76,7 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		}
 	}()
 	fsys := r.filesystem()
-	splits, loaded, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
+	splits, loaded, emitted, excluded, err := renderHelm(ctx, fsys, r.chartIndex, filePath)
 	if err != nil {
 		return model.ResolvedFiles{}, errors.Wrap(err, "failed to render helm chart")
 	}
@@ -102,6 +102,14 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 		if _, ok := chartRelativeFromSource(t.key); ok {
 			rfiles.Covered = append(rfiles.Covered, reportedPath(t.key, t.realPath))
 		}
+	}
+	for _, e := range emitted {
+		file := model.EmittedFile{Path: resolvedChartFilePath(filePath, e.name, slashPaths)}
+		for _, i := range e.by {
+			split := &(*splits)[i]
+			file.By = append(file.By, reportedPath(chartSourceKey(split.path), split.realPath))
+		}
+		rfiles.Emitted = append(rfiles.Emitted, file)
 	}
 	contextLogger.Debug().Msgf("Processing %d helm manifest splits from chart '%s'", len(*splits), filePath)
 	archives := newArchiveLocations(fsys)
@@ -188,7 +196,7 @@ func yamlParseErrorTemplate(err error) (template string, ok bool) {
 // to render with the dependencies attached from elsewhere in the scan is
 // rendered again without them, as it was before they were attached.
 func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string) (
-	*[]splitManifest, []loadedTemplate, []string, error,
+	*[]splitManifest, []loadedTemplate, []emittedChartFile, []string, error,
 ) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("Running helm install")
@@ -198,20 +206,18 @@ func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string
 		manifest, loadedChart, stamped, excluded, locator, err = renderWithMarkers(ctx, fsys, index, false, path)
 	}
 	if err != nil {
-		return nil, nil, []string{}, err
+		return nil, nil, nil, []string{}, err
 	}
 	splits, loaded := splitManifestYAML(manifest, loadedChart, stamped, locator)
 	rendered := loadedChart
 	if rendered == nil {
 		rendered = manifest.Chart
 	}
-	loaded = append(loaded, renderedChartFiles(rendered, *splits)...)
-	return splits, loaded, excluded, nil
+	return splits, loaded, renderedChartFiles(rendered, *splits), excluded, nil
 }
 
-// loadedTemplate is a chart file the render covers: a template it loaded,
-// whether or not it rendered output, or a file it emitted unchanged (see
-// renderedChartFiles). key is its chart source key, and realPath is where Helm
+// loadedTemplate is a template file the render loaded, whether or not it
+// rendered output. key is its chart source key, and realPath is where Helm
 // really found it when that is not the place the scan reports it.
 type loadedTemplate struct {
 	key      string

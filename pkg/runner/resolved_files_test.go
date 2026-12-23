@@ -88,7 +88,7 @@ func TestStoreResolvedFilesParsesHelmJSONWithYAMLParser(t *testing.T) {
 
 	service, store := newYAMLResolvedService(t, ctx)
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "helm-crds", 15)
+	service.storeResolvedFiles(ctx, &resolved, model.KindHELM, "helm-crds", 15)
 
 	files, err := store.GetFiles(ctx, "helm-crds")
 	require.NoError(t, err)
@@ -148,7 +148,7 @@ func TestStoreResolvedFilesLazilyReconstructsHelmCRDLineInfo(t *testing.T) {
 	}
 	require.Len(t, expectedByName, 6)
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "lazy-crd-line-info", 15)
+	service.storeResolvedFiles(ctx, &resolved, model.KindHELM, "lazy-crd-line-info", 15)
 	files, err := store.GetFiles(ctx, "lazy-crd-line-info")
 	require.NoError(t, err)
 
@@ -185,7 +185,7 @@ func TestStoreResolvedFilesLazilyReconstructsHelmCRDLineInfo(t *testing.T) {
 func TestStoreResolvedFilesKeepsRenderedLineInfoForHelmTemplates(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
-	service.storeResolvedFiles(ctx, model.ResolvedFiles{
+	service.storeResolvedFiles(ctx, &model.ResolvedFiles{
 		File: []model.ResolvedHelm{{
 			FileName:     "chart/templates/service.yaml",
 			Content:      []byte("apiVersion: v1\nkind: Service\nmetadata:\n  name: api\n"),
@@ -206,7 +206,7 @@ func TestStoreResolvedFilesKeepsHelmInvocation(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
 	original := []byte("{{- include \"first.resource\" . }}\n{{- include \"second.resource\" . }}\n")
-	service.storeResolvedFiles(ctx, model.ResolvedFiles{
+	service.storeResolvedFiles(ctx, &model.ResolvedFiles{
 		File: []model.ResolvedHelm{
 			{
 				FileName:        "chart/templates/resources.yaml",
@@ -234,7 +234,7 @@ func TestStoreResolvedFilesKeepsRenderedContentOfInvocations(t *testing.T) {
 	ctx := context.Background()
 	service, store := newYAMLResolvedService(t, ctx)
 	content := []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n")
-	service.storeResolvedFiles(ctx, model.ResolvedFiles{
+	service.storeResolvedFiles(ctx, &model.ResolvedFiles{
 		File: []model.ResolvedHelm{{
 			FileName:        "chart/templates/pod.yaml",
 			Content:         content,
@@ -254,7 +254,7 @@ func TestStoreResolvedFilesKeepsCRDSuppressionLines(t *testing.T) {
 	service, store := newYAMLResolvedService(t, ctx)
 	original := []byte("# dd-iac-scan ignore-block\n# KICS_HELM_ID_0_1:\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n")
 	content := []byte("\n# Source: chart/crds/widget.yaml\n" + string(original))
-	service.storeResolvedFiles(ctx, model.ResolvedFiles{
+	service.storeResolvedFiles(ctx, &model.ResolvedFiles{
 		File: []model.ResolvedHelm{{
 			FileName:     "chart/crds/widget.yaml",
 			Content:      content,
@@ -295,7 +295,7 @@ func TestStoreResolvedFilesContinuesAfterUnsupportedFile(t *testing.T) {
 		},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "unsupported-sibling", 15)
+	service.storeResolvedFiles(ctx, &resolved, model.KindHELM, "unsupported-sibling", 15)
 
 	files, err := store.GetFiles(ctx, "unsupported-sibling")
 	require.NoError(t, err)
@@ -317,7 +317,7 @@ func TestStoreResolvedFilesContinuesAfterMalformedFile(t *testing.T) {
 		},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "malformed-sibling", 15)
+	service.storeResolvedFiles(ctx, &resolved, model.KindHELM, "malformed-sibling", 15)
 
 	files, err := store.GetFiles(ctx, "malformed-sibling")
 	require.NoError(t, err)
@@ -334,7 +334,7 @@ func TestStoreResolvedFilesSkipsCommentOnlyRenderedTemplate(t *testing.T) {
 	ctx := zerolog.New(&logBuf).WithContext(context.Background())
 	service, store := newYAMLResolvedService(t, ctx)
 
-	service.storeResolvedFiles(ctx, model.ResolvedFiles{
+	service.storeResolvedFiles(ctx, &model.ResolvedFiles{
 		File: []model.ResolvedHelm{
 			{
 				FileName:     "chart/templates/empty.yaml",
@@ -379,7 +379,7 @@ func TestStoreResolvedFilesSkipsHelmJSONOnJSONParser(t *testing.T) {
 		}},
 	}
 
-	service.storeResolvedFiles(ctx, resolved, model.KindHELM, "json-parser", 15)
+	service.storeResolvedFiles(ctx, &resolved, model.KindHELM, "json-parser", 15)
 
 	files, err := store.GetFiles(ctx, "json-parser")
 	require.NoError(t, err)
@@ -734,7 +734,7 @@ data:
 				assert.NoError(t, ctx.Err(), "a completed worker must let the next render start")
 			}
 		}
-		service.storeResolvedFiles(ctx, chart.files, chart.kind, scanID, 15)
+		service.storeResolvedFiles(ctx, &chart.files, chart.kind, scanID, 15)
 	})
 	rendered, err := render(ctx, roots)
 	require.NoError(t, err)

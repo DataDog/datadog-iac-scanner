@@ -45,7 +45,7 @@ func (s *Service) resolveOnly(ctx context.Context, filename string) (model.Resol
 // storeResolvedFiles parses and stores already-rendered files for this service.
 func (s *Service) storeResolvedFiles(
 	ctx context.Context,
-	resFiles model.ResolvedFiles,
+	resFiles *model.ResolvedFiles,
 	kind model.FileKind,
 	scanID string,
 	maxResolverDepth int) []string {

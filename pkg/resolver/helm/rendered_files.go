@@ -2,29 +2,43 @@ package helm
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/resolver/file"
+	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/releaseutil"
-	sigsyaml "sigs.k8s.io/yaml"
 )
 
-// renderedChartFiles returns the files of the rendered chart, outside its
+// emittedChartFile is a file of the rendered chart, outside its templates,
+// that the render emitted unchanged: name is chart-relative, and by indexes
+// the splits that hold its documents.
+type emittedChartFile struct {
+	name string
+	by   []int
+}
+
+// renderedChartFiles returns the YAML files of the rendered chart, outside its
 // templates, that the render emitted unchanged: content a template reads
 // through .Files and outputs as is. Scanned raw as well, each of their
 // documents would be reported twice. Helm does not say which files a template
-// read, so a file is covered only when every one of its documents is, as
-// data, a document of the render; one it emitted in part, or transformed,
-// stays scanned raw. Only the charts whose templates use .Files are compared.
-func renderedChartFiles(ch *chart.Chart, splits []splitManifest) []loadedTemplate {
+// read, so a file counts only when every one of its documents is, as the
+// scanner reads it, a document of the render; one emitted in part, or
+// transformed, does not. Nor does a file that may reference another one: the
+// raw scan resolves the reference from the file's directory, which the
+// rendered copy does not have. Only the charts whose templates use .Files are
+// compared.
+func renderedChartFiles(ch *chart.Chart, splits []splitManifest) []emittedChartFile {
 	if ch == nil || !templatesReadFiles(ch) {
 		return nil
 	}
-	var rendered map[string]struct{}
-	var covered []loadedTemplate
+	var rendered map[string][]int
+	var emitted []emittedChartFile
 	for _, f := range ch.Files {
-		if f == nil || !isManifestFileName(f.Name) {
+		if f == nil || !isYAMLFileName(f.Name) || file.MayReferenceYAMLFiles(f.Data) {
 			continue
 		}
 		documents, ok := canonicalDocuments(f.Data)
@@ -34,11 +48,11 @@ func renderedChartFiles(ch *chart.Chart, splits []splitManifest) []loadedTemplat
 		if rendered == nil {
 			rendered = renderedDocuments(splits)
 		}
-		if allRendered(documents, rendered) {
-			covered = append(covered, loadedTemplate{key: helmChartPath(ch.Name(), f.Name)})
+		if by, ok := renderedIn(documents, rendered); ok {
+			emitted = append(emitted, emittedChartFile{name: f.Name, by: by})
 		}
 	}
-	return covered
+	return emitted
 }
 
 // templatesReadFiles reports whether a template of ch, or of a chart it
@@ -57,49 +71,66 @@ func templatesReadFiles(ch *chart.Chart) bool {
 	return false
 }
 
-func isManifestFileName(name string) bool {
+func isYAMLFileName(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".yaml", ".yml", ".json":
+	case ".yaml", ".yml":
 		return true
 	}
 	return false
 }
 
-// canonicalDocuments splits data as Helm splits a manifest and returns each
-// non-empty document as canonical JSON, so comments, key order and layout do
-// not matter. It fails on a document that does not parse.
+// canonicalDocuments decodes each non-empty document of data as the scanner's
+// YAML parser does and returns it as canonical JSON, so comments, key order and
+// layout do not matter. It fails on a document that does not decode or has no
+// JSON form.
 func canonicalDocuments(data []byte) ([]string, bool) {
 	var documents []string
-	for _, doc := range releaseutil.SplitManifests(string(data)) {
-		canonical, err := sigsyaml.YAMLToJSON([]byte(doc))
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var doc any
+		err := decoder.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return documents, true
+		}
 		if err != nil {
 			return nil, false
 		}
-		if s := string(canonical); s != "null" {
-			documents = append(documents, s)
+		if doc == nil {
+			continue
 		}
+		canonical, err := json.Marshal(doc)
+		if err != nil {
+			return nil, false
+		}
+		documents = append(documents, string(canonical))
 	}
-	return documents, true
 }
 
-// renderedDocuments returns the rendered documents as canonical JSON. A
-// document that does not parse cannot cover a file.
-func renderedDocuments(splits []splitManifest) map[string]struct{} {
-	rendered := make(map[string]struct{}, len(splits))
+// renderedDocuments indexes the splits holding each rendered document, as
+// canonical JSON. A split that does not decode cannot hold a file's document.
+func renderedDocuments(splits []splitManifest) map[string][]int {
+	rendered := make(map[string][]int, len(splits))
 	for i := range splits {
-		canonical, err := sigsyaml.YAMLToJSON(splits[i].content)
-		if err == nil {
-			rendered[string(canonical)] = struct{}{}
+		documents, ok := canonicalDocuments(splits[i].content)
+		if !ok {
+			continue
+		}
+		for _, doc := range documents {
+			rendered[doc] = append(rendered[doc], i)
 		}
 	}
 	return rendered
 }
 
-func allRendered(documents []string, rendered map[string]struct{}) bool {
+// renderedIn returns the splits holding documents, when each is rendered.
+func renderedIn(documents []string, rendered map[string][]int) ([]int, bool) {
+	var by []int
 	for _, doc := range documents {
-		if _, ok := rendered[doc]; !ok {
-			return false
+		splits, ok := rendered[doc]
+		if !ok {
+			return nil, false
 		}
+		by = append(by, splits...)
 	}
-	return true
+	return by, true
 }

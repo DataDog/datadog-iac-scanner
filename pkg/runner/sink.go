@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 
@@ -245,7 +246,7 @@ func (s *Service) sinkDocument(
 ) model.Document {
 	contextLogger := logger.FromContext(ctx)
 	document := documents.Docs[docIdx]
-	if unrendered != nil && testOnlyHook(document) {
+	if unrendered != nil && testOnlyHook(document, content) {
 		return nil
 	}
 
@@ -336,7 +337,7 @@ func (s *Service) sinkSharedParse(
 ) error {
 	diagnostics := sharedParseDiagnostics(shared.parseDiagnostics, filename)
 	for docIdx, sharedDoc := range shared.docs {
-		if unrendered != nil && testOnlyHook(sharedDoc) {
+		if unrendered != nil && testOnlyHook(sharedDoc, content) {
 			continue
 		}
 		docKey := s.documentKey(filename, shared.kind, docIdx)
@@ -378,9 +379,17 @@ func (s *Service) sinkSharedParse(
 	return nil
 }
 
+// controlAction matches a template action that can leave text out of a render.
+var controlAction = regexp.MustCompile(`\{\{-?\s*(if|else|with|range|end|block)\b`)
+
 // testOnlyHook reports a raw template document of a chart that failed to
 // render that a render would have left out: a hook run only by `helm test`.
-func testOnlyHook(document model.Document) bool {
+// In a template with conditions the annotation may not be rendered, so the
+// document is kept.
+func testOnlyHook(document model.Document, template []byte) bool {
+	if controlAction.Match(template) {
+		return false
+	}
 	metadata, _ := document["metadata"].(map[string]interface{})
 	annotations, _ := metadata["annotations"].(map[string]interface{})
 	value, ok := annotations[release.HookAnnotation].(string)
