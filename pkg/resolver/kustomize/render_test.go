@@ -1957,6 +1957,17 @@ func TestRenderHashedNameElsewhere(t *testing.T) {
 	if !reflect.DeepEqual(got, map[string]int{"a": -1, "b": 1}) {
 		t.Fatalf("documents by namespace: %v", got)
 	}
+	// A hash another kind asks for renders no name of this one.
+	files = map[string]string{"o/kustomization.yaml": "namespace: prod\nresources:\n  - cm.yaml\n", "o/cm.yaml": strings.Replace(cm, "kind: ConfigMap", "kind: Secret", 1) +
+		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings-2222222222\n  namespace: b\n"}
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range res.Documents {
+		if d.Kustomize.Kind == "ConfigMap" && d.SourceDocumentIndex != 1 {
+			t.Fatalf("a ConfigMap lost its document next to a hashed Secret: %d", d.SourceDocumentIndex)
+		}
+	}
 }
 
 // TestRenderGeneratorHashOption matches generator entries by exact name when
