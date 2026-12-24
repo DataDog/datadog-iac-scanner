@@ -1874,7 +1874,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	dir = writeTree(t, map[string]string{
 		"top/kustomization.yaml": "resources:\n  - ../o\nconfigMapGenerator:\n  - name: gen\n    behavior: merge\n    literals:\n      - C=d\n",
 		"o/kustomization.yaml": "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n" +
-			"secretGenerator:\n  - name: web\n    literals:\n      - A=b\n",
+			"secretGenerator:\n  - name: web\n    behavior: unspecified\n    literals:\n      - A=b\n",
 	})
 	r0 := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"), nil)
@@ -1890,7 +1890,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		entries[hashSuffix.ReplaceAllString(d.Kustomize.RenderedName, "")] = d.Kustomize.Generator.Name
 	}
 	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "", "web": "web"}) {
-		t.Fatalf("only entries of a kind nothing merges into answer apart: %v", entries)
+		t.Fatalf("only entries of a kind nothing merges into, whatever else their behavior, answer apart: %v", entries)
 	}
 	// A merge reaches an object by any name it had, one it declares too: the
 	// hashed name a neighbour declares tells nothing apart.

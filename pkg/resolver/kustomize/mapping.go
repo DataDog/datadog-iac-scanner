@@ -22,7 +22,6 @@ import (
 const (
 	originAnnotation = "config.kubernetes.io/origin"
 	namespaceKind    = "Namespace"
-	generatorCreate  = "create"
 	// The fields of an object that pick it, and the YAML tags of a null, a
 	// string and a merge key.
 	apiVersionField = "apiVersion"
@@ -453,10 +452,13 @@ func (g *generatorEntries) add(k *types.Kustomization) bool {
 		args := generatorArgs(k, genKind)
 		for i := range args {
 			a := &args[i]
-			if (a.Behavior != "" && a.Behavior != generatorCreate) || g.names[a.Name] {
+			// Kustomize creates under any behavior but merge and replace.
+			merges := types.NewGenerationBehavior(a.Behavior) == types.BehaviorMerge ||
+				types.NewGenerationBehavior(a.Behavior) == types.BehaviorReplace
+			if merges || g.names[a.Name] {
 				ok = false
 			}
-			if a.Behavior != "" && a.Behavior != generatorCreate {
+			if merges {
 				g.merging[kind] = true
 			}
 			g.names[a.Name] = true
