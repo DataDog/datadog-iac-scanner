@@ -694,12 +694,17 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 // the object of a generator's kind attr renders from file (see
 // provesObject). A merge also reaches an object by a name it declares it
 // had, which its rendered name does not tell: a document of the file that
-// declares a previous identity proves nothing apart from a merge.
+// declares a previous identity proves nothing apart from a merge. Only a
+// ConfigMap or a Secret, or an item of a collection, may be one: a previous
+// identity keeps the object's group and version, which a generator's core
+// kinds do not share with any other kind.
 func (r *Renderer) provesDocument(g *loadGraph, attr *model.KustomizeAttribution, file string, mode renameMode) bool {
 	gens := &g.facts.generators
 	prefix, suffix, _ := r.affixes(g, g.record(attr, file), mode, g.count(file))
 	return gens.provesObject(attr.Kind, file, attr.RenderedName, prefix, suffix) &&
-		(len(gens.merging[attr.Kind]) == 0 || !slices.ContainsFunc(r.sourceDocuments(file), func(d sourceDoc) bool { return d.previous }))
+		(len(gens.merging[attr.Kind]) == 0 || !slices.ContainsFunc(r.sourceDocuments(file), func(d sourceDoc) bool {
+			return d.previous && (generatorKinds[d.kind] || d.list)
+		}))
 }
 
 // attributeWriters records which fields the kustomizations above attr's source

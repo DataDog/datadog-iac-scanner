@@ -1930,6 +1930,20 @@ func TestRenderNoRenamingProof(t *testing.T) {
 			t.Errorf("%s/%s attributed to document %d past a merge by a previous name", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName, d.SourceDocumentIndex)
 		}
 	}
+	// A previous identity of another group and version is out of a merge's
+	// reach.
+	files["o/cm.yaml"] = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: dev-settings\n  namespace: a\n  annotations:\n" +
+		"    internal.config.kubernetes.io/previousNames: settings\n    internal.config.kubernetes.io/previousNamespaces: a\n" +
+		"    internal.config.kubernetes.io/previousKinds: Deployment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: a\n" +
+		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n"
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range res.Documents {
+		if d.Kustomize.RenderedName == "other" && d.SourceDocumentIndex != 2 {
+			t.Errorf("an independent ConfigMap lost its document next to a Deployment's previous identity: %d", d.SourceDocumentIndex)
+		}
+	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
 	}
