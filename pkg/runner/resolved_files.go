@@ -166,6 +166,9 @@ func (s *Service) resolvedFileMetadata(rfile *model.ResolvedHelm, documents *par
 	if kind == model.KindKUSTOMIZE {
 		file.SourceDocumentIndex = rfile.SourceDocumentIndex
 	}
+	if file.HelmAttribution != nil {
+		file.HelmAttribution.UnknownValues = rfile.UnknownValues
+	}
 	s.setRenderedSource(&file, rfile, kind, ownedRenderedContent, docIdx, isMinified, maxResolverDepth)
 	return file
 }

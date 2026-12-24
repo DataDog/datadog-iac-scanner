@@ -15,13 +15,17 @@ import (
 
 // helmFileMetadata is the file the runner stores for a rendered document.
 func helmFileMetadata(f *model.ResolvedHelm) *model.FileMetadata {
-	return &model.FileMetadata{
+	file := &model.FileMetadata{
 		Kind:              model.KindHELM,
 		FilePath:          f.FileName,
 		OriginalData:      string(f.OriginalData),
 		LinesOriginalData: utils.SplitLines(string(f.OriginalData)),
 		HelmAttribution:   model.NewHelmAttribution(string(f.Content), f.SourceMap),
 	}
+	if file.HelmAttribution != nil {
+		file.HelmAttribution.UnknownValues = f.UnknownValues
+	}
+	return file
 }
 
 // findingLine renders files and returns the line DetectLine reports for

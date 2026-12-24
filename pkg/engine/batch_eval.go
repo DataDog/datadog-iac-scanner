@@ -234,6 +234,8 @@ func (c *Inspector) evalQueryBatch(
 
 	perRuleDur := evalDuration / time.Duration(len(batch.queryIDs))
 	bindings := results[0].Bindings
+	// The rules of the batch evaluated again on the same documents share one evaluation.
+	reevaluated := map[string]rego.ResultSet{}
 	for k, qid := range batch.queryIDs {
 		raw, ok := bindings["r"+strconv.Itoa(k)]
 		if !ok {
@@ -260,8 +262,11 @@ func (c *Inspector) evalQueryBatch(
 			occurrences:             occurrences,
 			locator:                 locator,
 			repoPath:                c.repoPath,
+			unknown:                 payloads.unknown.forRule(&plans[qid]),
+			evalPayload:             batch.payload,
 		}
 		qCtx.findings.recordDuplicates = c.inventory != nil
+		qCtx.reevaluate = batchReevaluator(ctx, batch.prepared, reevaluated, "r"+strconv.Itoa(k))
 
 		singleRS := rego.ResultSet{{Bindings: rego.Vars{"result": raw}}}
 		vuls, moduleRaised, moduleSeverity, decErr := c.decodeBatchedQuerySafely(ctx, qCtx, singleRS, perRuleDur)
@@ -275,6 +280,25 @@ func (c *Inspector) evalQueryBatch(
 			err:                 decErr,
 			queryID:             qid,
 		}
+	}
+}
+
+// batchReevaluator evaluates the batch again, once per documents key for all
+// its rules, and returns the results of the rule bound to name.
+func batchReevaluator(ctx context.Context, prepared *rego.PreparedEvalQuery, reevaluated map[string]rego.ResultSet,
+	name string,
+) ruleReevaluator {
+	return func(key string, payload ast.Value) ([]interface{}, error) {
+		rs, ok := reevaluated[key]
+		if !ok {
+			var err error
+			rs, err = prepared.Eval(ctx, rego.EvalParsedInput(payload), rego.EvalVirtualCache(newIdentityVirtualCache()))
+			if err != nil {
+				return nil, err
+			}
+			reevaluated[key] = rs
+		}
+		return reevaluatedItems(rs, name)
 	}
 }
 

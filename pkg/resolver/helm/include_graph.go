@@ -244,7 +244,7 @@ func (r *templateRefs) walkCommand(cmd *parse.CommandNode, piped []*parse.Comman
 		return
 	}
 	switch ident.Ident {
-	case "include":
+	case includeFunc:
 		var name []string
 		if len(cmd.Args) > 1 {
 			name = stringsOf(cmd.Args[1], nil)
@@ -254,7 +254,7 @@ func (r *templateRefs) walkCommand(cmd *parse.CommandNode, piped []*parse.Comman
 			}
 		}
 		r.includes = append(r.includes, name)
-	case "tpl":
+	case tplFunc:
 		r.tpl = true
 		for _, arg := range cmd.Args[1:] {
 			if s, ok := arg.(*parse.StringNode); ok && strings.Contains(s.Text, "{{") {
