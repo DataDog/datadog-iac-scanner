@@ -3,6 +3,7 @@ package kustomize
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -13,8 +14,10 @@ import (
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"gopkg.in/yaml.v3"
 	"sigs.k8s.io/kustomize/api/resmap"
+	"sigs.k8s.io/kustomize/api/resource"
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/resid"
+	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
 // Kustomize records the file an object comes from in its origin annotation,
@@ -426,6 +429,9 @@ func (m *markers) missMergesOf(args []types.GeneratorArgs) {
 
 // locations are the markers the objects of a marked render carried, by each
 // object's final identity. An identity there that two objects share has none.
+// Each also keeps a digest of its object without the markers: a marker can
+// change which patch applies, so that two objects of the renders share an
+// identity but not their source; only the same object takes the markers.
 type locations struct {
 	marks *markers
 	ids   map[resid.ResId]location
@@ -433,11 +439,12 @@ type locations struct {
 
 type location struct {
 	found         found
+	sum           [sha256.Size]byte
 	known, shared bool
 }
 
 // newLocations reads the markers the objects of m, rendered with marks,
-// carried.
+// carried. It strips them from m, whose objects are not scanned.
 func newLocations(marks *markers, m resmap.ResMap) *locations {
 	l := &locations{marks: marks, ids: map[resid.ResId]location{}}
 	for _, rs := range m.Resources() {
@@ -447,20 +454,55 @@ func newLocations(marks *markers, m resmap.ResMap) *locations {
 			l.ids[id] = loc
 			continue
 		}
-		f, known := marks.take(rs.GetAnnotations())
-		l.ids[id] = location{found: f, known: known}
+		ann := rs.GetAnnotations()
+		f, known := marks.take(ann)
+		// A replacement may have copied markers elsewhere in the object.
+		marks.strip(rs.YNode())
+		content, ok := contentWithout(rs, ann)
+		l.ids[id] = location{found: f, known: known && ok, sum: sha256.Sum256(content)}
 	}
 	return l
 }
 
-// of returns the markers the object of identity id carried in the marked
-// render: none when it has no single object of that identity there.
-func (l *locations) of(id *resid.ResId) found {
+// strip removes every key under the registry's prefix from the mappings of n.
+func (m *markers) strip(n *kyaml.Node) {
+	if m == nil || n == nil {
+		return
+	}
+	if n.Kind == kyaml.MappingNode {
+		kept := n.Content[:0]
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if !strings.HasPrefix(n.Content[i].Value, m.reg.prefix) {
+				kept = append(kept, n.Content[i], n.Content[i+1])
+			}
+		}
+		n.Content = kept
+	}
+	for _, c := range n.Content {
+		m.strip(c)
+	}
+}
+
+// contentWithout sets the annotations of rs to ann less the origin
+// annotation, and returns the object as mapping writes it.
+func contentWithout(rs *resource.Resource, ann map[string]string) ([]byte, bool) {
+	delete(ann, originAnnotation)
+	if err := rs.SetAnnotations(ann); err != nil {
+		return nil, false
+	}
+	content, err := rs.AsYAML()
+	return content, err == nil
+}
+
+// of returns the markers the object of identity id and the given content
+// carried in the marked render: none when it has no single object of that
+// identity there, or that object is not the same once its markers are gone.
+func (l *locations) of(id *resid.ResId, content []byte) found {
 	if l == nil {
 		return found{}
 	}
 	loc, ok := l.ids[*id]
-	if !ok || loc.shared || !loc.known {
+	if !ok || loc.shared || !loc.known || loc.sum != sha256.Sum256(content) {
 		return found{}
 	}
 	return loc.found

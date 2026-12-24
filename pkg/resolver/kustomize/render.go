@@ -377,11 +377,16 @@ func (r *Renderer) Render(ctx context.Context, root string, plan *PlannedRoot) (
 // locate renders root again with markers and reads where its objects came
 // from; nil when that render does not complete. It only ever adds lines:
 // markers may change what Kustomize builds, so its objects are never scanned.
+// It has half of what is left of the root's budget, so a marked render that
+// runs out leaves the other half to map the render rules see.
 func (r *Renderer) locate(ctx, adapterCtx context.Context, root string, plan *PlannedRoot, plain *runOutcome,
 	deadline time.Time) *locations {
 	if plain.prepErr != nil || plain.err != nil || plan != nil && plan.Skip != "" {
 		return nil
 	}
+	deadline = time.Now().Add(time.Until(deadline) / 2)
+	adapterCtx, cancel := context.WithDeadline(adapterCtx, deadline)
+	defer cancel()
 	owner, _ := r.acquireRenderLock(ctx)
 	if owner == nil {
 		return nil

@@ -117,26 +117,8 @@ func render(t *testing.T, dir, root string) (*Result, error) {
 		checkDocumentCounts(t, r, res)
 		checkUniqueResourceIDs(t, res)
 		checkKustomizeObjectIndex(t, res)
-		checkSameAsUnmarked(t, dir, root, res)
 	}
 	return res, err
-}
-
-// checkSameAsUnmarked: markers never change what Kustomize renders. The
-// render holds the objects, names and content of the same render without
-// markers.
-func checkSameAsUnmarked(t *testing.T, dir, root string, res *Result) {
-	t.Helper()
-	plain, err := NewRenderer(vfs.Default(), dir, 5<<20).Render(context.Background(), filepath.Join(dir, root), &PlannedRoot{Skip: "off"})
-	require.NoError(t, err, "a marked render that succeeds succeeds without markers")
-	objects := func(docs []model.ResolvedHelm) []string {
-		var out []string
-		for _, d := range docs {
-			out = append(out, d.Kustomize.Kind+"/"+d.Kustomize.RenderedNamespace+"/"+d.Kustomize.RenderedName+"\n"+string(d.Content))
-		}
-		return out
-	}
-	require.ElementsMatch(t, objects(plain.Documents), objects(res.Documents), "markers changed the render")
 }
 
 func checkKustomizeObjectIndex(t *testing.T, res *Result) {
@@ -1485,10 +1467,10 @@ func TestRenderGeneratorTieMapsByMarker(t *testing.T) {
 	}
 }
 
-// TestRenderMarkersLeaveTheBuildAsIs: a marker changes nothing Kustomize
-// builds, or the render fails.
+// TestRenderMarkersLeaveTheBuildAsIs: where a marker changes what Kustomize
+// builds, rules still see the render without markers, and an object only
+// loses its line.
 func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
-	// Each render is checked against the render without markers (see render).
 	ok := func(t *testing.T, files map[string]string) *Result {
 		t.Helper()
 		res, err := render(t, writeTree(t, files), "o")
@@ -6237,4 +6219,33 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 // hashedFrom reports whether name is n and one hash segment.
 func hashedFrom(name, n string) bool {
 	return name != n && hashSuffix.ReplaceAllString(name, "") == n
+}
+
+// TestLocationsNeedTheSameObject: an object takes the markers of the object of
+// its identity in the marked render only when, without markers, both are the
+// same; a marker may change which patch applies to which object.
+func TestLocationsNeedTheSameObject(t *testing.T) {
+	deployment := func(replicas int) *resource.Resource {
+		rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]interface{}{"name": "a", "annotations": map[string]interface{}{originAnnotation: "path: a.yaml"}},
+			"spec":     map[string]interface{}{"replicas": replicas},
+		})
+		require.NoError(t, err)
+		return rs
+	}
+	rm := resmap.New()
+	require.NoError(t, rm.Append(deployment(1)))
+	l := newLocations(nil, rm)
+	id := deployment(1).CurId()
+	loc := l.ids[id]
+	loc.found = found{documents: []markerRef{{file: "a.yaml", index: 1}}}
+	l.ids[id] = loc
+
+	for replicas, want := range map[int]int{1: 1, 2: 0} {
+		rs := deployment(replicas)
+		content, ok := contentWithout(rs, rs.GetAnnotations())
+		require.True(t, ok)
+		require.Len(t, l.of(&id, content).documents, want, "replicas %d", replicas)
+	}
 }

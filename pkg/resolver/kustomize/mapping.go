@@ -445,19 +445,14 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	}
 	rootKust := g.rootKust
 	origin, _ := rs.GetOrigin()
-	ann := rs.GetAnnotations()
-	delete(ann, originAnnotation)
-	if err := rs.SetAnnotations(ann); err != nil {
-		return model.ResolvedHelm{}, false
-	}
-	content, err := rs.AsYAML()
-	if err != nil {
+	content, ok := contentWithout(rs, rs.GetAnnotations())
+	if !ok {
 		return model.ResolvedHelm{}, false
 	}
 	// The object comes from the render without markers; where it came from,
 	// from the same object of the marked render.
 	id := rs.CurId()
-	marks := res.located.of(&id)
+	marks := res.located.of(&id, content)
 	attr := &model.KustomizeAttribution{
 		RenderRoot:        res.Root,
 		Kind:              rs.GetKind(),
