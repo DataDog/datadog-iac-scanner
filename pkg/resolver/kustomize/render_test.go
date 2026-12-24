@@ -2002,6 +2002,27 @@ func TestRenderHashedNameElsewhere(t *testing.T) {
 			}
 		}
 	}
+	// A previous kind can make Kustomize skip the prefix: a/dev-cache renders
+	// as b/cache-<hash> does.
+	files = map[string]string{"o/kustomization.yaml": "namePrefix: dev-\nresources:\n  - cm.yaml\n",
+		"o/cm.yaml": strings.Replace(strings.Replace(cm, "name: cfg", "name: dev-cache", 1), "  annotations:\n",
+			"  annotations:\n    internal.config.kubernetes.io/previousNames: dev-cache\n"+
+				"    internal.config.kubernetes.io/previousKinds: Namespace\n    internal.config.kubernetes.io/previousNamespaces: a\n", 1)}
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	files["o/cm.yaml"] += "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " +
+		strings.TrimPrefix(res.Documents[0].Kustomize.RenderedName, "dev-") + "\n  namespace: b\n"
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	got = map[string]int{}
+	for _, d := range res.Documents {
+		got[d.Kustomize.RenderedNamespace] = d.SourceDocumentIndex
+	}
+	if !reflect.DeepEqual(got, map[string]int{"a": -1, "b": 1}) {
+		t.Fatalf("documents by namespace under a previous kind: %v", got)
+	}
 }
 
 // TestRenderGeneratorHashOption matches generator entries by exact name when

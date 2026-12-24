@@ -51,9 +51,12 @@ func (r *Renderer) sourceTarget(rs *resource.Resource, chain []string, attr *mod
 // previousIdentityAnnotations are the annotations Kustomize reads an object's
 // previous identities from, which it resolves references under.
 var previousIdentityAnnotations = []string{
-	konfig.ConfigAnnoDomain + "/previousNames", konfig.ConfigAnnoDomain + "/previousNamespaces",
-	konfig.ConfigAnnoDomain + "/previousKinds",
+	konfig.ConfigAnnoDomain + "/previousNames", konfig.ConfigAnnoDomain + "/previousNamespaces", previousKindsAnnotation,
 }
+
+// previousKindsAnnotation declares an object's previous kinds, which can make
+// Kustomize skip its name affixes.
+const previousKindsAnnotation = konfig.ConfigAnnoDomain + "/previousKinds"
 
 // needsHashAnnotation makes Kustomize hash the name of the object that
 // carries it with the value enabled, as a generator's are.
@@ -67,6 +70,14 @@ const (
 // annotation of Kustomize's domain, such as Helm's generated marker, does not.
 func declaresPreviousIdentity(doc *yaml.Node) bool {
 	return annotates(doc, func(key, _ string) bool { return slices.Contains(previousIdentityAnnotations, key) })
+}
+
+// declaresPreviousKind reports whether a document, or an item of a collection
+// Kustomize flattens, declares a previous kind other than kind.
+func declaresPreviousKind(doc *yaml.Node, kind string) bool {
+	return annotates(doc, func(key, value string) bool {
+		return key == previousKindsAnnotation && slices.ContainsFunc(strings.Split(value, ","), func(k string) bool { return k != kind })
+	})
 }
 
 // declaresHash reports whether a document, or an item of a collection
