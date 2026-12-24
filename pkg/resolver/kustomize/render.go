@@ -129,6 +129,11 @@ type Result struct {
 	graphSteps int
 	// inflated are the manifests of the charts the render inflated.
 	inflated map[string][]byte
+	// located is what the objects of the marked render carried, and marks
+	// the markers it stamped (see markers); located is nil when it did not
+	// complete.
+	marks   *markers
+	located *locations
 }
 
 // UnmappedObject is a rendered object not mapped to its source, by why: one
@@ -168,6 +173,8 @@ type Renderer struct {
 	docs             map[string][]sourceDoc
 	nodes            map[string][]*yaml.Node
 	timeout          time.Duration
+	// stamps are the markers its renders share.
+	stamps *stampRegistry
 	// mapHook, set only by tests, runs before each rendered object is
 	// mapped, with its rendered name: it stands in for a panic in mapping
 	// that no known input causes.
@@ -199,6 +206,7 @@ func NewRenderer(fsys vfs.FS, confine string, maxFileBytes int64) *Renderer {
 		docs:     map[string][]sourceDoc{},
 		nodes:    map[string][]*yaml.Node{},
 		timeout:  rootTimeout,
+		stamps:   newStampRegistry(),
 	}
 }
 
@@ -313,6 +321,10 @@ func (r *Renderer) prepareAndRun(ctx context.Context, a *adapter, root string, d
 	if !ok {
 		return runOutcome{prepErr: &RenderError{Reason: ReasonValidation}}
 	}
+	if a.marks == nil {
+		// Planned here, under the render's watchdog: planning reads the tree.
+		a.marks = newMarkers(r.stamps, r.planAlone(ctx, abs, deadline))
+	}
 	kustFile, err := r.prepareRoot(a, abs, deadline)
 	if err != nil {
 		return runOutcome{prepErr: err}
@@ -326,15 +338,17 @@ func (r *Renderer) prepareAndRun(ctx context.Context, a *adapter, root string, d
 	return out
 }
 
-// Render renders the kustomization directory root. closure carries the plan's
-// verified per-directory affixes; nil falls back to deriving them from the
-// render graph. One remaining-budget deadline covers preparation, execution
-// and mapping: a root started near the phase deadline gets only what is left
-// of it, and scan cancellation aborts the render.
-func (r *Renderer) Render(ctx context.Context, root string, closure map[string]Affixes) (*Result, error) {
+// Render renders the kustomization directory root. plan is the root as the
+// planner planned it with its siblings; nil plans it alone. A root the plan
+// skips renders unstamped: no object is mapped to a document. One
+// remaining-budget deadline covers preparation, execution and mapping: a
+// root started near the phase deadline gets only what is left of it, and scan
+// cancellation aborts the render.
+func (r *Renderer) Render(ctx context.Context, root string, plan *PlannedRoot) (*Result, error) {
 	if ctx.Err() != nil {
 		return nil, &RenderError{Reason: ReasonTimeout}
 	}
+
 	owner, phase := r.acquireRenderLock(ctx)
 	if owner == nil {
 		return nil, &RenderError{Reason: ReasonTimeout}
@@ -351,12 +365,86 @@ func (r *Renderer) Render(ctx context.Context, root string, closure map[string]A
 	// was abandoned starts no more charts; the render's other checks keep ctx.
 	adapterCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: adapterCtx}
+	// What rules see is what Kustomize renders from the repository's files.
+	a := r.newAdapter(adapterCtx, newMarkers(r.stamps, nil))
 	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
 	if err != nil {
 		return nil, err
 	}
-	return r.completeRender(ctx, a, &out, closure, deadline)
+	return r.completeRender(ctx, a, &out, r.locate(ctx, adapterCtx, root, plan, &out, deadline), deadline)
+}
+
+// locate renders root again with markers and reads where its objects came
+// from; nil when that render does not complete. It only ever adds lines:
+// markers may change what Kustomize builds, so its objects are never scanned.
+// It has half of what is left of the root's budget, waiting for the lock and
+// reading the markers included, so the other half maps the render rules see.
+// Running out is no render timeout: the run, which cannot be canceled, keeps
+// the lock until it returns and later roots wait for it, so the renderer
+// keeps rendering. Its reads fail once its context ends, so it returns soon.
+func (r *Renderer) locate(ctx, adapterCtx context.Context, root string, plan *PlannedRoot, plain *runOutcome,
+	deadline time.Time) *locations {
+	if plain.prepErr != nil || plain.err != nil || plan != nil && plan.Skip != "" || r.isDead() {
+		return nil
+	}
+	deadline = time.Now().Add(time.Until(deadline) / 2)
+	adapterCtx, cancel := context.WithDeadline(adapterCtx, deadline)
+	defer cancel()
+	owner := runLock.acquire(ctx, deadline)
+	if owner == nil {
+		return nil
+	}
+	var marks *markers
+	if plan != nil {
+		marks = newMarkers(r.stamps, plan)
+	}
+	a := r.newAdapter(adapterCtx, marks)
+	// Reading the markers is watched with the run: an object near the
+	// deadline never takes from the time left to map.
+	done := make(chan *locations, 1)
+	go func() {
+		out := r.prepareAndRun(ctx, a, root, deadline)
+		runLock.release(owner)
+		if out.prepErr != nil || out.err != nil || a.marks.off {
+			done <- nil
+			return
+		}
+		done <- newLocations(a.marks, out.m, deadline)
+	}()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case located := <-done:
+		return located
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		runLock.abandon(owner)
+		r.kill()
+		return nil
+	}
+}
+
+func (r *Renderer) isDead() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dead
+}
+
+func (r *Renderer) newAdapter(ctx context.Context, marks *markers) *adapter {
+	return &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: ctx, marks: marks}
+}
+
+// planAlone plans root alone, for a render that was not planned with its
+// siblings; nil when the plan ends early.
+func (r *Renderer) planAlone(ctx context.Context, root string, deadline time.Time) *PlannedRoot {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	roots, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
+	if err != nil || len(roots) != 1 {
+		return nil
+	}
+	return &roots[0]
 }
 
 func (r *Renderer) acquireRenderLock(ctx context.Context) (*lockOwner, time.Time) {
@@ -413,7 +501,7 @@ func (r *Renderer) completeRender(
 	ctx context.Context,
 	a *adapter,
 	out *runOutcome,
-	closure map[string]Affixes,
+	located *locations,
 	deadline time.Time,
 ) (*Result, error) {
 	if out.prepErr != nil {
@@ -434,11 +522,15 @@ func (r *Renderer) completeRender(
 		}
 		return nil, &RenderError{Reason: reason, Detail: redactedDetail(out.err)}
 	}
-	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual}
+	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual,
+		marks: a.marks, located: located}
+	if located != nil {
+		res.marks = located.marks
+	}
 	mapStart := time.Now()
 	// The documents decoded for the objects of one render are not kept for the next.
 	defer r.dropNodes()
-	if err := r.mapRecovered(ctx, res, out.m, out.kustFile, closure, deadline); err != nil {
+	if err := r.mapRecovered(ctx, res, out.m, out.kustFile, deadline); err != nil {
 		// Abandon the result so its files fall back to the raw scan; past the
 		// phase deadline or once the scan is canceled, stop rendering.
 		if isTimeout(err) {
@@ -456,13 +548,13 @@ func (r *Renderer) completeRender(
 // map, JSON patch decoding and kyaml. The render lock is already released, and
 // every cache mapping fills is written whole or not at all.
 func (r *Renderer) mapRecovered(ctx context.Context, res *Result, m resmap.ResMap, rootKust string,
-	closure map[string]Affixes, deadline time.Time) (err error) {
+	deadline time.Time) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = &RenderError{Reason: ReasonPanic, Detail: panicDetail(p), Stack: debug.Stack()}
 		}
 	}()
-	return r.mapResources(ctx, res, m, rootKust, closure, deadline)
+	return r.mapResources(ctx, res, m, rootKust, deadline)
 }
 
 func (r *Renderer) recordDeadlineTimeout(ctx context.Context, err error) {
@@ -533,6 +625,9 @@ func (r *Renderer) prepareRoot(a *adapter, root string, deadline time.Time) (str
 	cp := withOriginAnnotations(content)
 	if cp == nil {
 		return "", &RenderError{Reason: ReasonValidation}
+	}
+	if k, ok := a.cache.kustomization(kustFile); ok {
+		cp = a.marks.stampGenerators(kustFile, k, cp)
 	}
 	a.rootKust, a.rootCopy = kustFile, cp
 	return kustFile, nil

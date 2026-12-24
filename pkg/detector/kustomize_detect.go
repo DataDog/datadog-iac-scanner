@@ -499,13 +499,24 @@ func generatorSourceLine(ctx context.Context, file *model.FileMetadata, cache *s
 		return 1, ""
 	}
 
-	matchLine, matched := uniqueGeneratorNameLine(ctx, cache, entries, attribution.Generator.Name)
+	matchLine, matched := generatorNameLine(ctx, cache, entries, attribution.Generator)
 	lines := file.Lines()
 	if !matched || matchLine < 1 || matchLine > len(lines) ||
 		!safeGeneratorNameLine(lines[matchLine-1], attribution.Generator.Name) {
 		return 1, ""
 	}
 	return matchLine, lines[matchLine-1]
+}
+
+// generatorNameLine returns the line of the name of the entry that made an
+// object: the entry at its recorded position, else the only one of its name.
+func generatorNameLine(ctx context.Context, cache *sourceDocumentCache, entries *yaml.Node,
+	gen *model.KustomizeGenerator) (int, bool) {
+	if gen.Entry < 1 || gen.Entry > len(entries.Content) {
+		return uniqueGeneratorNameLine(ctx, cache, entries, gen.Name)
+	}
+	node, line, err := cache.writtenMappingChild(ctx, entries.Content[gen.Entry-1], "name")
+	return line, err == nil && node != nil && node.Kind == yaml.ScalarNode && node.Value == gen.Name
 }
 
 func uniqueGeneratorNameLine(ctx context.Context, cache *sourceDocumentCache, entries *yaml.Node, name string) (int, bool) {

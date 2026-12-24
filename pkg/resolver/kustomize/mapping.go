@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,16 +79,16 @@ func holdsList(docs []sourceDoc) bool {
 // with a render error when a resource cannot be serialized: the whole root
 // then falls back to the raw scan rather than losing that resource.
 func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMap, rootKust string,
-	closure map[string]Affixes, rootDeadline time.Time) error {
+	rootDeadline time.Time) error {
 	expired := func() bool {
 		return ctx.Err() != nil || time.Now().After(rootDeadline) || time.Now().After(r.deadline)
 	}
 	if expired() {
 		return &RenderError{Reason: ReasonTimeout}
 	}
-	mode, ambiguous, renamed := r.renameMode(res.Reads, res.LoadedDirs)
-	g := r.loadGraph(ctx, res.Root, rootKust, closure)
-	g.ambiguousGenerators = ambiguous
+	mode, merges, renamed := r.renameMode(res.Reads, res.LoadedDirs)
+	g := r.loadGraph(res.Root, rootKust)
+	g.generatorMerges = merges
 	g.loadedDirs = res.LoadedDirs
 	// Counted once mapping is done, every walk the graph took included.
 	defer func() { res.graphSteps += g.steps }()
@@ -96,7 +97,7 @@ func (r *Renderer) mapResources(ctx context.Context, res *Result, m resmap.ResMa
 	if len(renamed) > 0 {
 		renderMode = renameAny
 	}
-	renames, err := r.renderRenames(g, res, generatedMode(renderMode, ambiguous, true, ""), expired)
+	renames, err := r.renderRenames(g, res, generatedMode(renderMode, merges, true, ""), expired)
 	if err != nil {
 		return err
 	}
@@ -194,7 +195,7 @@ func rejectCollisions(res *Result) {
 			// An entry makes any number of objects: they share what they answer at.
 			continue
 		case a.Generator != nil && a.Generator.Name != "":
-			k.generator = a.Generator.Kind + "/" + a.Generator.Name
+			k.generator = a.Generator.Kind + "/" + a.Generator.Name + "#" + strconv.Itoa(a.Generator.Entry)
 		case d.SourceDocumentIndex < 0:
 			continue
 		}
@@ -209,7 +210,7 @@ func rejectCollisions(res *Result) {
 			d.SourceDocumentIndex = -1
 			d.Kustomize.SourceName, d.Kustomize.SourceNamespace = "", ""
 			if d.Kustomize.Generator != nil {
-				d.Kustomize.Generator.Name = ""
+				d.Kustomize.Generator.Name, d.Kustomize.Generator.Entry = "", 0
 			}
 			res.unmapped(UnmappedSharedDocument, sharedKind(d), d.FileName)
 		}
@@ -279,16 +280,15 @@ var affixSkipped = map[string]bool{"CustomResourceDefinition": true, "APIService
 // fields for renameAffix (components excluded: they apply affixes to their
 // parent's objects). Reads are symlink-resolved: a kustomization is known by
 // its decoded entry whatever the target file is named, and one named as a
-// kustomization without an entry is unproven. ambiguous reports generator
-// entries that are not unambiguous (generatorEntries), which leaves no mode
+// kustomization without an entry is unproven. merges reports a generator
+// entry that merges into or replaces another object, which leaves no mode
 // for what generators make or merge into (see generatedMode). A transformer
 // configuration that renames only objects of the kinds its field specs name
 // leaves mode to the others: renamed holds those kinds, which renameAny
 // applies to (see kindMode).
-func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (mode renameMode, ambiguous bool,
+func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (mode renameMode, merges bool,
 	renamed map[string]bool) {
 	mode = renameNone
-	var gens generatorEntries
 	for _, p := range reads {
 		r.cache.mu.Lock()
 		_, decoded := r.cache.kusts[p]
@@ -297,21 +297,19 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 			continue
 		}
 		k, ok := r.Kustomization(p)
-		if ok && !gens.add(k) {
-			ambiguous = true
-		}
 		if !ok {
 			return renameAny, true, nil
 		}
+		merges = merges || generatorMerges(k)
 		dirs := kustomizationDirs(p, loadedDirs)
 		m := r.kustomizationMode(dirs, k, nil)
 		if m == renameAny {
 			kinds, ok := r.configurationRenames(dirs, k)
 			if !ok || kinds[""] {
-				return renameAny, ambiguous, nil
+				return renameAny, true, nil
 			}
 			if m = r.kustomizationMode(dirs, k, map[string]bool{configurationsField: true}); m == renameAny {
-				return renameAny, ambiguous, nil
+				return renameAny, true, nil
 			}
 			if renamed == nil {
 				renamed = map[string]bool{}
@@ -322,7 +320,7 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 		}
 		mode = min(mode, m)
 	}
-	return mode, ambiguous, renamed
+	return mode, merges, renamed
 }
 
 // kustomizationMode is how far k, loaded from dirs, can rename, the fields of
@@ -357,42 +355,25 @@ func kindMode(mode renameMode, renamed map[string]bool, kind string) renameMode 
 var generatorKinds = map[string]bool{"ConfigMap": true, "Secret": true}
 
 // generatedMode is how far the render may rename an object of kind, generated
-// or not: renameAny for one a generator may make or merge into when the
-// generator entries are ambiguous, else mode.
-func generatedMode(mode renameMode, ambiguous, generated bool, kind string) renameMode {
-	if ambiguous && (generated || generatorKinds[kind]) {
+// or not: renameAny for one a generator may make or merge into when an entry
+// merges or replaces, else mode.
+func generatedMode(mode renameMode, merges, generated bool, kind string) renameMode {
+	if merges && (generated || generatorKinds[kind]) {
 		return renameAny
 	}
 	return mode
 }
 
-// generatorEntries proves generated names unambiguous across the graph: every
-// entry creates (merge and replace keep the base origin under another
-// kustomization's options), and no entry name repeats, in any namespace or
-// level. Entries may hash differently: each is matched by its own hashing.
-type generatorEntries struct {
-	names map[string]bool
-}
-
-func (g *generatorEntries) add(k *types.Kustomization) bool {
-	if g.names == nil {
-		g.names = map[string]bool{}
-	}
-	var args []types.GeneratorArgs
-	for i := range k.ConfigMapGenerator {
-		args = append(args, k.ConfigMapGenerator[i].GeneratorArgs)
-	}
-	for i := range k.SecretGenerator {
-		args = append(args, k.SecretGenerator[i].GeneratorArgs)
-	}
-	for i := range args {
-		a := &args[i]
-		if (a.Behavior != "" && a.Behavior != generatorCreate) || g.names[a.Name] {
-			return false
+// generatorMerges reports whether an entry of k merges into or replaces
+// another object: what it writes is followed by no writer.
+func generatorMerges(k *types.Kustomization) bool {
+	for _, genKind := range []string{configMapGeneratorID, secretGeneratorID} {
+		args := generatorArgs(k, genKind)
+		if slices.ContainsFunc(args, func(a types.GeneratorArgs) bool { return mayMerge(&a) }) {
+			return true
 		}
-		g.names[a.Name] = true
 	}
-	return true
+	return false
 }
 
 // identitySafe are the kustomization fields that cannot change an object's
@@ -464,15 +445,14 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	}
 	rootKust := g.rootKust
 	origin, _ := rs.GetOrigin()
-	ann := rs.GetAnnotations()
-	delete(ann, originAnnotation)
-	if err := rs.SetAnnotations(ann); err != nil {
+	content, ok := contentWithout(rs, rs.GetAnnotations())
+	if !ok {
 		return model.ResolvedHelm{}, false
 	}
-	content, err := rs.AsYAML()
-	if err != nil {
-		return model.ResolvedHelm{}, false
-	}
+	// The object comes from the render without markers; where it came from,
+	// from the same object of the marked render.
+	id := rs.CurId()
+	marks := res.located.of(&id, content)
 	attr := &model.KustomizeAttribution{
 		RenderRoot:        res.Root,
 		Kind:              rs.GetKind(),
@@ -484,9 +464,8 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if mode == renameAffix && attr.Kind == namespaceKind {
 		mode = renameAny
 	}
-	mode = generatedMode(mode, g.ambiguousGenerators, origin != nil && origin.ConfiguredIn != "", attr.Kind)
-
-	r.attributeSource(res, origin, attr, &doc, g, mode)
+	mode = generatedMode(mode, g.generatorMerges, origin != nil && origin.ConfiguredIn != "", attr.Kind)
+	r.attributeSource(res, origin, attr, &doc, g, marks)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), r.readFile(doc.FileName))
 	}
@@ -502,21 +481,21 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 // generating kustomization entry, its source document, or the root
 // kustomization when the origin is unusable.
 func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *model.KustomizeAttribution,
-	doc *model.ResolvedHelm, g *loadGraph, mode renameMode) {
+	doc *model.ResolvedHelm, g *loadGraph, marks found) {
 	rootKust := g.rootKust
 	switch {
 	case origin != nil && origin.ConfiguredIn != "":
 		configuredPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.ConfiguredIn)))
 		doc.FileName = r.canonical(configuredPath)
 		attr.SourcePaths = []string{configuredPath, doc.FileName}
-		// Built-in generators record only their kind in the origin: the
-		// namespace comes from the matched entry.
-		entry := r.matchGenerator(attr, g, doc.FileName, origin.ConfiguredBy.Kind, mode)
+		// Built-in generators record only their kind in the origin: the entry,
+		// and its namespace, come from its marker.
+		entry, at := r.markedEntry(res, marks, doc.FileName, origin.ConfiguredBy.Kind)
 		if entry == nil {
 			res.unmapped(UnmappedNoEntry, generatorKind(origin.ConfiguredBy.Kind), r.readFile(doc.FileName))
 			entry = &types.GeneratorArgs{}
 		}
-		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
+		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name, Entry: at + 1}
 		attr.SourceName, attr.SourceNamespace = entry.Name, entry.Namespace
 	case origin != nil && origin.Path != "" && origin.Repo == "":
 		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
@@ -534,10 +513,10 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 			return
 		}
 		attr.SourcePaths = []string{originPath, doc.FileName}
-		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
-		doc.SourceDocumentIndex = idx
-		if idx >= 0 {
-			attr.SourceName, attr.SourceNamespace = src.name, src.namespace
+		idx := marks.document(doc.FileName, res.marks.mergesUnseen() && generatorKinds[attr.Kind])
+		if docs := r.sourceDocuments(doc.FileName); idx >= 0 && idx < len(docs) {
+			doc.SourceDocumentIndex = idx
+			attr.SourceName, attr.SourceNamespace = docs[idx].name, docs[idx].namespace
 		}
 	default:
 		res.unmapped(UnmappedNoOrigin, "", "")
@@ -850,65 +829,20 @@ func generatorsHash(k *types.Kustomization) bool {
 	return false
 }
 
-// matchGenerator returns the generator entry of genKind in file attr renders.
-func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph, file, genKind string,
-	mode renameMode) *types.GeneratorArgs {
-	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
-	if !ok {
-		return nil
+// markedEntry returns the generator entry of genKind in file that made the
+// object marks were read from (see found.generator), unless an entry that may
+// merge into it went unstamped, and at, its position in that field.
+func (r *Renderer) markedEntry(res *Result, marks found, file, genKind string) (entry *types.GeneratorArgs, at int) {
+	k, ok := r.Kustomization(file)
+	i := marks.generator(file, genKind)
+	if !ok || i < 0 || res.marks.mergesUnseen() {
+		return nil, -1
 	}
-	return r.generatorName(file, genKind, attr.RenderedName, prefix, suffix)
-}
-
-// matchDocument returns the document of file attr renders: by exact identity
-// when renaming is absent, by affixes alone when only they rename.
-func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph, file string, mode renameMode) (int, sourceDoc) {
-	docs := r.sourceDocuments(file)
-	if holdsList(docs) {
-		return -1, sourceDoc{}
+	args := generatorArgs(k, genKind)
+	if i >= len(args) {
+		return nil, -1
 	}
-	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
-	switch {
-	case mode == renameNone:
-		return exactDocument(docs, attr.Kind, attr.RenderedName, attr.RenderedNamespace)
-	case ok && (prefix+suffix == "" || !affixSkipped[attr.Kind]):
-		return affixDocument(docs, attr.Kind, attr.RenderedName, prefix, suffix)
-	}
-	return -1, sourceDoc{}
-}
-
-// planClosure plans root alone, for a render that was not planned with its
-// siblings: the affixes then come from the same walk as in a scan. A plan that
-// ends early has no closure, so the attribution fails closed to file level.
-func (r *Renderer) planClosure(ctx context.Context, root string) map[string]Affixes {
-	roots, err := Plan(ctx, []string{root}, nil, r.BoundedRead(), r.Canonical)
-	if err != nil {
-		return nil
-	}
-	for _, planned := range roots {
-		return planned.Closure
-	}
-	return nil
-}
-
-// affixes returns the name prefix and suffix the kustomizations of chain add,
-// outermost first, and whether they alone explain a rendered name under mode.
-// With affixes, file must be reached by a single chain: two overlays sharing a
-// base apply different transformations, and one chain explains neither.
-func (r *Renderer) affixes(g *loadGraph, chain []string, mode renameMode, paths int) (prefix, suffix string, ok bool) {
-	switch {
-	case mode == renameNone:
-		return "", "", true
-	case mode == renameAny || chain == nil || paths != 1:
-		return "", "", false
-	}
-	// The plan accumulated these along its walk of the same graph. A
-	// directory it did not verify, or reached through several chains, has no
-	// single value: the attribution fails closed.
-	if a, planned := g.closure[filepath.Dir(chain[len(chain)-1])]; planned && !a.MultiChain {
-		return a.Prefix, a.Suffix, true
-	}
-	return "", "", false
+	return &args[i], i
 }
 
 // entries returns what k loads: resources, components and legacy bases.
@@ -924,56 +858,6 @@ func (r *Renderer) canonical(p string) string {
 		return abs
 	}
 	return p
-}
-
-// affixDocument returns the only document of kind in docs, across every
-// namespace, whose name between prefix and suffix gives the rendered name;
-// none or several are a mapping failure.
-func affixDocument(docs []sourceDoc, kind, name, prefix, suffix string) (int, sourceDoc) {
-	found := -1
-	for i, d := range docs {
-		if d.kind != kind || prefix+d.name+suffix != name {
-			continue
-		}
-		if found >= 0 {
-			return -1, sourceDoc{}
-		}
-		found = i
-	}
-	if found < 0 {
-		return -1, sourceDoc{}
-	}
-	return found, docs[found]
-}
-
-// exactDocument returns the document of kind named name, the one in namespace
-// when several are; any other tie is a mapping failure.
-func exactDocument(docs []sourceDoc, kind, name, namespace string) (int, sourceDoc) {
-	exact, ambiguous := -1, false
-	for i, d := range docs {
-		if d.kind == kind && d.name == name {
-			exact, ambiguous = pickExact(docs, exact, i, ambiguous, namespace)
-		}
-	}
-	if exact < 0 || ambiguous {
-		return -1, sourceDoc{}
-	}
-	return exact, docs[exact]
-}
-
-// pickExact folds document i, an exact name match, into the current one:
-// the document in the rendered namespace wins, any other tie is ambiguous.
-func pickExact(docs []sourceDoc, exact, i int, ambiguous bool, namespace string) (int, bool) {
-	inNs := docs[i].namespace == namespace
-	switch {
-	case exact < 0:
-		return i, false
-	case inNs && docs[exact].namespace != namespace:
-		return i, false
-	case inNs == (docs[exact].namespace == namespace):
-		return exact, true
-	}
-	return exact, ambiguous
 }
 
 // isCollection reports whether the document is a collection Kustomize
@@ -1090,15 +974,6 @@ func decodeSource(content []byte) (nodes []*yaml.Node, failed bool) {
 	}
 }
 
-// generatedAs reports whether name is the output of generator entry name n:
-// n itself with the hash disabled, else n and one hash segment.
-func generatedAs(name, n string, hashOff bool) bool {
-	if hashOff {
-		return name == n
-	}
-	return name != n && hashSuffix.ReplaceAllString(name, "") == n
-}
-
 // generatorArgs returns the ConfigMap and Secret generators of genKind
 // declared in k.
 func generatorArgs(k *types.Kustomization, genKind string) []types.GeneratorArgs {
@@ -1137,28 +1012,4 @@ func generatorHashDisabled(k *types.Kustomization, arg *types.GeneratorArgs) boo
 	disabled := k.GeneratorOptions != nil && k.GeneratorOptions.DisableNameSuffixHash ||
 		arg.Options != nil && arg.Options.DisableNameSuffixHash
 	return disabled && generatorAnnotation(k, arg, needsHashAnnotation) != hashEnabled
-}
-
-// generatorName returns the only generator entry of genKind
-// (ConfigMapGenerator or SecretGenerator) in the kustomization at path whose
-// name between prefix and suffix, with its hash unless disabled, is the
-// rendered name; none or several return nil.
-func (r *Renderer) generatorName(path, genKind, rendered, prefix, suffix string) *types.GeneratorArgs {
-	k, ok := r.Kustomization(path)
-	if !ok {
-		return nil
-	}
-	args := generatorArgs(k, genKind)
-	var best *types.GeneratorArgs
-	for i := range args {
-		n := args[i].Name
-		switch {
-		case n == "" || !generatedAs(rendered, prefix+n+suffix, generatorHashDisabled(k, &args[i])):
-		case best != nil:
-			return nil
-		default:
-			best = &args[i]
-		}
-	}
-	return best
 }

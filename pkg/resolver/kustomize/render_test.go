@@ -111,6 +111,9 @@ func render(t *testing.T, dir, root string) (*Result, error) {
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err := r.Render(context.Background(), filepath.Join(dir, root), nil)
 	if err == nil {
+		for _, d := range res.Documents {
+			require.NotContains(t, string(d.Content), markerTag, "rules never see a marker")
+		}
 		checkDocumentCounts(t, r, res)
 		checkUniqueResourceIDs(t, res)
 		checkKustomizeObjectIndex(t, res)
@@ -612,7 +615,7 @@ func TestRenderMappingRootDeadline(t *testing.T) {
 	if !r.dead || !r.SafetyNetTripped() {
 		t.Fatalf("mapping timeout did not kill the renderer and trip the safety net: dead=%t tripped=%t", r.dead, r.SafetyNetTripped())
 	}
-	if r.mapResources(context.Background(), &Result{}, rm, "", nil, time.Now().Add(-time.Second)) == nil {
+	if r.mapResources(context.Background(), &Result{}, rm, "", time.Now().Add(-time.Second)) == nil {
 		t.Fatal("mapping past the root deadline must fail the root")
 	}
 }
@@ -633,7 +636,7 @@ func TestRenderMappingLastResourceDeadline(t *testing.T) {
 	if err := rm.Append(rs); err != nil {
 		t.Fatal(err)
 	}
-	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", nil, time.Now().Add(100*time.Millisecond)) == nil {
+	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", time.Now().Add(100*time.Millisecond)) == nil {
 		t.Fatal("a root whose deadline passed while mapping must fail")
 	}
 }
@@ -660,7 +663,7 @@ func TestRenderMappingDeadlineMidWork(t *testing.T) {
 	if err := rm.Append(rs); err != nil {
 		t.Fatal(err)
 	}
-	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", nil, time.Now().Add(100*time.Millisecond)) == nil {
+	if r.mapResources(context.Background(), &Result{Root: dir}, rm, "", time.Now().Add(100*time.Millisecond)) == nil {
 	}
 }
 
@@ -790,7 +793,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
 	}
-	if r.mapResources(context.Background(), &Result{}, rm, "", nil, time.Now().Add(time.Hour)) == nil {
+	if r.mapResources(context.Background(), &Result{}, rm, "", time.Now().Add(time.Hour)) == nil {
 		t.Fatal("mapping past the phase deadline must fail the root")
 	}
 	if !r.dead || !r.SafetyNetTripped() {
@@ -1197,10 +1200,9 @@ func TestRenderMappingPanicFailsRoot(t *testing.T) {
 	require.Equal(t, 0, res.MappingFailures)
 }
 
-// TestRenderLoadGraphUnprovenStaysLocal keeps a proven paths count when an
-// unrelated kustomization is unproven: the root's own generator maps under its
-// prefix though a child kustomization is linked from another directory, whose
-// resources do not.
+// TestRenderLoadGraphUnprovenStaysLocal maps through a child kustomization
+// linked from another directory: its marker names the file Kustomize read,
+// which is the file its origin names.
 func TestRenderLoadGraphUnprovenStaysLocal(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"o/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../c\n" +
@@ -1219,15 +1221,15 @@ func TestRenderLoadGraphUnprovenStaysLocal(t *testing.T) {
 	for _, d := range res.Documents {
 		got[d.Kustomize.Kind] = d.SourceDocumentIndex >= 0 || d.Kustomize.Generator != nil && d.Kustomize.Generator.Name == "gen"
 	}
-	if len(got) != 2 || !got["ConfigMap"] || got["Service"] || res.MappingFailures != 1 {
+	if len(got) != 2 || !got["ConfigMap"] || !got["Service"] || res.MappingFailures != 0 {
 		t.Fatalf("mapped %v, %d failures", got, res.MappingFailures)
 	}
 }
 
 // TestRenderLoadGraphBoundedUnproven bounds the walk, every step counted, when
 // an unproven branch comes first and many generator-only branches follow: the
-// generators' paths counts are not a root walk each. The root reaches the
-// unproven branch past none of them, so, as before, none maps.
+// generators' paths counts are not a root walk each. Every object maps by its
+// marker.
 func TestRenderLoadGraphBoundedUnproven(t *testing.T) {
 	const gens = 300
 	files := map[string]string{
@@ -1250,7 +1252,7 @@ func TestRenderLoadGraphBoundedUnproven(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Documents) != gens+1 || res.MappingFailures != gens+1 {
+	if len(res.Documents) != gens+1 || res.MappingFailures != 0 {
 		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
 	}
 	entries, nodes := 2+gens, 3+gens
@@ -1262,7 +1264,7 @@ func TestRenderLoadGraphBoundedUnproven(t *testing.T) {
 // TestRenderLoadGraphBounded walks the load graph once per root: the steps
 // are bounded by the graph's entries, not by resources times the graph.
 func TestRenderLoadGraphBounded(t *testing.T) {
-	const bases, docs = 40, 50
+	const bases, docs = 20, 25
 	files := map[string]string{}
 	var root strings.Builder
 	root.WriteString("namePrefix: p-\nresources:\n")
@@ -1444,9 +1446,9 @@ func TestRenderGeneratorNamespace(t *testing.T) {
 	}
 }
 
-// TestRenderGeneratorTieFails counts generated objects whose generator entry
-// is ambiguous (one name in two namespaces) as mapping failures.
-func TestRenderGeneratorTieFails(t *testing.T) {
+// TestRenderGeneratorTieMapsByMarker maps each object of two entries of one
+// name in two namespaces to its own entry.
+func TestRenderGeneratorTieMapsByMarker(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"o/kustomization.yaml": "configMapGenerator:\n  - name: app\n    namespace: a\n    literals:\n      - A=b\n" +
 			"  - name: app\n    namespace: b\n    literals:\n      - A=b\n",
@@ -1455,12 +1457,103 @@ func TestRenderGeneratorTieFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Documents) != 2 || res.MappingFailures != 2 {
-		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
+	require.Len(t, res.Documents, 2)
+	require.Zero(t, res.MappingFailures)
+	for _, d := range res.Documents {
+		require.Equal(t, d.Kustomize.RenderedNamespace, d.Kustomize.SourceNamespace)
+		require.Equal(t, "app", d.Kustomize.Generator.Name)
+		// The entry's position tells the two apart for its line.
+		require.Equal(t, map[string]int{"a": 1, "b": 2}[d.Kustomize.RenderedNamespace], d.Kustomize.Generator.Entry)
 	}
-	kust := filepath.Join(dir, "o", "kustomization.yaml")
-	entry := UnmappedObject{Reason: UnmappedNoEntry, Kind: configMapGeneratorID, File: kust}
-	require.Equal(t, []UnmappedObject{entry, entry}, res.Unmapped)
+}
+
+// TestRenderMarkersLeaveTheBuildAsIs: where a marker changes what Kustomize
+// builds, rules still see the render without markers, and an object only
+// loses its line.
+func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
+	ok := func(t *testing.T, files map[string]string) *Result {
+		t.Helper()
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Documents)
+		return res
+	}
+	// A replacement copying annotations copies the marker only in the marked
+	// render: the object still has its document.
+	res := ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\nreplacements:\n  - source: {kind: Deployment, fieldPath: metadata.annotations}\n" +
+			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [spec.template.metadata.annotations]\n        options: {create: true}\n",
+		"o/app.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    a: b\nspec:\n  template:\n    spec: {}\n",
+	})
+	require.Contains(t, string(res.Documents[0].Content), "a: b")
+	require.Equal(t, 0, res.Documents[0].SourceDocumentIndex)
+
+	// A generated object made another kind is hashed whole, its entry's
+	// marker included, and so is one it merged into: named otherwise in the
+	// marked render, it pairs with nothing there and has no entry. Without a
+	// hash it does.
+	kind := "replacements:\n  - source: {kind: ConfigMap, name: kind, fieldPath: data.k}\n" +
+		"    targets:\n      - select: {kind: ConfigMap, name: app}\n        fieldPaths: [kind]\n"
+	kindDoc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kind\ndata:\n  k: Widget\n"
+	widget := func(res *Result) *model.ResolvedHelm {
+		for i := range res.Documents {
+			if res.Documents[i].Kustomize.Kind == "Widget" {
+				return &res.Documents[i]
+			}
+		}
+		t.Fatal("no Widget")
+		return nil
+	}
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n" + kind,
+		"o/kind.yaml":          kindDoc,
+	})
+	require.Zero(t, widget(res).Kustomize.Generator.Entry)
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n    options: {disableNameSuffixHash: true}\n" + kind,
+		"o/kind.yaml":          kindDoc,
+	})
+	require.Equal(t, 1, widget(res).Kustomize.Generator.Entry)
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\n  - app.yaml\nconfigMapGenerator:\n  - name: app\n    behavior: merge\n    literals: [A=b]\n" + kind,
+		"o/kind.yaml":          kindDoc,
+		"o/app.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n",
+	})
+	require.Equal(t, -1, widget(res).SourceDocumentIndex)
+
+	// Null options are none, and take a marker. Options in another case are
+	// the same field, merged when decoded: an entry with both is not stamped,
+	// one with that spelling alone is.
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "configMapGenerator:\n  - name: one\n    literals: [A=b]\n    options:\n" +
+			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n" +
+			"  - name: three\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n    options:\n" +
+			"  - name: four\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n",
+	})
+	for _, d := range res.Documents {
+		require.Equal(t, map[string]int{"one": 1, "two": 2, "four": 4}[d.Kustomize.SourceName], d.Kustomize.Generator.Entry, d.Kustomize.RenderedName)
+	}
+
+	// A kustomization read as a generator's data is read as it is.
+	sub := "configMapGenerator:\n  - name: inner\n    literals: [A=b]\n"
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml":   "resources:\n  - b\nconfigMapGenerator:\n  - name: self\n    files: [k=b/kustomization.yaml]\n",
+		"o/b/kustomization.yaml": sub,
+	})
+	for _, d := range res.Documents {
+		if strings.HasPrefix(d.Kustomize.RenderedName, "self-") {
+			var cm struct{ Data map[string]string }
+			require.NoError(t, yaml.Unmarshal(d.Content, &cm))
+			require.Equal(t, sub, cm.Data["k"])
+		}
+	}
+
+	// An object Kustomize hashes whole is named as without markers.
+	ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\n",
+		"o/app.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n    name: settings\n---\napiVersion: example.com/v1\nkind: Widget\n" +
+			"metadata:\n    name: sample\n    annotations:\n        internal.config.kubernetes.io/needsHashSuffix: enabled\n",
+	})
 }
 
 // TestRejectCollisionsRecordsUnmapped: two objects attributed to one source
@@ -1477,6 +1570,18 @@ func TestRejectCollisionsRecordsUnmapped(t *testing.T) {
 	require.Equal(t, []UnmappedObject{
 		{Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"}, {Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"},
 	}, res.Unmapped)
+
+	// Two entries of one name are two sources.
+	gen := func(name string, entry int) model.ResolvedHelm {
+		return model.ResolvedHelm{FileName: "kustomization.yaml", SourceDocumentIndex: -1, Kustomize: &model.KustomizeAttribution{
+			Kind: "ConfigMap", RenderedName: name, RenderedNamespace: "ns", SourceName: "app",
+			Generator: &model.KustomizeGenerator{Kind: configMapGeneratorID, Name: "app", Entry: entry},
+		}}
+	}
+	res = &Result{Documents: []model.ResolvedHelm{gen("app-1", 1), gen("x-app-2", 2)}}
+	rejectCollisions(res)
+	require.Zero(t, res.MappingFailures)
+	require.Equal(t, 2, res.Documents[1].Kustomize.Generator.Entry)
 }
 
 // TestRenderErrorDetails: a detail names the fixed phrases an error holds, the
@@ -1531,14 +1636,14 @@ func TestRenderAffixSameKind(t *testing.T) {
 			}
 		})
 	}
-	// The prefix transformer skips CustomResourceDefinitions and APIServices:
-	// under a prefix dev-app is not app, so neither maps; a namespace alone
-	// renames neither, so both map by name.
+	// The prefix transformer skips CustomResourceDefinitions: each object
+	// maps by its marker to its own document, renamed or not, and an empty
+	// annotations field takes a marker too.
 	obj := func(kind, n string) string {
-		return "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: " + n + "\n---\n"
+		return "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: " + n + "\n  annotations:\n---\n"
 	}
 	for _, kind := range []string{"CustomResourceDefinition", "APIService"} {
-		for affix, want := range map[string]int{"namePrefix: dev-\n": -1, "namespace: dev\n": 0} {
+		for _, affix := range []string{"namePrefix: dev-\n", "namespace: dev\n"} {
 			res, err := render(t, writeTree(t, map[string]string{
 				"o/kustomization.yaml": affix + "resources:\n  - crd.yaml\n",
 				"o/crd.yaml":           obj(kind, "app") + obj(kind, "dev-app"),
@@ -1546,34 +1651,42 @@ func TestRenderAffixSameKind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			failures := 0
 			for _, d := range res.Documents {
-				switch {
-				case want < 0 && d.SourceDocumentIndex >= 0:
-					t.Errorf("%s %s %s attributed to %s", affix, kind, d.Kustomize.RenderedName, d.Kustomize.SourceName)
-				case want >= 0 && (d.SourceDocumentIndex < 0 || d.Kustomize.SourceName != d.Kustomize.RenderedName):
-					t.Errorf("%s %s %s not attributed by name", affix, kind, d.Kustomize.RenderedName)
-				case d.SourceDocumentIndex < 0:
-					failures++
+				if want := map[string]int{"app": 0, "dev-app": 1}[d.Kustomize.SourceName]; d.SourceDocumentIndex != want {
+					t.Errorf("%s %s %s not attributed to its document", affix, kind, d.Kustomize.RenderedName)
 				}
 			}
-			if len(res.Documents) != 2 || res.MappingFailures != failures {
+			if len(res.Documents) != 2 || res.MappingFailures != 0 {
 				t.Errorf("%s %s: %d documents, %d failures", affix, kind, len(res.Documents), res.MappingFailures)
 			}
 		}
 	}
 }
 
-// TestRenderUnmappedObjectDocument places an object no name match maps, in a
+// TestRenderPatchEmptyAnnotationsDeletes: an empty annotations field of a
+// patch deletes the object's annotations, so it is left as it is. It deletes
+// the object's marker too: the object maps to no document.
+func TestRenderPatchEmptyAnnotationsDeletes(t *testing.T) {
+	res, err := render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\npatches:\n  - path: patch.yaml\n",
+		"o/app.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  annotations:\n    a: CANARY\n",
+		"o/patch.yaml":         "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n  annotations:\n",
+	}), "o")
+	require.NoError(t, err)
+	require.Len(t, res.Documents, 1)
+	require.Equal(t, -1, res.Documents[0].SourceDocumentIndex)
+	require.NotContains(t, string(res.Documents[0].Content), "CANARY")
+}
+
+// TestRenderUnmappedObjectDocument places an object no marker maps, in a
 // file of several documents: at the only document of its kind when nothing
 // can change a kind, else at the root entry that loads the file, never on the
-// file's first line, which is another object's.
+// file's first line, which is another object's. An anchored metadata is not
+// stamped.
 func TestRenderUnmappedObjectDocument(t *testing.T) {
-	// A configuration naming a name as a field of every kind may rename
-	// anything.
 	const cfg = "nameReference:\n  - kind: ConfigMap\n    fieldSpecs:\n      - path: metadata/name\n"
-	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n---\n"
-	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+	const cm = "apiVersion: v1\nkind: ConfigMap\nmetadata: &cm\n  name: settings\n---\n"
+	const deploy = "apiVersion: apps/v1\nkind: Deployment\nmetadata: &d\n  name: web\n"
 	root := "namePrefix: dev-\nconfigurations:\n  - cfg.yaml\nresources:\n  - all.yaml\n"
 	for name, tc := range map[string]struct {
 		kustomization, all string
@@ -1594,13 +1707,13 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 		// The prefix then writes the kind too: Widget becomes dev-Widget, the
 		// kind of the other document.
 		"a configuration naming the kind as a field": {strings.Replace(root, "cfg.yaml", "kind.yaml", 1),
-			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
-				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
+			"apiVersion: example.com/v1\nkind: Widget\nmetadata: &a\n  name: a\n---\n" +
+				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata: &b\n  name: b\n",
 			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
 		// Kustomize matches keys in any case and drops a sequence hint.
 		"a configuration naming the kind as a field, spelled otherwise": {strings.Replace(root, "cfg.yaml", "kind2.yaml", 1),
-			"apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: a\n---\n" +
-				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata:\n  name: b\n",
+			"apiVersion: example.com/v1\nkind: Widget\nmetadata: &a\n  name: a\n---\n" +
+				"apiVersion: example.com/v1\nkind: dev-Widget\nmetadata: &b\n  name: b\n",
 			map[string]int{"dev-Widget": 0, "dev-dev-Widget": 0}},
 		// Each object lands in the other's kind, without any option, by
 		// pointers and members Kustomize's JSON patch library accepts: it
@@ -1632,7 +1745,7 @@ func TestRenderUnmappedObjectDocument(t *testing.T) {
 			require.NoError(t, err)
 			for _, d := range res.Documents {
 				a := d.Kustomize
-				require.Negative(t, d.SourceDocumentIndex, "configurations may rename anything: %s", a.RenderedName)
+				require.Negative(t, d.SourceDocumentIndex, "no marker: %s", a.RenderedName)
 				want := tc.want[a.Kind]
 				require.Equal(t, want, a.ObjectDocument, a.RenderedName)
 				if want > 0 {
@@ -1665,9 +1778,8 @@ func TestRenderLabelsAsAnnotationsUnmapped(t *testing.T) {
 }
 
 // TestRenderVarsKeepMapping maps the objects of a root with variables to their
-// documents: a variable writes only where a $(NAME) reference is, on its
-// built-in field specs, none of which is a name. A configuration that adds
-// one may rename the objects of its kind, which stay unmapped, and no other.
+// documents, by their markers, whatever a configuration lets a variable
+// write.
 func TestRenderVarsKeepMapping(t *testing.T) {
 	const all = "apiVersion: v1\nkind: Service\nmetadata:\n  name: db\n---\n" +
 		"apiVersion: v1\nkind: Pod\nmetadata:\n  name: $(DB)\nspec:\n  containers:\n    - name: c\n      image: busybox\n" +
@@ -1679,9 +1791,9 @@ func TestRenderVarsKeepMapping(t *testing.T) {
 		unmapped string
 	}{
 		"built-in field specs":          {root, ""},
-		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", "Pod"},
+		"a configuration naming a name": {root + "configurations:\n  - cfg.yaml\n", ""},
 		// Kustomize matches keys in any case and drops a sequence hint.
-		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", "Pod"},
+		"a configuration naming a name, spelled otherwise": {root + "configurations:\n  - cfg2.yaml\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeTree(t, map[string]string{"o/kustomization.yaml": tc.kustomization, "o/all.yaml": all,
@@ -1722,7 +1834,7 @@ func TestRenderAffixCollisionDisambiguates(t *testing.T) {
 		switch {
 		case a.Generator == nil && d.SourceDocumentIndex < 0:
 			t.Errorf("%s not attributed: the affix chain names one document", a.RenderedName)
-		case a.Generator != nil && !generatedAs(a.RenderedName, "dev-"+a.Generator.Name, false):
+		case a.Generator != nil && !hashedFrom(a.RenderedName, "dev-"+a.Generator.Name):
 			t.Errorf("%s attributed to generator %q", a.RenderedName, a.Generator.Name)
 		}
 	}
@@ -1815,7 +1927,7 @@ func TestRenderNestedNamesWithoutRenaming(t *testing.T) {
 	// entry it explains exactly maps.
 	for _, d := range res.Documents {
 		a := d.Kustomize
-		if (a.Generator == nil && d.SourceDocumentIndex < 0) || (a.Generator != nil && !generatedAs(a.RenderedName, a.Generator.Name+"-s", false)) {
+		if (a.Generator == nil && d.SourceDocumentIndex < 0) || (a.Generator != nil && !hashedFrom(a.RenderedName, a.Generator.Name+"-s")) {
 			t.Errorf("%s not attributed: the suffix names one document", a.RenderedName)
 		}
 	}
@@ -1839,8 +1951,8 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.MappingFailures != 2 {
-		t.Fatalf("configurations: %d failures, want 2", res.MappingFailures)
+	if res.MappingFailures != 0 {
+		t.Fatalf("configurations: %d failures, want 0", res.MappingFailures)
 	}
 	if !(&Renderer{}).renames([]string{"o"}, &types.Kustomization{Labels: []types.Label{{Pairs: map[string]string{"a": "b"}, FieldSpecs: []types.FieldSpec{{Path: "metadata/name"}}}}}, nil) {
 		t.Fatal("labels with their own field specs proved no renaming")
@@ -1849,27 +1961,9 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		return types.ConfigMapArgs{GeneratorArgs: types.GeneratorArgs{Name: name, Behavior: behavior,
 			Options: &types.GeneratorOptions{DisableNameSuffixHash: off}}}
 	}
-	for name, ks := range map[string][]types.Kustomization{
-		"merge":         {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "merge", false)}}},
-		"repeated name": {{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}, {SecretGenerator: []types.SecretArgs{{GeneratorArgs: gen("g", "", false).GeneratorArgs}}}},
-	} {
-		var g generatorEntries
-		ok := true
-		for i := range ks {
-			ok = g.add(&ks[i]) && ok
-		}
-		if ok {
-			t.Errorf("%s: generator entries proved unambiguous", name)
-		}
-	}
-	var mixed generatorEntries
-	if !mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
-		!mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
-		t.Error("entries hashing differently are matched by their own hashing")
-	}
-	var g generatorEntries
-	if !g.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
-		t.Error("distinct created entries hashing alike must keep the shortcut")
+	if !generatorMerges(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "merge", false)}}) ||
+		generatorMerges(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", true)}}) {
+		t.Error("only an entry that merges or replaces leaves no mode for generator kinds")
 	}
 	dir = writeTree(t, map[string]string{
 		"top/kustomization.yaml": "resources:\n  - ../o\nconfigMapGenerator:\n  - name: gen\n    behavior: merge\n    literals:\n      - C=d\n",
@@ -1933,10 +2027,10 @@ func TestRenderGeneratorHashOption(t *testing.T) {
 	}
 }
 
-// TestRenderJSONPatchRenameFails counts as a mapping failure an object a JSON
-// patch renamed and moved to another namespace, even when the name it took is
-// a source document's own.
-func TestRenderJSONPatchRenameFails(t *testing.T) {
+// TestRenderJSONPatchRenameMapsByMarker maps an object a JSON patch renamed
+// and moved to another namespace to its own document, even when the name it
+// took is another document's.
+func TestRenderJSONPatchRenameMapsByMarker(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"o/kustomization.yaml": "resources:\n  - svc.yaml\npatches:\n  - target:\n      kind: Service\n      name: app\n    patch: |-\n" +
 			"      - op: replace\n        path: /metadata/name\n        value: other\n" +
@@ -1949,11 +2043,12 @@ func TestRenderJSONPatchRenameFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range res.Documents {
-		if d.SourceDocumentIndex >= 0 {
-			t.Errorf("%s/%s attributed despite the patch", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName)
+		want := map[string]int{"b": 0, "b2": 1}[d.Kustomize.RenderedNamespace]
+		if d.SourceDocumentIndex != want {
+			t.Errorf("%s/%s attributed to %d", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName, d.SourceDocumentIndex)
 		}
 	}
-	if len(res.Documents) != 2 || res.MappingFailures != 2 {
+	if len(res.Documents) != 2 || res.MappingFailures != 0 {
 		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
 	}
 }
@@ -2044,10 +2139,10 @@ func TestRenderSymlinkedKustomizationOtherDirFails(t *testing.T) {
 	}
 }
 
-// TestRenderSymlinkedRootKustomizationFails fails closed when the root
-// kustomization is linked from another directory, even when the chain walk
-// from the target's directory happens to reach the source file.
-func TestRenderSymlinkedRootKustomizationFails(t *testing.T) {
+// TestRenderSymlinkedRootKustomization maps through a root kustomization
+// linked from another directory to the file Kustomize read from the root,
+// which the chain walk from the target's directory would not reach.
+func TestRenderSymlinkedRootKustomization(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"t/k.yml":       "namePrefix: dev-\nresources:\n  - cm.yaml\n",
 		"o/cm.yaml":     "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n",
@@ -2064,9 +2159,10 @@ func TestRenderSymlinkedRootKustomizationFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Documents) != 1 || res.MappingFailures != 1 {
+	if len(res.Documents) != 1 || res.MappingFailures != 0 || res.Documents[0].SourceDocumentIndex != 0 {
 		t.Fatalf("got %d documents, %d failures", len(res.Documents), res.MappingFailures)
 	}
+	require.Equal(t, filepath.Join(res.Root, "cm.yaml"), res.Documents[0].FileName)
 }
 
 // TestRenderIdentityNameHashDisabled keeps a generated name that only looks
@@ -3155,60 +3251,6 @@ func plannedRoot(t *testing.T, r *Renderer, dir, root string) PlannedRoot {
 	return PlannedRoot{}
 }
 
-// TestRenderUsesPlannedAffixes: the affixes the plan verified are the
-// ones mapping explains rendered names with, not a second derivation.
-func TestRenderUsesPlannedAffixes(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"base/kustomization.yaml": "resources: [deploy.yaml]\n",
-		"base/deploy.yaml":        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
-		"o/kustomization.yaml":    "namePrefix: dev-\nresources: [../base]\n",
-	})
-	r := NewRenderer(vfs.Default(), dir, 5<<20)
-	root := plannedRoot(t, r, dir, "o")
-	require.Empty(t, root.Skip)
-
-	mapped := func(closure map[string]Affixes) int {
-		res, err := r.Render(context.Background(), root.Dir, closure)
-		require.NoError(t, err)
-		require.Len(t, res.Documents, 1)
-		return res.Documents[0].SourceDocumentIndex
-	}
-
-	require.Equal(t, 0, mapped(root.Closure), "the plan's affixes explain dev-web")
-	require.Equal(t, 0, mapped(nil), "without a plan they derive from the render's own graph")
-
-	wrong := map[string]Affixes{}
-	for d := range root.Closure {
-		wrong[d] = Affixes{}
-	}
-	require.Equal(t, -1, mapped(wrong), "the plan's affixes are authoritative")
-}
-
-// TestRenderAffixesFailClosedWithoutAVerifiedDirectory: the plan's closure is
-// the only source of affixes. A render without one plans its root itself, and
-// a closure that does not hold the directory attributes nothing by affixes.
-func TestRenderAffixesFailClosedWithoutAVerifiedDirectory(t *testing.T) {
-	dir := writeTree(t, map[string]string{
-		"base/kustomization.yaml":    "resources:\n  - pod.yaml\n",
-		"base/pod.yaml":              "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n  - name: c\n    image: i\n",
-		"overlay/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../base\n",
-	})
-	index := func(closure map[string]Affixes) int {
-		r := NewRenderer(vfs.Default(), dir, 5<<20)
-		res, err := r.Render(context.Background(), filepath.Join(dir, "overlay"), closure)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Documents[0].SourceDocumentIndex
-	}
-	if got := index(nil); got != 0 {
-		t.Fatalf("unplanned render: source document index %d, want 0", got)
-	}
-	if got := index(map[string]Affixes{}); got != -1 {
-		t.Fatalf("closure without the directory: source document index %d, want -1", got)
-	}
-}
-
 // TestRenderAttributesNothingWhenNamesProveNothing: a patch, a replacement or a
 // transformer may rename an object, so its name no longer says which document
 // of its file it came from, nor does its kind, which a transformer may change
@@ -3231,8 +3273,8 @@ func TestRenderAttributesNothingWhenNamesProveNothing(t *testing.T) {
 		want    map[string]int // by kind
 	}{
 		"a patch that keeps names":       {patch, map[string]int{"ConfigMap": 0, "Deployment": 1}},
-		"a patch that renames":           {rename, map[string]int{"ConfigMap": -1, "Deployment": -1}},
-		"a replacement":                  {replacement, map[string]int{"ConfigMap": -1, "Deployment": -1}},
+		"a patch that renames":           {rename, map[string]int{"ConfigMap": 0, "Deployment": 1}},
+		"a replacement":                  {replacement, map[string]int{"ConfigMap": 0, "Deployment": 1}},
 		"a name prefix, nothing to read": {"namePrefix: dev-\n", map[string]int{"ConfigMap": 0, "Deployment": 1}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -4049,11 +4091,10 @@ func TestRenderOrdinaryObjectNamedLikeAListKeepsItsDocument(t *testing.T) {
 	}
 }
 
-// TestRenderListHidesItsItemsFromDocumentMatching: Kustomize flattens a List
-// into separate objects, none of which a document-level match can see, so a
-// file holding one matches no document: an item with the name of a standalone
-// document would be attributed to it.
-func TestRenderListHidesItsItemsFromDocumentMatching(t *testing.T) {
+// TestRenderListItemsMapToNoDocument: Kustomize flattens a List into separate
+// objects, which no document of the file is: an item is not stamped, and maps
+// to none, while a standalone document of the same name maps to itself.
+func TestRenderListItemsMapToNoDocument(t *testing.T) {
 	deployment := func(name, namespace string) string {
 		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  namespace: " + namespace + "\n"
 	}
@@ -4068,8 +4109,8 @@ func TestRenderListHidesItsItemsFromDocumentMatching(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 2)
 	for _, d := range res.Documents {
-		require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s is not provably any document of the file",
-			d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName)
+		want := map[string]int{"default": 0, "other": -1}[d.Kustomize.RenderedNamespace]
+		require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName)
 	}
 }
 
@@ -4496,9 +4537,10 @@ func TestEntryPosition(t *testing.T) {
 	}
 }
 
-// TestRenderPatchesThatKeepIdentity: a patch or replacement that cannot change
-// an object's kind, name, namespace or origin annotation, by Kustomize's own
-// rules, leaves document attribution on; any other leaves it off.
+// TestRenderPatchesThatKeepIdentity: under a patch or replacement that cannot
+// change an object's kind, name, namespace or origin annotation, by
+// Kustomize's own rules, every object maps to its document; under any other,
+// an object maps to its document or to none, never to another's.
 func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 	deployment := func(name string) string {
 		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  annotations: {a: b}\nspec:\n  replicas: 1\n" +
@@ -4586,8 +4628,17 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 					want, known := kept[d.Kustomize.SourceName]
 					require.True(t, known, "%s/%s mapped to no source document", d.Kustomize.Kind, d.Kustomize.RenderedName)
 					require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
-				} else {
-					require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+				} else if d.SourceDocumentIndex >= 0 {
+					// settings, worker and web are the documents' names: web is
+					// the one a patch may rename or rekind.
+					want := 1
+					switch {
+					case d.Kustomize.RenderedName == "worker":
+						want = 2
+					case d.Kustomize.Kind == "ConfigMap" && d.Kustomize.RenderedName == "settings":
+						want = 0
+					}
+					require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
 				}
 			}
 		})
@@ -4625,7 +4676,9 @@ func TestRenderPatchFromALinkedKustomization(t *testing.T) {
 	for _, d := range res.Documents {
 		if d.Kustomize.Generator == nil {
 			patched++
-			require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+			// web became api, and api old: each maps to its own document.
+			want := map[string]int{"api": 0, "old": 1}[d.Kustomize.RenderedName]
+			require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
 		}
 	}
 	require.Equal(t, 2, patched)
@@ -4659,7 +4712,8 @@ func TestRenderPatchFromAKustomizationLinkedTwice(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res.Documents, 2)
 	for _, d := range res.Documents {
-		require.Equal(t, -1, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
+		want := map[string]int{"api": 0, "old": 1}[d.Kustomize.RenderedName]
+		require.Equal(t, want, d.SourceDocumentIndex, "%s/%s", d.Kustomize.Kind, d.Kustomize.RenderedName)
 	}
 }
 
@@ -6160,5 +6214,39 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 			require.Equal(t, tc.want, a.Writers)
 			require.Empty(t, a.Patches.Nodes, "no entry is followed under a transformer")
 		})
+	}
+}
+
+// hashedFrom reports whether name is n and one hash segment.
+func hashedFrom(name, n string) bool {
+	return name != n && hashSuffix.ReplaceAllString(name, "") == n
+}
+
+// TestLocationsNeedTheSameObject: an object takes the markers of the object of
+// its identity in the marked render only when, without markers, both are the
+// same; a marker may change which patch applies to which object.
+func TestLocationsNeedTheSameObject(t *testing.T) {
+	deployment := func(replicas int) *resource.Resource {
+		rs, err := resource.NewFactory(nil).FromMap(map[string]interface{}{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]interface{}{"name": "a", "annotations": map[string]interface{}{originAnnotation: "path: a.yaml"}},
+			"spec":     map[string]interface{}{"replicas": replicas},
+		})
+		require.NoError(t, err)
+		return rs
+	}
+	rm := resmap.New()
+	require.NoError(t, rm.Append(deployment(1)))
+	l := newLocations(nil, rm, time.Now().Add(time.Minute))
+	id := deployment(1).CurId()
+	loc := l.ids[id]
+	loc.found = found{documents: []markerRef{{file: "a.yaml", index: 1}}}
+	l.ids[id] = loc
+
+	for replicas, want := range map[int]int{1: 1, 2: 0} {
+		rs := deployment(replicas)
+		content, ok := contentWithout(rs, rs.GetAnnotations())
+		require.True(t, ok)
+		require.Len(t, l.of(&id, content).documents, want, "replicas %d", replicas)
 	}
 }

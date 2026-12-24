@@ -49,7 +49,7 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomiza
 	}
 	k.FixKustomization()
 	refs := refsOf(&k)
-	return &k, refs, validateKustomization(&k, refs) != nil
+	return &k, refs, validateKustomization(&k, &refs) != nil
 }
 
 // validateKustomization refuses k when it runs plugins, changes global OpenAPI
@@ -57,7 +57,7 @@ func decodeKustomizationForPlan(content []byte) (*types.Kustomization, kustomiza
 // name Kustomize cannot match or has a path that is not plain and local, where
 // refs are k's entries. A CRD schema adds field specs, which may name the
 // origin annotation (see writesKustomizeKeys).
-func validateKustomization(k *types.Kustomization, refs kustomizationRefs) error {
+func validateKustomization(k *types.Kustomization, refs *kustomizationRefs) error {
 	if len(k.OpenAPI) > 0 || len(k.Crds) > 0 || runsPlugins(k) || validateHelm(k) != nil || validateImages(k) != nil {
 		return errRefused
 	}
@@ -116,7 +116,7 @@ func validateHelm(k *types.Kustomization) error {
 // validatePaths checks every path-bearing entry of the kustomization is a
 // plain local path. Its entries are refs, as refsOf reads them, with the CRDs
 // of k, which the planner does not read.
-func validatePaths(k *types.Kustomization, refs kustomizationRefs) error {
+func validatePaths(k *types.Kustomization, refs *kustomizationRefs) error {
 	for _, p := range slices.Concat(refs.dependencies, k.Crds, refs.fragments, refs.generated) {
 		if p != "" && !isPlainLocalPath(p) {
 			return errRefused

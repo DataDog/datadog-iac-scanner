@@ -45,6 +45,10 @@ type kustomizationRefs struct {
 	// generated are the files handed to a configMapGenerator or secretGenerator,
 	// and the env files of one: their contents become data of a generated object.
 	generated []string
+	// inputs are the files read as anything but resources and patches: the
+	// generated ones, replacements, configurations and transformer
+	// configuration files.
+	inputs []string
 }
 
 // refsOf returns the entries of k that load files. A patchesStrategicMerge
@@ -55,6 +59,7 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	refs.dependencies = append(refs.dependencies, k.Bases...) //nolint:staticcheck // legacy kustomizations still declare bases
 	refs.dependencies = append(refs.dependencies, k.Components...)
 	refs.fragments = append(refs.fragments, k.Configurations...)
+	refs.inputs = append(refs.inputs, k.Configurations...)
 	for _, p := range k.Patches {
 		refs.fragments = append(refs.fragments, p.Path)
 	}
@@ -68,10 +73,12 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 	}
 	for _, r := range k.Replacements {
 		refs.fragments = append(refs.fragments, r.Path)
+		refs.inputs = append(refs.inputs, r.Path)
 	}
 	for _, t := range k.Transformers {
 		if !IsInlinePatch(t) {
 			refs.fragments = append(refs.fragments, t)
+			refs.inputs = append(refs.inputs, t)
 		}
 	}
 	for _, kind := range [...]string{configMapGeneratorID, secretGeneratorID} {
@@ -87,6 +94,7 @@ func refsOf(k *types.Kustomization) kustomizationRefs {
 			}
 		}
 	}
+	refs.inputs = append(refs.inputs, refs.generated...)
 	return refs
 }
 
@@ -129,6 +137,10 @@ type PlannedRoot struct {
 	// Undecoded holds the directories of the kustomizations the render cannot
 	// build, which Closure leaves out: no render covers what they list.
 	Undecoded map[string]struct{}
+	// Inputs holds the local files the root's kustomizations read as anything
+	// but resources and patches (see kustomizationRefs.inputs): the render
+	// never stamps them (see markers).
+	Inputs map[string]struct{}
 	// steps counts the nodes visited and the edges examined while planning
 	// the root's closure.
 	steps int
@@ -334,7 +346,7 @@ func isComponent(k *types.Kustomization) bool {
 func planRoot(dir, display string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool), visited map[string]bool) PlannedRoot {
 	root := PlannedRoot{Dir: display, Closure: map[string]Affixes{}, Files: map[string]struct{}{},
-		Fragments: map[string]struct{}{}, Undecoded: map[string]struct{}{}}
+		Fragments: map[string]struct{}{}, Undecoded: map[string]struct{}{}, Inputs: map[string]struct{}{}}
 	if !planClosure(dir, kusts, canonical, &root, visited) {
 		root.Skip = ReasonPlanSkip
 	}
@@ -390,6 +402,7 @@ func loadKustomization(dir string, read func(string) ([]byte, error)) plannedKus
 		combined.refs.dependencies = append(combined.refs.dependencies, file.refs.dependencies...)
 		combined.refs.fragments = append(combined.refs.fragments, file.refs.fragments...)
 		combined.refs.generated = append(combined.refs.generated, file.refs.generated...)
+		combined.refs.inputs = append(combined.refs.inputs, file.refs.inputs...)
 	}
 	return combined
 }
@@ -630,7 +643,8 @@ func planClosure(dir string, kusts map[string]plannedKustomization,
 	canonical func(string) (string, bool), root *PlannedRoot, visited map[string]bool) bool {
 	planner := closurePlanner{
 		kusts: kusts, canonical: canonical,
-		closure: root.Closure, files: root.Files, fragments: root.Fragments, undecoded: root.Undecoded, steps: &root.steps,
+		closure: root.Closure, files: root.Files, fragments: root.Fragments, undecoded: root.Undecoded, inputs: root.Inputs,
+		steps: &root.steps,
 		state: make(map[string]uint8), edges: make(map[string][]string),
 	}
 	valid := planner.walk(dir, Affixes{})
@@ -651,6 +665,7 @@ type closurePlanner struct {
 	files     map[string]struct{}
 	fragments map[string]struct{}
 	undecoded map[string]struct{}
+	inputs    map[string]struct{}
 	steps     *int
 	state     map[string]uint8 // 1 visiting, 2 done
 	postorder []string
@@ -679,6 +694,9 @@ func (p *closurePlanner) walk(dir string, outer Affixes) bool {
 	*p.steps += len(kids)
 	for _, fragment := range localFiles(dir, node.refs.fragments, p.canonical) {
 		p.fragments[fragment] = struct{}{}
+	}
+	for _, input := range localFiles(dir, node.refs.inputs, p.canonical) {
+		p.inputs[input] = struct{}{}
 	}
 	valid := !node.refused && node.k != nil && node.edgesKnown
 	for _, child := range kids {
