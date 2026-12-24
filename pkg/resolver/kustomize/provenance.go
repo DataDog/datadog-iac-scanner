@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"gopkg.in/yaml.v3"
@@ -356,14 +357,20 @@ func (m *markers) stampField(abs string, root *yaml.Node, genKind string, args [
 }
 
 // stampEntry adds the marker key returns to the annotations of a generator
-// entry's options, made when absent or null.
+// entry's options, made when absent or null. An entry that writes options, or
+// their annotations, in two cases is not stamped: decoded as JSON, the twins
+// merge, so a marker filling one could revive what the other set, and a
+// render changed so can swap objects of the same content, which pairing does
+// not tell apart.
 func stampEntry(entry *yaml.Node, key func() string) bool {
-	if entry.Kind != yaml.MappingNode || entry.Anchor != "" {
+	if entry.Kind != yaml.MappingNode || entry.Anchor != "" || otherCase(entry, "options") {
 		return false
 	}
 	options, unread := plainField(entry, "options")
 	switch {
 	case unread:
+		return false
+	case options != nil && options.Kind == yaml.MappingNode && otherCase(options, "annotations"):
 		return false
 	case options == nil:
 		options = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -444,10 +451,14 @@ type location struct {
 }
 
 // newLocations reads the markers the objects of m, rendered with marks,
-// carried. It strips them from m, whose objects are not scanned.
-func newLocations(marks *markers, m resmap.ResMap) *locations {
+// carried; nil past deadline. It strips them from m, whose objects are not
+// scanned.
+func newLocations(marks *markers, m resmap.ResMap, deadline time.Time) *locations {
 	l := &locations{marks: marks, ids: map[resid.ResId]location{}}
 	for _, rs := range m.Resources() {
+		if time.Now().After(deadline) {
+			return nil
+		}
 		id := rs.CurId()
 		if loc, ok := l.ids[id]; ok {
 			loc.shared = true

@@ -1522,8 +1522,7 @@ func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
 	require.Equal(t, -1, widget(res).SourceDocumentIndex)
 
 	// Null options are none, and take a marker. Options in another case are
-	// the same field: the entry's marker drops its hash option in the marked
-	// render, where it pairs with nothing.
+	// the same field, merged when decoded: such an entry is not stamped.
 	res = ok(t, map[string]string{
 		"o/kustomization.yaml": "configMapGenerator:\n  - name: one\n    literals: [A=b]\n    options:\n" +
 			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n" +
@@ -6236,7 +6235,7 @@ func TestLocationsNeedTheSameObject(t *testing.T) {
 	}
 	rm := resmap.New()
 	require.NoError(t, rm.Append(deployment(1)))
-	l := newLocations(nil, rm)
+	l := newLocations(nil, rm, time.Now().Add(time.Minute))
 	id := deployment(1).CurId()
 	loc := l.ids[id]
 	loc.found = found{documents: []markerRef{{file: "a.yaml", index: 1}}}
