@@ -1968,6 +1968,16 @@ func TestRenderHashedNameElsewhere(t *testing.T) {
 			t.Fatalf("a ConfigMap lost its document next to a hashed Secret: %d", d.SourceDocumentIndex)
 		}
 	}
+	// Nor does a hash of another name of the same kind.
+	files["o/cm.yaml"] = strings.Replace(files["o/cm.yaml"], "kind: Secret", "kind: ConfigMap", 1)
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range res.Documents {
+		if d.Kustomize.RenderedName == "settings-2222222222" && d.SourceDocumentIndex != 1 {
+			t.Fatalf("a ConfigMap lost its document next to another hashed name: %d", d.SourceDocumentIndex)
+		}
+	}
 }
 
 // TestRenderGeneratorHashOption matches generator entries by exact name when

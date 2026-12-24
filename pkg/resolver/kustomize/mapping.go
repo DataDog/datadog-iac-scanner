@@ -967,8 +967,8 @@ func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph
 // matchDocument returns the document of file attr renders: by exact identity
 // when renaming is absent, by affixes alone when only they rename. A document
 // of the file that asks for its name to be hashed may render as the name
-// another one of its kind declares: a hashed name matched in another
-// namespace is not told apart.
+// another one of its kind declares: a hashed name it could produce, matched
+// in another namespace, is not told apart.
 func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph, file string, mode renameMode) (int, sourceDoc) {
 	docs := r.sourceDocuments(file)
 	if holdsList(docs) {
@@ -983,7 +983,10 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 		idx, src = affixDocument(docs, attr.Kind, attr.RenderedName, prefix, suffix)
 	}
 	if idx >= 0 && src.namespace != attr.RenderedNamespace && hashSuffix.MatchString(attr.RenderedName) &&
-		slices.ContainsFunc(docs, func(d sourceDoc) bool { return d.hashes && (d.kind == attr.Kind || d.kind == "" || d.list) }) {
+		slices.ContainsFunc(docs, func(d sourceDoc) bool {
+			return d.hashes && (d.kind == "" || d.list ||
+				d.kind == attr.Kind && (d.name == "" || generatedAs(attr.RenderedName, prefix+d.name+suffix, false)))
+		}) {
 		return -1, sourceDoc{}
 	}
 	return idx, src
