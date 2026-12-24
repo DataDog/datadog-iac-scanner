@@ -1856,24 +1856,24 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		var g generatorEntries
 		ok := true
 		for i := range ks {
-			ok = g.add(&ks[i]) && ok
+			ok = g.add("o", &ks[i]) && ok
 		}
 		if ok {
 			t.Errorf("%s: generator entries proved unambiguous", name)
 		}
 	}
 	var mixed generatorEntries
-	if !mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
-		!mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
+	if !mixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
+		!mixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
 		t.Error("entries hashing differently are matched by their own hashing")
 	}
 	var g generatorEntries
-	if !g.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
+	if !g.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
 		t.Error("distinct created entries hashing alike must keep the shortcut")
 	}
 	dir = writeTree(t, map[string]string{
 		"top/kustomization.yaml": "resources:\n  - ../o\nconfigMapGenerator:\n  - name: gen\n    behavior: merge\n    literals:\n      - C=d\n",
-		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: web\n    literals:\n      - A=b\n",
+		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n",
 	})
 	r0 := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"), nil)
@@ -1888,19 +1888,28 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	for _, d := range res.Documents {
 		entries[hashSuffix.ReplaceAllString(d.Kustomize.RenderedName, "")] = d.Kustomize.Generator.Name
 	}
-	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "web": "web"}) {
+	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "gen-x"}) {
 		t.Fatalf("only the entry nothing merges into answers apart: %v", entries)
 	}
 	var affixed generatorEntries
-	affixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("x", "", false), gen("dev-x", "merge", false)}})
-	if affixed.provesEntry(configMapGeneratorID, &types.GeneratorArgs{Name: "x"}) {
-		t.Fatal("an entry a merge may reach under an affix proved apart")
-	}
-	var base generatorEntries
-	base.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("settings", "replace", false)}})
-	if base.provesEntry(configMapGeneratorID, &types.GeneratorArgs{Name: "dev-settings"}) ||
-		base.provesObject("ConfigMap", "settings-mb2td97bhm") {
-		t.Fatal("an object a merge reached before an affix or a hash proved apart")
+	affixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("x", "", false),
+		gen("dev-x", "merge", false), gen("cfg", "merge", false)}})
+	affixed.add("top", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("settings", "replace", false)}})
+	for _, c := range []struct {
+		file, rendered, prefix string
+		proven                 bool
+	}{
+		{"o", "dev-x", "dev-", false},                    // merged into under an inner affix
+		{"o", "dev-dev-x-mb2td97bhm", "dev-dev-", false}, // and hashed
+		{"o", "cfg-mb2td97bhm", "", false},               // a hashed merge target, whatever document declares the name
+		{"o", "cfg-x", "", true},                         // an independent name
+		{"top", "dev-settings", "", false},               // replaced after a base's affix
+		{"o", "dev-settings", "", true},                  // a replace gives its own origin
+		{"o", "app", "dev-", false},                      // the affixes do not explain it
+	} {
+		if affixed.provesObject("ConfigMap", c.file, c.rendered, c.prefix, "") != c.proven {
+			t.Errorf("%s %s under %q: proven %v", c.file, c.rendered, c.prefix, !c.proven)
+		}
 	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
