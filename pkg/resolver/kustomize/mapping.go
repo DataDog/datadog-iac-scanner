@@ -55,6 +55,9 @@ type sourceDoc struct {
 	// declares a previous identity, and hashes when it asks for its name to
 	// be hashed: see declaresPreviousIdentity and declaresHash.
 	previous, hashes bool
+	// aliased is set when the kind or name may come through an alias or a
+	// merge key, which Kustomize may resolve otherwise.
+	aliased bool
 }
 
 // holdsList reports whether docs include a collection: Kustomize flattens its
@@ -968,7 +971,8 @@ func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph
 // when renaming is absent, by affixes alone when only they rename. A document
 // of the file that asks for its name to be hashed may render as the name
 // another one of its kind declares: a hashed name it could produce, matched
-// in another namespace, is not told apart.
+// in another namespace, is not told apart. A kind or name read through an
+// alias or a merge key, or a previous identity, could produce any.
 func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph, file string, mode renameMode) (int, sourceDoc) {
 	docs := r.sourceDocuments(file)
 	if holdsList(docs) {
@@ -982,14 +986,22 @@ func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph,
 	case ok && (prefix+suffix == "" || !affixSkipped[attr.Kind]):
 		idx, src = affixDocument(docs, attr.Kind, attr.RenderedName, prefix, suffix)
 	}
-	if idx >= 0 && src.namespace != attr.RenderedNamespace && hashSuffix.MatchString(attr.RenderedName) &&
-		slices.ContainsFunc(docs, func(d sourceDoc) bool {
-			return d.hashes && (d.kind == "" || d.list ||
-				d.kind == attr.Kind && (d.name == "" || generatedAs(attr.RenderedName, prefix+d.name+suffix, false)))
-		}) {
+	if idx >= 0 && src.namespace != attr.RenderedNamespace && hashMayRender(docs, attr, prefix, suffix) {
 		return -1, sourceDoc{}
 	}
 	return idx, src
+}
+
+// hashMayRender reports whether a document of docs that asks for a hash may
+// render as attr's name between prefix and suffix.
+func hashMayRender(docs []sourceDoc, attr *model.KustomizeAttribution, prefix, suffix string) bool {
+	if !hashSuffix.MatchString(attr.RenderedName) {
+		return false
+	}
+	return slices.ContainsFunc(docs, func(d sourceDoc) bool {
+		return d.hashes && (d.kind == "" || d.list || d.aliased || d.previous ||
+			d.kind == attr.Kind && (d.name == "" || generatedAs(attr.RenderedName, prefix+d.name+suffix, false)))
+	})
 }
 
 // planClosure plans root alone, for a render that was not planned with its
@@ -1107,6 +1119,18 @@ func isCollection(node *yaml.Node, kind string) bool {
 	return ok
 }
 
+// aliasedIdentity reports whether the kind or name of doc may come through an
+// alias or a merge key.
+func aliasedIdentity(doc *yaml.Node) bool {
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) == 1 {
+		doc = doc.Content[0]
+	}
+	_, unreadKind := plainField(doc, kindField)
+	metadata, unreadMetadata := plainField(doc, metadataField)
+	_, unreadName := plainField(metadata, "name")
+	return doc.Kind == yaml.AliasNode || unreadKind || unreadMetadata || unreadName
+}
+
 func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1127,7 +1151,7 @@ func (r *Renderer) sourceDocuments(path string) []sourceDoc {
 		_ = node.Decode(&d)
 		docs = append(docs, sourceDoc{kind: d.Kind, name: d.Metadata.Name, namespace: d.Metadata.Namespace,
 			list: isCollection(node, d.Kind), schema: schemaCommented(node), identity: declaresIdentity(node),
-			previous: declaresPreviousIdentity(node), hashes: declaresHash(node)})
+			previous: declaresPreviousIdentity(node), hashes: declaresHash(node), aliased: aliasedIdentity(node)})
 	}
 	if failed {
 		docs = append(docs, sourceDoc{schema: true})
