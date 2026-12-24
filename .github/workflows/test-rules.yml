@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test-rules:
     name: test-rules
@@ -38,20 +42,18 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
 
       - name: Get cache paths
         id: go-cache-paths
-        run: echo "GO_BUILD=$(go env GOCACHE)" >>$GITHUB_OUTPUT
+        run: echo "GO_BUILD=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
 
-      - name: Cache dependencies
+      - name: Cache Go build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go-cache-paths.outputs.GO_BUILD }}
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          key: go-build-scanner-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            ${{ runner.os }}-go-
-            ${{ runner.os }}-
+            go-build-scanner-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build
         run: go build -o bin/datadog-iac-scanner ./cmd/scanner

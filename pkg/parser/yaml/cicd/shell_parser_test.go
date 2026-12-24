@@ -623,6 +623,7 @@ func TestShellParser_BashPipelineContent(t *testing.T) {
 		{"stderr override dynamic", `{ echo "$PAYLOAD" 2>/dev/null; } >> "$GITHUB_ENV"`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assertBashShellContent(t, bashPath, tc.script, tc.payload, tc.unknown)
 		})
 	}
@@ -670,6 +671,7 @@ func TestShellParser_BashRedirectPermutations(t *testing.T) {
 				for _, dynamic := range []bool{false, true} {
 					for _, scope := range []string{"direct", "null group", "env group"} {
 						t.Run(fmt.Sprintf("output/%d/%d/%d/%t/%s", i, j, placement, dynamic, scope), func(t *testing.T) {
+							t.Parallel()
 							arg := "A=1"
 							if dynamic {
 								arg = `"$PAYLOAD"`
@@ -702,6 +704,7 @@ func TestShellParser_BashRedirectPermutations(t *testing.T) {
 		for j, second := range inputs {
 			for placement := range 3 {
 				t.Run(fmt.Sprintf("input/%d/%d/%d", i, j, placement), func(t *testing.T) {
+					t.Parallel()
 					payload, unknown := false, false
 					for _, redirect := range []int{i, j} {
 						switch redirect {
@@ -783,6 +786,7 @@ func TestShellParser_BashDescriptorIdentity(t *testing.T) {
 				for _, op := range []string{">&", "<&"} {
 					for _, dynamic := range []bool{false, true} {
 						t.Run(fmt.Sprintf("self/%s/%s/%s/%t", declared, target, op, dynamic), func(t *testing.T) {
+							t.Parallel()
 							arg := "A=1"
 							if dynamic {
 								arg = `"$PAYLOAD"`
@@ -795,6 +799,7 @@ func TestShellParser_BashDescriptorIdentity(t *testing.T) {
 				for _, sinkLast := range []bool{false, true} {
 					for _, dynamic := range []bool{false, true} {
 						t.Run(fmt.Sprintf("overwrite/%s/%s/%t/%t", declared, target, sinkLast, dynamic), func(t *testing.T) {
+							t.Parallel()
 							arg := "A=1"
 							if dynamic {
 								arg = `"$PAYLOAD"`

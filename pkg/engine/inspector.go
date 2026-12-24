@@ -259,6 +259,10 @@ type InspectorOptions struct {
 	// collapsing at decode would silently drop a second genuine violation of one
 	// rule on one resource (e.g. two ingress blocks in one security group).
 	CompactFindingsAtDecode bool
+	// Precompiled supplies pre-parsed Rego libraries, base stores, and
+	// co-compiled queries built once across a ruleset (see PrecompileQueries).
+	// Read-only after construction and safe to share across concurrent Inspectors.
+	Precompiled *PrecompiledQueries
 }
 
 // PreparedQuery includes the opaQuery and its metadata
@@ -316,6 +320,9 @@ type Inspector struct {
 	// findings are decoded (see findingSet) instead of returning every decoded
 	// finding (see InspectorOptions.CompactFindingsAtDecode).
 	compactFindingsAtDecode bool
+	// precompiled holds optional pre-parsed libraries and co-compiled queries
+	// shared read-only across single-rule Inspector runs.
+	precompiled *PrecompiledQueries
 }
 
 // SetScope supplies the scan's global path filters, which apply to every finding.
@@ -441,15 +448,20 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 
 	contextLogger.Info().Msgf("Queries loaded: %d", len(queries))
 
-	commonLibrary, err := opts.QueriesSource.GetQueryLibrary(ctx, "common")
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to get library")
-	}
-	platformLibraries := getPlatformLibraries(ctx, opts.QueriesSource, queries)
+	var queryLoader QueryLoader
+	if opts.Precompiled != nil && opts.Precompiled.coversPlatforms(queries) {
+		queryLoader = opts.Precompiled.loaderForQueries(queries, opts.Tracker)
+	} else {
+		commonLibrary, err := opts.QueriesSource.GetQueryLibrary(ctx, "common")
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to get library")
+		}
+		platformLibraries := getPlatformLibraries(ctx, opts.QueriesSource, queries)
 
-	queryLoader, err := prepareQueries(queries, commonLibrary, platformLibraries, opts.Tracker)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to prepare queries")
+		queryLoader, err = prepareQueries(queries, commonLibrary, platformLibraries, opts.Tracker)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to prepare queries")
+		}
 	}
 
 	failedQueries := make(map[string]error)
@@ -485,6 +497,7 @@ func NewInspector(ctx context.Context, opts *InspectorOptions) (*Inspector, erro
 		releasePostEvalData:          opts.ReleasePostEvalData,
 		discardLineInfoAfterUse:      opts.ReleasePostEvalData,
 		compactFindingsAtDecode:      opts.CompactFindingsAtDecode,
+		precompiled:                  opts.Precompiled,
 	}, nil
 }
 
@@ -715,9 +728,48 @@ func (c *Inspector) prepareInspection(
 	// same payload for every PrepareForEval call. The per-platform data hash is
 	// folded into each compiled-query cache key so a compiled query is only
 	// reused by a later scan whose base data is byte-identical.
+	baseStores, baseDataHashes := c.inspectionBaseStores(queries)
+	sharedQueries, batches, rulePlans, err := c.prepareInspectionQueries(ctx, queries, payloads, baseStores, baseDataHashes)
+	if err != nil {
+		return nil, err
+	}
+	batchedCount := 0
+	for _, b := range batches {
+		batchedCount += len(b.queryIDs)
+	}
+	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
+		len(sharedQueries)+batchedCount, len(queries))
+
+	return &preparedInspection{files: filesMap, payloads: payloads, queries: queries,
+		stores: baseStores, hashes: baseDataHashes, shared: sharedQueries, routing: routing, locator: locator,
+		occurrences: occurrences, plans: rulePlans, batches: batches}, nil
+}
+
+func (c *Inspector) inspectionBaseStores(
+	queries []model.QueryMetadata,
+) (stores map[string]storage.Store, hashes map[string]uint64) {
+	if c.precompiled != nil && c.precompiled.coversPlatforms(queries) {
+		return c.precompiled.baseStores, c.precompiled.baseHashes
+	}
 	baseInputData := c.QueryLoader.precomputeBaseInputData()
-	baseStores := precomputeBaseStores(baseInputData)
-	baseDataHashes := hashBaseInputData(baseInputData)
+	return precomputeBaseStores(baseInputData), hashBaseInputData(baseInputData)
+}
+
+func (c *Inspector) prepareInspectionQueries(
+	ctx context.Context,
+	queries []model.QueryMetadata,
+	payloads platformPayloads,
+	baseStores map[string]storage.Store,
+	baseDataHashes map[string]uint64,
+) (map[int]*rego.PreparedEvalQuery, []queryBatch, []ruleExecPlan, error) {
+	contextLogger := logger.FromContext(ctx)
+	var sharedQueries map[int]*rego.PreparedEvalQuery
+	if c.precompiled != nil && !c.enableCoverageReport {
+		sharedQueries = c.precompiled.lookupQueries(queries)
+		if len(sharedQueries) == len(queries) {
+			return sharedQueries, nil, nil, nil
+		}
+	}
 
 	// Plan static rule prefiltering and parse rules in parallel once so
 	// loadSharedQueries can reuse the parsed ASTs and skip compiling rules
@@ -733,36 +785,27 @@ func (c *Inspector) prepareInspection(
 	// time. Rules missing from the returned map (parse/compile failures) fall back
 	// to isolated LoadQuery in the worker, so correctness is preserved even if
 	// shared compilation partially fails.
-	var sharedQueries map[int]*rego.PreparedEvalQuery
-	var batches []queryBatch
 	if c.useRulesCache {
 		var cacheHit bool
+		var err error
 		sharedQueries, cacheHit, err = c.QueryLoader.loadSharedQueriesCached(
 			ctx, queries, baseStores, baseDataHashes)
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		contextLogger.Info().Msgf("Shared compiler cache hit: %t", cacheHit)
-	} else {
-		canBatch := func(i int) bool {
-			// A batch shares one payload; scoped Kubernetes rules need one
-			// per render root, which only evalQuery provides.
-			scoped := payloads.kubernetesScopes != nil && canonicalPlatformKey(queries[i].Platform) == platformKubernetes
-			return !scoped && !c.hasRuleArguments(ctx, &queries[i])
-		}
-		sharedQueries, batches = c.QueryLoader.loadSharedQueriesWithBatches(
-			ctx, queries, baseStores, rulePlans, payloads, canBatch, c.QueryConcurrency())
+		return sharedQueries, nil, rulePlans, nil
 	}
-	batchedCount := 0
-	for _, b := range batches {
-		batchedCount += len(b.queryIDs)
-	}
-	contextLogger.Info().Msgf("%d/%d queries served from shared compiler",
-		len(sharedQueries)+batchedCount, len(queries))
 
-	return &preparedInspection{files: filesMap, payloads: payloads, queries: queries,
-		stores: baseStores, hashes: baseDataHashes, shared: sharedQueries, routing: routing, locator: locator,
-		occurrences: occurrences, plans: rulePlans, batches: batches}, nil
+	canBatch := func(i int) bool {
+		// A batch shares one payload; scoped Kubernetes rules need one
+		// per render root, which only evalQuery provides.
+		scoped := payloads.kubernetesScopes != nil && canonicalPlatformKey(queries[i].Platform) == platformKubernetes
+		return !scoped && !c.hasRuleArguments(ctx, &queries[i])
+	}
+	sharedQueries, batches := c.QueryLoader.loadSharedQueriesWithBatches(
+		ctx, queries, baseStores, rulePlans, payloads, canBatch, c.QueryConcurrency())
+	return sharedQueries, batches, rulePlans, nil
 }
 
 // freeOSMemoryFileThreshold avoids running full STW GC + madvise on tiny

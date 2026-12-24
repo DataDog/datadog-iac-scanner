@@ -129,6 +129,7 @@ module "m" {
 
 	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir, inputs := row.fixture(t)
 
 			canceled, cancel := context.WithCancel(context.Background())
@@ -157,6 +158,7 @@ module "m" {
 	// mid-expansion leaves nothing cached, so a fresh evaluation of the same
 	// evaluator runs to completion and produces every instance.
 	t.Run("a_canceled_evaluation_is_not_cached", func(t *testing.T) {
+		t.Parallel()
 		root := t.TempDir()
 		writeModule(t, root, "child", map[string]string{"main.tf": `
 variable "in" { type = string }

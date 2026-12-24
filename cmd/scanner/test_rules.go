@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
@@ -109,23 +111,99 @@ func runTestRules(ctx context.Context, c *cli.Command) error {
 	ruleFilter := c.StringSlice("rule")
 	platformFilter := c.StringSlice("type")
 
-	var results []ruleOutcome
-	allPass := true
-
+	var selected []*datadog.Rule
 	for _, rule := range ruleset.Rules {
-		if !shouldRunRule(rule, platformFilter, ruleFilter) {
-			continue
+		if shouldRunRule(rule, platformFilter, ruleFilter) {
+			selected = append(selected, rule)
 		}
+	}
 
-		mismatches, err := runRule(ctx, rule, libSource)
-		if err != nil {
-			return fmt.Errorf("testing rule %s: %w", rule.ID, err)
-		}
-		results = append(results, ruleOutcome{id: rule.ID, mismatches: mismatches})
-		allPass = allPass && len(mismatches) == 0
+	results, allPass, err := runSelectedRules(ctx, selected, libSource)
+	if err != nil {
+		return err
 	}
 
 	return finishTests(results, allPass)
+}
+
+func runSelectedRules(
+	ctx context.Context,
+	selected []*datadog.Rule,
+	libSource source.QueriesSource,
+) ([]ruleOutcome, bool, error) {
+	if len(selected) == 0 {
+		return nil, true, nil
+	}
+
+	queries := make([]model.QueryMetadata, len(selected))
+	for i, rule := range selected {
+		queries[i] = source.ConvertRule(rule)
+	}
+	precompiled, err := engine.PrecompileQueries(ctx, queries, libSource)
+	if err != nil {
+		return nil, false, fmt.Errorf("precompiling rule queries: %w", err)
+	}
+
+	results := make([]ruleOutcome, len(selected))
+	workers := min(runtime.GOMAXPROCS(0), len(selected))
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var (
+		nextIdx  atomic.Int64
+		firstErr error
+		errOnce  sync.Once
+		wg       sync.WaitGroup
+	)
+	recordErr := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
+	}
+
+	for range workers {
+		parsers, pErr := scan.BuildDefaultParsers(runCtx, &scan.ParserOptions{
+			IncludeJSON: true,
+			Types:       []string{""},
+		})
+		if pErr != nil {
+			return nil, false, fmt.Errorf("building fixture parsers: %w", pErr)
+		}
+		wg.Go(func() {
+			for {
+				if runCtx.Err() != nil {
+					return
+				}
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(selected) {
+					return
+				}
+				rule := selected[idx]
+				mismatches, rErr := runRule(runCtx, rule, &queries[idx], libSource, precompiled, parsers)
+				if rErr != nil {
+					recordErr(fmt.Errorf("testing rule %s: %w", rule.ID, rErr))
+					return
+				}
+				results[idx] = ruleOutcome{id: rule.ID, mismatches: mismatches}
+			}
+		})
+	}
+	wg.Wait()
+
+	if firstErr != nil {
+		return nil, false, firstErr
+	}
+
+	allPass := true
+	for i := range results {
+		if len(results[i].mismatches) > 0 {
+			allPass = false
+			break
+		}
+	}
+	return results, allPass, nil
 }
 
 func shouldRunRule(rule *datadog.Rule, platformFilter, ruleFilter []string) bool {
@@ -183,7 +261,14 @@ func finishTests(results []ruleOutcome, allPass bool) error {
 }
 
 // runRule materializes a rule's fixtures into a temp directory and runs them.
-func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSource) ([]string, error) {
+func runRule(
+	ctx context.Context,
+	rule *datadog.Rule,
+	query *model.QueryMetadata,
+	libSource source.QueriesSource,
+	precompiled *engine.PrecompiledQueries,
+	parsers []*parser.Parser,
+) ([]string, error) {
 	// Bound each rule's test run so a non-terminating or pathologically slow rule
 	// is canceled instead of hanging CI. rego eval runs on this context, so the
 	// deadline propagates into the engine without any engine-level timeout knob.
@@ -228,21 +313,28 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		}
 	}
 
-	query := source.ConvertRule(rule)
-
 	var mismatches []string
 
-	positiveGot, positiveShape, err := runFiles(ctx, tmpDir, rule.ID, &query, positiveFiles, libSource)
-	if err != nil {
-		return nil, err
-	}
-	negativeGot, negativeShape, err := runFiles(ctx, tmpDir, rule.ID, &query, negativeFiles, libSource)
-	if err != nil {
-		return nil, err
+	var positiveGot []ruleFinding
+	if len(positiveFiles) > 0 {
+		var positiveShape []string
+		positiveGot, positiveShape, err = runFiles(ctx, tmpDir, rule.ID, query, positiveFiles, libSource, precompiled, parsers)
+		if err != nil {
+			return nil, err
+		}
+		mismatches = append(mismatches, positiveShape...)
 	}
 
-	mismatches = append(mismatches, positiveShape...)
-	mismatches = append(mismatches, negativeShape...)
+	var negativeGot []ruleFinding
+	if len(negativeFiles) > 0 {
+		var negativeShape []string
+		negativeGot, negativeShape, err = runFiles(ctx, tmpDir, rule.ID, query, negativeFiles, libSource, precompiled, parsers)
+		if err != nil {
+			return nil, err
+		}
+		mismatches = append(mismatches, negativeShape...)
+	}
+
 	mismatches = append(mismatches, compareFindings(expected, positiveGot)...)
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
@@ -257,11 +349,13 @@ func runFiles(
 	query *model.QueryMetadata,
 	files []string,
 	libSource source.QueriesSource,
+	precompiled *engine.PrecompiledQueries,
+	parsers []*parser.Parser,
 ) ([]ruleFinding, []string, error) {
 	var allFiles model.FileMetadatas
 	platformStr, _ := query.Metadata["platform"].(string)
 	for _, f := range files {
-		parsed, err := parseFixtureFile(ctx, rootPath, f, platformStr)
+		parsed, err := parseFixtureFile(ctx, rootPath, f, platformStr, parsers)
 		if err != nil {
 			return nil, nil, fmt.Errorf("parsing %s: %w", f, err)
 		}
@@ -284,8 +378,10 @@ func runFiles(
 		},
 		RuleConfigs:   map[string]config.IacRuleConfig{},
 		RepoPath:      rootPath,
+		NumWorkers:    1,
 		FlagEvaluator: featureflags.NewLocalEvaluator(),
 		FS:            vfs.DiskFS{},
+		Precompiled:   precompiled,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -322,10 +418,15 @@ func wrapShapeValidator(
 	ruleID string,
 	errs *[]string,
 ) engine.VulnerabilityBuilder {
+	var mu sync.Mutex
 	return func(ctx context.Context, qCtx *engine.QueryContext, tracker engine.Tracker, v interface{},
 		dl *detector.DetectLine, queryDuration time.Duration) (*model.Vulnerability, error) {
 		if m, ok := v.(map[string]interface{}); ok {
-			*errs = append(*errs, validateResultShape(m, platform, ruleID)...)
+			if shapeErrs := validateResultShape(m, platform, ruleID); len(shapeErrs) > 0 {
+				mu.Lock()
+				*errs = append(*errs, shapeErrs...)
+				mu.Unlock()
+			}
 		}
 		return engine.DefaultVulnerabilityBuilder(ctx, qCtx, tracker, v, dl, queryDuration)
 	}
@@ -393,7 +494,7 @@ func findingsMatch(exp, got ruleFinding) bool {
 		(exp.FileName == "" || exp.FileName == got.FileName)
 }
 
-func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (model.FileMetadatas, error) {
+func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string, ps []*parser.Parser) (model.FileMetadatas, error) {
 	cleanRoot := filepath.Clean(tmpRoot)
 	cleanPath := filepath.Clean(filePath)
 	rel, err := filepath.Rel(cleanRoot, cleanPath)
@@ -402,11 +503,6 @@ func parseFixtureFile(ctx context.Context, tmpRoot, filePath, platform string) (
 	}
 
 	content, err := os.ReadFile(cleanPath)
-	if err != nil {
-		return nil, err
-	}
-
-	ps, err := getFixtureParsers(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -449,22 +545,6 @@ func normalizePlatform(platform string) string {
 		return "kubernetes"
 	}
 	return strings.ToLower(platform)
-}
-
-var (
-	fixtureParsersOnce sync.Once
-	fixtureParsers     []*parser.Parser
-	fixtureParsersErr  error
-)
-
-func getFixtureParsers(ctx context.Context) ([]*parser.Parser, error) {
-	fixtureParsersOnce.Do(func() {
-		fixtureParsers, fixtureParsersErr = scan.BuildDefaultParsers(ctx, &scan.ParserOptions{
-			IncludeJSON: true,
-			Types:       []string{""},
-		})
-	})
-	return fixtureParsers, fixtureParsersErr
 }
 
 type singleRuleSource struct {

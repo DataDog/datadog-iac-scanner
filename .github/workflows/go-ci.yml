@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_call:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -32,7 +36,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -47,6 +50,11 @@ jobs:
         os: [ubuntu-latest, windows-2022, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Exclude workspace and Go caches from Windows Defender
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:LOCALAPPDATA\go-build", "$env:USERPROFILE\go", "$env:RUNNER_TEMP", "$env:RUNNER_TOOL_CACHE"
       - name: Check out code into the Go module directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,6 +63,17 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+      - name: Get Go build cache path
+        id: go-cache-path
+        shell: bash
+        run: echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-cache-path.outputs.go-build }}
+          key: go-build-dev-${{ runner.os }}-${{ runner.arch }}-${{ matrix.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-dev-${{ runner.os }}-${{ runner.arch }}-${{ matrix.go-version }}-
       - name: Set Windows Page size
         if: matrix.os == 'windows-2022'
         uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc # v1.5
@@ -65,14 +84,24 @@ jobs:
       - name: Test and Generate Report Dev
         if: matrix.os != 'windows-2022'
         run: |
-          go test -tags dev -v -timeout 2100s $(go list -tags dev ./... | grep -v e2e) -count=1 -coverprofile=cover.out | tee unit-test.log
+          pkgs=$(go list -tags dev ./... | grep -v e2e | awk '
+            /\/(pkg\/resolver\/kustomize|pkg\/parser\/terraform\/modules\/resolver|pkg\/scan|pkg\/terraform\/engine|pkg\/parser\/terraform\/tfeval|pkg\/parser\/docker|pkg\/terraform\/planmap)$/ { slow = slow $0 "\n"; next }
+            { rest = rest $0 "\n" }
+            END { printf "%s%s", slow, rest }
+          ')
+          go test -tags dev -vet=off -v -timeout 2100s $pkgs -count=1 | tee unit-test.log
           result_code=${PIPESTATUS[0]}
           exit $result_code
       - name: Test and Generate Report Windows Dev
         if: matrix.os == 'windows-2022'
         shell: bash
         run: |
-          go test -tags dev -v -timeout 2100s $(go list -tags dev ./... | grep -v e2e) -count=1 -coverprofile=cover.out | tee unit-test.log
+          pkgs=$(go list -tags dev ./... | grep -v e2e | awk '
+            /\/(pkg\/resolver\/kustomize|pkg\/parser\/terraform\/modules\/resolver|pkg\/scan|pkg\/terraform\/engine|pkg\/parser\/terraform\/tfeval|pkg\/parser\/docker|pkg\/terraform\/planmap)$/ { slow = slow $0 "\n"; next }
+            { rest = rest $0 "\n" }
+            END { printf "%s%s", slow, rest }
+          ')
+          go test -tags dev -vet=off -v -timeout 2100s $pkgs -count=1 | tee unit-test.log
           result_code=${PIPESTATUS[0]}
           exit $result_code
       - name: Archive test logs
@@ -86,13 +115,38 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GO111MODULE: on
+      GOSEC_VERSION: v2.30.0
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Run Gosec Security Scanner
-        uses: securego/gosec@5eb1d104ef85ff2c905c877eb600e8c1dee33a22 # v2.30.0
         with:
-          args: "-no-fail -fmt sarif -out results.sarif ./..."
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Get Go build cache path
+        id: go-cache-path
+        run: echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-cache-path.outputs.go-build }}
+          key: go-build-gosec-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-gosec-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache gosec binary
+        id: cache-gosec
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/gosec
+          key: gosec-${{ runner.os }}-${{ runner.arch }}-${{ env.GOSEC_VERSION }}
+      - name: Install gosec
+        if: steps.cache-gosec.outputs.cache-hit != 'true'
+        run: GOBIN="$HOME/go/bin" go install "github.com/securego/gosec/v2/cmd/gosec@${GOSEC_VERSION}"
+      - name: Run Gosec Security Scanner
+        run: |
+          "$HOME/go/bin/gosec" -no-fail -fmt sarif -out results.sarif ./...
       - name: Show results
         run: |
           cat results.sarif

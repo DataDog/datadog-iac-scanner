@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
@@ -26,7 +27,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	sharedBackendLibSourceOnce sync.Once
+	sharedBackendLibSource     source.QueriesSource
+	sharedBackendLibSourceErr  error
+)
+
+func getSharedBackendLibSource() (source.QueriesSource, error) {
+	sharedBackendLibSourceOnce.Do(func() {
+		sharedBackendLibSource, sharedBackendLibSourceErr = source.NewDatadogSource(datadog.NewDatadogClient())
+	})
+	return sharedBackendLibSource, sharedBackendLibSourceErr
+}
+
 func executeScan(ctx context.Context, params *scan.Parameters, opts ...scan.ClientOption) (scan.ScanMetadata, error) {
+	if len(opts) == 0 && params.ChangedDefaultQueryPath && !params.ChangedDefaultLibrariesPath {
+		libSource, err := getSharedBackendLibSource()
+		if err != nil {
+			return scan.ScanMetadata{}, err
+		}
+		opts = append(opts, scan.WithQuerySourceFactory(func(ctx context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
+			fss := source.NewFilesystemSource(ctx, params.QueriesPath, paramsPlatforms, params.LibrariesPath)
+			return source.NewFilesystemSourceWithLibraryOverride(fss, libSource), nil
+		}))
+	}
+	params.UseRulesCache = true
 	client, err := scan.NewClient(ctx, params, printer.NewPrinter(), opts...)
 	if err != nil {
 		return scan.ScanMetadata{}, err
