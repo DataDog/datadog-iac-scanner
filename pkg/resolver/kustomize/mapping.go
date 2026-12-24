@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -194,7 +195,7 @@ func rejectCollisions(res *Result) {
 			// An entry makes any number of objects: they share what they answer at.
 			continue
 		case a.Generator != nil && a.Generator.Name != "":
-			k.generator = a.Generator.Kind + "/" + a.Generator.Name
+			k.generator = a.Generator.Kind + "/" + a.Generator.Name + "#" + strconv.Itoa(a.Generator.Entry)
 		case d.SourceDocumentIndex < 0:
 			continue
 		}
@@ -353,9 +354,6 @@ func kindMode(mode renameMode, renamed map[string]bool, kind string) renameMode 
 // so the kinds a generator entry may merge into and hash.
 var generatorKinds = map[string]bool{"ConfigMap": true, "Secret": true}
 
-// generatorIDs are the built-in generators that take a marker.
-var generatorIDs = map[string]bool{configMapGeneratorID: true, secretGeneratorID: true}
-
 // generatedMode is how far the render may rename an object of kind, generated
 // or not: renameAny for one a generator may make or merge into when an entry
 // merges or replaces, else mode.
@@ -449,20 +447,17 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	origin, _ := rs.GetOrigin()
 	ann := rs.GetAnnotations()
 	delete(ann, originAnnotation)
-	// Rules never see a marker.
-	marks, known := res.marks.take(ann)
 	if err := rs.SetAnnotations(ann); err != nil {
 		return model.ResolvedHelm{}, false
 	}
-	if origin != nil && generatorIDs[origin.ConfiguredBy.Kind] && !generatorKinds[rs.GetKind()] {
-		// A generated object of another kind is hashed whole, its entry's
-		// marker included: its name is not the one Kustomize gives it.
-		return model.ResolvedHelm{}, false
-	}
 	content, err := rs.AsYAML()
-	if err != nil || res.marks.leaked(content) {
+	if err != nil {
 		return model.ResolvedHelm{}, false
 	}
+	// The object comes from the render without markers; where it came from,
+	// from the same object of the marked render.
+	id := rs.CurId()
+	marks := res.located.of(&id)
 	attr := &model.KustomizeAttribution{
 		RenderRoot:        res.Root,
 		Kind:              rs.GetKind(),
@@ -475,10 +470,6 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 		mode = renameAny
 	}
 	mode = generatedMode(mode, g.generatorMerges, origin != nil && origin.ConfiguredIn != "", attr.Kind)
-	if !known {
-		marks = found{}
-	}
-
 	r.attributeSource(res, origin, attr, &doc, g, marks)
 	if doc.SourceDocumentIndex < 0 && attr.Generator == nil && doc.FileName != rootKust {
 		res.unmapped(UnmappedNoDocument, r.declaredKind(doc.FileName, attr.Kind), r.readFile(doc.FileName))

@@ -12,7 +12,9 @@ import (
 
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
 	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/resmap"
 	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/resid"
 )
 
 // Kustomize records the file an object comes from in its origin annotation,
@@ -20,9 +22,12 @@ import (
 // every document of a file a kustomization lists as a resource or a patch,
 // and every generator entry, with an annotation of its own: Kustomize carries
 // annotations through its build, and a patch merges its own into the object
-// it patches. Mapping reads the stamps back and strips them before anything
-// else sees the object. A document that is not stamped is mapped to no
-// document.
+// it patches. A marker can change what Kustomize builds (a replacement may
+// copy it, a whole-object hash includes it), so a root is rendered twice: the
+// objects rules see come from the render without markers, and each takes the
+// markers of the object of the same final identity in the marked render (see
+// locations). An object with no single such counterpart, or no marker, is
+// mapped to no document.
 
 // markerTag is the start of every marker key; a random part per renderer
 // makes keys a repository cannot write.
@@ -45,24 +50,18 @@ type stampRegistry struct {
 	prefix string
 	refs   map[string]markerRef
 	ids    map[markerRef]string
-	files  map[stampKey]stampedFile
-}
-
-// stampKey is a file as served with or without filling empty annotations.
-type stampKey struct {
-	file string
-	fill bool
+	files  map[string]stampedFile
 }
 
 // stampedFile is what stamping raw gave: out, or nothing when ok is false.
 type stampedFile struct {
-	raw, out   []byte
-	filled, ok bool
+	raw, out []byte
+	ok       bool
 }
 
 func newStampRegistry() *stampRegistry {
 	return &stampRegistry{prefix: markerTag + markerNonce() + "-", refs: map[string]markerRef{},
-		ids: map[markerRef]string{}, files: map[stampKey]stampedFile{}}
+		ids: map[markerRef]string{}, files: map[string]stampedFile{}}
 }
 
 // add returns the marker key of ref, the same every time.
@@ -93,18 +92,17 @@ func (s *stampRegistry) lookup(key string) (ref markerRef, ok, made bool) {
 
 // documents returns content, the file at abs, with its documents stamped,
 // from an earlier render's stamping of the same content when there is one.
-func (s *stampRegistry) documents(abs string, content []byte, fill bool) stampedFile {
-	k := stampKey{abs, fill}
+func (s *stampRegistry) documents(abs string, content []byte) stampedFile {
 	s.mu.Lock()
-	got, ok := s.files[k]
+	got, ok := s.files[abs]
 	s.mu.Unlock()
 	if ok && bytes.Equal(got.raw, content) {
 		return got
 	}
-	got = s.stampDocuments(abs, content, fill)
+	got = s.stampDocuments(abs, content)
 	got.raw = content
 	s.mu.Lock()
-	s.files[k] = got
+	s.files[abs] = got
 	s.mu.Unlock()
 	return got
 }
@@ -122,11 +120,6 @@ type markers struct {
 	// resources and patches are the listed files a kustomization lists as
 	// resources or bases, and as patches.
 	resources, patches map[string]bool
-	// stamped are the files served with markers, true for those where an empty
-	// annotations field was made a mapping; stampedInput is set when a stamped
-	// file is, or later becomes, an input, or a filled one a patch.
-	stamped      map[string]bool
-	stampedInput bool
 	// unstampedMerge is set when a generator entry that may merge into or
 	// replace another object could not be stamped: what it writes into a
 	// ConfigMap or Secret would go unseen.
@@ -137,7 +130,7 @@ type markers struct {
 
 func newMarkers(reg *stampRegistry, plan *PlannedRoot) *markers {
 	m := &markers{reg: reg, listed: map[string]bool{}, inputs: map[string]bool{}, resources: map[string]bool{},
-		patches: map[string]bool{}, stamped: map[string]bool{}}
+		patches: map[string]bool{}}
 	if plan == nil || plan.Skip != "" {
 		m.off = true
 		return m
@@ -187,15 +180,9 @@ func (m *markers) register(k *types.Kustomization, dirs []string, resolve func(s
 		for _, f := range localFiles(d, patches, resolve) {
 			m.listed[f] = true
 			m.patches[f] = true
-			if m.stamped[f] {
-				m.stampedInput = true
-			}
 		}
 		for _, f := range localFiles(d, refs.inputs, resolve) {
 			m.inputs[f] = true
-			if _, ok := m.stamped[f]; ok {
-				m.stampedInput = true
-			}
 		}
 	}
 }
@@ -211,125 +198,43 @@ func (m *markers) serve(abs string, content []byte) []byte {
 		m.mu.Unlock()
 		return content
 	}
-	fill := !m.patches[abs]
 	m.mu.Unlock()
-	got := m.reg.documents(abs, content, fill)
-	if !got.ok {
-		return content
+	if got := m.reg.documents(abs, content); got.ok {
+		return got.out
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.stamped[abs] = m.stamped[abs] || got.filled
-	return got.out
+	return content
 }
 
 // stampDocuments stamps the documents of content that can be: see
-// stampObject. A collection is not, and no document of a file where one asks
-// for its name to be hashed is: Kustomize hashes such an object whole when its
-// kind is not, or no longer is, ConfigMap or Secret. Only a stamped document
-// is re-encoded: every other keeps its bytes. fill is passed to stampObject;
-// ok is false when nothing is stamped.
-func (s *stampRegistry) stampDocuments(abs string, content []byte, fill bool) stampedFile {
-	chunks, ok := splitDocuments(content)
-	if !ok {
-		return stampedFile{}
-	}
-	var out bytes.Buffer
-	index, stamped, filled := 0, false, false
-	for _, c := range chunks {
-		node, ok := decodeOne(c.body)
-		if !ok {
+// stampObject. A collection is not. ok is false when nothing is stamped.
+func (s *stampRegistry) stampDocuments(abs string, content []byte) stampedFile {
+	dec := yaml.NewDecoder(bytes.NewReader(content))
+	var all []*yaml.Node
+	index, stamped := 0, false
+	for {
+		node := &yaml.Node{}
+		err := dec.Decode(node)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
 			return stampedFile{}
 		}
-		if node == nil || yamlparser.IsSkippedDocument(node, true) {
-			out.Write(c.separator)
-			out.Write(c.body)
+		all = append(all, node)
+		if yamlparser.IsSkippedDocument(node, true) {
 			continue
-		}
-		if declaresHash(node) {
-			return stampedFile{}
 		}
 		i := index
 		index++
-		done, f := false, false
-		if stampable(node) {
-			done, f = stampObject(node.Content[0], func() string { return s.add(markerRef{file: abs, index: i}) }, fill)
+		if stampable(node) && stampObject(node.Content[0], func() string { return s.add(markerRef{file: abs, index: i}) }) {
+			stamped = true
 		}
-		out.Write(c.separator)
-		if !done {
-			out.Write(c.body)
-			continue
-		}
-		body, ok := encodeDocument(node)
-		if !ok {
-			return stampedFile{}
-		}
-		out.Write(body)
-		stamped, filled = true, filled || f
 	}
-	if !stamped || index != countDocuments(content) {
+	if !stamped {
 		return stampedFile{}
 	}
-	return stampedFile{out: out.Bytes(), filled: filled, ok: true}
-}
-
-// chunk is one document of a stream as written: the separator line that opens
-// it, if any, and the rest.
-type chunk struct{ separator, body []byte }
-
-// splitDocuments cuts content at every line that is a document separator
-// alone, or with a comment. ok is false for a separator followed by content,
-// such as a tag or a block scalar, which is left to Kustomize unstamped.
-func splitDocuments(content []byte) (chunks []chunk, ok bool) {
-	cur := chunk{}
-	start := 0
-	for start < len(content) {
-		end := bytes.IndexByte(content[start:], '\n')
-		if end < 0 {
-			end = len(content)
-		} else {
-			end += start + 1
-		}
-		line := content[start:end]
-		if rest, sep := bytes.CutPrefix(line, []byte("---")); sep && (len(rest) == 0 || strings.ContainsRune(" \t\r\n", rune(rest[0]))) {
-			if rest = bytes.TrimSpace(rest); len(rest) > 0 && rest[0] != '#' {
-				return nil, false
-			}
-			chunks = append(chunks, cur)
-			cur = chunk{separator: line}
-		} else {
-			cur.body = append(cur.body, line...)
-		}
-		start = end
-	}
-	return append(chunks, cur), true
-}
-
-// decodeOne decodes the one document body holds, nil for none; ok is false
-// for more than one or an error.
-func decodeOne(body []byte) (node *yaml.Node, ok bool) {
-	dec := yaml.NewDecoder(bytes.NewReader(body))
-	for {
-		n := &yaml.Node{}
-		err := dec.Decode(n)
-		if errors.Is(err, io.EOF) {
-			return node, true
-		}
-		if err != nil || node != nil {
-			return nil, false
-		}
-		node = n
-	}
-}
-
-// countDocuments counts the objects of the stream content, as decodeSource
-// reads them: the chunks must be its documents, in order.
-func countDocuments(content []byte) int {
-	nodes, failed := decodeSource(content)
-	if failed {
-		return -1
-	}
-	return len(nodes)
+	out, ok := encodeDocuments(all)
+	return stampedFile{out: out, ok: ok}
 }
 
 // stampable reports whether the document node may take a marker: an object,
@@ -339,12 +244,17 @@ func stampable(node *yaml.Node) bool {
 	return !unread && kind != nil && kind.Kind == yaml.ScalarNode && !isCollection(node, kind.Value)
 }
 
-// encodeDocument encodes one document node.
-func encodeDocument(n *yaml.Node) ([]byte, bool) {
+// encodeDocuments encodes the document nodes as one stream.
+func encodeDocuments(all []*yaml.Node) ([]byte, bool) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if enc.Encode(n) != nil || enc.Close() != nil {
+	for _, n := range all {
+		if enc.Encode(n) != nil {
+			return nil, false
+		}
+	}
+	if enc.Close() != nil {
 		return nil, false
 	}
 	return buf.Bytes(), true
@@ -352,33 +262,30 @@ func encodeDocument(n *yaml.Node) ([]byte, bool) {
 
 // stampObject adds the marker key returns to the annotations of the object
 // root, when its metadata and annotations are plain mappings that nothing
-// else in the document aliases. With fill, an empty (null) annotations field
-// becomes a mapping: Kustomize reads it as none in a resource, and fills it
-// with its origin annotation the same way. Without, it is left alone: in a
-// patch it deletes the annotations. filled is whether one was.
-func stampObject(root *yaml.Node, key func() string, fill bool) (stamped, filled bool) {
+// else in the document aliases; an empty (null) annotations field becomes
+// one. Only the marked render reads them (see Render).
+func stampObject(root *yaml.Node, key func() string) bool {
 	metadata, unread := plainField(root, metadataField)
 	if unread || metadata == nil || metadata.Kind != yaml.MappingNode || metadata.Anchor != "" {
-		return false, false
+		return false
 	}
 	annotations, unread := plainField(metadata, "annotations")
 	switch {
 	case unread:
-		return false, false
+		return false
 	case annotations == nil:
 		annotations = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		metadata.Content = append(metadata.Content, scalar("annotations"), annotations)
-	case fill && annotations.Kind == yaml.ScalarNode && annotations.Tag == nullTag && annotations.Anchor == "":
+	case annotations.Kind == yaml.ScalarNode && annotations.Tag == nullTag && annotations.Anchor == "":
 		*annotations = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Line: annotations.Line, Column: annotations.Column}
-		filled = true
 	case annotations.Kind != yaml.MappingNode || annotations.Anchor != "":
-		return false, false
+		return false
 	}
 	if _, unread := plainField(annotations, ""); unread {
-		return false, false
+		return false
 	}
 	annotations.Content = append(annotations.Content, scalar(key()), scalar(""))
-	return true, filled
+	return true
 }
 
 func scalar(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: strTag, Value: v} }
@@ -417,11 +324,6 @@ func (m *markers) stampGenerators(abs string, k *types.Kustomization, content []
 		m.missMerges(k)
 		return content
 	}
-	m.mu.Lock()
-	if _, ok := m.stamped[abs]; !ok {
-		m.stamped[abs] = false
-	}
-	m.mu.Unlock()
 	return out
 }
 
@@ -437,7 +339,7 @@ func (m *markers) stampField(abs string, root *yaml.Node, genKind string, args [
 		field = "secretGenerator"
 	}
 	list, unread := plainField(root, field)
-	if unread || list == nil || list.Kind != yaml.SequenceNode || len(list.Content) != len(args) {
+	if unread || otherCase(root, field) || list == nil || list.Kind != yaml.SequenceNode || len(list.Content) != len(args) {
 		return false, false
 	}
 	for i, entry := range list.Content {
@@ -468,9 +370,20 @@ func stampEntry(entry *yaml.Node, key func() string) bool {
 	case options.Kind != yaml.MappingNode || options.Anchor != "":
 		return false
 	}
-	// Null options or annotations are none: an entry is no patch.
-	stamped, _ := stampObject(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{scalar(metadataField), options}}, key, true)
-	return stamped
+	return stampObject(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{scalar(metadataField), options}}, key)
+}
+
+// otherCase reports whether mapping m has key in another case: Kustomize
+// decodes a kustomization as JSON, where it is the same field, and the last
+// of them wins. A generator field written twice so is not stamped: its
+// entries' positions would not be those of the entries Kustomize reads.
+func otherCase(m *yaml.Node, key string) bool {
+	for i := 0; i < len(m.Content); i += 2 {
+		if k := m.Content[i].Value; k != key && strings.EqualFold(k, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // mayMerge reports whether a generator entry merges into or replaces another
@@ -511,31 +424,46 @@ func (m *markers) missMergesOf(args []types.GeneratorArgs) {
 	}
 }
 
-// stampedAnInput reports whether a file was served stamped that the render
-// also reads as a generator's data or another input: what Kustomize built
-// from it may differ from the repository's.
-func (m *markers) stampedAnInput() bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.stampedInput {
-		return true
-	}
-	for f := range m.stamped {
-		if m.inputs[f] {
-			return true
-		}
-	}
-	return false
+// locations are the markers the objects of a marked render carried, by each
+// object's final identity. An identity there that two objects share has none.
+type locations struct {
+	marks *markers
+	ids   map[resid.ResId]location
 }
 
-// leaked reports whether content, an object without its own markers, still
-// holds one: a replacement copied it, or a generator read a stamped file as
-// data. The object is not what Kustomize renders without markers.
-func (m *markers) leaked(content []byte) bool {
-	return m != nil && bytes.Contains(content, []byte(m.reg.prefix))
+type location struct {
+	found         found
+	known, shared bool
+}
+
+// newLocations reads the markers the objects of m, rendered with marks,
+// carried.
+func newLocations(marks *markers, m resmap.ResMap) *locations {
+	l := &locations{marks: marks, ids: map[resid.ResId]location{}}
+	for _, rs := range m.Resources() {
+		id := rs.CurId()
+		if loc, ok := l.ids[id]; ok {
+			loc.shared = true
+			l.ids[id] = loc
+			continue
+		}
+		f, known := marks.take(rs.GetAnnotations())
+		l.ids[id] = location{found: f, known: known}
+	}
+	return l
+}
+
+// of returns the markers the object of identity id carried in the marked
+// render: none when it has no single object of that identity there.
+func (l *locations) of(id *resid.ResId) found {
+	if l == nil {
+		return found{}
+	}
+	loc, ok := l.ids[*id]
+	if !ok || loc.shared || !loc.known {
+		return found{}
+	}
+	return loc.found
 }
 
 // found are the markers an object carried, read back.

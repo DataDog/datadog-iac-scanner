@@ -625,7 +625,7 @@ func TestRenderMappingRootDeadline(t *testing.T) {
 	}
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
 	deadline := time.Now().Add(-time.Second)
-	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, deadline)
+	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, nil, deadline)
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -776,7 +776,7 @@ func TestRenderContextCanceled(t *testing.T) {
 				// The worker may finish before either watchdog signal is selected.
 				// Process its outcome just as Render does in that case.
 				if err == nil {
-					_, err = r.completeRender(ctx, a, &out, deadline)
+					_, err = r.completeRender(ctx, a, &out, nil, deadline)
 				}
 				if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 					t.Fatalf("ended context and expired root deadline got %v", err)
@@ -806,7 +806,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 	}
 	r.deadline = time.Now().Add(-time.Second)
 	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}}
-	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, time.Now().Add(time.Hour))
+	_, err = r.completeRender(context.Background(), a, &runOutcome{m: rm}, nil, time.Now().Add(time.Hour))
 	var re *RenderError
 	if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 		t.Fatalf("got %v", err)
@@ -821,7 +821,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 	t.Run("prep timeout", func(t *testing.T) {
 		prepRenderer := NewRenderer(vfs.Default(), t.TempDir(), 5<<20)
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
-		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 			t.Fatalf("got %v", err)
 		}
@@ -835,7 +835,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := prepRenderer.completeRender(ctx, prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(ctx, prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonTimeout}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 			t.Fatalf("got %v", err)
 		}
@@ -853,7 +853,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := mappingRenderer.completeRender(ctx, mappingAdapter, &runOutcome{m: rm}, time.Now().Add(time.Hour))
+		_, err := mappingRenderer.completeRender(ctx, mappingAdapter, &runOutcome{m: rm}, nil, time.Now().Add(time.Hour))
 		if !errors.As(err, &re) || re.Reason != ReasonTimeout {
 			t.Fatalf("got %v", err)
 		}
@@ -865,7 +865,7 @@ func TestRenderMappingDeadline(t *testing.T) {
 	t.Run("non-timeout prep error after deadline", func(t *testing.T) {
 		prepRenderer := NewRenderer(vfs.Default(), t.TempDir(), 5<<20)
 		prepAdapter := &adapter{fsys: prepRenderer.fsys, root: prepRenderer.confine, cache: prepRenderer.cache, reads: map[string]struct{}{}}
-		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonValidation}}, time.Now().Add(-time.Second))
+		_, err := prepRenderer.completeRender(context.Background(), prepAdapter, &runOutcome{prepErr: &RenderError{Reason: ReasonValidation}}, nil, time.Now().Add(-time.Second))
 		if !errors.As(err, &re) || re.Reason != ReasonValidation {
 			t.Fatalf("got %v", err)
 		}
@@ -1488,32 +1488,75 @@ func TestRenderGeneratorTieMapsByMarker(t *testing.T) {
 // TestRenderMarkersLeaveTheBuildAsIs: a marker changes nothing Kustomize
 // builds, or the render fails.
 func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
-	// A replacement copying annotations takes the marker along: the render
-	// fails rather than report a copy Kustomize would not make.
-	_, err := render(t, writeTree(t, map[string]string{
+	// Each render is checked against the render without markers (see render).
+	ok := func(t *testing.T, files map[string]string) *Result {
+		t.Helper()
+		res, err := render(t, writeTree(t, files), "o")
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Documents)
+		return res
+	}
+	// A replacement copying annotations copies the marker only in the marked
+	// render: the object still has its document.
+	res := ok(t, map[string]string{
 		"o/kustomization.yaml": "resources:\n  - app.yaml\nreplacements:\n  - source: {kind: Deployment, fieldPath: metadata.annotations}\n" +
 			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [spec.template.metadata.annotations]\n        options: {create: true}\n",
 		"o/app.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    a: b\nspec:\n  template:\n    spec: {}\n",
-	}), "o")
-	require.Error(t, err)
+	})
+	require.Contains(t, string(res.Documents[0].Content), "a: b")
+	require.Equal(t, 0, res.Documents[0].SourceDocumentIndex)
 
-	// Null options are none, and take a marker.
-	res, err := render(t, writeTree(t, map[string]string{
+	// A generated object made another kind is hashed whole, its entry's
+	// marker included, and so is one it merged into: named otherwise in the
+	// marked render, it pairs with nothing there and has no entry. Without a
+	// hash it does.
+	kind := "replacements:\n  - source: {kind: ConfigMap, name: kind, fieldPath: data.k}\n" +
+		"    targets:\n      - select: {kind: ConfigMap, name: app}\n        fieldPaths: [kind]\n"
+	kindDoc := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kind\ndata:\n  k: Widget\n"
+	widget := func(res *Result) *model.ResolvedHelm {
+		for i := range res.Documents {
+			if res.Documents[i].Kustomize.Kind == "Widget" {
+				return &res.Documents[i]
+			}
+		}
+		t.Fatal("no Widget")
+		return nil
+	}
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n" + kind,
+		"o/kind.yaml":          kindDoc,
+	})
+	require.Zero(t, widget(res).Kustomize.Generator.Entry)
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n    options: {disableNameSuffixHash: true}\n" + kind,
+		"o/kind.yaml":          kindDoc,
+	})
+	require.Equal(t, 1, widget(res).Kustomize.Generator.Entry)
+	res = ok(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\n  - app.yaml\nconfigMapGenerator:\n  - name: app\n    behavior: merge\n    literals: [A=b]\n" + kind,
+		"o/kind.yaml":          kindDoc,
+		"o/app.yaml":           "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n",
+	})
+	require.Equal(t, -1, widget(res).SourceDocumentIndex)
+
+	// Null options are none, and take a marker. Options in another case are
+	// the same field: the entry's marker drops its hash option in the marked
+	// render, where it pairs with nothing.
+	res = ok(t, map[string]string{
 		"o/kustomization.yaml": "configMapGenerator:\n  - name: one\n    literals: [A=b]\n    options:\n" +
-			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n",
-	}), "o")
-	require.NoError(t, err)
+			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n" +
+			"  - name: three\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n    options:\n",
+	})
 	for _, d := range res.Documents {
 		require.Equal(t, map[string]int{"one": 1, "two": 2}[d.Kustomize.SourceName], d.Kustomize.Generator.Entry, d.Kustomize.RenderedName)
 	}
 
 	// A kustomization read as a generator's data is read as it is.
 	sub := "configMapGenerator:\n  - name: inner\n    literals: [A=b]\n"
-	res, err = render(t, writeTree(t, map[string]string{
+	res = ok(t, map[string]string{
 		"o/kustomization.yaml":   "resources:\n  - b\nconfigMapGenerator:\n  - name: self\n    files: [k=b/kustomization.yaml]\n",
 		"o/b/kustomization.yaml": sub,
-	}), "o")
-	require.NoError(t, err)
+	})
 	for _, d := range res.Documents {
 		if strings.HasPrefix(d.Kustomize.RenderedName, "self-") {
 			var cm struct{ Data map[string]string }
@@ -1522,39 +1565,12 @@ func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
 		}
 	}
 
-	// Kustomize hashes an object whole, node positions included, when it asks
-	// for a hash and is not a ConfigMap or Secret: its file is not re-encoded,
-	// so it is named as without markers.
-	files := map[string]string{
+	// An object Kustomize hashes whole is named as without markers.
+	ok(t, map[string]string{
 		"o/kustomization.yaml": "resources:\n  - app.yaml\n",
 		"o/app.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n    name: settings\n---\napiVersion: example.com/v1\nkind: Widget\n" +
 			"metadata:\n    name: sample\n    annotations:\n        internal.config.kubernetes.io/needsHashSuffix: enabled\n",
-	}
-	dir := writeTree(t, files)
-	res, err = render(t, dir, "o")
-	require.NoError(t, err)
-	// The same render without markers.
-	plain, err := NewRenderer(vfs.Default(), dir, 5<<20).Render(context.Background(), filepath.Join(dir, "o"), &PlannedRoot{Skip: "off"})
-	require.NoError(t, err)
-	var want []string
-	for _, d := range plain.Documents {
-		want = append(want, d.Kustomize.RenderedName)
-	}
-	var got []string
-	for _, d := range res.Documents {
-		got = append(got, d.Kustomize.RenderedName)
-	}
-	require.ElementsMatch(t, want, got)
-
-	// A generated object made another kind is hashed whole, its entry's
-	// marker included.
-	_, err = render(t, writeTree(t, map[string]string{
-		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n" +
-			"replacements:\n  - source: {kind: ConfigMap, name: kind, fieldPath: data.k}\n" +
-			"    targets:\n      - select: {kind: ConfigMap, name: app}\n        fieldPaths: [kind]\n",
-		"o/kind.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kind\ndata:\n  k: Widget\n",
-	}), "o")
-	require.Error(t, err)
+	})
 }
 
 // TestRejectCollisionsRecordsUnmapped: two objects attributed to one source
@@ -1571,6 +1587,18 @@ func TestRejectCollisionsRecordsUnmapped(t *testing.T) {
 	require.Equal(t, []UnmappedObject{
 		{Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"}, {Reason: UnmappedSharedDocument, Kind: "Service", File: "a.yaml"},
 	}, res.Unmapped)
+
+	// Two entries of one name are two sources.
+	gen := func(name string, entry int) model.ResolvedHelm {
+		return model.ResolvedHelm{FileName: "kustomization.yaml", SourceDocumentIndex: -1, Kustomize: &model.KustomizeAttribution{
+			Kind: "ConfigMap", RenderedName: name, RenderedNamespace: "ns", SourceName: "app",
+			Generator: &model.KustomizeGenerator{Kind: configMapGeneratorID, Name: "app", Entry: entry},
+		}}
+	}
+	res = &Result{Documents: []model.ResolvedHelm{gen("app-1", 1), gen("x-app-2", 2)}}
+	rejectCollisions(res)
+	require.Zero(t, res.MappingFailures)
+	require.Equal(t, 2, res.Documents[1].Kustomize.Generator.Entry)
 }
 
 // TestRenderErrorDetails: a detail names the fixed phrases an error holds, the
@@ -4554,9 +4582,6 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		overlay string
 		files   map[string]string
 		kept    bool
-		// leaks is set when the patch copies the object's marker elsewhere:
-		// the render fails closed.
-		leaks bool
 	}{
 		"strategic merge, inline":        {overlay: inline(smp("spec:\n  replicas: 3\n")), kept: true},
 		"strategic merge, file":          {overlay: "patches:\n  - path: p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
@@ -4588,7 +4613,7 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"name change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowNameChange: enabled\n")},
 		"kind change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowKindChange: enabled\n")},
 		"hash suffix annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/needsHashSuffix: enabled\n")},
-		"json, moving the annotations":   {overlay: json("- op: move\n  from: /metadata/annotations\n  path: /spec/template/metadata\n"), leaks: true},
+		"json, moving the annotations":   {overlay: json("- op: move\n  from: /metadata/annotations\n  path: /spec/template/metadata\n")},
 		"json array form":                {overlay: json("[{\"op\": \"replace\", \"path\": \"/spec/replicas\", \"value\": 3}]\n"), kept: true},
 		"legacy json 6902":               {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /metadata/name\n  value: api\n"}},
 		"legacy json 6902, replicas":     {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /spec/replicas\n  value: 3\n"}, kept: true},
@@ -4614,10 +4639,6 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 				files[k] = v
 			}
 			res, err := render(t, writeTree(t, files), "o")
-			if tc.leaks {
-				require.Error(t, err)
-				return
-			}
 			require.NoError(t, err)
 			for _, d := range res.Documents {
 				if tc.kept {
@@ -6216,17 +6237,4 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 // hashedFrom reports whether name is n and one hash segment.
 func hashedFrom(name, n string) bool {
 	return name != n && hashSuffix.ReplaceAllString(name, "") == n
-}
-
-// TestStampDocumentsKeepsOtherBytes: only a stamped document is re-encoded;
-// a separator with content leaves the file unstamped.
-func TestStampDocumentsKeepsOtherBytes(t *testing.T) {
-	list := "# kept\napiVersion: v1\nkind:   List\nitems:   [ {apiVersion: v1, kind: ConfigMap, metadata: {name: a}} ]\n"
-	content := list + "--- # next\nkind: ConfigMap\napiVersion: v1\nmetadata: {name: b}\n"
-	got := newStampRegistry().stampDocuments("f.yaml", []byte(content), true)
-	require.True(t, got.ok)
-	require.True(t, strings.HasPrefix(string(got.out), list+"--- # next\n"), string(got.out))
-	require.Contains(t, string(got.out), markerTag)
-
-	require.False(t, newStampRegistry().stampDocuments("f.yaml", []byte("kind: ConfigMap\nmetadata: {name: a}\n--- !!map\nkind: Secret\n"), true).ok)
 }

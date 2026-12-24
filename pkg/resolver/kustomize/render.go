@@ -129,8 +129,11 @@ type Result struct {
 	graphSteps int
 	// inflated are the manifests of the charts the render inflated.
 	inflated map[string][]byte
-	// marks are the provenance markers the render stamped (see markers).
-	marks *markers
+	// located is what the objects of the marked render carried, and marks
+	// the markers it stamped (see markers); located is nil when it did not
+	// complete.
+	marks   *markers
+	located *locations
 }
 
 // UnmappedObject is a rendered object not mapped to its source, by why: one
@@ -362,15 +365,41 @@ func (r *Renderer) Render(ctx context.Context, root string, plan *PlannedRoot) (
 	// was abandoned starts no more charts; the render's other checks keep ctx.
 	adapterCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	a := &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: adapterCtx}
-	if plan != nil {
-		a.marks = newMarkers(r.stamps, plan)
-	}
+	// What rules see is what Kustomize renders from the repository's files.
+	a := r.newAdapter(adapterCtx, newMarkers(r.stamps, nil))
 	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
 	if err != nil {
 		return nil, err
 	}
-	return r.completeRender(ctx, a, &out, deadline)
+	return r.completeRender(ctx, a, &out, r.locate(ctx, adapterCtx, root, plan, &out, deadline), deadline)
+}
+
+// locate renders root again with markers and reads where its objects came
+// from; nil when that render does not complete. It only ever adds lines:
+// markers may change what Kustomize builds, so its objects are never scanned.
+func (r *Renderer) locate(ctx, adapterCtx context.Context, root string, plan *PlannedRoot, plain *runOutcome,
+	deadline time.Time) *locations {
+	if plain.prepErr != nil || plain.err != nil || plan != nil && plan.Skip != "" {
+		return nil
+	}
+	owner, _ := r.acquireRenderLock(ctx)
+	if owner == nil {
+		return nil
+	}
+	var marks *markers
+	if plan != nil {
+		marks = newMarkers(r.stamps, plan)
+	}
+	a := r.newAdapter(adapterCtx, marks)
+	out, err := r.runUntilDeadline(ctx, owner, a, root, deadline)
+	if err != nil || out.prepErr != nil || out.err != nil || a.marks.off {
+		return nil
+	}
+	return newLocations(a.marks, out.m)
+}
+
+func (r *Renderer) newAdapter(ctx context.Context, marks *markers) *adapter {
+	return &adapter{fsys: r.fsys, root: r.confine, cache: r.cache, reads: map[string]struct{}{}, ctx: ctx, marks: marks}
 }
 
 // planAlone plans root alone, for a render that was not planned with its
@@ -439,6 +468,7 @@ func (r *Renderer) completeRender(
 	ctx context.Context,
 	a *adapter,
 	out *runOutcome,
+	located *locations,
 	deadline time.Time,
 ) (*Result, error) {
 	if out.prepErr != nil {
@@ -459,13 +489,11 @@ func (r *Renderer) completeRender(
 		}
 		return nil, &RenderError{Reason: reason, Detail: redactedDetail(out.err)}
 	}
-	if a.marks.stampedAnInput() {
-		// What Kustomize built from a stamped input may differ from what the
-		// repository's files build: the root falls back to the raw scan.
-		return nil, &RenderError{Reason: ReasonRenderError}
-	}
 	res := &Result{Root: out.root, Reads: sortedKeys(a.reads), LoadedDirs: a.loaded, RunNs: out.runNs, inflated: a.virtual,
-		marks: a.marks}
+		marks: a.marks, located: located}
+	if located != nil {
+		res.marks = located.marks
+	}
 	mapStart := time.Now()
 	// The documents decoded for the objects of one render are not kept for the next.
 	defer r.dropNodes()
