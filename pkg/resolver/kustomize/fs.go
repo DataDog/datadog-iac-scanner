@@ -88,6 +88,8 @@ type adapter struct {
 	rootDir   string
 	inherited map[string]string
 	ambiguous map[string]bool
+	// marks stamps the documents and generator entries the render serves.
+	marks *markers
 }
 
 func (a *adapter) refuse(reason string) {
@@ -200,6 +202,7 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	}
 	if abs == a.rootKust && a.rootCopy != nil {
 		a.reads[abs] = struct{}{}
+		a.registerKustomization(abs)
 		return a.rootCopy, nil
 	}
 	if manifest, ok := a.virtual[abs]; ok {
@@ -211,9 +214,26 @@ func (a *adapter) ReadFile(p string) ([]byte, error) {
 	}
 	a.reads[abs] = struct{}{}
 	if kust {
-		return a.inflate(abs, content)
+		served, err := a.inflate(abs, content)
+		if err != nil {
+			return nil, err
+		}
+		if k, ok := a.registerKustomization(abs); ok {
+			served = a.marks.stampGenerators(abs, k, served)
+		}
+		return served, nil
 	}
-	return content, nil
+	return a.marks.serve(abs, content), nil
+}
+
+// registerKustomization records what the kustomization at abs lists and
+// reads, from the directories it was loaded from so far.
+func (a *adapter) registerKustomization(abs string) (*types.Kustomization, bool) {
+	k, ok := a.cache.kustomization(abs)
+	if ok {
+		a.marks.register(k, kustomizationDirs(abs, a.loaded), a.resolve)
+	}
+	return k, ok
 }
 
 // listsMissingFile reports whether a kustomization the render loaded lists a
