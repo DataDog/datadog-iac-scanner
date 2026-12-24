@@ -381,7 +381,7 @@ func (r *Renderer) Render(ctx context.Context, root string, plan *PlannedRoot) (
 // reading the markers included, so the other half maps the render rules see.
 // Running out is no render timeout: the run, which cannot be canceled, keeps
 // the lock until it returns and later roots wait for it, so the renderer
-// keeps rendering.
+// keeps rendering. Its reads fail once its context ends, so it returns soon.
 func (r *Renderer) locate(ctx, adapterCtx context.Context, root string, plan *PlannedRoot, plain *runOutcome,
 	deadline time.Time) *locations {
 	if plain.prepErr != nil || plain.err != nil || plan != nil && plan.Skip != "" || r.isDead() {
@@ -399,20 +399,23 @@ func (r *Renderer) locate(ctx, adapterCtx context.Context, root string, plan *Pl
 		marks = newMarkers(r.stamps, plan)
 	}
 	a := r.newAdapter(adapterCtx, marks)
-	done := make(chan runOutcome, 1)
+	// Reading the markers is watched with the run: an object near the
+	// deadline never takes from the time left to map.
+	done := make(chan *locations, 1)
 	go func() {
 		out := r.prepareAndRun(ctx, a, root, deadline)
 		runLock.release(owner)
-		done <- out
+		if out.prepErr != nil || out.err != nil || a.marks.off {
+			done <- nil
+			return
+		}
+		done <- newLocations(a.marks, out.m, deadline)
 	}()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
-	case out := <-done:
-		if out.prepErr != nil || out.err != nil || a.marks.off {
-			return nil
-		}
-		return newLocations(a.marks, out.m, deadline)
+	case located := <-done:
+		return located
 	case <-timer.C:
 		return nil
 	case <-ctx.Done():

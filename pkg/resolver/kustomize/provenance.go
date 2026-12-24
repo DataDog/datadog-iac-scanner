@@ -358,19 +358,19 @@ func (m *markers) stampField(abs string, root *yaml.Node, genKind string, args [
 
 // stampEntry adds the marker key returns to the annotations of a generator
 // entry's options, made when absent or null. An entry that writes options, or
-// their annotations, in two cases is not stamped: decoded as JSON, the twins
+// their annotations, in both cases is not stamped: decoded as JSON, the twins
 // merge, so a marker filling one could revive what the other set, and a
 // render changed so can swap objects of the same content, which pairing does
-// not tell apart.
+// not tell apart. One spelling alone merges with the marker's.
 func stampEntry(entry *yaml.Node, key func() string) bool {
-	if entry.Kind != yaml.MappingNode || entry.Anchor != "" || otherCase(entry, "options") {
+	if entry.Kind != yaml.MappingNode || entry.Anchor != "" || bothCases(entry, "options") {
 		return false
 	}
 	options, unread := plainField(entry, "options")
 	switch {
 	case unread:
 		return false
-	case options != nil && options.Kind == yaml.MappingNode && otherCase(options, "annotations"):
+	case options != nil && options.Kind == yaml.MappingNode && bothCases(options, "annotations"):
 		return false
 	case options == nil:
 		options = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -391,6 +391,17 @@ func otherCase(m *yaml.Node, key string) bool {
 	for i := 0; i < len(m.Content); i += 2 {
 		if k := m.Content[i].Value; k != key && strings.EqualFold(k, key) {
 			return true
+		}
+	}
+	return false
+}
+
+// bothCases reports whether mapping m has key both as written and in another
+// case.
+func bothCases(m *yaml.Node, key string) bool {
+	for i := 0; i < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return otherCase(m, key)
 		}
 	}
 	return false

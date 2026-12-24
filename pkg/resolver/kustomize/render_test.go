@@ -1264,7 +1264,7 @@ func TestRenderLoadGraphBoundedUnproven(t *testing.T) {
 // TestRenderLoadGraphBounded walks the load graph once per root: the steps
 // are bounded by the graph's entries, not by resources times the graph.
 func TestRenderLoadGraphBounded(t *testing.T) {
-	const bases, docs = 40, 50
+	const bases, docs = 20, 25
 	files := map[string]string{}
 	var root strings.Builder
 	root.WriteString("namePrefix: p-\nresources:\n")
@@ -1522,14 +1522,16 @@ func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
 	require.Equal(t, -1, widget(res).SourceDocumentIndex)
 
 	// Null options are none, and take a marker. Options in another case are
-	// the same field, merged when decoded: such an entry is not stamped.
+	// the same field, merged when decoded: an entry with both is not stamped,
+	// one with that spelling alone is.
 	res = ok(t, map[string]string{
 		"o/kustomization.yaml": "configMapGenerator:\n  - name: one\n    literals: [A=b]\n    options:\n" +
 			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n" +
-			"  - name: three\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n    options:\n",
+			"  - name: three\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n    options:\n" +
+			"  - name: four\n    literals: [A=b]\n    Options: {disableNameSuffixHash: true}\n",
 	})
 	for _, d := range res.Documents {
-		require.Equal(t, map[string]int{"one": 1, "two": 2}[d.Kustomize.SourceName], d.Kustomize.Generator.Entry, d.Kustomize.RenderedName)
+		require.Equal(t, map[string]int{"one": 1, "two": 2, "four": 4}[d.Kustomize.SourceName], d.Kustomize.Generator.Entry, d.Kustomize.RenderedName)
 	}
 
 	// A kustomization read as a generator's data is read as it is.

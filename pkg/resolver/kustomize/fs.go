@@ -188,6 +188,11 @@ func (a *adapter) statAt(p string) (lookup, abs string, info fs.FileInfo, ok boo
 }
 
 func (a *adapter) ReadFile(p string) ([]byte, error) {
+	if a.ctx != nil && a.ctx.Err() != nil {
+		// A render past its deadline reads nothing more.
+		a.refuse(ReasonTimeout)
+		return nil, a.ctx.Err()
+	}
 	lookup, abs, ok := a.resolveBoth(p)
 	if !ok {
 		a.refuse(ReasonValidation)
