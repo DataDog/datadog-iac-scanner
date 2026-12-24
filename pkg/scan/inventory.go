@@ -79,8 +79,7 @@ func (run *inventoryRun) writes() bool {
 	return run != nil && run.failure == nil
 }
 
-// sink is where the engine reports resources, nil without an inventory. It drops the
-// Terraform resources of out-of-scope files unless their call site is in scope; the
+// sink is where the engine reports resources, nil without an inventory. The
 // inspector filters document resources by every path of their document.
 func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
@@ -94,9 +93,9 @@ func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 	return &scopedSink{InventorySink: run.collector, scope: s}
 }
 
-// scopedSink drops the Terraform resources the configuration's path filters exclude, by the rule
-// their findings follow: the file declaring a resource, unless a fetched module's, and the root
-// call site reaching it must both be in scope.
+// scopedSink keeps Terraform resources when their declaring file or root call site
+// is in scope. Fetched modules are outside the repository, so their resources
+// with a caller follow the scope of that call site alone.
 type scopedSink struct {
 	engine.InventorySink
 	scope *scope.Scope
@@ -104,7 +103,11 @@ type scopedSink struct {
 
 func (s *scopedSink) AddResource(r *inventory.Resource) {
 	if r.Platform == platforms.Terraform {
-		if s.scope.Excludes(r.File) || (r.CallSiteFile != "" && s.scope.Excludes(r.CallSiteFile)) {
+		excluded := s.scope.Excludes(r.File)
+		if r.CallSiteFile != "" {
+			excluded = s.scope.Excludes(r.CallSiteFile) && (excluded || s.scope.IsExternal(r.File))
+		}
+		if excluded {
 			return
 		}
 	}
