@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -229,11 +230,15 @@ func (s *Service) setResolvedLineMetadata(
 			kind, isMinified, maxResolverDepth)
 		cached.ignorePrepared = true
 	}
-	// Findings are reported in the template, so only its own comments can
-	// suppress them: none when they cannot be read there.
-	documents.IgnoreLines = nil
-	if cached.ignoreErr == nil {
+	switch {
+	case cached.ignoreErr == nil:
 		documents.IgnoreLines = cached.ignoreLines
+	case kind == model.KindHELM:
+		// Findings are reported in the template, so only its own comments
+		// can suppress them: none when they cannot be read there.
+		documents.IgnoreLines = nil
+	default:
+		documents.IgnoreLines = filterGeneratedLines(rfile.Content, documents.IgnoreLines)
 	}
 	documents.CountLines = cached.countLines
 }
@@ -460,6 +465,45 @@ func (s *Service) getOriginalIgnoreLines(ctx context.Context, filename string,
 		ignoreLines = documentsOriginal.IgnoreLines
 	}
 	return
+}
+
+// filterGeneratedLines drops entries from ignoreLines whose line in content
+// is a header Helm or the scanner writes ("# Source: …" or
+// "# KICS_HELM_ID_T_N:"): the YAML parser reads them as head comments, which
+// could suppress a finding on the next line.
+func filterGeneratedLines(content []byte, ignoreLines []int) []int {
+	lines := strings.Split(string(content), "\n")
+	out := make([]int, 0, len(ignoreLines))
+	for _, n := range ignoreLines {
+		if n >= 1 && n <= len(lines) {
+			line := strings.TrimSpace(lines[n-1])
+			if strings.HasPrefix(line, "# Source:") || isIDStampLine(line) {
+				continue
+			}
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// isIDStampLine reports whether a trimmed line reads "# KICS_HELM_ID_T_N:",
+// where T and N are numbers.
+func isIDStampLine(line string) bool {
+	rest, ok := strings.CutPrefix(line, "# KICS_HELM_ID_")
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, ":")
+	if !ok {
+		return false
+	}
+	template, number, ok := strings.Cut(rest, "_")
+	return ok && isNumber(template) && isNumber(number)
+}
+
+func isNumber(s string) bool {
+	_, err := strconv.Atoi(s)
+	return err == nil && strings.Trim(s, "0123456789") == ""
 }
 
 func (s *Service) supportsResolvedFile(kind model.FileKind, path string) bool {

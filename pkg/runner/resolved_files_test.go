@@ -795,3 +795,10 @@ func TestHelmRenderSetKeepsEachOccurrenceOnce(t *testing.T) {
 	require.False(t, seen.add(doc("dep/templates/cm.yaml", mapped), own))
 	require.True(t, seen.add(doc("dep/templates/cm.yaml", mapped), own))
 }
+
+// When a Kustomize output's own comments cannot be read, the suppressions it
+// keeps leave out the headers Helm and the scanner write.
+func TestFilterGeneratedLines(t *testing.T) {
+	content := []byte("\n# Source: c/templates/d.yaml\n# KICS_HELM_ID_0_2:\napiVersion: v1\n# dd-iac-scan ignore-line\nkind: X\n")
+	require.Equal(t, []int{5, 6, 99}, filterGeneratedLines(content, []int{2, 3, 5, 6, 99}))
+}

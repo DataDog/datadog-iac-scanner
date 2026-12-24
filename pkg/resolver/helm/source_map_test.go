@@ -227,12 +227,14 @@ func TestSourceMapOfRepeatedDocuments(t *testing.T) {
 	require.False(t, ok)
 }
 
-// Helm trims the whitespace that ends a CRD document: its last line still
-// maps to the file's.
+// Helm trims the whitespace that ends a CRD document, and the split of the
+// manifest the text before a document's first line: both lines still map to
+// the file's.
 func TestCRDSourceMapOfTrimmedLastLine(t *testing.T) {
-	s := &sourceMetadata{original: []byte("apiVersion: v1\nkind: X\nmetadata:\n  name: w   \n")}
+	s := &sourceMetadata{original: []byte("apiVersion: v1\nkind: X\nmetadata:\n  name: w   \n--- # y\nkind: Y\n")}
 	got := s.crdSourceMap("# Source: app/crds/w.yaml\napiVersion: v1\nkind: X\nmetadata:\n  name: w")
 	require.Equal(t, model.HelmSourceMap{{}, {Line: 1}, {Line: 2}, {Line: 3}, {Line: 4, Col: 2}}, got)
+	require.Equal(t, model.HelmSourceMap{{Line: 5, Col: 4}, {Line: 6}}, s.crdSourceMap("# y\nkind: Y"))
 }
 
 // A template may include what the helpers it calls include, and nothing that

@@ -391,24 +391,53 @@ func (s *sourceMetadata) crdSourceMap(split string) model.HelmSourceMap {
 		return nil
 	}
 	original := strings.Split(string(s.original), "\n")
-	// Helm trims the whitespace that ends the document.
 	for at := s.crdLine; at+last-first <= len(original); at++ {
-		end := at + last - first - 1
-		suffix, ok := strings.CutPrefix(original[end], lines[last-1])
-		if !ok || strings.TrimSpace(suffix) != "" || !slices.Equal(original[at:end], lines[first:last-1]) {
+		head, ok := crdDocumentAt(original, at, lines[first:last])
+		if !ok {
 			continue
 		}
 		sourceMap := make(model.HelmSourceMap, len(lines))
 		for i := first; i < last; i++ {
 			if text := lines[i]; strings.TrimSpace(text) != "" {
-				line := at + i - first
-				sourceMap[i] = model.HelmOrigin{Line: line + 1, Col: len(text) - len(strings.TrimLeft(text, " \t"))}
+				col := len(text) - len(strings.TrimLeft(text, " \t"))
+				if i == first {
+					col += head
+				}
+				sourceMap[i] = model.HelmOrigin{Line: at + i - first + 1, Col: col}
 			}
 		}
 		s.crdLine = at + last - first
 		return sourceMap
 	}
 	return nil
+}
+
+// crdDocumentAt reports whether the lines of a CRD document are those of
+// original from line at, and at which byte of that line the first one starts.
+// The split of the manifest starts a document after its separator, so that
+// "--- # comment" leaves "# comment" as its first line, and Helm trims the
+// whitespace that ends it.
+func crdDocumentAt(original []string, at int, lines []string) (int, bool) {
+	end := at + len(lines) - 1
+	matches := func(head int) bool {
+		firstLine, lastLine := original[at][head:], original[end]
+		if end == at {
+			lastLine = firstLine
+		} else if firstLine != lines[0] || !slices.Equal(original[at+1:end], lines[1:len(lines)-1]) {
+			return false
+		}
+		suffix, ok := strings.CutPrefix(lastLine, lines[len(lines)-1])
+		return ok && strings.TrimSpace(suffix) == ""
+	}
+	if matches(0) {
+		return 0, true
+	}
+	rest, ok := strings.CutPrefix(original[at], "---")
+	if !ok {
+		return 0, false
+	}
+	head := len(original[at]) - len(strings.TrimLeft(rest, " \t\f"))
+	return head, matches(head)
 }
 
 func indexSources(files []*chart.File, written writtenSources) map[string]*sourceMetadata {
