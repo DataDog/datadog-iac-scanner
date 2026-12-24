@@ -1988,6 +1988,20 @@ func TestRenderHashedNameElsewhere(t *testing.T) {
 			t.Fatal("a hashed name matched next to a merged name")
 		}
 	}
+	// A merged name of another kind, or a previous name, hashes no name of it.
+	merged := files["o/cm.yaml"]
+	for _, files["o/cm.yaml"] = range []string{strings.Replace(merged, "kind: ConfigMap", "kind: Secret", 1),
+		strings.Replace(cm, "  annotations:\n", "  annotations:\n    internal.config.kubernetes.io/previousNames: old\n    internal.config.kubernetes.io/previousKinds: ConfigMap\n    internal.config.kubernetes.io/previousNamespaces: a\n", 1) +
+			"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings-2222222222\n  namespace: b\n"} {
+		if res, err = render(t, writeTree(t, files), "o"); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range res.Documents {
+			if d.Kustomize.RenderedName == "settings-2222222222" && d.SourceDocumentIndex != 1 {
+				t.Fatalf("a ConfigMap lost its document: %d", d.SourceDocumentIndex)
+			}
+		}
+	}
 }
 
 // TestRenderGeneratorHashOption matches generator entries by exact name when
