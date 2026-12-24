@@ -1935,6 +1935,30 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	}
 }
 
+// TestRenderHashedNameElsewhere leaves unmapped an object whose hashed name a
+// document of another namespace declares: the name alone does not tell which
+// document it is.
+func TestRenderHashedNameElsewhere(t *testing.T) {
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  namespace: a\n  annotations:\n" +
+		"    internal.config.kubernetes.io/needsHashSuffix: enabled\ndata:\n  A: b\n"
+	files := map[string]string{"o/kustomization.yaml": "resources:\n  - cm.yaml\n", "o/cm.yaml": cm}
+	res, err := render(t, writeTree(t, files), "o")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["o/cm.yaml"] = cm + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + res.Documents[0].Kustomize.RenderedName + "\n  namespace: b\n"
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, d := range res.Documents {
+		got[d.Kustomize.RenderedNamespace] = d.SourceDocumentIndex
+	}
+	if !reflect.DeepEqual(got, map[string]int{"a": -1, "b": 1}) {
+		t.Fatalf("documents by namespace: %v", got)
+	}
+}
+
 // TestRenderGeneratorHashOption matches generator entries by exact name when
 // the hash is disabled, and nested entry names stay unambiguous either way.
 func TestRenderGeneratorHashOption(t *testing.T) {

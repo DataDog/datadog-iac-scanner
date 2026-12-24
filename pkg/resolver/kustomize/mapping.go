@@ -965,20 +965,28 @@ func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph
 }
 
 // matchDocument returns the document of file attr renders: by exact identity
-// when renaming is absent, by affixes alone when only they rename.
+// when renaming is absent, by affixes alone when only they rename. A document
+// of the file that asks for its name to be hashed may render as the name
+// another one declares: a hashed name matched in another namespace is not
+// told apart.
 func (r *Renderer) matchDocument(attr *model.KustomizeAttribution, g *loadGraph, file string, mode renameMode) (int, sourceDoc) {
 	docs := r.sourceDocuments(file)
 	if holdsList(docs) {
 		return -1, sourceDoc{}
 	}
 	prefix, suffix, ok := r.affixes(g, g.record(attr, file), mode, g.count(file))
+	idx, src := -1, sourceDoc{}
 	switch {
 	case mode == renameNone:
-		return exactDocument(docs, attr.Kind, attr.RenderedName, attr.RenderedNamespace)
+		idx, src = exactDocument(docs, attr.Kind, attr.RenderedName, attr.RenderedNamespace)
 	case ok && (prefix+suffix == "" || !affixSkipped[attr.Kind]):
-		return affixDocument(docs, attr.Kind, attr.RenderedName, prefix, suffix)
+		idx, src = affixDocument(docs, attr.Kind, attr.RenderedName, prefix, suffix)
 	}
-	return -1, sourceDoc{}
+	if idx >= 0 && src.namespace != attr.RenderedNamespace && hashSuffix.MatchString(attr.RenderedName) &&
+		slices.ContainsFunc(docs, func(d sourceDoc) bool { return d.hashes }) {
+		return -1, sourceDoc{}
+	}
+	return idx, src
 }
 
 // planClosure plans root alone, for a render that was not planned with its
