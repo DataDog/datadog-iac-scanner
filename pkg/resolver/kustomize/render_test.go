@@ -1911,6 +1911,25 @@ func TestRenderNoRenamingProof(t *testing.T) {
 			t.Errorf("%s %s under %q: proven %v", c.file, c.rendered, c.prefix, !c.proven)
 		}
 	}
+	// A merge reaches an object by a name it declares it had: the hashed name
+	// a neighbour declares tells nothing apart.
+	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dev-settings\n  namespace: a\n  annotations:\n" +
+		"    internal.config.kubernetes.io/needsHashSuffix: enabled\n    internal.config.kubernetes.io/previousNames: settings\n" +
+		"    internal.config.kubernetes.io/previousNamespaces: a\n    internal.config.kubernetes.io/previousKinds: ConfigMap\n"
+	files := map[string]string{"o/cm.yaml": cm, "o/kustomization.yaml": "resources:\n  - cm.yaml\n" +
+		"configMapGenerator:\n  - name: settings\n    namespace: a\n    behavior: merge\n    literals:\n      - B=c\n"}
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	files["o/cm.yaml"] = cm + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + res.Documents[0].Kustomize.RenderedName + "\n  namespace: b\n"
+	if res, err = render(t, writeTree(t, files), "o"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range res.Documents {
+		if d.SourceDocumentIndex >= 0 {
+			t.Errorf("%s/%s attributed to document %d past a merge by a previous name", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName, d.SourceDocumentIndex)
+		}
+	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {
 		return (&Renderer{}).renames([]string{"o"}, k, also)
 	}

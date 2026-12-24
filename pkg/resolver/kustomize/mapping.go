@@ -674,12 +674,9 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		mode = g.wipedMode(mode, doc.FileName)
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
-		if idx >= 0 && g.ambiguousGenerators && generatorKinds[attr.Kind] {
+		if idx >= 0 && g.ambiguousGenerators && generatorKinds[attr.Kind] && !r.provesDocument(g, attr, doc.FileName, mode) {
 			// A generator entry may merge into it, or into another document.
-			prefix, suffix, _ := r.affixes(g, g.record(attr, doc.FileName), mode, g.count(doc.FileName))
-			if !g.facts.generators.provesObject(attr.Kind, doc.FileName, attr.RenderedName, prefix, suffix) {
-				return renameAny
-			}
+			return renameAny
 		}
 		doc.SourceDocumentIndex = idx
 		if idx >= 0 {
@@ -691,6 +688,18 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		attr.SourcePaths = []string{rootKust}
 	}
 	return mode
+}
+
+// provesDocument reports whether no generator entry merges into or replaces
+// the object of a generator's kind attr renders from file (see
+// provesObject). A merge also reaches an object by a name it declares it
+// had, which its rendered name does not tell: a document of the file that
+// declares a previous identity proves nothing apart from a merge.
+func (r *Renderer) provesDocument(g *loadGraph, attr *model.KustomizeAttribution, file string, mode renameMode) bool {
+	gens := &g.facts.generators
+	prefix, suffix, _ := r.affixes(g, g.record(attr, file), mode, g.count(file))
+	return gens.provesObject(attr.Kind, file, attr.RenderedName, prefix, suffix) &&
+		(len(gens.merging[attr.Kind]) == 0 || !slices.ContainsFunc(r.sourceDocuments(file), func(d sourceDoc) bool { return d.previous }))
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
