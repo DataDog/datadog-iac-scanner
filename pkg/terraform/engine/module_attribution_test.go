@@ -13,6 +13,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/require"
 )
 
@@ -593,4 +594,60 @@ func TestModuleAttributionFallbackRequiresUniqueDeclaration(t *testing.T) {
 	second.DependencyType = "selected"
 	require.Equal(t, "selected", tffindings.ModuleAttributionForResource(attrs, v).DependencyType,
 		"declaration identity is independent of display names and source ranges")
+}
+
+func TestModuleAttributionCacheDistinguishesResolvedSourcesOnSharedBody(t *testing.T) {
+	repo := t.TempDir()
+	wrapperPath := writeCallerFixture(t, repo, "wrapper/main.tf", `
+module "child" {
+  source = var.src
+}
+`)
+	leafA := writeLocalModuleFixture(t, repo, "modules/a", `resource "aws_s3_bucket" "this" {}`)
+	leafB := writeLocalModuleFixture(t, repo, "modules/b", `resource "aws_s3_bucket" "this" {}`)
+
+	sharedCallBody := &hclsyntax.Body{}
+	leafABody := &hclsyntax.Body{}
+	leafBBody := &hclsyntax.Body{}
+	cache := newModuleAttributionCache()
+
+	resA := tfeval.ResolvedResource{
+		Type:      "aws_s3_bucket",
+		Name:      "this",
+		Body:      leafABody,
+		DefinedIn: filepath.Join(leafA, "main.tf"),
+		DefLine:   1,
+		CallChain: []tfeval.CallSite{{
+			ModuleName: "child",
+			Source:     "../modules/a",
+			Version:    "1.0.0",
+			CalledFrom: wrapperPath,
+			CalledLine: 2,
+			Body:       sharedCallBody,
+		}},
+	}
+	resB := tfeval.ResolvedResource{
+		Type:      "aws_s3_bucket",
+		Name:      "this",
+		Body:      leafBBody,
+		DefinedIn: filepath.Join(leafB, "main.tf"),
+		DefLine:   1,
+		CallChain: []tfeval.CallSite{{
+			ModuleName: "child",
+			Source:     "../modules/b",
+			Version:    "2.0.0",
+			CalledFrom: wrapperPath,
+			CalledLine: 2,
+			Body:       sharedCallBody,
+		}},
+	}
+
+	attrA := cache.attribution(&resA, repo, nil)
+	attrB := cache.attribution(&resB, repo, nil)
+	require.NotNil(t, attrA)
+	require.NotNil(t, attrB)
+	require.Equal(t, "modules/a", attrA.ModulePath[0].Source)
+	require.Equal(t, "modules/b", attrB.ModulePath[0].Source)
+	require.Equal(t, "modules/a/main.tf", attrA.ModuleCodeLocation.Filename)
+	require.Equal(t, "modules/b/main.tf", attrB.ModuleCodeLocation.Filename)
 }

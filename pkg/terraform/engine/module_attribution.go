@@ -107,8 +107,10 @@ type chainNode struct {
 }
 
 type chainEdge struct {
-	call   *hclsyntax.Body
-	caller *tfeval.ModuleScope
+	call    *hclsyntax.Body
+	caller  *tfeval.ModuleScope
+	source  string
+	version string
 }
 
 type resourceCacheKey struct {
@@ -246,7 +248,11 @@ func (c *moduleAttributionCache) chain(chain []tfeval.CallSite, scoped bool) (*c
 		if chain[i].Body == nil {
 			return nil, false
 		}
-		edge := chainEdge{call: chain[i].Body}
+		edge := chainEdge{
+			call:    chain[i].Body,
+			source:  chain[i].Source,
+			version: chain[i].Version,
+		}
 		if scoped {
 			edge.caller = chain[i].Caller
 		}
@@ -297,7 +303,11 @@ func (c *moduleAttributionCache) modulePath(
 	node := &c.pathChains
 	var parent modulePathEntry
 	for i := range chain {
-		edge := chainEdge{call: chain[i].Body}
+		edge := chainEdge{
+			call:    chain[i].Body,
+			source:  chain[i].Source,
+			version: chain[i].Version,
+		}
 		next, ok := node.next[edge]
 		if !ok {
 			if node.next == nil {

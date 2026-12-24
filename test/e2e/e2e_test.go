@@ -51,7 +51,6 @@ func executeScan(ctx context.Context, params *scan.Parameters, opts ...scan.Clie
 			return source.NewFilesystemSourceWithLibraryOverride(fss, libSource), nil
 		}))
 	}
-	params.UseRulesCache = true
 	client, err := scan.NewClient(ctx, params, printer.NewPrinter(), opts...)
 	if err != nil {
 		return scan.ScanMetadata{}, err
@@ -213,6 +212,7 @@ func runScan(t *testing.T, testFile string, queriesPaths []string) scan.ScanStat
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.UseRulesCache = true
 	metadata, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	return metadata.Stats
@@ -1349,6 +1349,7 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 	params.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url"}}
 	sci := params.SCIInfo
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.UseRulesCache = true
 	metadata, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))

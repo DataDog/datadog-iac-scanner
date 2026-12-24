@@ -240,6 +240,7 @@ func runV14Scan(t *testing.T, cfg config.IacConfig, scanDirs ...string) scanResu
 		},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.UseRulesCache = true
 
 	meta, err := executeScan(ctx, params)
 	require.NoError(t, err)
