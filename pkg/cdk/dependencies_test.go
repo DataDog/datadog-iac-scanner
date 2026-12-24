@@ -103,6 +103,9 @@ func TestCheckNpmSources(t *testing.T) {
 }
 
 func TestCheckWorkspaces(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("apps are evaluated on Linux")
+	}
 	if _, err := exec.LookPath("npm"); err != nil {
 		t.Skip("npm lists the workspaces")
 	}
@@ -114,6 +117,8 @@ func TestCheckWorkspaces(t *testing.T) {
 		"excluded":          {`["packages/*","!packages/w"]`, true},
 		// A later pattern brings back what an earlier one excluded.
 		"included again": {`["packages/*","!packages/w","packages/w"]`, false},
+		// npm installs the root alone.
+		"none selected": {`["apps/*"]`, true},
 	} {
 		dir := t.TempDir()
 		writeFile(t, dir, packageFile, `{"name":"root","workspaces":`+tc.patterns+`}`)

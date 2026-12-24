@@ -259,6 +259,10 @@ func npmConfig(scratch, dir string) ([]string, error) {
 		"--prefix=" + dir, "--userconfig=" + userConfig, "--globalconfig=" + globalConfig}, nil
 }
 
+// noWorkspaces starts the error npm reports, with --json on its standard
+// output, when a project's workspace patterns select no directory.
+const noWorkspaces = "No workspaces found"
+
 // checkWorkspaces refuses the dependencies of the workspaces of the project at
 // dir that npm would fetch from another source than the registry. npm lists
 // them itself, offline: which directories its workspace patterns select is
@@ -269,9 +273,21 @@ func (d *Dependencies) checkWorkspaces(ctx context.Context, scratch, dir string,
 		"--workspaces", "--json", "--offline"}, config...)
 	if failed := d.run(ctx, scratch, &evaluate.Command{Name: npmCmd, Args: args, Dir: dir, Stdout: &out},
 		"npm_config_update_notifier=false"); failed != nil {
-		if failed.Reason == evaluate.ReasonInstallFailed {
-			failed.Reason = evaluate.ReasonUnsupportedDependencies
+		if failed.Reason != evaluate.ReasonInstallFailed {
+			return failed
 		}
+		// Patterns that select no workspace leave the root alone to install,
+		// checked already. Any other failure, npm's message included if it
+		// ever changes, refuses the project.
+		var refusal struct {
+			Error struct {
+				Summary string `json:"summary"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(out.Bytes(), &refusal) == nil && strings.HasPrefix(refusal.Error.Summary, noWorkspaces) {
+			return nil
+		}
+		failed.Reason = evaluate.ReasonUnsupportedDependencies
 		return failed
 	}
 	var workspaces map[string]npmPackage
