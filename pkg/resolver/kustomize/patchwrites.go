@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/fieldmeta"
 	"sigs.k8s.io/kustomize/kyaml/openapi"
+	kyamlutils "sigs.k8s.io/kustomize/kyaml/utils"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -184,28 +185,39 @@ func changesKey(n *model.KustomizePatchNode, list *keyedList) bool {
 	return len(n.Path) == at+1 || n.Path[at+1].Kind == model.PatchKey && slices.Contains(list.keys, n.Path[at+1].Key)
 }
 
-// pinElements tells, from the rendered object obj, the name of the list
-// elements JSON patches pick by position: the element there, when no other
-// patch may have moved the list's elements since, and it alone has its name.
+// pinElements tells, from the rendered object obj, what the number tokens of
+// JSON patches pick: a key, in a mapping; in a list, the name of the element
+// at that position, when no other patch may have moved the list's elements
+// since and it alone has its name.
 func (w *patchWriter) pinElements(obj map[string]any) {
 	pin := func(path []model.KustomizePatchStep, group int) []model.KustomizePatchStep {
 		pinned := path
-		for i, step := range path {
-			list, ok := renderedAt(obj, path[:i]).([]any)
-			if !ok {
-				continue
-			}
-			if step.Kind != model.PatchNumber || step.Index >= len(list) || w.movedByOther(path[:i], group) {
-				continue
-			}
-			index, name := step.Index, uniqueName(list, step.Index)
-			if name == "" {
-				continue
-			}
+		set := func(i int, step model.KustomizePatchStep) {
 			if &pinned[0] == &path[0] {
 				pinned = append([]model.KustomizePatchStep(nil), path...)
 			}
-			pinned[i] = model.KustomizePatchStep{Kind: model.PatchElement, Index: index, Key: name}
+			pinned[i] = step
+		}
+		for i, step := range path {
+			if step.Kind != model.PatchNumber {
+				continue
+			}
+			switch parent := renderedAt(obj, path[:i]).(type) {
+			case map[string]any:
+				set(i, model.KustomizePatchStep{Key: step.Key})
+			case []any:
+				if w.movedAtOrAbove(path[:i], group) {
+					// The tokens below may go through another element than the
+					// rendered object holds there.
+					return pinned
+				}
+				if step.Index >= len(parent) || w.movedByOther(path[:i], group) {
+					continue
+				}
+				if name := uniqueName(parent, step.Index); name != "" {
+					set(i, model.KustomizePatchStep{Kind: model.PatchElement, Index: step.Index, Key: name})
+				}
+			}
 		}
 		return pinned
 	}
@@ -230,6 +242,18 @@ func (w *patchWriter) pinElements(obj map[string]any) {
 func (w *patchWriter) movedByOther(path []model.KustomizePatchStep, group int) bool {
 	for _, list := range w.out.Reordered {
 		if list.Group != group && model.Overlaps(path, list.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// movedAtOrAbove reports whether a patch other than group may have moved the
+// elements of the list at path or of a list holding it: then a position in
+// it may now pick another element. A list inside its elements may not.
+func (w *patchWriter) movedAtOrAbove(path []model.KustomizePatchStep, group int) bool {
+	for _, list := range w.out.Reordered {
+		if list.Group != group && len(list.Path) <= len(path) && model.Overlaps(path, list.Path) {
 			return true
 		}
 	}
@@ -293,10 +317,13 @@ func uniqueName(list []any, index int) string {
 	return name
 }
 
-// kustomization records the patches of k, loaded from dir as path, and
-// applies its renames to obj, the object of kind in the target, between its
-// patches and its legacy JSON 6902 patches, as Kustomize does.
+// kustomization records the patches and replacements of k, loaded from dir
+// as path, and applies its renames to obj, the object of kind in the target,
+// between its patches and its legacy JSON 6902 patches, as Kustomize does.
 func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, overlay bool, obj *resource.Resource, kind string) bool {
+	if !w.replacements(dir, path, k, overlay, obj) {
+		return false
+	}
 	if len(k.Patches)+len(k.PatchesStrategicMerge)+len(k.PatchesJson6902) == 0 { //nolint:staticcheck // legacy patch fields
 		return renameAs(obj, k, kind)
 	}
@@ -326,6 +353,73 @@ func (w *patchWriter) kustomization(dir, path string, k *types.Kustomization, ov
 		}
 	}
 	return true
+}
+
+// replacements records what the replacements of k may write in obj: every
+// field path of a target that may select it, at no line, since the value
+// comes from another field. Kustomize applies them last, after k's other
+// transformers, to the objects whose group, version and kind the target
+// selects; its name, namespace, labels and annotations are not read here, so
+// a target that does not select the object by them still counts. In a
+// chain whose patches are followed, no replacement writes an identity (see
+// replacementsKeepIdentity).
+func (w *patchWriter) replacements(dir, path string, k *types.Kustomization, overlay bool, obj *resource.Resource) bool {
+	for i := range k.Replacements {
+		replacements, ok := w.r.replacements(dir, &k.Replacements[i])
+		if !ok {
+			return false
+		}
+		for j := range replacements {
+			for _, target := range replacements[j].Targets {
+				if target == nil {
+					return false
+				}
+				if target.Select != nil {
+					if sr, err := types.NewSelectorRegex(target.Select); err == nil && !sr.MatchGvk(obj.GetGvk()) {
+						continue
+					}
+				}
+				fieldPaths := target.FieldPaths
+				if len(fieldPaths) == 0 {
+					fieldPaths = []string{types.DefaultReplacementFieldPath}
+				}
+				w.group++
+				for _, fieldPath := range fieldPaths {
+					steps := replacementSteps(fieldPath)
+					if renames(steps) {
+						// The element may now answer to another name than its source's.
+						steps = steps[:len(steps)-1]
+					}
+					w.out.Nodes = append(w.out.Nodes, model.KustomizePatchNode{
+						Path: steps, Kind: model.PatchOpaque, Group: w.group, File: w.named(path), Overlay: overlay,
+					})
+					// A patch above may have selected the object by labels it wrote.
+					w.metadataWritten = w.metadataWritten || model.Overlaps(steps, labelSteps) || model.Overlaps(steps, annotationSteps)
+				}
+			}
+		}
+	}
+	return true
+}
+
+var (
+	labelSteps      = []model.KustomizePatchStep{{Key: metadataField}, {Key: "labels"}}
+	annotationSteps = []model.KustomizePatchStep{{Key: metadataField}, {Key: "annotations"}}
+)
+
+// replacementSteps reads a replacement field path as Kustomize splits it: a
+// key, or a list element picked by a [field=value] selector, a position or
+// the * wildcard, which may pick any element or, for *, any key.
+func replacementSteps(fieldPath string) []model.KustomizePatchStep {
+	parts := kyamlutils.SmarterPathSplitter(fieldPath, ".")
+	steps := make([]model.KustomizePatchStep, len(parts))
+	for i, part := range parts {
+		steps[i] = model.KustomizePatchStep{Kind: model.PatchKey, Key: part}
+		if kyaml.IsListIndex(part) || kyaml.IsIdxNumber(part) || kyaml.IsWildcard(part) {
+			steps[i] = model.KustomizePatchStep{Kind: model.PatchAnyElement}
+		}
+	}
+	return steps
 }
 
 // patch records a patches entry, read as PatchTransformer reads it: a
@@ -650,7 +744,7 @@ func (n *nodeWriter) strategicDocument(doc *yaml.Node) {
 	for i := 0; i+1 < len(doc.Content); i += 2 {
 		key, value := doc.Content[i], doc.Content[i+1]
 		switch {
-		case key.Value == "apiVersion" || key.Value == kindField:
+		case key.Value == apiVersionField || key.Value == kindField:
 		case key.Value == metadataField && value.Kind == yaml.MappingNode:
 			path := []model.KustomizePatchStep{{Key: metadataField}}
 			n.add(path, model.PatchMerge, key.Line)

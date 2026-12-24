@@ -1300,16 +1300,25 @@ func TestKustomizeLogsUnmappedObjects(t *testing.T) {
 	listed := line("no_source_document", "", "app/list.yaml")
 	require.Equal(t, []map[string]any{listed, listed}, got)
 
-	// A replacement copies a value into a kind and a name.
+	// A replacement copies a value into a kind and a name: each object still
+	// maps by its marker, so nothing is logged, and no value either.
 	got, logs := unmappedLines(map[string]string{
 		"app/kustomization.yaml": "resources: [deploy.yaml]\nconfigMapGenerator:\n- name: s\n  literals: [P=CANARYNAME]\n" +
 			"  options: {disableNameSuffixHash: true}\nreplacements:\n- source: {kind: ConfigMap, name: s, fieldPath: data.P}\n" +
 			"  targets:\n  - select: {kind: Deployment}\n    fieldPaths: [metadata.name, kind]\n",
 		"app/deploy.yaml": kustomizeDeployment,
 	})
-	require.ElementsMatch(t, []map[string]any{line("no_source_document", "", "app/deploy.yaml"),
-		line("generator_entry_not_matched", "ConfigMapGenerator", "app/kustomization.yaml")}, got)
+	require.Empty(t, got)
 	require.NotContains(t, logs, "CANARY")
+
+	// An overlay entry merging into a base's: the object holds both entries,
+	// and is logged at the file Kustomize names, the base's.
+	got, _ = unmappedLines(map[string]string{
+		"base/kustomization.yaml": "configMapGenerator:\n- name: s\n  literals: [A=CANARYA]\n",
+		"app/kustomization.yaml": "resources: [../base]\nconfigMapGenerator:\n- name: s\n  behavior: merge\n" +
+			"  literals: [B=CANARYB]\n",
+	})
+	require.Equal(t, []map[string]any{line("generator_entry_not_matched", "ConfigMapGenerator", "base/kustomization.yaml")}, got)
 
 	// A replacement that writes the origin annotation gets its root refused
 	// before rendering, so nothing is mapped and the files are scanned raw.

@@ -2165,10 +2165,9 @@ func Test_E2EKustomize(t *testing.T) {
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
 				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}, true, []model.KustomizeIdentity{{RenderRoot: "replaced", ResourceID: "apps/Deployment||web"}})
-		// A replacement may rename or rewrite anything, so no name or kind proves which document
-		// the object came from: the finding is reported at the root entry that loads the file
-		// Kustomize names, since the file's first line is the ConfigMap's.
-		require.Equal(t, []kustomizeFinding{{"replaced/kustomization.yaml", "replaced", 2}}, got)
+		// The object's marker names its document, but a replacement may write any field: the
+		// finding is reported at the start of that document, not at the ConfigMap's first line.
+		require.Equal(t, []kustomizeFinding{{"replaced/all.yaml", "replaced", 6}}, got)
 	})
 
 	t.Run("an overlay's finding keeps its source line while it is reported at the entry", func(t *testing.T) {
@@ -2192,14 +2191,14 @@ func Test_E2EKustomize(t *testing.T) {
 			"overlays/dev/kustomization.yaml": "namePrefix: dev-\nresources:\n  - ../../base\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/dev", ResourceID: "apps/Deployment||dev-web"}})
 		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/dev/kustomization.yaml", line: 3}, "base/all.yaml:17"}}, got)
-		// A replacement may rename anything, so the finding is detected at the
-		// start of the file Kustomize names.
+		// A replacement may write any field, so the finding is detected at the
+		// start of the document the object's marker names.
 		got = scanKustomizeDetected(t, with(map[string]string{
 			"overlays/replaced/kustomization.yaml": "resources:\n  - ../../base\nreplacements:\n" +
 				"  - source: {kind: ConfigMap, name: settings, fieldPath: metadata.name}\n    targets:\n" +
 				"      - select: {kind: ConfigMap}\n        fieldPaths: [metadata.name]\n",
 		}), []model.KustomizeIdentity{{RenderRoot: "overlays/replaced", ResourceID: "apps/Deployment||web"}})
-		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/replaced/kustomization.yaml", line: 2}, "base/all.yaml:1"}}, got)
+		require.Equal(t, []detectedFinding{{kustomizeFinding{file: "overlays/replaced/kustomization.yaml", line: 2}, "base/all.yaml:6"}}, got)
 	})
 
 	// the size limit means one thing in the analyzer and the renderer:

@@ -1421,6 +1421,9 @@ type KustomizeObject struct {
 type KustomizeGenerator struct {
 	Kind string
 	Name string
+	// Entry is the 1-based position of the entry in its kustomization's
+	// field, 0 when unknown.
+	Entry int
 }
 
 // HelmOrigin is where the template wrote one rendered line: its first

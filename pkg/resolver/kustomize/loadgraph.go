@@ -1,7 +1,6 @@
 package kustomize
 
 import (
-	"context"
 	"path/filepath"
 	"slices"
 
@@ -12,8 +11,6 @@ import (
 // its root kustomization: every file's first chain and its paths count.
 type loadGraph struct {
 	rootKust string
-	// closure is the plan's verified affixes per kustomization directory.
-	closure map[string]Affixes
 	// chains are the kustomizations from the root down to the one listing a
 	// file as a resource, or to the file itself when it is a kustomization
 	// (a generator's), first found through the resources and components
@@ -47,9 +44,9 @@ type loadGraph struct {
 	// configured is what a transformer configuration may write in the objects
 	// of each kind: see configuredWriters.
 	configured map[string]model.KustomizeWriters
-	// ambiguousGenerators reports generator entries renameMode could not
-	// prove unambiguous.
-	ambiguousGenerators bool
+	// generatorMerges reports a generator entry that merges into or replaces
+	// another object (see renameMode).
+	generatorMerges bool
 	// loadedDirs are the directories each kustomization was loaded from (see
 	// Result.LoadedDirs), which its transformers entries are relative to.
 	loadedDirs map[string][]string
@@ -145,11 +142,8 @@ func (g *loadGraph) trusted(file string) bool {
 // loadGraph walks the kustomizations rootKust loads once, depth first in
 // entry order, then counts paths in topological order. Remote entries never
 // match a local file, and missing ones load nothing.
-func (r *Renderer) loadGraph(ctx context.Context, root, rootKust string, closure map[string]Affixes) *loadGraph {
-	if closure == nil {
-		closure = r.planClosure(ctx, root)
-	}
-	g := &loadGraph{rootKust: rootKust, closure: closure, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
+func (r *Renderer) loadGraph(root, rootKust string) *loadGraph {
+	g := &loadGraph{rootKust: rootKust, chains: map[string][]string{rootKust: {rootKust}}, paths: map[string]int{},
 		rootLinked: filepath.Dir(rootKust) != root, unproven: map[string]bool{}, children: map[string][]string{},
 		kusts: map[string]bool{}, past: map[string]bool{}, listed: map[string][]string{}, entryOf: map[string]entryRef{},
 		rootReported: r.rootAsNamed(root, rootKust), declared: map[string]string{}}
