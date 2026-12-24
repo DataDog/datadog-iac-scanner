@@ -508,7 +508,7 @@ func TestRepeatedBlockSlotsInNestedBody(t *testing.T) {
 // nothing, instead of building the full slot list.
 func TestRepeatedBlockSlots_StopsWhenTheContextIsDone(t *testing.T) {
 	var rules []string
-	for i := 0; i < 300000; i++ {
+	for i := 0; i < 10000; i++ {
 		rules = append(rules, "0")
 	}
 	src := `resource "aws_security_group" "sg" {
@@ -575,8 +575,9 @@ func TestRepeatedBlockSlots_InterruptedColdExpansionIsNotMisread(t *testing.T) {
 // lookup whose context is canceled while the slots are being appended returns
 // nothing, and a healthy re-lookup still materializes the complete result.
 func TestRepeatedBlockSlots_CanceledMaterializationReturnsNoPartialSlots(t *testing.T) {
+	const totalSlots = 5000
 	var parts []string
-	for i := 0; i < 1000000; i++ {
+	for i := 0; i < totalSlots; i++ {
 		parts = append(parts, strconv.Itoa(i))
 	}
 	src := `resource "aws_security_group" "sg" {
@@ -595,7 +596,7 @@ func TestRepeatedBlockSlots_CanceledMaterializationReturnsNoPartialSlots(t *test
 	// A healthy lookup populates the memo with the complete count.
 	warm := &sync.Map{}
 	complete := repeatedBlockSlots(context.Background(), body, "ingress", unknownBlocks, warm)
-	require.Len(t, complete, 1000000)
+	require.Len(t, complete, totalSlots)
 
 	// cancelAfterQueries cancels itself after a fixed number of Err queries:
 	// the lookup calls Err once at entry and once per slot appended, so

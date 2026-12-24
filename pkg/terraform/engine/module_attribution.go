@@ -50,6 +50,8 @@ type moduleProvenanceLookup func(callerRoot, source, version, moduleName string)
 type moduleAttributionCache struct {
 	resources      map[resourceCacheKey]*model.ModuleAttribution
 	chains         map[*chainNode]modulePathEntry
+	hops           map[hopCacheKey]cachedModuleHop
+	repoFiles      map[pathCacheKey]repoFileEntry
 	attributes     map[bodyCacheKey]bodyReads
 	arguments      map[argumentCacheKey]inputReads
 	locals         map[localCacheKey]inputReads
@@ -68,6 +70,36 @@ type moduleAttributionCache struct {
 	scopedChains chainNode
 }
 
+type hopCacheKey struct {
+	body       *hclsyntax.Body
+	calledFrom string
+	source     string
+	version    string
+	moduleName string
+	repoPath   string
+}
+
+type cachedModuleHop struct {
+	hop            model.ModulePathHop
+	nestedFilename string
+	callerRoot     string
+	called         modulePackage
+}
+
+type pathCacheKey struct {
+	path     string
+	repoPath string
+}
+
+type repoFileEntry struct {
+	abs           string
+	repoFile      string
+	repoFileOK    bool
+	moduleFile    string
+	parentInRepo  bool
+	parentChecked bool
+}
+
 // chainNode is a call chain in a trie, so equal chains share one node
 // whatever their depth.
 type chainNode struct {
@@ -75,8 +107,10 @@ type chainNode struct {
 }
 
 type chainEdge struct {
-	call   *hclsyntax.Body
-	caller *tfeval.ModuleScope
+	call    *hclsyntax.Body
+	caller  *tfeval.ModuleScope
+	source  string
+	version string
 }
 
 type resourceCacheKey struct {
@@ -88,8 +122,11 @@ type resourceCacheKey struct {
 type modulePathEntry struct {
 	path []model.ModulePathHop
 	// packages holds, per hop, the remote package the call resolved to, or the
-	// zero value for calls that stay in their caller's package.
+	// zero value for calls that stay in their caller's package. Nil when no
+	// hop in the chain resolved to a remote package.
 	packages []modulePackage
+	// activePkg is the innermost remote package enclosing the last hop.
+	activePkg modulePackage
 }
 
 // modulePackage is the remote package a module call resolves into: address
@@ -109,6 +146,8 @@ func newModuleAttributionCache() *moduleAttributionCache {
 	return &moduleAttributionCache{
 		resources:      make(map[resourceCacheKey]*model.ModuleAttribution),
 		chains:         make(map[*chainNode]modulePathEntry),
+		hops:           make(map[hopCacheKey]cachedModuleHop),
+		repoFiles:      make(map[pathCacheKey]repoFileEntry),
 		attributes:     make(map[bodyCacheKey]bodyReads),
 		arguments:      make(map[argumentCacheKey]inputReads),
 		locals:         make(map[localCacheKey]inputReads),
@@ -120,6 +159,78 @@ func newModuleAttributionCache() *moduleAttributionCache {
 		collections:    make(map[localCacheKey]inputReads),
 		argumentValues: make(map[argumentCacheKey]argumentValue),
 	}
+}
+
+func (c *moduleAttributionCache) repoFileInfo(filePath, repoPath string) repoFileEntry {
+	if c == nil {
+		abs := absPath(filePath, repoPath)
+		repoFile, ok := repositoryFileName(filePath, repoPath)
+		modFile, _, _ := moduleFileName(filePath, repoPath, nil)
+		return repoFileEntry{abs: abs, repoFile: repoFile, repoFileOK: ok, moduleFile: modFile}
+	}
+	key := pathCacheKey{path: filePath, repoPath: repoPath}
+	if entry, ok := c.repoFiles[key]; ok {
+		return entry
+	}
+	abs := absPath(filePath, repoPath)
+	repoFile, ok := repositoryFileName(filePath, repoPath)
+	modFile, _, _ := moduleFileName(filePath, repoPath, nil)
+	entry := repoFileEntry{abs: abs, repoFile: repoFile, repoFileOK: ok, moduleFile: modFile}
+	c.repoFiles[key] = entry
+	return entry
+}
+
+func (c *moduleAttributionCache) parentDirWithinRoot(filePath, repoPath string) bool {
+	if c == nil {
+		return pathWithinRoot(filepath.Dir(absPath(filePath, repoPath)), repoPath)
+	}
+	key := pathCacheKey{path: filePath, repoPath: repoPath}
+	entry := c.repoFileInfo(filePath, repoPath)
+	if !entry.parentChecked {
+		entry.parentInRepo = pathWithinRoot(filepath.Dir(entry.abs), repoPath)
+		entry.parentChecked = true
+		c.repoFiles[key] = entry
+	}
+	return entry.parentInRepo
+}
+
+func (c *moduleAttributionCache) baseHop(
+	site *tfeval.CallSite, repoPath string, lookup moduleProvenanceLookup,
+) cachedModuleHop {
+	key := hopCacheKey{
+		body:       site.Body,
+		calledFrom: site.CalledFrom,
+		source:     site.Source,
+		version:    site.Version,
+		moduleName: site.ModuleName,
+		repoPath:   repoPath,
+	}
+	if cached, ok := c.hops[key]; ok {
+		return cached
+	}
+	location := declarationLocation(
+		site.CalledFrom,
+		site.CalledLine,
+		site.CalledEndLine,
+		site.CalledColumn,
+		site.CalledEndColumn,
+		repoPath,
+	)
+	hop := model.ModulePathHop{
+		Name:         site.ModuleName,
+		CodeLocation: location,
+	}
+	callerRoot := moduleCallerRoot(site.CalledFrom, repoPath)
+	called := enrichModuleHop(&hop, callerRoot, repoPath, site, lookup)
+	nestedFilename := c.repoFileInfo(site.CalledFrom, repoPath).moduleFile
+	cached := cachedModuleHop{
+		hop:            hop,
+		nestedFilename: nestedFilename,
+		callerRoot:     callerRoot,
+		called:         called,
+	}
+	c.hops[key] = cached
+	return cached
 }
 
 // chain returns the node identifying chain, or false when a call has no
@@ -137,7 +248,11 @@ func (c *moduleAttributionCache) chain(chain []tfeval.CallSite, scoped bool) (*c
 		if chain[i].Body == nil {
 			return nil, false
 		}
-		edge := chainEdge{call: chain[i].Body}
+		edge := chainEdge{
+			call:    chain[i].Body,
+			source:  chain[i].Source,
+			version: chain[i].Version,
+		}
 		if scoped {
 			edge.caller = chain[i].Caller
 		}
@@ -177,19 +292,75 @@ func (c *moduleAttributionCache) attribution(
 func (c *moduleAttributionCache) modulePath(
 	chain []tfeval.CallSite, repoPath string, lookup moduleProvenanceLookup,
 ) modulePathEntry {
-	if c == nil {
+	if c == nil || len(chain) == 0 {
 		return buildModulePath(chain, repoPath, lookup)
 	}
-	key, ok := c.chain(chain, false)
-	if !ok {
-		return buildModulePath(chain, repoPath, lookup)
+	for i := range chain {
+		if chain[i].Body == nil {
+			return buildModulePath(chain, repoPath, lookup)
+		}
 	}
-	if entry, ok := c.chains[key]; ok {
-		return entry
+	node := &c.pathChains
+	var parent modulePathEntry
+	for i := range chain {
+		edge := chainEdge{
+			call:    chain[i].Body,
+			source:  chain[i].Source,
+			version: chain[i].Version,
+		}
+		next, ok := node.next[edge]
+		if !ok {
+			if node.next == nil {
+				node.next = make(map[chainEdge]*chainNode)
+			}
+			next = &chainNode{}
+			node.next[edge] = next
+		}
+		node = next
+		if entry, exists := c.chains[node]; exists {
+			parent = entry
+			continue
+		}
+		parent = c.extendModulePath(&parent, &chain[i], i, repoPath, lookup)
+		c.chains[node] = parent
 	}
-	entry := buildModulePath(chain, repoPath, lookup)
-	c.chains[key] = entry
-	return entry
+	return parent
+}
+
+func (c *moduleAttributionCache) extendModulePath(
+	parent *modulePathEntry, site *tfeval.CallSite, index int, repoPath string, lookup moduleProvenanceLookup,
+) modulePathEntry {
+	base := c.baseHop(site, repoPath, lookup)
+	hop := base.hop
+	if index > 0 {
+		if len(parent.packages) > 0 {
+			hop.CodeLocation.Filename, _, _ = moduleFileName(site.CalledFrom, repoPath, parent.packages)
+		} else {
+			hop.CodeLocation.Filename = base.nestedFilename
+		}
+	}
+	activePkg := parent.activePkg
+	switch {
+	case hop.SourceType != moduleSourceTypeLocal:
+		activePkg = base.called
+	case activePkg.root != "":
+		activePkg.describe(&hop, site.Source, base.callerRoot)
+	}
+	path := make([]model.ModulePathHop, len(parent.path)+1)
+	copy(path, parent.path)
+	path[len(parent.path)] = hop
+
+	var packages []modulePackage
+	if len(parent.packages) > 0 || base.called.root != "" || base.called.fetchedRoot != "" {
+		packages = make([]modulePackage, index+1)
+		copy(packages, parent.packages)
+		packages[index] = base.called
+	}
+	return modulePathEntry{
+		path:      path,
+		packages:  packages,
+		activePkg: activePkg,
+	}
 }
 
 func buildModuleAttribution(
@@ -201,8 +372,8 @@ func buildModuleAttribution(
 	if r == nil {
 		return nil
 	}
-	bodyPath := absPath(r.DefinedIn, repoPath)
-	attr, _ := callAttribution(r.CallChain, bodyPath, repoPath, lookup, cache)
+	bodyInfo := cache.repoFileInfo(r.DefinedIn, repoPath)
+	attr, _ := callAttribution(r.CallChain, bodyInfo.abs, repoPath, lookup, cache)
 	if attr == nil {
 		return nil
 	}
@@ -211,7 +382,7 @@ func buildModuleAttribution(
 	attr.ModuleCodeLocation.ColumnStart = r.DefColumn
 	attr.ModuleCodeLocation.ColumnEnd = r.DefEndColumn
 	leaf := attr.ModulePath[len(attr.ModulePath)-1]
-	attr.ModuleCodeOwned = leaf.SourceType == moduleSourceTypeLocal && pathWithinRoot(filepath.Dir(bodyPath), repoPath)
+	attr.ModuleCodeOwned = leaf.SourceType == moduleSourceTypeLocal && cache.parentDirWithinRoot(r.DefinedIn, repoPath)
 	attr.Arguments = cache.resourceArguments(r, attr.ModulePath[0].CodeLocation.Filename)
 	if cache != nil && r.Body != nil {
 		// What reads no module input is set by the module; the arguments
@@ -234,7 +405,7 @@ func callAttribution(
 	if len(chain) == 0 {
 		return nil, modulePackage{}
 	}
-	if _, ok := repositoryFileName(chain[0].CalledFrom, repoPath); !ok {
+	if !cache.repoFileInfo(chain[0].CalledFrom, repoPath).repoFileOK {
 		return nil, modulePackage{}
 	}
 	entry := cache.modulePath(chain, repoPath, lookup)
@@ -245,7 +416,16 @@ func callAttribution(
 	if len(entry.path) > 1 {
 		dependencyType = moduleDependencyTransitive
 	}
-	name, pkg, externalSibling := moduleFileName(path, repoPath, entry.packages)
+	var (
+		name            string
+		pkg             modulePackage
+		externalSibling bool
+	)
+	if len(entry.packages) == 0 {
+		name = cache.repoFileInfo(path, repoPath).moduleFile
+	} else {
+		name, pkg, externalSibling = moduleFileName(path, repoPath, entry.packages)
+	}
 	attr := &model.ModuleAttribution{
 		SourceType:         moduleSourceTypeLocal,
 		DependencyType:     dependencyType,

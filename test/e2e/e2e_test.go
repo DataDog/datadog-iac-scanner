@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
@@ -26,7 +27,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	sharedBackendLibSourceOnce sync.Once
+	sharedBackendLibSource     source.QueriesSource
+	sharedBackendLibSourceErr  error
+)
+
+func getSharedBackendLibSource() (source.QueriesSource, error) {
+	sharedBackendLibSourceOnce.Do(func() {
+		sharedBackendLibSource, sharedBackendLibSourceErr = source.NewDatadogSource(datadog.NewDatadogClient())
+	})
+	return sharedBackendLibSource, sharedBackendLibSourceErr
+}
+
 func executeScan(ctx context.Context, params *scan.Parameters, opts ...scan.ClientOption) (scan.ScanMetadata, error) {
+	if len(opts) == 0 && params.ChangedDefaultQueryPath && !params.ChangedDefaultLibrariesPath {
+		libSource, err := getSharedBackendLibSource()
+		if err != nil {
+			return scan.ScanMetadata{}, err
+		}
+		opts = append(opts, scan.WithQuerySourceFactory(func(ctx context.Context, paramsPlatforms []string) (source.QueriesSource, error) {
+			fss := source.NewFilesystemSource(ctx, params.QueriesPath, paramsPlatforms, params.LibrariesPath)
+			return source.NewFilesystemSourceWithLibraryOverride(fss, libSource), nil
+		}))
+	}
 	client, err := scan.NewClient(ctx, params, printer.NewPrinter(), opts...)
 	if err != nil {
 		return scan.ScanMetadata{}, err
@@ -188,6 +212,7 @@ func runScan(t *testing.T, testFile string, queriesPaths []string) scan.ScanStat
 		RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url", CommitSHA: "test/hash", Branch: "test/branch"},
 	}
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.UseRulesCache = true
 	metadata, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	return metadata.Stats
@@ -1324,6 +1349,7 @@ func scanKustomizeReports(t *testing.T, files map[string]string, enable bool, ex
 	params.SCIInfo = model.SCIInfo{RepositoryCommitInfo: model.RepositoryCommitInfo{RepositoryUrl: "test/url"}}
 	sci := params.SCIInfo
 	params.FlagEvaluator = featureflags.NewLocalEvaluator()
+	params.UseRulesCache = true
 	metadata, err := executeScan(ctx, params)
 	require.NoError(t, err)
 	raw, err := os.ReadFile(filepath.Join(params.OutputPath, "kics-result.sarif"))

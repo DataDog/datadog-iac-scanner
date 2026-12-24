@@ -325,13 +325,20 @@ type matrixFixture struct {
 // reports what the plan as written, indented, reports; and a finding reported in the plan file is
 // reported on a line of the object it is on.
 func runMatrix(t *testing.T, fixture *matrixFixture) {
+	t.Parallel()
 	ctx := context.Background()
 	planPath := filepath.FromSlash("/repo/plan.json")
-	d := detector.NewDetectLine(3).Add(&terraform.DetectKindLine{}, model.KindTerraform)
+	defaultVariants := planVariants(t, fixture.plan, nil)
 	for _, tc := range fixture.cases {
 		t.Run(tc.shape+": "+strings.ReplaceAll(tc.key, "%d", "i")+" ("+tc.want.address+" "+tc.want.deposed+")", func(t *testing.T) {
+			t.Parallel()
+			d := detector.NewDetectLine(3).Add(&terraform.DetectKindLine{}, model.KindTerraform)
+			variants := defaultVariants
+			if tc.mutate != nil {
+				variants = planVariants(t, fixture.plan, tc.mutate)
+			}
 			var base *matrixResult
-			for _, variant := range planVariants(t, fixture.plan, tc.mutate) {
+			for _, variant := range variants {
 				key := tc.key
 				if tc.at != nil {
 					key = fmt.Sprintf(tc.key, variant.position(*tc.at))

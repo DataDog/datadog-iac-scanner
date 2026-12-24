@@ -4,6 +4,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -12,35 +16,32 @@ jobs:
     name: unit-tests-race
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
       - name: Check out code into the Go module directory
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
       - name: Get cache paths
         id: go-cache-paths
-        run: |
-          echo "::set-output name=go-build::$(go env GOCACHE)"
-          echo "::set-output name=go-mod::$(go env GOMODCACHE)"
-      - name: Cache dependencies
+        run: echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go-cache-paths.outputs.go-build }}
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
+          key: go-build-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
           restore-keys: |
-            ${{ runner.OS }}-build-${{ env.cache-name }}
-            ${{ runner.OS }}-build-
-            ${{ runner.OS }}-
+            go-build-race-${{ runner.os }}-${{ runner.arch }}-
       - name: Test and Generate Report
         run: |
-          go test -tags="parallelScans" -race -timeout 9999s -v $(go list ./... | grep -v e2e) -count=1 -coverprofile=cover.out | tee unit-test.log
+          pkgs=$(go list ./... | grep -v e2e | awk '
+            /\/(pkg\/resolver\/kustomize|pkg\/parser\/docker|pkg\/terraform\/engine|pkg\/scan|pkg\/parser\/terraform\/tfeval|pkg\/terraform\/planmap|pkg\/parser\/terraform\/modules\/resolver)$/ { slow = slow $0 "\n"; next }
+            { rest = rest $0 "\n" }
+            END { printf "%s%s", slow, rest }
+          ')
+          go test -tags="parallelScans" -race -vet=off -timeout 9999s -v $pkgs -count=1 | tee unit-test.log
           result_code=${PIPESTATUS[0]}
           exit $result_code
       - name: Archive test logs

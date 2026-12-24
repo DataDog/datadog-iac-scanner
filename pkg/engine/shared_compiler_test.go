@@ -7,6 +7,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	terraformParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
@@ -697,4 +699,93 @@ DatadogPolicy contains result if {
 	require.Len(t, optimizedIDs, 6)
 	require.Contains(t, baselineFailed, "malformed_decode_rule")
 	require.Contains(t, optimizedFailed, "malformed_decode_rule")
+}
+
+// TestPrecompileQueries_ConcurrentReuseMatchesColdInspection verifies that
+// precompiled multi-platform queries (including custom InputData fallback)
+// produce the same findings as cold single-rule inspectors when shared across
+// concurrent evaluations.
+func TestPrecompileQueries_ConcurrentReuseMatchesColdInspection(t *testing.T) {
+	makeFile := func(platform string) *model.FileMetadata {
+		if platform == "terraform" {
+			return &model.FileMetadata{
+				ID: "tf-doc", FilePath: "main.tf", Kind: model.KindTerraform,
+				Document: model.Document{
+					"resource": map[string]interface{}{
+						"aws_s3_bucket": map[string]interface{}{
+							"public": map[string]interface{}{"acl": "public-read"},
+						},
+					},
+				},
+				LineInfoDocument: model.Document{},
+			}
+		}
+		return &model.FileMetadata{
+			ID: "k8s-doc", FilePath: "pod.yaml", Kind: model.KindYAML,
+			Document:         model.Document{"kind": "Pod", "metadata": map[string]interface{}{"name": "p"}},
+			LineInfoDocument: model.Document{},
+		}
+	}
+	customInputRule := `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+	some i
+	d := input.document[i]
+	d.kind == data.expected_kind
+	result := {"documentId": d.id, "searchKey": "kind"}
+}`
+	k8sRule := `package datadog
+import rego.v1
+DatadogPolicy contains result if {
+	some i
+	d := input.document[i]
+	d.kind == "Pod"
+	result := {"documentId": d.id, "searchKey": "kind"}
+}`
+
+	queries := []model.QueryMetadata{
+		{Query: "acl_rule", Content: aclRule, InputData: "{}", Platform: "terraform", Metadata: map[string]interface{}{"id": "acl-rule"}, Aggregation: 1},
+		{Query: "k8s_rule", Content: k8sRule, InputData: "{}", Platform: "kubernetes", Metadata: map[string]interface{}{"id": "k8s-rule"}, Aggregation: 1},
+		{Query: "custom_input_rule", Content: customInputRule, InputData: `{"expected_kind":"Pod"}`, Platform: "kubernetes", Metadata: map[string]interface{}{"id": "custom-rule"}, Aggregation: 1},
+	}
+	libSrc := &stubQueriesSource{queries: queries}
+
+	precompiled, err := PrecompileQueries(t.Context(), queries, libSrc)
+	require.NoError(t, err)
+	require.NotNil(t, precompiled)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(queries)*2)
+	for range 2 {
+		for i := range queries {
+			q := queries[i]
+			wg.Go(func() {
+				ins, insErr := NewInspector(t.Context(), &InspectorOptions{
+					QueriesSource: &stubQueriesSource{queries: []model.QueryMetadata{q}},
+					VulnBuilder:   DefaultVulnerabilityBuilder,
+					Tracker:       precompileNoopTracker{},
+					QueryParams:   &source.QueryInspectorParameters{},
+					NumWorkers:    1,
+					Precompiled:   precompiled,
+				})
+				if insErr != nil {
+					errs <- insErr
+					return
+				}
+				vulns, runErr := ins.Inspect(t.Context(), "test", model.FileMetadatas{makeFile(q.Platform)}, []string{q.Platform})
+				if runErr != nil {
+					errs <- runErr
+					return
+				}
+				if len(vulns) != 1 || vulns[0].QueryID != q.Metadata["id"] {
+					errs <- fmt.Errorf("unexpected findings for %s: %+v", q.Query, vulns)
+				}
+			})
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
 }

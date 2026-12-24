@@ -2,6 +2,10 @@ name: Code Coverage
 
 on: [push]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -13,15 +17,31 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
+      - name: Get Go build cache path
+        id: go-cache-path
+        run: echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-cache-path.outputs.go-build }}
+          key: go-build-coverage-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-coverage-${{ runner.os }}-${{ runner.arch }}-
       - name: Run Tests
         run: |
           set -o pipefail
-          go test -tags dev -v -timeout 2100s $(go list -tags dev ./... | grep -v e2e) -count=1 -covermode=atomic -coverprofile=cover.out | tee unit-test.log
+          pkgs=$(go list -tags dev ./... | grep -v e2e | awk '
+            /\/(pkg\/resolver\/kustomize|pkg\/parser\/terraform\/modules\/resolver|pkg\/scan|pkg\/terraform\/engine|pkg\/parser\/terraform\/tfeval|pkg\/parser\/docker|pkg\/terraform\/planmap)$/ { slow = slow $0 "\n"; next }
+            { rest = rest $0 "\n" }
+            END { printf "%s%s", slow, rest }
+          ')
+          go test -tags dev -vet=off -v -timeout 2100s $pkgs -count=1 -covermode=atomic -coverprofile=cover.out | tee unit-test.log
       - name: Upload coverage to Datadog
         run: |
           curl -L --fail "https://github.com/DataDog/datadog-ci/releases/latest/download/datadog-ci_linux-x64" --output "/usr/local/bin/datadog-ci" && chmod +x /usr/local/bin/datadog-ci

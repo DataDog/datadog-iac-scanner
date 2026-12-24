@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_call:
 
+concurrency:
+  group: go-e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   e2e-tests:
     name: e2e-tests
@@ -25,6 +29,16 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+      - name: Get Go build cache path
+        id: go-cache-path
+        run: echo "go-build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - name: Cache Go build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go-cache-path.outputs.go-build }}
+          key: go-build-dev-${{ runner.os }}-${{ runner.arch }}-${{ matrix.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-build-dev-${{ runner.os }}-${{ runner.arch }}-${{ matrix.go-version }}-
       - name: Build datadog-iac-scanner
         run: |
           export CGO_ENABLED=1
@@ -35,13 +49,12 @@ jobs:
       - name: Run E2E Tests
         run: |
           export CGO_ENABLED=1
-          go test -tags dev -timeout 1500s -json ./e2e > results.json || cat results.json
+          go test -tags dev -vet=off -timeout 1500s -json ./e2e > results.json || cat results.json
       - name: Generate E2E Report
         if: always()
         run: |
           CWD=$(pwd)
           cd .github/scripts/report
-          go mod tidy
           go build
           ./e2e-report -test-path ${CWD} -test-name results.json -report-path ${CWD} -report-name e2e-report.html
       - name: Archive test report

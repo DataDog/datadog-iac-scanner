@@ -1,6 +1,15 @@
 name: Check if License-3rdparty is up to date on PR
 
-on: [pull_request, push]
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -9,22 +18,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: 'go.mod'
-          check-latest: true
-      - name: Installing modvendor tool
-        run: go install github.com/goware/modvendor@latest
-      - name: Installing wwhrd tool
-        run: go install github.com/frapposelli/wwhrd@latest
-      - name: Installing go-license-detector tool
-        run: GO111MODULE=on go install github.com/go-enry/go-license-detector/v4/cmd/license-detector@latest
+      - name: Cache license lint Go tools
+        id: cache-license-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/bin/wwhrd
+            ~/go/bin/license-detector
+          key: license-tools-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install license lint Go tools
+        if: steps.cache-license-tools.outputs.cache-hit != 'true'
+        run: |
+          GOBIN="$HOME/go/bin" go install github.com/frapposelli/wwhrd@latest
+          GOBIN="$HOME/go/bin" GO111MODULE=on go install github.com/go-enry/go-license-detector/v4/cmd/license-detector@latest
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
           cache: "pip"
+          cache-dependency-path: .github/scripts/lint-licenses/requirements.txt
       - name: Install dependencies
         run: python3 -m pip install -r .github/scripts/lint-licenses/requirements.txt
       - name: Run license lint task
-        run: inv -r .github/scripts/lint-licenses -e lint-licenses
+        run: |
+          export PATH="$HOME/go/bin:$PATH"
+          inv -r .github/scripts/lint-licenses -e lint-licenses
 
