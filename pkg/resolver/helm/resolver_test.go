@@ -8,13 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
-	helmdetector "github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
-	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v3/pkg/chart"
@@ -191,16 +189,15 @@ func TestHelm_Resolve_WithCRDs(t *testing.T) {
 	require.NotEmpty(t, got.Excluded, "excluded list should be non-empty after render")
 
 	type crdExpect struct {
-		suffix      string
-		kind        string
-		name        string
-		fullLineMap bool // true for YAML CRDs, false for JSON (helmID=-1)
+		suffix string
+		kind   string
+		name   string
 	}
 	wantCRDs := []crdExpect{
-		{suffix: "crds/widget.yaml", kind: "CustomResourceDefinition", name: "widgets.example.com", fullLineMap: true},
-		{suffix: "crds/gadget.json", kind: "CustomResourceDefinition", name: "gadgets.example.com", fullLineMap: false},
-		{suffix: "crds/nested/device.yaml", kind: "CustomResourceDefinition", name: "devices.example.com", fullLineMap: true},
-		{suffix: "crds/nested/crds/repeated.yaml", kind: "CustomResourceDefinition", name: "repeated.example.com", fullLineMap: true},
+		{suffix: "crds/widget.yaml", kind: "CustomResourceDefinition", name: "widgets.example.com"},
+		{suffix: "crds/gadget.json", kind: "CustomResourceDefinition", name: "gadgets.example.com"},
+		{suffix: "crds/nested/device.yaml", kind: "CustomResourceDefinition", name: "devices.example.com"},
+		{suffix: "crds/nested/crds/repeated.yaml", kind: "CustomResourceDefinition", name: "repeated.example.com"},
 	}
 
 	for _, want := range wantCRDs {
@@ -209,17 +206,7 @@ func TestHelm_Resolve_WithCRDs(t *testing.T) {
 		require.Contains(t, string(f.Content), want.kind)
 		require.Contains(t, string(f.Content), want.name)
 
-		if want.fullLineMap {
-			requireStampLine(t, f.SplitID, 0, "YAML CRD SplitID must anchor line mapping")
-			require.Contains(t, string(f.OriginalData), helmmarker.IDPrefix, "stamped original required for detector")
-			require.Contains(t, string(f.OriginalData), want.kind)
-			require.Contains(t, string(f.OriginalData), want.name)
-			idInfo, ok := f.IDInfo[0].(model.HelmIDLineRange)
-			require.True(t, ok, "IDInfo must map helm id 0 to source lines for YAML CRDs")
-			require.GreaterOrEqual(t, idInfo.End, idInfo.Start, "IDInfo line range must not be empty for YAML CRDs")
-		} else {
-			require.Empty(t, f.SplitID, "JSON CRD has no inline stamp; SplitID must be empty")
-		}
+		requireVerbatimMap(t, &f)
 	}
 }
 
@@ -277,15 +264,10 @@ func TestHelm_Resolve_MultiDocCRD(t *testing.T) {
 	splits := findAllResolvedBySuffix(t, got.File, "crds/multi.yaml")
 	require.Len(t, splits, 2, "multi-document CRD file must produce one split per document")
 
-	// Both splits must have distinct, non-empty SplitIDs anchored to their document.
-	requireStampLine(t, splits[0].SplitID, 0, "first document must use first marker")
-	require.NotEmpty(t, splits[1].SplitID, "second document must have a non-empty SplitID")
-	require.NotEqual(t, splits[0].SplitID, splits[1].SplitID, "each document must map to a distinct marker")
-
-	// Both SplitIDs must exist in the shared stamped original.
-	original := string(splits[0].OriginalData)
-	require.Contains(t, original, splits[0].SplitID, "first SplitID must be present in stamped original")
-	require.Contains(t, original, splits[1].SplitID, "second SplitID must be present in stamped original")
+	// Each document maps to its own lines of the file.
+	requireVerbatimMap(t, &splits[0])
+	requireVerbatimMap(t, &splits[1])
+	require.NotEqual(t, splits[0].SourceMap.First(), splits[1].SourceMap.First())
 
 	// Content of each split must contain the right resource.
 	require.Contains(t, string(splits[0].Content), "alphas.example.com")
@@ -405,7 +387,6 @@ func TestIsCRDSourcePath(t *testing.T) {
 func TestSplitManifestYAML_windowsCRDSourcePath(t *testing.T) {
 	ch, err := loader.Load(helmFixturePath(t, "test_helm_with_crds"))
 	require.NoError(t, err)
-	stamped := setID(ch, nil)
 
 	manifest := strings.Join([]string{
 		"---",
@@ -416,7 +397,7 @@ func TestSplitManifestYAML_windowsCRDSourcePath(t *testing.T) {
 		"  name: widgets.example.com",
 	}, "\n")
 
-	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, stamped, nil)
+	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, nil, nil)
 	require.Len(t, *splits, 1)
 	require.Equal(t, "test_helm_with_crds/crds/widget.yaml", (*splits)[0].path)
 	require.True(t, (*splits)[0].isCRD)
@@ -425,7 +406,6 @@ func TestSplitManifestYAML_windowsCRDSourcePath(t *testing.T) {
 func TestSplitManifestYAML_dropsUnknownSourceHeader(t *testing.T) {
 	ch, err := loader.Load(helmFixturePath(t, "test_helm_with_crds"))
 	require.NoError(t, err)
-	stamped := setID(ch, nil)
 
 	manifest := strings.Join([]string{
 		"---",
@@ -441,12 +421,12 @@ func TestSplitManifestYAML_dropsUnknownSourceHeader(t *testing.T) {
 		"kind: CustomResourceDefinition",
 	}, "\n")
 
-	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, stamped, nil)
+	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, nil, nil)
 	require.Len(t, *splits, 1)
 	require.Equal(t, "test_helm_with_crds/crds/widget.yaml", (*splits)[0].path)
 }
 
-func TestSplitManifestYAML_emptyCRDDocumentDoesNotShiftSourceIndex(t *testing.T) {
+func TestSplitManifestYAML_emptyCRDDocumentDoesNotShiftSourceLines(t *testing.T) {
 	crd := &chart.File{
 		Name: "crds/leading-empty.yaml",
 		Data: []byte(strings.Join([]string{
@@ -462,25 +442,27 @@ func TestSplitManifestYAML_emptyCRDDocumentDoesNotShiftSourceIndex(t *testing.T)
 		Metadata: &chart.Metadata{Name: "test"},
 		Files:    []*chart.File{crd},
 	}
-	stamped := setID(ch, nil)
-
 	manifest := strings.Join([]string{
 		"---",
 		"# Source: test/crds/leading-empty.yaml",
 		string(crd.Data),
 	}, "\n")
-	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, stamped, nil)
-	require.NotEmpty(t, *splits)
-
-	var resourceSplit *splitManifest
+	splits, _ := splitManifestYAML(&release.Release{Manifest: manifest}, ch, nil, nil)
 	for i := range *splits {
-		if (*splits)[i].splitID != "" {
-			resourceSplit = &(*splits)[i]
-			break
+		if strings.Contains(string((*splits)[i].content), "kind: CustomResourceDefinition") {
+			split := (*splits)[i]
+			at := strings.Split(string(split.content), "\n")
+			for line := range at {
+				if at[line] == "kind: CustomResourceDefinition" {
+					origin, ok := split.sourceMap.At(line + 1)
+					require.True(t, ok)
+					require.Equal(t, 4, origin.Line)
+					return
+				}
+			}
 		}
 	}
-	require.NotNil(t, resourceSplit)
-	require.Zero(t, resourceSplit.sourceDocumentIndex)
+	t.Fatal("no CRD document")
 }
 
 func TestHelmDocumentOrderPreservesSourceAttribution(t *testing.T) {
@@ -512,33 +494,29 @@ metadata: {name: beta}
 `
 	files := renderChart(t, map[string]string{"templates/configmaps.yaml": template})
 	want := []struct {
-		content     string
-		sourceIndex int
-		sourceLine  int
+		content    string
+		sourceLine int
 	}{
-		{"data: {value: first}", 3, 13},
-		{"data: {value: second}", 2, 8},
-		{"name: beta", 5, 22},
-		{"name: zeta", 0, 0},
-		{"generateName: first-", 1, 4},
-		{"generateName: second-", 4, 18},
+		{"data: {value: first}", 14},
+		{"data: {value: second}", 9},
+		{"name: beta", 23},
+		{"name: zeta", 1},
+		{"generateName: first-", 5},
+		{"generateName: second-", 19},
 	}
 	require.Len(t, files, len(want))
 	for i, file := range files {
 		require.Contains(t, string(file.Content), want[i].content)
-		require.Equal(t, want[i].sourceIndex, file.SourceDocumentIndex)
 		require.Equal(t, i+1, file.SplitPosition)
-		require.Equal(t, template, string(helmmarker.RemoveIDLines(file.OriginalData)))
+		require.Equal(t, template, string(file.OriginalData))
 		require.Equal(t, "app/templates/configmaps.yaml", file.RenderedPath)
-		stamp, ok := helmmarker.ParseIDLine(file.SplitID)
-		require.True(t, ok)
-		require.Equal(t, want[i].sourceLine, stamp.Line)
+		require.Equal(t, want[i].sourceLine, file.SourceMap.First().Line)
 	}
 }
 
-func TestCanonicalManifestContentIgnoresMarkersAndMappingOrder(t *testing.T) {
-	first := []byte("# KICS_HELM_ID_0_8:\ndata: {b: two, a: one}\nmetadata: {generateName: shared-}\n")
-	second := []byte("# KICS_HELM_ID_0_13:\nmetadata: {generateName: shared-}\ndata: {a: one, b: two}\n")
+func TestCanonicalManifestContentIgnoresCommentsAndMappingOrder(t *testing.T) {
+	first := []byte("# one\ndata: {b: two, a: one}\nmetadata: {generateName: shared-}\n")
+	second := []byte("# two\nmetadata: {generateName: shared-}\ndata: {a: one, b: two}\n")
 	require.Equal(t, canonicalManifestContent(first), canonicalManifestContent(second))
 }
 
@@ -581,8 +559,9 @@ func TestLocalCRDFiles_keepsDistinctNestedCRDPaths(t *testing.T) {
 	require.Equal(t, "crds/nested/crds/widget.yaml", crdChartRelativePath(files[1].Name))
 }
 
+// The same keys in two documents of one template are each located in their own.
 func TestDetectLine_MultiDocumentTemplateUsesSourceLines(t *testing.T) {
-	original := strings.Join([]string{
+	files := map[string]string{"templates/nested.yaml": strings.Join([]string{
 		"apiVersion: v1",
 		"kind: Service",
 		"metadata:",
@@ -598,35 +577,10 @@ func TestDetectLine_MultiDocumentTemplateUsesSourceLines(t *testing.T) {
 		"spec:",
 		"  ports:",
 		"  - name: nested-two",
-	}, "\n")
-	file := addID(&chart.File{Name: "templates/nested.yaml", Data: []byte(original)}, 0)
-	idMap := getIDMap(file.Data)
-
-	got := (helmdetector.DetectKindLine{}).DetectLine(context.Background(), &model.FileMetadata{
-		Kind:              model.KindHELM,
-		FilePath:          "templates/nested.yaml",
-		HelmID:            "# KICS_HELM_ID_0_8:",
-		OriginalData:      string(file.Data),
-		LinesOriginalData: utils.SplitLines(string(file.Data)),
-		IDInfo:            idMap,
-	}, "KICS_HELM_ID_0_8.spec", 1)
-
-	require.Equal(t, 13, got.Line)
-	require.Equal(t, 13, got.VulnerablilityLocation.Start.Line)
-	require.Equal(t, 13, got.VulnerablilityLocation.End.Line)
-
-	got = (helmdetector.DetectKindLine{}).DetectLine(context.Background(), &model.FileMetadata{
-		Kind:              model.KindHELM,
-		FilePath:          "templates/nested.yaml",
-		HelmID:            "# KICS_HELM_ID_0_8:",
-		OriginalData:      string(file.Data),
-		LinesOriginalData: utils.SplitLines(string(file.Data)),
-		IDInfo:            idMap,
-	}, "KICS_HELM_ID_0_8.spec.ports", 1)
-
-	require.Equal(t, 14, got.Line)
-	require.Equal(t, 14, got.VulnerablilityLocation.Start.Line)
-	require.Equal(t, 14, got.VulnerablilityLocation.End.Line)
+	}, "\n")}
+	require.Equal(t, 13, findingLine(t, files, "templates/nested.yaml", "nested-two", "spec"))
+	require.Equal(t, 14, findingLine(t, files, "templates/nested.yaml", "nested-two", "spec.ports"))
+	require.Equal(t, 6, findingLine(t, files, "templates/nested.yaml", "nested-one", "spec.ports"))
 }
 
 func TestHelm_SupportedTypes(t *testing.T) {
@@ -661,19 +615,15 @@ func TestHelm_Resolve(t *testing.T) { //nolint
 			want: model.ResolvedFiles{
 				File: []model.ResolvedHelm{
 					{
-						SplitID:       "# KICS_HELM_ID_2_0:",
 						FileName:      filepath.FromSlash("../../../test/fixtures/test_helm/templates/service.yaml"),
 						ResolverRoot:  filepath.FromSlash("../../../test/fixtures/test_helm"),
 						RenderedPath:  "test_helm/templates/service.yaml",
 						SplitPosition: 1,
-						IDInfo:        map[int]interface{}{0: model.HelmIDLineRange{Start: 0, End: 16}},
-						HelmInvocations: model.HelmInvocations{
-							{RenderedLine: 9, RenderedEnd: 14, Position: model.ResourceLine{Col: 4, Line: 6}},
-							{RenderedLine: 22, RenderedEnd: 24, Position: model.ResourceLine{Col: 4, Line: 15}},
-						},
+						SourceMap: origins(
+							"", "", "1:0", "2:0", "3:0", "4:2", "5:2", "6:4a", "6:4a", "6:4a", "6:4a", "6:4a",
+							"7:0", "8:2", "9:2", "10:4", "11:6", "12:6", "13:6", "14:2", "15:4a", "15:4a", ""),
 						Content: []byte(`
 # Source: test_helm/templates/service.yaml
-# KICS_HELM_ID_2_0:
 apiVersion: v1
 kind: Service
 metadata:
@@ -695,8 +645,7 @@ spec:
     app.kubernetes.io/name: test_helm
     app.kubernetes.io/instance: test-helm
 `),
-						OriginalData: []byte(`# KICS_HELM_ID_2_0:
-apiVersion: v1
+						OriginalData: []byte(`apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "test_helm.fullname" . }}
@@ -733,11 +682,8 @@ spec:
 				File: []model.ResolvedHelm{
 					{
 						FileName: filepath.FromSlash("../../../test/fixtures/test_helm_subchart/templates/serviceaccount.yaml"),
-						SplitID:  "# KICS_HELM_ID_2_1:",
-						IDInfo:   map[int]interface{}{1: model.HelmIDLineRange{Start: 1, End: 13}},
 						Content: []byte(`
 # Source: test_helm_subchart/templates/serviceaccount.yaml
-# KICS_HELM_ID_2_1:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -750,7 +696,6 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 `),
 						OriginalData: []byte(`{{- if .Values.serviceAccount.create -}}
-# KICS_HELM_ID_2_1:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -766,11 +711,8 @@ metadata:
 					},
 					{
 						FileName: filepath.FromSlash("../../../test/fixtures/test_helm_subchart/charts/subchart/templates/service.yaml"),
-						SplitID:  "# KICS_HELM_ID_5_0:",
-						IDInfo:   map[int]interface{}{0: model.HelmIDLineRange{Start: 0, End: 16}},
 						Content: []byte(`
 # Source: test_helm_subchart/charts/subchart/templates/service.yaml
-# KICS_HELM_ID_5_0:
 apiVersion: v1
 kind: Service
 metadata:
@@ -792,8 +734,7 @@ spec:
     app.kubernetes.io/name: subchart
     app.kubernetes.io/instance: test-helm-subchart
 `),
-						OriginalData: []byte(`# KICS_HELM_ID_5_0:
-apiVersion: v1
+						OriginalData: []byte(`apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "subchart.fullname" . }}
@@ -832,14 +773,11 @@ spec:
 				require.NotEmpty(t, got.Excluded)
 				for _, want := range tt.want.File {
 					gotFile := findResolvedBySuffix(t, got.File, pathSuffix(t, want.FileName))
-					require.Equal(t, want.SplitID, gotFile.SplitID)
-					require.True(t, reflect.DeepEqual(want.IDInfo, gotFile.IDInfo))
 					require.Equal(t, want.Content, gotFile.Content)
 					require.Equal(t, want.OriginalData, gotFile.OriginalData)
 				}
 				crd := findResolvedBySuffix(t, got.File, "charts/subchart/crds/widget.yaml")
-				requireStampLine(t, crd.SplitID, 0, "CRD stamp line")
-				require.Contains(t, string(crd.OriginalData), "# KICS_HELM_ID_")
+				requireVerbatimMap(t, &crd)
 				require.Contains(t, string(crd.Content), "widgets.subchart.example.com")
 			} else {
 				if !reflect.DeepEqual(got.File, tt.want.File) {
@@ -883,19 +821,43 @@ func TestHelmResolve_ActionOnlyPartialKeepsScalarValues(t *testing.T) {
 	require.Contains(t, cm, `helm.sh/chart: "app-1.0.0"`)
 	require.Contains(t, cm, "chart: app-1.0.0\n")
 	require.Contains(t, cm, "gated: app-1.0.0")
-	require.NotContains(t, cm, invocationPrefix)
 
 	wrapped := findResolvedBySuffix(t, got.File, "templates/wrapped.yaml")
 	require.Contains(t, string(wrapped.Content), "name: wrapped")
-	require.Equal(t, model.ResourceLine{Line: 1, Col: 0}, wrapped.HelmInvocations.First())
+	require.Equal(t, model.HelmOrigin{Line: 1, Col: 0, Action: true}, wrapped.SourceMap.First())
 }
 
-// requireStampLine asserts that stamp is a valid ID line anchored at source line.
-func requireStampLine(t *testing.T, stamp string, line int, msg string) {
+// origins builds a source map from "line:col" entries, with an "a" suffix for
+// an action's output, and "" for a line with no origin.
+func origins(entries ...string) model.HelmSourceMap {
+	m := make(model.HelmSourceMap, len(entries))
+	for i, e := range entries {
+		if e == "" {
+			continue
+		}
+		action := strings.HasSuffix(e, "a")
+		line, col, _ := strings.Cut(strings.TrimSuffix(e, "a"), ":")
+		m[i].Line, _ = strconv.Atoi(line)
+		m[i].Col, _ = strconv.Atoi(col)
+		m[i].Action = action
+	}
+	return m
+}
+
+// requireVerbatimMap asserts that every non-blank line of a document copied
+// unchanged from its file, as a CRD is, maps to that same line.
+func requireVerbatimMap(t *testing.T, f *model.ResolvedHelm) {
 	t.Helper()
-	id, ok := helmmarker.ParseIDLine(stamp)
-	require.True(t, ok, "%s: %q is not an ID stamp", msg, stamp)
-	require.Equal(t, line, id.Line, msg)
+	require.NotNil(t, f.SourceMap, "%s has no source map", f.FileName)
+	original := strings.Split(string(f.OriginalData), "\n")
+	for i, line := range strings.Split(string(f.Content), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "# Source: ") {
+			continue
+		}
+		origin, ok := f.SourceMap.At(i + 1)
+		require.True(t, ok, "%s: line %q has no origin", f.FileName, line)
+		require.Equal(t, line, original[origin.Line-1], f.FileName)
+	}
 }
 
 func TestHelm_Resolve_DefaultReleaseNameAndHooks(t *testing.T) {
@@ -928,8 +890,7 @@ func TestHelm_Resolve_DefaultReleaseNameAndHooks(t *testing.T) {
 	require.Contains(t, string(dep.Content), "name: payments-api")
 	mig := findResolvedBySuffix(t, got.File, "templates/migrate.yaml")
 	require.Contains(t, string(mig.Content), "name: payments-migrate")
-	requireStampLine(t, mig.SplitID, 0, "hook manifest should retain source line attribution")
-	require.NotEmpty(t, mig.IDInfo)
+	require.Equal(t, model.HelmOrigin{Line: 1}, mig.SourceMap.First(), "a hook is mapped as any document")
 }
 
 // A values schema is not validated, so a document it references is never read:

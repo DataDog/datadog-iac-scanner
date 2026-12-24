@@ -308,14 +308,19 @@ func buildServices(
 	return services, store
 }
 
-// documentFingerprint keys prepared documents by platform, kind, path, helm id, and size.
+// documentFingerprint keys prepared documents by platform, kind, path, first
+// template line, and size.
 func documentFingerprint(t *testing.T, store *storage.MemoryStorage) map[string]int {
 	t.Helper()
 	files, err := store.GetFiles(context.Background(), "parity")
 	require.NoError(t, err)
 	fp := make(map[string]int, len(files))
 	for _, f := range files {
-		key := fmt.Sprintf("%s|%s|%s|%s|%d", f.Platform, f.Kind, f.FilePath, f.HelmID, len(f.OriginalData))
+		first := 0
+		if f.HelmAttribution != nil {
+			first = f.HelmAttribution.SourceMap.First().Line
+		}
+		key := fmt.Sprintf("%s|%s|%s|%d|%d", f.Platform, f.Kind, f.FilePath, first, len(f.OriginalData))
 		fp[key]++
 	}
 	return fp

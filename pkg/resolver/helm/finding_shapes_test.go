@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	helmdetector "github.com/DataDog/datadog-iac-scanner/pkg/detector/helm"
+	yamlParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml/default"
+
+	"github.com/DataDog/datadog-iac-scanner/pkg/detector"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/stretchr/testify/require"
@@ -16,17 +18,22 @@ func helmFileMetadata(f *model.ResolvedHelm) *model.FileMetadata {
 	return &model.FileMetadata{
 		Kind:              model.KindHELM,
 		FilePath:          f.FileName,
-		HelmID:            f.SplitID,
 		OriginalData:      string(f.OriginalData),
 		LinesOriginalData: utils.SplitLines(string(f.OriginalData)),
-		IDInfo:            f.IDInfo,
-		HelmAttribution:   model.NewHelmAttribution(f.HelmInvocations, string(f.Content)),
+		HelmAttribution:   model.NewHelmAttribution(string(f.Content), f.SourceMap),
 	}
 }
 
 // findingLine renders files and returns the line DetectLine reports for
 // searchKey in the document of template that contains doc.
 func findingLine(t *testing.T, files map[string]string, template, doc, searchKey string) int {
+	t.Helper()
+	return findingLocation(t, files, template, doc, searchKey).Line
+}
+
+// findingLocation renders files and returns what the detector reports for
+// searchKey in the document of template that contains doc.
+func findingLocation(t *testing.T, files map[string]string, template, doc, searchKey string) model.VulnerabilityLines {
 	t.Helper()
 	var found *model.ResolvedHelm
 	for _, f := range findAllResolvedBySuffix(t, renderChart(t, files), template) {
@@ -36,7 +43,13 @@ func findingLine(t *testing.T, files map[string]string, template, doc, searchKey
 		}
 	}
 	require.NotNil(t, found, "no document of %s contains %q", template, doc)
-	return (helmdetector.DetectKindLine{}).DetectLine(context.Background(), helmFileMetadata(found), searchKey, 1).Line
+	file := helmFileMetadata(found)
+	// The scan gives the detector the rendered document with its line info.
+	_, docs, _, _, err := (&yamlParser.Parser{}).Parse(context.Background(), found.Content, found.FileName, 1)
+	require.NoError(t, err)
+	require.Len(t, docs, 1)
+	file.LineInfoDocument = docs[0]
+	return detector.NewDetectLine(1).DetectLine(context.Background(), file, searchKey)
 }
 
 func shapeLines(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
@@ -124,7 +137,8 @@ func podDefine(name string, lines ...string) string {
 // TestHelmFindingLinesOfShapes renders t.yaml with shapeHelpers for each shape
 // and checks the line of each search key in the document containing doc: the
 // line that wrote the key, or the include that emitted it. A line the scanner
-// cannot attribute with certainty is -1, as a wrong line is worse than none.
+// cannot attribute with certainty is -1, as a wrong line is worse than none:
+// here a document whose source map was not verified.
 // Add a shape for every new way attribution can go wrong.
 func TestHelmFindingLinesOfShapes(t *testing.T) {
 	shapes := []struct {
@@ -258,11 +272,10 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 			[]shapeKey{{"metadata.labels.app", 2}, {"spec.selector.app", 5}, {"metadata.name", 1}}},
 		{"49 empty include in a manifest", shapeLines(withLines(pCmHead, `{{ include "empty" . }}`, "data:", "  a: b")...), "", "kind: ConfigMap",
 			[]shapeKey{{"data.a", 7}}},
-		// Both branches render the same text, so the writer of hostNetwork is
-		// ambiguous: spec owns it.
+		// Both branches render the same text: the source map knows the taken one.
 		{"50 dead else branch with the text the taken branch rendered", shapeLines(`{{ include "header" . }}`, "spec:",
 			"  {{- if .Values.custom }}", "  hostNetwork: {{ .Values.hn }}", "  {{- else }}", "  hostNetwork: true", "  {{- end }}"),
-			"custom: true\nhn: true\n", "kind: Pod", []shapeKey{{"spec.hostNetwork", 2}}},
+			"custom: true\nhn: true\n", "kind: Pod", []shapeKey{{"spec.hostNetwork", 4}}},
 		{"51 list item from an unmarked include, a later literal item with the same text", shapeLines(`{{ include "header" . }}`, "spec:",
 			"  containers:", `  {{- include "ctr2" . | nindent 2 }}`, "  - name: b", "    image: x"),
 			"", "kind: Pod", []shapeKey{{"spec.containers.name={{c2}}.image", 4}, {"spec.containers.name={{b}}.image", 6}}},
@@ -272,17 +285,15 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 		{"53 inline if on a line of text", shapeLines(`{{ include "header" . }}`, "spec:", "  hostNetwork: true{{ if .Values.x }}",
 			"  dnsPolicy: {{ .Values.dp }}", "{{- end }}", "  dnsPolicy: Default"), "x: false\n", "kind: Pod",
 			[]shapeKey{{"spec.dnsPolicy", 6}, {"spec.hostNetwork", 3}}},
-		// dnsPolicy is printed by a value that spans lines, which the template line
-		// does not bound: spec owns it.
+		// dnsPolicy is printed by a value that spans lines: the line of that value.
 		{"54 value printing a line break", shapeLines(`{{ include "header" . }}`, "spec:", "  hostname: {{ .Values.h }}",
 			"  {{ .Values.k }}: {{ .Values.v }}"), "h: \"x\\n  dnsPolicy: Default\"\nk: a\nv: b\n", "kind: Pod",
-			[]shapeKey{{"spec.hostname", 3}, {"spec.dnsPolicy", 2}}},
-		// The range repeats the same lines, and which iteration wrote a line is
-		// value-dependent: the item of the container named by the selector, the
-		// one that owns its image, is the line the finding is at.
+			[]shapeKey{{"spec.hostname", 3}, {"spec.dnsPolicy", 3}}},
+		// The range repeats the same lines: the image of the container the selector
+		// names is the range's image line.
 		{"55 range closed before literal text with the same lines", shapeLines(`{{ include "header" . }}`, "spec:", "  containers:",
 			`  {{- range list "a" "b" }}`, "  - name: {{ . }}", "    image: nginx", "  {{- end }}", "  - name: last", "    image: nginx"),
-			"", "kind: Pod", []shapeKey{{"spec.containers.name={{last}}.image", 9}, {"spec.containers.name={{a}}.image", 5}}},
+			"", "kind: Pod", []shapeKey{{"spec.containers.name={{last}}.image", 9}, {"spec.containers.name={{a}}.image", 6}}},
 		{"56 include whose end line a trimmed include glues to its own output", shapeLines(`{{ include "hdrnl" . }}`,
 			`{{- include "spec" . }}`), "", "kind: ConfigMap",
 			[]shapeKey{{"metadata.name", 1}, {"spec.hostNetwork", 2}}},
@@ -333,7 +344,7 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 			`{{ include (print $.Template.BasePath "/u.yaml") . }}`, "# a", "# b", "# c", "# d", "# e"), "", "name: inner",
 			[]shapeKey{{"spec.hostNetwork", 1}, {"metadata.name", 1}}},
 		{"75 two document separators in a row", shapeLines(`{{ include "dbl" . }}`), "", "kind: Pod",
-			[]shapeKey{{"metadata.name", 1}, {"spec.hostNetwork", 1}}},
+			[]shapeKey{{"metadata.name", -1}, {"spec.hostNetwork", -1}}},
 		{"76 flow mapping in an include", shapeLines(`{{ include "fx" . }}`), "", "kind: Pod",
 			[]shapeKey{{"spec.securityContext.privileged", 1}, {"spec.hostNetwork", 1}}},
 		{"76b block mapping control", shapeLines(`{{ include "fx" . }}`), "", "kind: Pod",
@@ -357,12 +368,11 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 		{"83 key after with, header include first", shapeLines(`{{ include "header" . }}`, "spec:", "{{- with .Values.s }}",
 			"  hostNetwork: {{ . }}", "{{- end }}", "  dnsPolicy: Default"), "s: true\n", "kind: Pod",
 			[]shapeKey{{"spec.dnsPolicy", 6}}},
-		// The value actions above may print a line of their own text, so the
-		// branch that wrote type is not told: spec owns it.
+		// The taken branch wrote type.
 		{"85 same key in if and else branches, if taken", shapeLines("apiVersion: v1", "kind: Service", "metadata:", "  name: {{ .Values.name }}",
 			"spec:", "  {{- if .Values.public }}", "  type: NodePort", "  {{- else }}", "  type: ClusterIP", "  {{- end }}",
 			"  ports:", "    - port: {{ .Values.port }}"), "name: web\npublic: true\nport: 80\n", "kind: Service",
-			[]shapeKey{{"spec.type", 5}, {"metadata.name", 4}}},
+			[]shapeKey{{"spec.type", 7}, {"metadata.name", 4}}},
 		{"86 literal spec after block scalar and column-0 include, Service doc", shapeLines("apiVersion: v1", "kind: Service", "metadata:",
 			"  name: {{ .Values.name }}", "  annotations:", "    notes: |-", "      echo hi", "", "      echo again", `{{ include "svc" . }}`), "name: web\n", "  name: svc",
 			[]shapeKey{{"spec.type", 10}}},
@@ -382,13 +392,13 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 			"  initContainers:", "    - name: init", "      image: {{ .Values.img }}", "  containers:", "    - name: main",
 			"      image: {{ .Values.img }}"), "img: nginx\n", "kind: Pod",
 			[]shapeKey{{"spec.initContainers.name={{init}}.image", 8}, {"spec.containers.name={{main}}.image", 11}}},
-		{"90 same image line, the init container under an if: a value may print its lines", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
+		{"90 same image line, the init container under an if", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
 			"  {{- if .Values.init }}", "  initContainers:", "    - name: init", "      image: {{ .Values.img }}", "  {{- end }}",
 			"  containers:", "    - name: main", "      image: {{ .Values.img }}"), "init: true\nimg: nginx\n", "kind: Pod",
-			[]shapeKey{{"spec.initContainers.name={{init}}.image", 7}, {"spec.containers.name={{main}}.image", 13}}},
-		{"91 same image line in two containers with the same name", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
+			[]shapeKey{{"spec.initContainers.name={{init}}.image", 9}, {"spec.containers.name={{main}}.image", 13}}},
+		{"91 same image line in two containers with the same name: the first", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
 			"  containers:", "    - name: a", "      image: {{ .Values.img }}", "    - name: a", "      image: {{ .Values.img }}"),
-			"img: nginx\n", "kind: Pod", []shapeKey{{"spec.containers.name={{a}}.image", 6}}},
+			"img: nginx\n", "kind: Pod", []shapeKey{{"spec.containers.name={{a}}.image", 8}}},
 		// The rules repeat the same lines, all printed once and in order: a position in
 		// the list tells which one.
 		{"92 list positions over repeated literal lines", shapeLines("apiVersion: rbac.authorization.k8s.io/v1", "kind: ClusterRole",
@@ -401,11 +411,11 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 			"      - pods", "    verbs:", "      - get", "  - apiGroups:", `      - ""`, "    resources:", "      - secrets", "    verbs:",
 			"      - get", "{{- end }}"), "name: r\nrbac: true\n", "kind: ClusterRole",
 			[]shapeKey{{"rules.0.verbs", 11}, {"rules.1.resources", 15}}},
-		{"94 same, one rule under an if holds the same lines: the rules own them", shapeLines("apiVersion: rbac.authorization.k8s.io/v1",
+		{"94 same, one rule under an if holds the same lines", shapeLines("apiVersion: rbac.authorization.k8s.io/v1",
 			"kind: ClusterRole", "metadata:", "  name: {{ .Values.name }}", "rules:", "  - apiGroups:", `      - ""`, "    resources:",
 			"      - pods", "    verbs:", "      - get", "{{- if .Values.more }}", "  - apiGroups:", `      - ""`, "    resources:",
 			"      - secrets", "    verbs:", "      - get", "{{- end }}"), "name: r\nmore: true\n", "kind: ClusterRole",
-			[]shapeKey{{"rules.1.resources", 5}}},
+			[]shapeKey{{"rules.1.resources", 15}}},
 		{"95 same, in the second of two documents holding the same lines", shapeLines("apiVersion: rbac.authorization.k8s.io/v1", "kind: Role",
 			"metadata:", "  name: a", "rules:", "  - apiGroups:", `      - ""`, "    resources:", "      - pods", "---",
 			"apiVersion: rbac.authorization.k8s.io/v1", "kind: ClusterRole", "metadata:", "  name: {{ .Values.name }}", "rules:",
@@ -419,6 +429,15 @@ func TestHelmFindingLinesOfShapes(t *testing.T) {
 			"      {{- end }}", "      env:", "        - name: A", `          value: {{ .Values.a | quote }}`,
 			`      securityContext: {{- include "sc" . | nindent 8 }}`), "cname: web\ncmd: true\na: x\n", "kind: Pod",
 			[]shapeKey{{"spec.containers.name={{web}}.securityContext.privileged", 18}, {"spec.initContainers.name={{init}}.securityContext.privileged", 8}}},
+		// A key missing from a list item is reported at the item, not at the list.
+		{"97 key missing from a selected container", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
+			"  containers:", "  - image: nginx", "    name: a", "  - name: b", "    image: nginx"), "", "kind: Pod",
+			[]shapeKey{{"spec.containers.name={{b}}.resources", 9}, {"spec.containers.name={{a}}.resources", 7}, {"spec.containers.1.resources", 9}, {"spec.containers.name=b", 9},
+				// A selector that names no item, or a resource of another name, stops at its parent.
+				{"spec.containers.name={{c}}.resources", 6}, {"metadata.name={{q}}.spec", 3}}},
+		{"98 container whose name renders from a missing value", shapeLines("apiVersion: v1", "kind: Pod", "metadata:", "  name: p", "spec:",
+			"  containers:", "    - name: {{ .Values.cname }}", "      image: nginx"), "", "kind: Pod",
+			[]shapeKey{{"metadata.name={{p}}.spec.containers.name={{null}}.resources", 7}}},
 		{"84 leading trimmed include, literal key after it", shapeLines(`{{- include "header" . }}`, "spec:", "  hostNetwork: true"), "", "kind: Pod",
 			[]shapeKey{{"metadata.name", 1}, {"spec.hostNetwork", 3}}},
 	}

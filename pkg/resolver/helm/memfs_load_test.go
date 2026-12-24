@@ -94,12 +94,7 @@ func TestResolveParityDiskVersusMemFS(t *testing.T) {
 		require.True(t, ok, "in-memory render is missing %q", rel)
 		require.Equal(t, diskFile.Content, memFile.Content, "rendered content mismatch for %q", rel)
 		require.Equal(t, diskFile.OriginalData, memFile.OriginalData, "original template mismatch for %q", rel)
-		require.Equal(t, diskFile.SplitID, memFile.SplitID, "split id mismatch for %q", rel)
-		require.Equal(t, diskFile.SourceDocumentIndex, memFile.SourceDocumentIndex,
-			"source document index mismatch for %q", rel)
-		require.Equal(t, diskFile.HelmInvocations.First(), memFile.HelmInvocations.First(),
-			"helm invocation mismatch for %q", rel)
-		require.Equal(t, diskFile.IDInfo, memFile.IDInfo, "id map mismatch for %q", rel)
+		require.Equal(t, diskFile.SourceMap, memFile.SourceMap, "source map mismatch for %q", rel)
 		require.Equal(t, diskFile.IsCRD, memFile.IsCRD, "CRD flag mismatch for %q", rel)
 	}
 

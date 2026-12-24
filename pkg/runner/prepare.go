@@ -340,8 +340,9 @@ func prepareChartBatches(pool utils.PoolOptions,
 				return ctx.Err()
 			}
 			if chart.kind == model.KindHELM {
+				occurrences := map[string]int{}
 				chart.files.File = slices.DeleteFunc(chart.files.File, func(f model.ResolvedHelm) bool {
-					return !seen.add(&f)
+					return !seen.add(&f, occurrences)
 				})
 			}
 			close(turn[i+1])

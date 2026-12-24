@@ -5,11 +5,10 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
@@ -44,15 +43,12 @@ func (r *Resolver) WithChartRoots(roots []string) *Resolver {
 
 // splitManifest keeps the information of the manifest splitted by source
 type splitManifest struct {
-	path                string
-	position            int
-	content             []byte
-	original            []byte
-	splitID             string
-	sourceDocumentIndex int
-	helmInvocations     model.HelmInvocations
-	splitIDMap          map[int]interface{}
-	isCRD               bool
+	path      string
+	position  int
+	content   []byte
+	original  []byte
+	sourceMap model.HelmSourceMap
+	isCRD     bool
 	// realPath is where the source file lives when Helm names it after the
 	// place a dependency was attached at, which is not a path of the scan.
 	realPath string
@@ -125,19 +121,16 @@ func (r *Resolver) Resolve(ctx context.Context, filePath string) (resolved model
 			source = archives.of(split.archive, slashPaths)
 		}
 		rfiles.File = append(rfiles.File, model.ResolvedHelm{
-			FileName:            origpath,
-			ResolverRoot:        filePath,
-			RenderedPath:        sourceKey,
-			SplitPosition:       split.position,
-			Reported:            source.reported,
-			Archive:             source.archive,
-			Content:             split.content,
-			OriginalData:        split.original,
-			SplitID:             split.splitID,
-			SourceDocumentIndex: split.sourceDocumentIndex,
-			HelmInvocations:     split.helmInvocations,
-			IDInfo:              split.splitIDMap,
-			IsCRD:               split.isCRD,
+			FileName:      origpath,
+			ResolverRoot:  filePath,
+			RenderedPath:  sourceKey,
+			SplitPosition: split.position,
+			Reported:      source.reported,
+			Archive:       source.archive,
+			Content:       split.content,
+			OriginalData:  split.original,
+			SourceMap:     split.sourceMap,
+			IsCRD:         split.isCRD,
 		})
 	}
 	contextLogger.Debug().Msgf("Successfully processed %d helm files from chart '%s'", len(rfiles.File), filePath)
@@ -171,27 +164,6 @@ func chartYAMLDeclaresLibrary(data []byte) bool {
 	return meta.Type == "library"
 }
 
-// maxMarkerRetries bounds how many templates are rendered again without
-// invocation markers before the whole chart is.
-const maxMarkerRetries = 3
-
-// yamlParseErrorRE matches Helm's report of a rendered manifest it cannot
-// parse, which names the template that produced it.
-var yamlParseErrorRE = regexp.MustCompile(`YAML parse error on (.+?): `)
-
-// yamlParseErrorTemplate returns the template Helm could not parse the output
-// of, when err says so.
-func yamlParseErrorTemplate(err error) (template string, ok bool) {
-	if err == nil {
-		return "", false
-	}
-	m := yamlParseErrorRE.FindStringSubmatch(err.Error())
-	if m == nil {
-		return "", false
-	}
-	return m[1], true
-}
-
 // renderHelm will use helm library to render helm charts. A chart that fails
 // to render with the dependencies attached from elsewhere in the scan is
 // rendered again without them, as it was before they were attached.
@@ -200,15 +172,18 @@ func renderHelm(ctx context.Context, fsys vfs.FS, index *chartIndex, path string
 ) {
 	contextLogger := logger.FromContext(ctx)
 	contextLogger.Debug().Msg("Running helm install")
-	manifest, loadedChart, stamped, excluded, locator, err := renderWithMarkers(ctx, fsys, index, true, path)
+	render := func(attach bool) (*release.Release, *chart.Chart, *renderSources, []string, *fileLocator, error) {
+		return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, nil)
+	}
+	manifest, loadedChart, sources, excluded, locator, err := render(true)
 	if err != nil && locator.attachedAny() {
 		contextLogger.Debug().Msgf("Rendering chart '%s' again without the dependencies attached from the scan: %v", path, err)
-		manifest, loadedChart, stamped, excluded, locator, err = renderWithMarkers(ctx, fsys, index, false, path)
+		manifest, loadedChart, sources, excluded, locator, err = render(false)
 	}
 	if err != nil {
 		return nil, nil, nil, []string{}, err
 	}
-	splits, loaded := splitManifestYAML(manifest, loadedChart, stamped, locator)
+	splits, loaded := splitManifestYAML(manifest, loadedChart, sources, locator)
 	rendered := loadedChart
 	if rendered == nil {
 		rendered = manifest.Chart
@@ -224,71 +199,35 @@ type loadedTemplate struct {
 	realPath string
 }
 
-// renderWithMarkers renders the chart with invocation markers. A marker is a
-// comment line, which ends a plain multi-line value an include continues, so
-// it can make a template's output unparseable. A marker must never cost a
-// chart its render: each marked template Helm fails to parse is rendered again
-// without markers, as it was before they existed, and the chart gives up all of
-// them only when that does not settle it. A template that had no marker is
-// broken by itself, and its error is returned at once.
-//
-// nolint:gocritic
-func renderWithMarkers(ctx context.Context, fsys vfs.FS, index *chartIndex, attach bool, path string) (
-	*release.Release, *chart.Chart, stampedSources, []string, *fileLocator, error,
-) {
-	contextLogger := logger.FromContext(ctx)
-	unmarked, cautious := map[string]bool{}, map[string]bool{}
-	for attempt := 0; ; {
-		marks := newInvocationMarks()
-		marks.unmarked, marks.cautious = unmarked, cautious
-		manifest, loadedChart, stamped, excluded, locator, err := runInstall(
-			ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, marks, nil)
-		template, parseErr := yamlParseErrorTemplate(err)
-		if !parseErr || (marks.seen[template] && !marks.marked[template]) {
-			return manifest, loadedChart, stamped, excluded, locator, err
-		}
-		// A template the stamping never saw, as when Helm names a subchart by an
-		// alias, cannot be left unmarked on its own.
-		if !marks.seen[template] || attempt >= maxMarkerRetries {
-			break
-		}
-		if !cautious[template] && marks.relaxed[template] {
-			// First without the markers that assume how an include indents its output.
-			cautious[template] = true
-			continue
-		}
-		attempt++
-		unmarked[template] = true
-		contextLogger.Debug().Msgf("Rendering chart '%s' again without invocation markers in template '%s'", path, template)
-	}
-	contextLogger.Debug().Msgf("Rendering chart '%s' again without any invocation marker", path)
-	return runInstall(ctx, path, fsys, index, attach, newClient(ctx), &values.Options{}, &invocationMarks{none: true}, nil)
-}
-
 // splitManifestYAML will split the rendered file and return its content by template as well as the template path.
-// stamped gives the template sources from before invocation markers were added (see setID).
+// sources gives the templates as written and the source maps of their documents.
 //
 // For files of dependencies it also reports, through locator, the path they
 // really have and the archive they come from.
 func splitManifestYAML(
-	template *release.Release, loadedChart *chart.Chart, stamped stampedSources, locator *fileLocator,
+	template *release.Release, loadedChart *chart.Chart, sources *renderSources, locator *fileLocator,
 ) (*[]splitManifest, []loadedTemplate) {
 	sourceChart := loadedChart
 	if sourceChart == nil {
 		sourceChart = template.Chart
 	}
-	sources := make([]*chart.File, 0)
+	if sources == nil {
+		sources = &renderSources{}
+	}
+	if sources.written == nil {
+		sources.written = writtenSources{}
+	}
+	files := make([]*chart.File, 0)
 	located := map[string]sourceLocation{}
-	sources = updateName(sources, sourceChart, sourceChart.Name(), locator, stamped, located, nil)
-	loaded := make([]loadedTemplate, 0, len(sources))
-	for _, f := range sources {
+	files = updateName(files, sourceChart, sourceChart.Name(), locator, sources.written, located, nil)
+	loaded := make([]loadedTemplate, 0, len(files))
+	for _, f := range files {
 		key := chartSourceKey(f.Name)
 		loaded = append(loaded, loadedTemplate{key: key, realPath: located[key].realPath})
 	}
 	var splitedManifest []splitManifest
-	splitedSource := splitHelmManifest(template.Manifest)
-	sourceData := indexSources(sources, stamped)
-	sourceDocumentIndices := make(map[string]int)
+	splitedSource := sources.releaseSplits(template.Manifest)
+	sourceData := indexSources(files, sources.written)
 	var lastSource string
 	for i, splited := range splitedSource {
 		splited = strings.ReplaceAll(splited, "\r", "")
@@ -317,35 +256,44 @@ func splitManifestYAML(
 		if source == nil {
 			continue
 		}
-		marked := hasInvocationMarker(splited)
-		invocations := parseHelmInvocations(splited)
-		splited = removeInvocationMarkers(splited)
-		if marked && onlySourceHeader(splited) {
-			// Markers alone after a separator that ends an include's output.
-			continue
-		}
-		source.ensureIDMap()
-		splitID := helmmarker.FirstID(splited)
-		sourceDocumentIndex := sourceDocumentIndices[sourceKey]
-		if !source.isCRD || splitID != "" || strings.EqualFold(filepath.Ext(sourcePath), ".json") {
-			sourceDocumentIndices[sourceKey]++
+		var sourceMap model.HelmSourceMap
+		if source.isCRD {
+			sourceMap = source.crdSourceMap(splited)
+		} else if content, ok := documentContent(splited); ok {
+			if origins, ok := sources.maps.take(sourceKey, content); ok {
+				sourceMap = splitSourceMap(splited, origins)
+			}
 		}
 		splitedManifest = append(splitedManifest, splitManifest{
-			path:                sourcePath,
-			position:            i + 1,
-			content:             []byte(splited),
-			original:            source.original,
-			splitID:             splitID,
-			sourceDocumentIndex: sourceDocumentIndex,
-			helmInvocations:     invocations,
-			splitIDMap:          source.idMap,
-			isCRD:               source.isCRD,
-			realPath:            located[sourceKey].realPath,
-			archive:             located[sourceKey].archive,
+			path:      sourcePath,
+			position:  i + 1,
+			content:   []byte(splited),
+			original:  source.original,
+			sourceMap: sourceMap,
+			isCRD:     source.isCRD,
+			realPath:  located[sourceKey].realPath,
+			archive:   located[sourceKey].archive,
 		})
 	}
 	orderTemplateDocuments(splitedManifest)
 	return &splitedManifest, loaded
+}
+
+// splitSourceMap returns the map of a split's lines, given the map of the
+// document after its source header.
+func splitSourceMap(split string, document model.HelmSourceMap) model.HelmSourceMap {
+	source := strings.Index(split, "# Source: ")
+	if source < 0 {
+		return nil
+	}
+	header := strings.Count(split[:source], "\n") + 1
+	lines := strings.Count(split, "\n") + 1
+	if header+len(document) > lines {
+		return nil
+	}
+	sourceMap := make(model.HelmSourceMap, lines)
+	copy(sourceMap[header:], document)
+	return sourceMap
 }
 
 func splitHelmManifest(manifest string) []string {
@@ -385,78 +333,6 @@ func parseManifestSource(split string) (source string, ok bool) {
 	return "", false
 }
 
-// parseHelmInvocations returns the invocation markers of a rendered document
-// in order, each with the line it emits once the marker lines are removed and
-// the position of its action in the source template as written.
-func parseHelmInvocations(content string) model.HelmInvocations {
-	if !hasInvocationMarker(content) {
-		return nil
-	}
-	var invocations model.HelmInvocations
-	var open []int
-	printed := map[int]bool{}
-	kept := 0
-	for _, line := range strings.Split(content, "\n") {
-		if rest, end := strings.CutPrefix(strings.TrimLeft(line, " \t"), invocationEnd); end {
-			// The end and the line break before it go: rest joins the line before.
-			if len(open) > 0 {
-				invocations[open[len(open)-1]].RenderedEnd = kept + 1
-				open = open[:len(open)-1]
-			}
-			if kept > 0 || rest == "" {
-				continue
-			}
-			line = rest
-		}
-		marker, ok := parseInvocationMarker(line)
-		if !ok {
-			kept++
-			if strings.TrimSpace(line) != "" {
-				for _, i := range open {
-					printed[i] = true
-				}
-			}
-			continue
-		}
-		open = append(open, len(invocations))
-		invocations = append(invocations, model.HelmInvocationAt{
-			RenderedLine: kept + 1,
-			Position:     model.ResourceLine{Line: marker.Line, Col: marker.Col},
-		})
-	}
-	// An invocation that printed only blank lines emitted nothing of the
-	// document, and one inside the output of another is not in this template.
-	emitting := make(model.HelmInvocations, 0, len(invocations))
-	for i, invocation := range invocations {
-		if (printed[i] || invocation.RenderedEnd == 0) && !nestedInvocation(invocations[:i], invocation) {
-			emitting = append(emitting, invocation)
-		}
-	}
-	if len(emitting) == 0 {
-		return nil
-	}
-	return emitting
-}
-
-func nestedInvocation(before model.HelmInvocations, invocation model.HelmInvocationAt) bool {
-	for _, outer := range before {
-		if invocation.RenderedLine < outer.RenderedEnd {
-			return true
-		}
-	}
-	return false
-}
-
-func onlySourceHeader(document string) bool {
-	for _, line := range strings.Split(document, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.HasPrefix(line, "# Source: ") {
-			return false
-		}
-	}
-	return true
-}
-
 func looksLikeManifest(split string) bool {
 	return len(topLevelAPIVersionLines(strings.Split(split, "\n"), true)) > 0
 }
@@ -492,24 +368,82 @@ func helmChartPath(parts ...string) string {
 }
 
 type sourceMetadata struct {
-	original      []byte
-	idMap         map[int]interface{}
-	isCRD         bool
-	idMapPrepared bool
+	original []byte
+	isCRD    bool
+	// crdLine is the 0-based line of original the next CRD document is
+	// looked for from.
+	crdLine int
 }
 
-func (s *sourceMetadata) ensureIDMap() {
-	if s.idMapPrepared {
-		return
+// crdSourceMap returns the map of a split of a CRD, which Helm copies from its
+// file unchanged: the lines of its next document there, or nil when the
+// document is not found.
+func (s *sourceMetadata) crdSourceMap(split string) model.HelmSourceMap {
+	lines := strings.Split(split, "\n")
+	first, last := 0, len(lines)
+	for first < last && (strings.TrimSpace(lines[first]) == "" || strings.HasPrefix(lines[first], "# Source: ")) {
+		first++
 	}
-	s.idMap = getIDMap(s.original)
-	s.idMapPrepared = true
+	for last > first && strings.TrimSpace(lines[last-1]) == "" {
+		last--
+	}
+	if first == last {
+		return nil
+	}
+	original := strings.Split(string(s.original), "\n")
+	for at := s.crdLine; at+last-first <= len(original); at++ {
+		head, ok := crdDocumentAt(original, at, lines[first:last])
+		if !ok {
+			continue
+		}
+		sourceMap := make(model.HelmSourceMap, len(lines))
+		for i := first; i < last; i++ {
+			if text := lines[i]; strings.TrimSpace(text) != "" {
+				col := len(text) - len(strings.TrimLeft(text, " \t"))
+				if i == first {
+					col += head
+				}
+				sourceMap[i] = model.HelmOrigin{Line: at + i - first + 1, Col: col}
+			}
+		}
+		s.crdLine = at + last - first
+		return sourceMap
+	}
+	return nil
 }
 
-func indexSources(files []*chart.File, stamped stampedSources) map[string]*sourceMetadata {
+// crdDocumentAt reports whether the lines of a CRD document are those of
+// original from line at, and at which byte of that line the first one starts.
+// The split of the manifest starts a document after its separator, so that
+// "--- # comment" leaves "# comment" as its first line, and Helm trims the
+// whitespace that ends it.
+func crdDocumentAt(original []string, at int, lines []string) (int, bool) {
+	end := at + len(lines) - 1
+	matches := func(head int) bool {
+		firstLine, lastLine := original[at][head:], original[end]
+		if end == at {
+			lastLine = firstLine
+		} else if firstLine != lines[0] || !slices.Equal(original[at+1:end], lines[1:len(lines)-1]) {
+			return false
+		}
+		suffix, ok := strings.CutPrefix(lastLine, lines[len(lines)-1])
+		return ok && strings.TrimSpace(suffix) == ""
+	}
+	if matches(0) {
+		return 0, true
+	}
+	rest, ok := strings.CutPrefix(original[at], "---")
+	if !ok {
+		return 0, false
+	}
+	head := len(original[at]) - len(strings.TrimLeft(rest, " \t\f"))
+	return head, matches(head)
+}
+
+func indexSources(files []*chart.File, written writtenSources) map[string]*sourceMetadata {
 	sources := make(map[string]*sourceMetadata, len(files))
 	for _, file := range files {
-		original := stamped.of(file)
+		original := written.of(file)
 		if bytes.IndexByte(original, '\r') >= 0 {
 			original = bytes.ReplaceAll(original, []byte{'\r'}, nil)
 		}
@@ -564,12 +498,12 @@ type sourceLocation struct {
 
 // updateName returns the templates of charts and its dependencies named as
 // Helm reports them. They are copies: the aliases of one chart share its files,
-// each rendered under its own name. stamped gains the copies' sources. archive
+// each rendered under its own name. written gains the copies' sources. archive
 // is the packaged dependency charts belongs to, if any; the archives nested in
 // it are reported with it.
 func updateName(
 	template []*chart.File, charts *chart.Chart, name string, locator *fileLocator,
-	stamped stampedSources, located map[string]sourceLocation, archive *packagedDependency,
+	written writtenSources, located map[string]sourceLocation, archive *packagedDependency,
 ) []*chart.File {
 	name = helmChartPath(name)
 	if name != charts.Name() {
@@ -590,8 +524,8 @@ func updateName(
 	}
 	for _, temp := range charts.Templates {
 		named := &chart.File{Name: helmChartPath(name, temp.Name), Data: temp.Data}
-		if source, ok := stamped[temp]; ok {
-			stamped[named] = source
+		if source, ok := written[temp]; ok {
+			written[named] = source
 		}
 		locate(temp, named.Name)
 		template = append(template, named)
@@ -606,30 +540,7 @@ func updateName(
 		template = append(template, crd)
 	}
 	for _, dep := range charts.Dependencies() {
-		template = updateName(template, dep, helmChartPath(name, dependenciesDirName), locator, stamped, located, archive)
+		template = updateName(template, dep, helmChartPath(name, dependenciesDirName), locator, written, located, archive)
 	}
 	return template
-}
-
-// getIDMap will construct a map with ids with the corresponding lines as keys
-// for use in detector
-func getIDMap(originalData []byte) map[int]interface{} {
-	ids := make(map[int]interface{})
-	idHelm := -1
-	lineRange := model.HelmIDLineRange{Start: 1, End: 0}
-	for line, stringLine := range strings.Split(string(originalData), "\n") {
-		if id, ok := helmmarker.ParseIDLine(stringLine); ok {
-			if idHelm != -1 {
-				lineRange.End = line - 1
-				ids[idHelm] = lineRange
-			}
-			idHelm = id.Line
-			lineRange = model.HelmIDLineRange{Start: line, End: line}
-		} else if idHelm != -1 {
-			lineRange.End = line
-		}
-	}
-	ids[idHelm] = lineRange
-
-	return ids
 }

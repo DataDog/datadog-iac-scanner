@@ -16,7 +16,6 @@ import (
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/helmaction"
-	"github.com/DataDog/datadog-iac-scanner/pkg/helmmarker"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/docker"
 	yamlparser "github.com/DataDog/datadog-iac-scanner/pkg/parser/yaml"
@@ -493,20 +492,27 @@ func lineObjectLine(v interface{}) int {
 }
 
 // helmDocumentStart is the template line a rendered document starts at: the
-// line after its stamp when the template holds it, else the first include's.
+// one that wrote its top-level apiVersion, else its first line the source map
+// knows, else the template's first line.
 func helmDocumentStart(f *model.FileMetadata) int {
-	source := 0
-	for _, line := range strings.Split(f.OriginalData, "\n") {
-		if _, ok := helmmarker.ParseIDLine(line); !ok {
-			source++
-		} else if f.HelmID != "" && strings.TrimSpace(line) == strings.TrimSpace(f.HelmID) {
-			return source + 1
+	a := f.HelmAttribution
+	if a == nil {
+		return 1
+	}
+	first := 0
+	for i, line := range strings.Split(a.RenderedContent, "\n") {
+		origin, ok := a.SourceMap.At(i + 1)
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(line, "apiVersion:") {
+			return origin.Line
+		}
+		if first == 0 {
+			first = origin.Line
 		}
 	}
-	if f.HelmAttribution != nil && len(f.HelmAttribution.Invocations) > 0 {
-		return max(f.HelmAttribution.Invocations.First().Line, 1)
-	}
-	return 1
+	return max(first, 1)
 }
 
 // addHelmOrigin fills the origin of a document rendered from a chart: the
