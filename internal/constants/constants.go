@@ -87,6 +87,9 @@ const (
 	// InvalidConfigErrorCode - Exit status code for an invalid IaC configuration file
 	InvalidConfigErrorCode = 127
 
+	// RepositoryModifiedCode - Exit status code of iac-eval when the repository changed while its programs ran
+	RepositoryModifiedCode = 125
+
 	// SignalInterruptCode - Exit Status code for a signal interrupt
 	SignalInterruptCode = 130
 

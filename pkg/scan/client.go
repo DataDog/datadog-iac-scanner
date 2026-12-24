@@ -89,6 +89,9 @@ type Parameters struct {
 	FlagEvaluator           featureflags.FlagEvaluator
 	Config                  config.IacConfig
 	ShouldScanTfPlans       bool
+	// CDKAssemblies scans the CDK cloud assemblies staged in the plan directory and
+	// reports their findings in the apps' source.
+	CDKAssemblies bool
 	// ShouldScanTerragrunt makes terragrunt.hcl units part of the Terraform scan.
 	ShouldScanTerragrunt bool
 	UseRulesCache        bool

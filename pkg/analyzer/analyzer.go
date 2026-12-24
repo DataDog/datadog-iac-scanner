@@ -860,6 +860,18 @@ func classifyByContent(ctx context.Context, fsys vfs.FS, path string, content []
 	return endReturnType
 }
 
+// templatePlatform is the platform of a template a CDK assembly names:
+// CloudFormation whatever it embeds, such as a Kubernetes manifest, unless the
+// scan leaves CloudFormation out. No other JSON file is CloudFormation.
+func templatePlatform(typesFlag []string) string {
+	if len(typesFlag) > 0 && typesFlag[0] != "" && !slices.ContainsFunc(typesFlag, func(t string) bool {
+		return strings.EqualFold(t, platforms.CloudFormation)
+	}) {
+		return ""
+	}
+	return platforms.CloudFormation
+}
+
 func matchesType(key string, content []byte) bool {
 	for _, typeRegex := range types[key].regex {
 		if !typeRegex.Match(content) {
@@ -973,6 +985,9 @@ func classifyFile(ctx context.Context, fsys vfs.FS, path string, content []byte,
 	}
 	switch check {
 	case utils.YAMLContent, utils.PlatformContent:
+		if ext == json && model.IsCloudFormationTemplate(ctx, path) {
+			return templatePlatform(typesFlag)
+		}
 		return classifyByContent(ctx, fsys, path, content, ext, typesFlag, hc, scanFiles)
 	}
 	return utils.PlatformForFileType(ext)

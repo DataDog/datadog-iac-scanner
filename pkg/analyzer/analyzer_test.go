@@ -1377,3 +1377,45 @@ func TestAnalyze_GitIgnoredCoversUnwalkedPaths(t *testing.T) {
 
 	require.Nil(t, analyze(true).GitIgnored)
 }
+
+func TestAnalyze_CloudFormationJSON(t *testing.T) {
+	dir := t.TempDir()
+	staged := filepath.Join(dir, "staged")
+	require.NoError(t, os.MkdirAll(staged, 0o700))
+	template := []byte(`{"AWSTemplateFormatVersion":"2010-09-09","Resources":{"B":{"Type":"AWS::S3::Bucket"}}}`)
+	// A manifest a Kubernetes resource of the stack embeds: the template is still CloudFormation.
+	withManifest := []byte(`{"Resources":{"M":{"Type":"Custom::AWSCDK-EKS-KubernetesResource",
+		"Properties":{"Manifest":{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x"}}}}}}`)
+	files := map[string][]byte{
+		filepath.Join(dir, "template.json"):               template,
+		filepath.Join(staged, "Stack.template.json"):      withManifest,
+		filepath.Join(staged, "Standalone.template.json"): template,
+	}
+	for p, content := range files {
+		require.NoError(t, os.WriteFile(p, content, 0o600))
+	}
+	named, err := filepath.EvalSymlinks(filepath.Join(staged, "Stack.template.json"))
+	require.NoError(t, err)
+	withPlanDir := model.WithPlanDir(context.Background(), model.NewPlanDir(dir, staged))
+
+	cases := map[string]struct {
+		ctx  context.Context
+		want []string
+	}{
+		"not read by default": {ctx: withPlanDir},
+		"only the templates an assembly names": {
+			ctx:  model.WithCloudFormationTemplates(withPlanDir, map[string]bool{named: true}),
+			want: []string{filepath.ToSlash(filepath.Join(staged, "Stack.template.json"))},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := Analyze(tc.ctx, &Analyzer{RepoPath: dir, Paths: []string{dir}, Types: []string{""}, MaxFileSize: -1})
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, got.Inventory)
+			for _, p := range tc.want {
+				require.Equal(t, platforms.CloudFormation, got.FilePlatform[p])
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ package scan
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 
 	"github.com/DataDog/datadog-iac-scanner/internal/memwatch"
@@ -16,6 +17,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/internal/pathutil"
 	"github.com/DataDog/datadog-iac-scanner/internal/scanstate"
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/cdk"
 	"github.com/DataDog/datadog-iac-scanner/pkg/datadog"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/provider"
@@ -249,6 +251,12 @@ func (c *Client) executeScan(ctx context.Context) (*Results, error) {
 	ctx = vfs.WithReadRoot(ctx, c.ScanParams.RepoPath)
 	planDir := model.NewPlanDir(c.ScanParams.RepoPath, c.ScanParams.PlanDir)
 	ctx = model.WithPlanDir(ctx, planDir)
+	if c.ScanParams.CDKAssemblies && c.ScanParams.PlanDir != "" {
+		if dir, err := filepath.Abs(c.ScanParams.PlanDir); err == nil {
+			ctx = model.WithCloudFormationTemplates(ctx, cdk.Templates(dir))
+			ctx = cdk.WithSources(ctx, cdk.NewSources(c.ScanParams.RepoPath))
+		}
+	}
 	c.ScanParams.SCIInfo.PlanDir = planDir
 	contextLogger := logger.FromContext(ctx)
 	executeScanParameters, err := c.initScan(ctx)
@@ -397,12 +405,13 @@ func (c *Client) createService(
 	}
 
 	combinedParser, err := BuildDefaultParsers(ctx, &ParserOptions{
-		FS:          c.fsys,
-		SCIInfo:     c.ScanParams.SCIInfo,
-		Registry:    c.addressRegistry,
-		IncludeJSON: c.ScanParams.ShouldScanTfPlans,
-		Terragrunt:  c.ScanParams.ShouldScanTerragrunt,
-		Types:       types,
+		FS:            c.fsys,
+		SCIInfo:       c.ScanParams.SCIInfo,
+		Registry:      c.addressRegistry,
+		IncludeJSON:   c.ScanParams.ShouldScanTfPlans,
+		CDKAssemblies: c.ScanParams.CDKAssemblies,
+		Terragrunt:    c.ScanParams.ShouldScanTerragrunt,
+		Types:         types,
 	})
 	if err != nil {
 		return nil, err

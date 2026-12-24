@@ -164,6 +164,13 @@ var scanAction = &cli.Command{
 			Value:  false,
 		},
 		&cli.BoolFlag{
+			Name:   "x-cdk",
+			Hidden: true,
+			Usage: "(experimental) scan the AWS CDK cloud assemblies staged in --plan-dir " +
+				"and report their findings in the app's source",
+			Value: false,
+		},
+		&cli.BoolFlag{
 			Name:   "x-terragrunt",
 			Hidden: true,
 			Usage:  "(experimental) scan Terragrunt units",
@@ -402,6 +409,9 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		changedDefaultLibrariesPath = true
 	}
 
+	if c.Bool("x-cdk") && c.String("plan-dir") == "" {
+		log.Warn().Msg("--x-cdk scans the assemblies under --plan-dir, which is not set: no assembly is scanned")
+	}
 	params := &scan.Parameters{
 		OutputPath:                  outputPath,
 		OutputName:                  c.String("output-name"),
@@ -426,6 +436,7 @@ func runScan(ctx context.Context, c *cli.Command) error {
 		Config:                      *cfg,
 		ShouldScanTfPlans:           c.Bool("x-terraform-plan"),
 		ShouldScanTerragrunt:        c.Bool("x-terragrunt"),
+		CDKAssemblies:               c.Bool("x-cdk"),
 		EnableKustomize:             c.Bool("x-kustomize"),
 		TerraformModules:            modulesSetting,
 		NetworkIsolation:            offlineBundlePath != "",

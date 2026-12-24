@@ -20,6 +20,9 @@ import (
 type Parser struct {
 	// FS supplies referenced files. Nil uses the real filesystem.
 	FS vfs.FS
+	// NoPlans parses no Terraform plan, for a scan that reads JSON only as the
+	// CloudFormation templates its context names (see model.WithCloudFormationTemplates).
+	NoPlans bool
 }
 
 // Resolve - replace or modifies in-memory content before parsing
@@ -60,6 +63,10 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, filePath string,
 // KindForContent).
 func (p *Parser) ParsePlan(ctx context.Context, fileContent []byte, filePath string,
 	maxResolverDepth int) (model.ParseOutput, error) {
+	template := model.IsCloudFormationTemplate(ctx, filePath)
+	if p.NoPlans && !template {
+		return model.ParseOutput{}, nil
+	}
 	resolved, resolvedFiles, err := p.Resolve(ctx, fileContent, filePath, maxResolverDepth)
 	if err != nil {
 		return model.ParseOutput{}, err
@@ -77,7 +84,7 @@ func (p *Parser) ParsePlan(ctx context.Context, fileContent []byte, filePath str
 	jsonDoc := jLine.setLineInfo(r)
 	out := model.ParseOutput{Resolved: resolved, Documents: []model.Document{jsonDoc}, ResolvedFiles: resolvedFiles}
 
-	if !looksLikeTerraformPlan(fileContent) {
+	if template || !looksLikeTerraformPlan(fileContent) {
 		// JSON is not a tf plan
 		return out, nil
 	}
@@ -116,7 +123,7 @@ func (p *Parser) ParseUnannotated(fileContent []byte, filePath string) (document
 // files, whose line-info document comes from a whole parse that holds every
 // section.
 func (p *Parser) ParseLineInfoSection(fileContent []byte, filePath, name string) (annotated interface{}, ok bool) {
-	if !slices.Contains(lazyLineInfoSections, name) ||
+	if p.NoPlans || !slices.Contains(lazyLineInfoSections, name) ||
 		!looksLikeTerraformPlan(fileContent) || p.mayResolve(fileContent, filePath) {
 		return nil, false
 	}
@@ -141,7 +148,7 @@ func (p *Parser) ParseLineInfoSection(fileContent []byte, filePath, name string)
 // that references no file.
 func (p *Parser) planDocuments(fileContent []byte, filePath string,
 	parse func([]byte) (model.Document, bool)) ([]model.Document, bool) {
-	if !looksLikeTerraformPlan(fileContent) || p.mayResolve(fileContent, filePath) {
+	if p.NoPlans || !looksLikeTerraformPlan(fileContent) || p.mayResolve(fileContent, filePath) {
 		return nil, false
 	}
 	doc, ok := parse(fileContent)

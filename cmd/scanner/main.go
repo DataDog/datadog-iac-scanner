@@ -41,6 +41,7 @@ func main() {
 			testRulesAction,
 			serveAction,
 			fetchBundleAction,
+			iacEvalAction,
 		},
 		Flags: []cli.Flag{
 			&cli.StringFlag{

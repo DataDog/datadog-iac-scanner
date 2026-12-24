@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -211,4 +212,32 @@ func TestParser_mayResolve(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	require.Contains(t, string(resolved), "RefMetadata")
+}
+
+func TestParser_NoPlans(t *testing.T) {
+	plan := []byte(`{"format_version": "1.0", "planned_values": {"root_module": {}}, "configuration": {}}`)
+	p := &Parser{NoPlans: true}
+	_, ok := p.ParseUnannotated(plan, "plan.json")
+	require.False(t, ok)
+	_, ok = p.ParseLineInfoSection(plan, "plan.json", lazyLineInfoSections[0])
+	require.False(t, ok)
+	out, err := p.ParsePlan(context.Background(), plan, "plan.json", 1)
+	require.NoError(t, err)
+	require.Empty(t, out.Documents)
+}
+
+func TestParser_TemplateIsNeverAPlan(t *testing.T) {
+	dir := t.TempDir()
+	template := filepath.Join(dir, "Stack.template.json")
+	content := []byte(`{"Resources": {"T": {"Type": "AWS::StepFunctions::StateMachine",
+		"Properties": {"Definition": {"format_version": "1", "planned_values": {}}}}}}`)
+	require.NoError(t, os.WriteFile(template, content, 0o600))
+	real, err := filepath.EvalSymlinks(template)
+	require.NoError(t, err)
+	ctx := model.WithCloudFormationTemplates(context.Background(), map[string]bool{real: true})
+	out, err := (&Parser{NoPlans: true}).ParsePlan(ctx, content, template, 1)
+	require.NoError(t, err)
+	require.False(t, out.TerraformPlan)
+	require.Len(t, out.Documents, 1)
+	require.Contains(t, out.Documents[0], "Resources")
 }

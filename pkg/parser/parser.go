@@ -290,7 +290,9 @@ func (c *Parser) parseContent(
 	contextLogger := logger.FromContext(ctx)
 	fileContent = utils.DecryptAnsibleVault(ctx, fileContent, utils.GetVaultPassword())
 
-	if lp, ok := c.Parsers.(lineInfoParser); ok && IsLineInfoOnly(ctx) && !IsLineInfoExport(ctx) {
+	// A CloudFormation template the scan names is never a plan, whatever it holds.
+	template := model.IsCloudFormationTemplate(ctx, filePath)
+	if lp, ok := c.Parsers.(lineInfoParser); ok && !template && IsLineInfoOnly(ctx) && !IsLineInfoExport(ctx) {
 		// A line-info reparse only reads the documents. Only a Terraform plan
 		// parses for line info alone.
 		if docs, ok := lp.ParseLineInfo(fileContent, filePath); ok {
@@ -323,7 +325,10 @@ func (c *Parser) parseContent(
 			cont = string(fileContent)
 		}
 	}
-	kind := c.contentKind(resolved)
+	kind := c.Parsers.GetKind()
+	if !template {
+		kind = c.contentKind(resolved)
+	}
 
 	directoryDependent := false
 	if dd, ok := c.Parsers.(directoryDependentParser); ok && dd.DirectoryDependent() {
@@ -376,7 +381,7 @@ func (c *Parser) parseDocuments(
 	filePath string,
 	maxResolverDepth int,
 ) (model.ParseOutput, error) {
-	if up, ok := c.Parsers.(unannotatedParser); ok && IsLazyLineInfo(ctx) {
+	if up, ok := c.Parsers.(unannotatedParser); ok && IsLazyLineInfo(ctx) && !model.IsCloudFormationTemplate(ctx, filePath) {
 		if docs, ok := up.ParseUnannotated(fileContent, filePath); ok {
 			return model.ParseOutput{
 				Resolved: fileContent, Documents: docs, ResolvedFiles: map[string]model.ResolvedFile{}, TerraformPlan: true,

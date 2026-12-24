@@ -14,6 +14,7 @@ import (
 	"sort"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/analyzer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/cdk"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	iacparser "github.com/DataDog/datadog-iac-scanner/pkg/parser"
@@ -304,6 +305,7 @@ func (s *Service) sinkDocument(
 	if docIdx < len(documents.YAMLTextLines) {
 		file.YAMLTextLine = documents.YAMLTextLines[docIdx]
 	}
+	file.Source = sourceLocator(ctx, &file)
 	file.UnrenderedHelm = unrendered
 	file.SetLineInfoLoader(newLineInfoLoader(
 		s.Parser, filename, docIdx, isMinified, maxResolverDepth, s.LineInfoPayload))
@@ -368,6 +370,7 @@ func (s *Service) sinkSharedParse(
 		if docIdx < len(shared.yamlTextLines) {
 			file.YAMLTextLine = shared.yamlTextLines[docIdx]
 		}
+		file.Source = sourceLocator(ctx, &file)
 		file.UnrenderedHelm = unrendered
 		file.SetLineInfoLoader(newLineInfoLoader(
 			s.Parser, filename, docIdx, isMinified, maxResolverDepth, s.LineInfoPayload))
@@ -379,6 +382,20 @@ func (s *Service) sinkSharedParse(
 	s.tracker(filename).TrackFileParseCountLines(shared.countLines - len(shared.ignoreLines))
 	s.tracker(filename).TrackFileIgnoreCountLines(len(shared.ignoreLines))
 	return nil
+}
+
+// sourceLocator places the findings of file in the source that generated it:
+// a CloudFormation template of a CDK assembly, in the app that synthesized it.
+func sourceLocator(ctx context.Context, file *model.FileMetadata) model.SourceLocator {
+	sources := cdk.SourcesFromContext(ctx)
+	if sources == nil || !model.IsCloudFormationTemplate(ctx, file.FilePath) {
+		return nil
+	}
+	path, err := filepath.Abs(file.FilePath)
+	if err != nil {
+		return nil
+	}
+	return sources.For(path, file.Document)
 }
 
 // controlAction matches a template action that can leave text out of a render.
