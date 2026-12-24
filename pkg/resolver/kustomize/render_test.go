@@ -1856,24 +1856,25 @@ func TestRenderNoRenamingProof(t *testing.T) {
 		var g generatorEntries
 		ok := true
 		for i := range ks {
-			ok = g.add("o", &ks[i]) && ok
+			ok = g.add(&ks[i]) && ok
 		}
 		if ok {
 			t.Errorf("%s: generator entries proved unambiguous", name)
 		}
 	}
 	var mixed generatorEntries
-	if !mixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
-		!mixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
+	if !mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "", false)}}) ||
+		!mixed.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("h", "create", true)}}) {
 		t.Error("entries hashing differently are matched by their own hashing")
 	}
 	var g generatorEntries
-	if !g.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
+	if !g.add(&types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("g", "create", false), gen("g-x", "", false)}}) {
 		t.Error("distinct created entries hashing alike must keep the shortcut")
 	}
 	dir = writeTree(t, map[string]string{
 		"top/kustomization.yaml": "resources:\n  - ../o\nconfigMapGenerator:\n  - name: gen\n    behavior: merge\n    literals:\n      - C=d\n",
-		"o/kustomization.yaml":   "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n",
+		"o/kustomization.yaml": "configMapGenerator:\n  - name: gen\n    literals:\n      - A=b\n  - name: gen-x\n    literals:\n      - A=b\n" +
+			"secretGenerator:\n  - name: web\n    literals:\n      - A=b\n",
 	})
 	r0 := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err = r0.Render(context.Background(), filepath.Join(dir, "top"), nil)
@@ -1888,31 +1889,11 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	for _, d := range res.Documents {
 		entries[hashSuffix.ReplaceAllString(d.Kustomize.RenderedName, "")] = d.Kustomize.Generator.Name
 	}
-	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "gen-x"}) {
-		t.Fatalf("only the entry nothing merges into answers apart: %v", entries)
+	if !reflect.DeepEqual(entries, map[string]string{"gen": "", "gen-x": "", "web": "web"}) {
+		t.Fatalf("only entries of a kind nothing merges into answer apart: %v", entries)
 	}
-	var affixed generatorEntries
-	affixed.add("o", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("x", "", false),
-		gen("dev-x", "merge", false), gen("cfg", "merge", false)}})
-	affixed.add("top", &types.Kustomization{ConfigMapGenerator: []types.ConfigMapArgs{gen("settings", "replace", false)}})
-	for _, c := range []struct {
-		file, rendered, prefix string
-		proven                 bool
-	}{
-		{"o", "dev-x", "dev-", false},                    // merged into under an inner affix
-		{"o", "dev-dev-x-mb2td97bhm", "dev-dev-", false}, // and hashed
-		{"o", "cfg-mb2td97bhm", "", false},               // a hashed merge target, whatever document declares the name
-		{"o", "cfg-x", "", true},                         // an independent name
-		{"top", "dev-settings", "", false},               // replaced after a base's affix
-		{"o", "dev-settings", "", true},                  // a replace gives its own origin
-		{"o", "app", "dev-", false},                      // the affixes do not explain it
-	} {
-		if affixed.provesObject("ConfigMap", c.file, c.rendered, c.prefix, "") != c.proven {
-			t.Errorf("%s %s under %q: proven %v", c.file, c.rendered, c.prefix, !c.proven)
-		}
-	}
-	// A merge reaches an object by a name it declares it had: the hashed name
-	// a neighbour declares tells nothing apart.
+	// A merge reaches an object by any name it had, one it declares too: the
+	// hashed name a neighbour declares tells nothing apart.
 	cm := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dev-settings\n  namespace: a\n  annotations:\n" +
 		"    internal.config.kubernetes.io/needsHashSuffix: enabled\n    internal.config.kubernetes.io/previousNames: settings\n" +
 		"    internal.config.kubernetes.io/previousNamespaces: a\n    internal.config.kubernetes.io/previousKinds: ConfigMap\n"
@@ -1927,21 +1908,7 @@ func TestRenderNoRenamingProof(t *testing.T) {
 	}
 	for _, d := range res.Documents {
 		if d.SourceDocumentIndex >= 0 {
-			t.Errorf("%s/%s attributed to document %d past a merge by a previous name", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName, d.SourceDocumentIndex)
-		}
-	}
-	// A previous identity of another group and version is out of a merge's
-	// reach.
-	files["o/cm.yaml"] = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: dev-settings\n  namespace: a\n  annotations:\n" +
-		"    internal.config.kubernetes.io/previousNames: settings\n    internal.config.kubernetes.io/previousNamespaces: a\n" +
-		"    internal.config.kubernetes.io/previousKinds: Deployment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n  namespace: a\n" +
-		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n"
-	if res, err = render(t, writeTree(t, files), "o"); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range res.Documents {
-		if d.Kustomize.RenderedName == "other" && d.SourceDocumentIndex != 2 {
-			t.Errorf("an independent ConfigMap lost its document next to a Deployment's previous identity: %d", d.SourceDocumentIndex)
+			t.Errorf("%s/%s attributed to document %d past a merge", d.Kustomize.RenderedNamespace, d.Kustomize.RenderedName, d.SourceDocumentIndex)
 		}
 	}
 	renames := func(k *types.Kustomization, also map[string]bool) bool {

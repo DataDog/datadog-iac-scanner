@@ -23,7 +23,6 @@ const (
 	originAnnotation = "config.kubernetes.io/origin"
 	namespaceKind    = "Namespace"
 	generatorCreate  = "create"
-	generatorReplace = "replace"
 	// The fields of an object that pick it, and the YAML tags of a null, a
 	// string and a merge key.
 	apiVersionField = "apiVersion"
@@ -304,7 +303,7 @@ func (r *Renderer) renameMode(reads []string, loadedDirs map[string][]string) (m
 			continue
 		}
 		k, ok := r.Kustomization(p)
-		if ok && !gens.add(p, k) {
+		if ok && !gens.add(k) {
 			ambiguous = true
 		}
 		if !ok {
@@ -430,17 +429,8 @@ type generatorEntries struct {
 	names map[string]bool
 	// entries counts the entries of each kind, namespace and name.
 	entries map[generatorKey]int
-	// merging are the names of the entries of each kind that merge, which
-	// keep the origin of the object they merge into.
-	merging map[string][]string
-	// replacing are the names of the entries that replace, by kind and
-	// kustomization: the object they replace takes the origin of theirs.
-	replacing map[kindIn][]string
-}
-
-// kindIn is a kind in a kustomization file.
-type kindIn struct {
-	kind, file string
+	// merging holds the kinds an entry merges into or replaces.
+	merging map[string]bool
 }
 
 // generatedKinds are the kinds of what each built-in generator makes.
@@ -452,12 +442,11 @@ type generatorKey struct {
 	kind, namespace, name string
 }
 
-// add records the generator entries of k, the kustomization at path, and
-// reports whether they leave the graph's entries unambiguous.
-func (g *generatorEntries) add(path string, k *types.Kustomization) bool {
+// add records the generator entries of k, and reports whether they leave the
+// graph's entries unambiguous.
+func (g *generatorEntries) add(k *types.Kustomization) bool {
 	if g.names == nil {
-		g.names, g.entries, g.merging = map[string]bool{}, map[generatorKey]int{}, map[string][]string{}
-		g.replacing = map[kindIn][]string{}
+		g.names, g.entries, g.merging = map[string]bool{}, map[generatorKey]int{}, map[string]bool{}
 	}
 	ok := true
 	for genKind, kind := range generatedKinds {
@@ -467,13 +456,8 @@ func (g *generatorEntries) add(path string, k *types.Kustomization) bool {
 			if (a.Behavior != "" && a.Behavior != generatorCreate) || g.names[a.Name] {
 				ok = false
 			}
-			switch a.Behavior {
-			case "", generatorCreate:
-			case generatorReplace:
-				key := kindIn{kind: kind, file: path}
-				g.replacing[key] = append(g.replacing[key], a.Name)
-			default:
-				g.merging[kind] = append(g.merging[kind], a.Name)
+			if a.Behavior != "" && a.Behavior != generatorCreate {
+				g.merging[kind] = true
 			}
 			g.names[a.Name] = true
 			g.entries[generatorKey{kind: kind, namespace: a.Namespace, name: a.Name}]++
@@ -482,54 +466,23 @@ func (g *generatorEntries) add(path string, k *types.Kustomization) bool {
 	return ok
 }
 
-// provesEntry reports whether the object rendered as rendered from a generator
-// entry of genKind in file, under the affixes of its chain, is that entry's
-// alone: the only entry of its kind, namespace and name, which nothing merges
-// into or replaces (see provesObject).
-func (g *generatorEntries) provesEntry(genKind, file, rendered, prefix, suffix string, entry *types.GeneratorArgs) bool {
+// provesEntry reports whether the object a generator entry of genKind
+// renders is that entry's alone: the only entry of its kind, namespace and
+// name, and no entry merges into or replaces an object of its kind (see
+// provesObject).
+func (g *generatorEntries) provesEntry(genKind string, entry *types.GeneratorArgs) bool {
 	kind := generatedKinds[genKind]
 	return g.entries[generatorKey{kind: kind, namespace: entry.Namespace, name: entry.Name}] == 1 &&
-		g.provesObject(kind, file, rendered, prefix, suffix)
+		g.provesObject(kind)
 }
 
-// provesObject reports whether no generator entry merges into or replaces the
-// object of kind, from file, rendered as rendered under the affixes of its
-// chain. Kustomize merges or replaces the object that has, or had, the
-// entry's name, before the affixes of the entry's level and above and before
-// the hash, and the result keeps the object's name. A merge keeps the
-// object's origin, so it may come from any level above; a replace gives it
-// its own kustomization's, the object having had any affixes below.
-func (g *generatorEntries) provesObject(kind, file, rendered, prefix, suffix string) bool {
-	names := baseNames(rendered, prefix, suffix)
-	return len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool {
-		return slices.ContainsFunc(g.merging[kind], func(m string) bool { return affixedAs(m, n, prefix, suffix) }) ||
-			slices.ContainsFunc(g.replacing[kindIn{kind: kind, file: file}],
-				func(m string) bool { return strings.Contains(n, m) })
-	})
-}
-
-// baseNames returns the names rendered may have had before the affixes of its
-// chain, with and without a hash.
-func baseNames(rendered, prefix, suffix string) []string {
-	var names []string
-	for _, r := range []string{rendered, hashSuffix.ReplaceAllString(rendered, "")} {
-		if len(r) >= len(prefix)+len(suffix) && strings.HasPrefix(r, prefix) && strings.HasSuffix(r, suffix) {
-			names = append(names, r[len(prefix):len(r)-len(suffix)])
-		}
-	}
-	return names
-}
-
-// affixedAs reports whether name is n under the inner part of the affixes of
-// its chain: what the levels below some level added.
-func affixedAs(name, n, prefix, suffix string) bool {
-	for i := range len(prefix) + 1 {
-		inner := prefix[i:] + n
-		if strings.HasPrefix(name, inner) && strings.HasPrefix(suffix, name[len(inner):]) {
-			return true
-		}
-	}
-	return false
+// provesObject reports whether no generator entry merges into or replaces an
+// object of kind. Kustomize matches such an entry by any name, namespace or
+// kind an object has had, including those a document declares, before the
+// affixes of the entry's level and the hash: the rendered name does not tell
+// which object it reached, so none of the kind is proven apart.
+func (g *generatorEntries) provesObject(kind string) bool {
+	return !g.merging[kind]
 }
 
 // identitySafe are the kustomization fields that cannot change an object's
@@ -674,7 +627,7 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		attr.SourcePaths = []string{originPath, doc.FileName}
 		mode = g.wipedMode(mode, doc.FileName)
 		idx, src := r.matchDocument(attr, g, doc.FileName, mode)
-		if idx >= 0 && g.ambiguousGenerators && generatorKinds[attr.Kind] && !r.provesDocument(g, attr, doc.FileName, mode) {
+		if idx >= 0 && g.ambiguousGenerators && generatorKinds[attr.Kind] && !g.facts.generators.provesObject(attr.Kind) {
 			// A generator entry may merge into it, or into another document.
 			return renameAny
 		}
@@ -688,23 +641,6 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		attr.SourcePaths = []string{rootKust}
 	}
 	return mode
-}
-
-// provesDocument reports whether no generator entry merges into or replaces
-// the object of a generator's kind attr renders from file (see
-// provesObject). A merge also reaches an object by a name it declares it
-// had, which its rendered name does not tell: a document of the file that
-// declares a previous identity proves nothing apart from a merge. Only a
-// ConfigMap or a Secret, or an item of a collection, may be one: a previous
-// identity keeps the object's group and version, which a generator's core
-// kinds do not share with any other kind.
-func (r *Renderer) provesDocument(g *loadGraph, attr *model.KustomizeAttribution, file string, mode renameMode) bool {
-	gens := &g.facts.generators
-	prefix, suffix, _ := r.affixes(g, g.record(attr, file), mode, g.count(file))
-	return gens.provesObject(attr.Kind, file, attr.RenderedName, prefix, suffix) &&
-		(len(gens.merging[attr.Kind]) == 0 || !slices.ContainsFunc(r.sourceDocuments(file), func(d sourceDoc) bool {
-			return d.previous && (generatorKinds[d.kind] || d.list)
-		}))
 }
 
 // attributeWriters records which fields the kustomizations above attr's source
@@ -1020,8 +956,7 @@ func (r *Renderer) matchGenerator(attr *model.KustomizeAttribution, g *loadGraph
 		return nil
 	}
 	entry := r.generatorName(file, genKind, attr.RenderedName, prefix, suffix)
-	if entry != nil && g.ambiguousGenerators &&
-		!g.facts.generators.provesEntry(genKind, file, attr.RenderedName, prefix, suffix, entry) {
+	if entry != nil && g.ambiguousGenerators && !g.facts.generators.provesEntry(genKind, entry) {
 		return nil
 	}
 	return entry
