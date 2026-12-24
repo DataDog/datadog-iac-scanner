@@ -111,11 +111,32 @@ func render(t *testing.T, dir, root string) (*Result, error) {
 	r := NewRenderer(vfs.Default(), dir, 5<<20)
 	res, err := r.Render(context.Background(), filepath.Join(dir, root), nil)
 	if err == nil {
+		for _, d := range res.Documents {
+			require.NotContains(t, string(d.Content), markerTag, "rules never see a marker")
+		}
 		checkDocumentCounts(t, r, res)
 		checkUniqueResourceIDs(t, res)
 		checkKustomizeObjectIndex(t, res)
+		checkSameAsUnmarked(t, dir, root, res)
 	}
 	return res, err
+}
+
+// checkSameAsUnmarked: markers never change what Kustomize renders. The
+// render holds the objects, names and content of the same render without
+// markers.
+func checkSameAsUnmarked(t *testing.T, dir, root string, res *Result) {
+	t.Helper()
+	plain, err := NewRenderer(vfs.Default(), dir, 5<<20).Render(context.Background(), filepath.Join(dir, root), &PlannedRoot{Skip: "off"})
+	require.NoError(t, err, "a marked render that succeeds succeeds without markers")
+	objects := func(docs []model.ResolvedHelm) []string {
+		var out []string
+		for _, d := range docs {
+			out = append(out, d.Kustomize.Kind+"/"+d.Kustomize.RenderedNamespace+"/"+d.Kustomize.RenderedName+"\n"+string(d.Content))
+		}
+		return out
+	}
+	require.ElementsMatch(t, objects(plain.Documents), objects(res.Documents), "markers changed the render")
 }
 
 func checkKustomizeObjectIndex(t *testing.T, res *Result) {
@@ -1459,7 +1480,81 @@ func TestRenderGeneratorTieMapsByMarker(t *testing.T) {
 	for _, d := range res.Documents {
 		require.Equal(t, d.Kustomize.RenderedNamespace, d.Kustomize.SourceNamespace)
 		require.Equal(t, "app", d.Kustomize.Generator.Name)
+		// The entry's position tells the two apart for its line.
+		require.Equal(t, map[string]int{"a": 1, "b": 2}[d.Kustomize.RenderedNamespace], d.Kustomize.Generator.Entry)
 	}
+}
+
+// TestRenderMarkersLeaveTheBuildAsIs: a marker changes nothing Kustomize
+// builds, or the render fails.
+func TestRenderMarkersLeaveTheBuildAsIs(t *testing.T) {
+	// A replacement copying annotations takes the marker along: the render
+	// fails rather than report a copy Kustomize would not make.
+	_, err := render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\nreplacements:\n  - source: {kind: Deployment, fieldPath: metadata.annotations}\n" +
+			"    targets:\n      - select: {kind: Deployment}\n        fieldPaths: [spec.template.metadata.annotations]\n        options: {create: true}\n",
+		"o/app.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    a: b\nspec:\n  template:\n    spec: {}\n",
+	}), "o")
+	require.Error(t, err)
+
+	// Null options are none, and take a marker.
+	res, err := render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml": "configMapGenerator:\n  - name: one\n    literals: [A=b]\n    options:\n" +
+			"  - name: two\n    literals: [A=b]\n    options:\n      annotations:\n",
+	}), "o")
+	require.NoError(t, err)
+	for _, d := range res.Documents {
+		require.Equal(t, map[string]int{"one": 1, "two": 2}[d.Kustomize.SourceName], d.Kustomize.Generator.Entry, d.Kustomize.RenderedName)
+	}
+
+	// A kustomization read as a generator's data is read as it is.
+	sub := "configMapGenerator:\n  - name: inner\n    literals: [A=b]\n"
+	res, err = render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml":   "resources:\n  - b\nconfigMapGenerator:\n  - name: self\n    files: [k=b/kustomization.yaml]\n",
+		"o/b/kustomization.yaml": sub,
+	}), "o")
+	require.NoError(t, err)
+	for _, d := range res.Documents {
+		if strings.HasPrefix(d.Kustomize.RenderedName, "self-") {
+			var cm struct{ Data map[string]string }
+			require.NoError(t, yaml.Unmarshal(d.Content, &cm))
+			require.Equal(t, sub, cm.Data["k"])
+		}
+	}
+
+	// Kustomize hashes an object whole, node positions included, when it asks
+	// for a hash and is not a ConfigMap or Secret: its file is not re-encoded,
+	// so it is named as without markers.
+	files := map[string]string{
+		"o/kustomization.yaml": "resources:\n  - app.yaml\n",
+		"o/app.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n    name: settings\n---\napiVersion: example.com/v1\nkind: Widget\n" +
+			"metadata:\n    name: sample\n    annotations:\n        internal.config.kubernetes.io/needsHashSuffix: enabled\n",
+	}
+	dir := writeTree(t, files)
+	res, err = render(t, dir, "o")
+	require.NoError(t, err)
+	// The same render without markers.
+	plain, err := NewRenderer(vfs.Default(), dir, 5<<20).Render(context.Background(), filepath.Join(dir, "o"), &PlannedRoot{Skip: "off"})
+	require.NoError(t, err)
+	var want []string
+	for _, d := range plain.Documents {
+		want = append(want, d.Kustomize.RenderedName)
+	}
+	var got []string
+	for _, d := range res.Documents {
+		got = append(got, d.Kustomize.RenderedName)
+	}
+	require.ElementsMatch(t, want, got)
+
+	// A generated object made another kind is hashed whole, its entry's
+	// marker included.
+	_, err = render(t, writeTree(t, map[string]string{
+		"o/kustomization.yaml": "resources:\n  - kind.yaml\nconfigMapGenerator:\n  - name: app\n    literals: [A=b]\n" +
+			"replacements:\n  - source: {kind: ConfigMap, name: kind, fieldPath: data.k}\n" +
+			"    targets:\n      - select: {kind: ConfigMap, name: app}\n        fieldPaths: [kind]\n",
+		"o/kind.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kind\ndata:\n  k: Widget\n",
+	}), "o")
+	require.Error(t, err)
 }
 
 // TestRejectCollisionsRecordsUnmapped: two objects attributed to one source
@@ -4459,6 +4554,9 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		overlay string
 		files   map[string]string
 		kept    bool
+		// leaks is set when the patch copies the object's marker elsewhere:
+		// the render fails closed.
+		leaks bool
 	}{
 		"strategic merge, inline":        {overlay: inline(smp("spec:\n  replicas: 3\n")), kept: true},
 		"strategic merge, file":          {overlay: "patches:\n  - path: p.yaml\n", files: map[string]string{"o/p.yaml": smp("spec:\n  replicas: 3\n")}, kept: true},
@@ -4490,7 +4588,7 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 		"name change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowNameChange: enabled\n")},
 		"kind change annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/allowKindChange: enabled\n")},
 		"hash suffix annotated":          {overlay: inline("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations:\n    internal.config.kubernetes.io/needsHashSuffix: enabled\n")},
-		"json, moving the annotations":   {overlay: json("- op: move\n  from: /metadata/annotations\n  path: /spec/template/metadata\n")},
+		"json, moving the annotations":   {overlay: json("- op: move\n  from: /metadata/annotations\n  path: /spec/template/metadata\n"), leaks: true},
 		"json array form":                {overlay: json("[{\"op\": \"replace\", \"path\": \"/spec/replicas\", \"value\": 3}]\n"), kept: true},
 		"legacy json 6902":               {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /metadata/name\n  value: api\n"}},
 		"legacy json 6902, replicas":     {overlay: "patchesJson6902:\n  - target: {group: apps, version: v1, kind: Deployment, name: web}\n    path: p.yaml\n", files: map[string]string{"o/p.yaml": "- op: replace\n  path: /spec/replicas\n  value: 3\n"}, kept: true},
@@ -4516,6 +4614,10 @@ func TestRenderPatchesThatKeepIdentity(t *testing.T) {
 				files[k] = v
 			}
 			res, err := render(t, writeTree(t, files), "o")
+			if tc.leaks {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
 			for _, d := range res.Documents {
 				if tc.kept {
@@ -6114,4 +6216,17 @@ func TestRenderBuiltinTransformerWriters(t *testing.T) {
 // hashedFrom reports whether name is n and one hash segment.
 func hashedFrom(name, n string) bool {
 	return name != n && hashSuffix.ReplaceAllString(name, "") == n
+}
+
+// TestStampDocumentsKeepsOtherBytes: only a stamped document is re-encoded;
+// a separator with content leaves the file unstamped.
+func TestStampDocumentsKeepsOtherBytes(t *testing.T) {
+	list := "# kept\napiVersion: v1\nkind:   List\nitems:   [ {apiVersion: v1, kind: ConfigMap, metadata: {name: a}} ]\n"
+	content := list + "--- # next\nkind: ConfigMap\napiVersion: v1\nmetadata: {name: b}\n"
+	got := newStampRegistry().stampDocuments("f.yaml", []byte(content), true)
+	require.True(t, got.ok)
+	require.True(t, strings.HasPrefix(string(got.out), list+"--- # next\n"), string(got.out))
+	require.Contains(t, string(got.out), markerTag)
+
+	require.False(t, newStampRegistry().stampDocuments("f.yaml", []byte("kind: ConfigMap\nmetadata: {name: a}\n--- !!map\nkind: Secret\n"), true).ok)
 }

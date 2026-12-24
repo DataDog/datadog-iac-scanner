@@ -209,7 +209,7 @@ func rejectCollisions(res *Result) {
 			d.SourceDocumentIndex = -1
 			d.Kustomize.SourceName, d.Kustomize.SourceNamespace = "", ""
 			if d.Kustomize.Generator != nil {
-				d.Kustomize.Generator.Name = ""
+				d.Kustomize.Generator.Name, d.Kustomize.Generator.Entry = "", 0
 			}
 			res.unmapped(UnmappedSharedDocument, sharedKind(d), d.FileName)
 		}
@@ -353,6 +353,9 @@ func kindMode(mode renameMode, renamed map[string]bool, kind string) renameMode 
 // so the kinds a generator entry may merge into and hash.
 var generatorKinds = map[string]bool{"ConfigMap": true, "Secret": true}
 
+// generatorIDs are the built-in generators that take a marker.
+var generatorIDs = map[string]bool{configMapGeneratorID: true, secretGeneratorID: true}
+
 // generatedMode is how far the render may rename an object of kind, generated
 // or not: renameAny for one a generator may make or merge into when an entry
 // merges or replaces, else mode.
@@ -451,8 +454,13 @@ func (r *Renderer) mapResource(res *Result, rs *resource.Resource, g *loadGraph,
 	if err := rs.SetAnnotations(ann); err != nil {
 		return model.ResolvedHelm{}, false
 	}
+	if origin != nil && generatorIDs[origin.ConfiguredBy.Kind] && !generatorKinds[rs.GetKind()] {
+		// A generated object of another kind is hashed whole, its entry's
+		// marker included: its name is not the one Kustomize gives it.
+		return model.ResolvedHelm{}, false
+	}
 	content, err := rs.AsYAML()
-	if err != nil {
+	if err != nil || res.marks.leaked(content) {
 		return model.ResolvedHelm{}, false
 	}
 	attr := &model.KustomizeAttribution{
@@ -496,12 +504,12 @@ func (r *Renderer) attributeSource(res *Result, origin *resource.Origin, attr *m
 		attr.SourcePaths = []string{configuredPath, doc.FileName}
 		// Built-in generators record only their kind in the origin: the entry,
 		// and its namespace, come from its marker.
-		entry := r.markedEntry(res, marks, doc.FileName, origin.ConfiguredBy.Kind)
+		entry, at := r.markedEntry(res, marks, doc.FileName, origin.ConfiguredBy.Kind)
 		if entry == nil {
 			res.unmapped(UnmappedNoEntry, generatorKind(origin.ConfiguredBy.Kind), r.readFile(doc.FileName))
 			entry = &types.GeneratorArgs{}
 		}
-		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name}
+		attr.Generator = &model.KustomizeGenerator{Kind: origin.ConfiguredBy.Kind, Name: entry.Name, Entry: at + 1}
 		attr.SourceName, attr.SourceNamespace = entry.Name, entry.Namespace
 	case origin != nil && origin.Path != "" && origin.Repo == "":
 		originPath := filepath.Clean(filepath.Join(res.Root, filepath.FromSlash(origin.Path)))
@@ -837,18 +845,18 @@ func generatorsHash(k *types.Kustomization) bool {
 
 // markedEntry returns the generator entry of genKind in file that made the
 // object marks were read from (see found.generator), unless an entry that may
-// merge into it went unstamped.
-func (r *Renderer) markedEntry(res *Result, marks found, file, genKind string) *types.GeneratorArgs {
+// merge into it went unstamped, and at, its position in that field.
+func (r *Renderer) markedEntry(res *Result, marks found, file, genKind string) (entry *types.GeneratorArgs, at int) {
 	k, ok := r.Kustomization(file)
 	i := marks.generator(file, genKind)
 	if !ok || i < 0 || res.marks.mergesUnseen() {
-		return nil
+		return nil, -1
 	}
 	args := generatorArgs(k, genKind)
 	if i >= len(args) {
-		return nil
+		return nil, -1
 	}
-	return &args[i]
+	return &args[i], i
 }
 
 // entries returns what k loads: resources, components and legacy bases.
