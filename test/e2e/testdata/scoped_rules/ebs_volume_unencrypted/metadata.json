@@ -1,0 +1,8 @@
+{
+  "id": "seed-ebs_volume_unencrypted",
+  "queryName": "Seed ebs_volume_unencrypted",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A seed results rule of the scanner's tests."
+}

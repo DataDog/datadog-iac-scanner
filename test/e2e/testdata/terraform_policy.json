@@ -1,0 +1,9 @@
+{
+  "terraform_facts": [
+    {"types": ["aws_ebs_volume"], "path": "encrypted", "unknown": true, "majors": [5, 6], "reason": "aws 5 and 6 plan it unknown when omitted: the region's default encryption decides it"},
+    {"types": ["aws_s3_bucket_acl"], "path": "acl", "value": null, "majors": [5, 6]},
+    {"types": ["aws_security_group"], "path": "ingress", "unknown": true, "majors": [5, 6], "reason": "aws 5 and 6 plan it unknown when no ingress block is written"},
+    {"types": ["aws_security_group"], "path": "ingress.cidr_blocks", "value": [], "majors": [5, 6]},
+    {"types": ["data.aws_iam_policy_document"], "path": "statement.actions", "value": [], "majors": [5, 6]}
+  ]
+}

@@ -1,0 +1,1214 @@
+/*
+ * Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2.0 License.
+ *
+ * This product includes software developed at Datadog (https://www.datadoghq.com)  Copyright 2024 Datadog, Inc.
+ */
+
+package schemapath
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/types"
+)
+
+// The forms check is the half of the checker that keeps a results rule from
+// concluding from a value it does not know. A value may be unknown, and
+// data.datadog.scoped leaves an unknown undefined, so a form that is true
+// when its operand is undefined, empty or lacks members raises a finding on
+// a value that may be set. Each term that reads resources is one of two
+// kinds:
+//
+//   - certain: undefined unless all it reads is known, and exact when
+//     defined: value, keys, instances, absent, present, starts_with,
+//     ends_with, fields and the possible of links, a resource of
+//     instances, its id and type, a builtin over certain scalars;
+//   - partial: it may be defined while it lacks unknown members:
+//     input.resources.<type>, some_keys, the certain of links, a
+//     comprehension or a partial set rule whose body reads resources itself.
+//
+// The attrs and computed of a resource are private (checkPrivate), so no
+// term holds a value of them that the library has not read.
+//
+// A positive use of either is sound: it is undefined, so false, when what it
+// reads is unknown. The checked forms are those true when an operand is
+// undefined or lacks members: not, a rule's else or default used as a
+// value, count compared other than as one that only grows, a set difference,
+// every, !=, a comparison or membership used as a value, an aggregate (a
+// builtin whose parameter is not a scalar), and an equality or an order with
+// a partial side, whose other side must then be a scalar. A partial operand
+// of a checked form is rejected; a certain one passes, since OPA evaluates
+// the operands of a call or a comparison before the form, so the form is
+// undefined when they are. A function of the module or
+// of the shared library is checked at each call, with its parameters what
+// the caller passes, as the paths are.
+
+// taint is what a term reads.
+type taint uint8
+
+const (
+	pure    taint = iota // reads no resource
+	certain              // reads resources; undefined unless known, exact when defined
+	partial              // reads resources; may be defined and lack unknown members
+)
+
+// class is what the forms check knows of a term.
+type class struct {
+	t taint
+	// handle is one resource; handles a collection of them, partial for
+	// input.resources[t] and certain for instances(t).
+	handle, handles bool
+	// links is the answer of links; possible its possible links, sure its
+	// certain ones.
+	links, possible, sure bool
+	// id is an id of a resource, or a value built from one, which a rule
+	// never parses (parsed_id).
+	id          bool
+	num, scalar bool
+	// cmpElem is set on a collection written out with a comparison over
+	// resources as a member, fbElem with a fallback as one.
+	cmpElem, fbElem bool
+	// empty is null, [], {} or set(); lit is the ground term.
+	empty bool
+	lit   *ast.Term
+	// unk is a term the check cannot follow.
+	unk bool
+	// elem is what a member of a built collection holds, fields what each
+	// field of an object of known keys holds, items each item of an array
+	// written out.
+	elem   *class
+	fields map[string]class
+	items  []class
+	// bare is a field of an object comprehension that is left out when what
+	// it reads is unknown, which OPA does not evaluate before == under not:
+	// not ref == x is true then.
+	bare bool
+	// fb are the constants of the else or default of a rule that stand for
+	// an unknown, and fbOpen one that is not a constant.
+	fb     []*ast.Term
+	fbOpen bool
+	// cmp are the operands of a comparison or membership used as a value;
+	// count the operand of count.
+	cmp   []class
+	count *class
+	// gated is set on the value of a call whose callee reads resources itself.
+	gated bool
+}
+
+func (a *class) bad() bool { return a.t == partial || a.unk || len(a.fb) > 0 || a.fbOpen }
+
+// unsure is bad, or a term that may stand for what it does not show: the
+// answer of links, a partial collection of resources.
+func (a *class) unsure() bool {
+	return a.bad() || a.links || (a.handles && a.t == partial)
+}
+
+// by is test of a, or, for an object of known fields, of any of its fields:
+// such an object lacks what its fields lack, and a field that may be left
+// out is bare, which a read of it tells (clsSteps).
+func (a *class) by(test func(*class) bool) bool {
+	if a.fields == nil || a.unk {
+		return test(a)
+	}
+	for k := range a.fields {
+		if f := a.fields[k]; f.by(test) {
+			return true
+		}
+	}
+	return false
+}
+
+// lacks is a term that may lack its unknown members: partial.
+func (a *class) lacks() bool { return a.t == partial }
+
+//nolint:gocyclo,gocritic // one line per field of a class, a value the forms check builds
+func join(a, b class) class {
+	o := a
+	o.t = max(a.t, b.t)
+	o.handle, o.handles, o.links = a.handle || b.handle, a.handles || b.handles, a.links || b.links
+	o.possible, o.sure, o.id = a.possible || b.possible, a.sure || b.sure, a.id || b.id
+	o.num, o.empty, o.scalar = a.num && b.num, a.empty && b.empty, a.scalar && b.scalar
+	if a.lit == nil || b.lit == nil || !a.lit.Equal(b.lit) {
+		o.lit = nil
+	}
+	o.unk, o.fbOpen, o.gated = a.unk || b.unk, a.fbOpen || b.fbOpen, a.gated || b.gated
+	o.fb = append(slices.Clip(a.fb), b.fb...)
+	if o.cmp == nil {
+		o.cmp = b.cmp
+	}
+	if o.count == nil {
+		o.count = b.count
+	}
+	o.fields = nil
+	if a.fields != nil && b.fields != nil {
+		o.fields = maps.Clone(a.fields)
+		for k := range b.fields {
+			if x, ok := o.fields[k]; ok {
+				o.fields[k] = join(x, b.fields[k])
+			} else {
+				o.fields[k] = b.fields[k]
+			}
+		}
+	}
+	o.elem = nil
+	if a.elem != nil && b.elem != nil {
+		e := join(*a.elem, *b.elem)
+		o.elem = &e
+	}
+	o.items = nil
+	return o
+}
+
+// key identifies a class by all its fields, for the calls the checker has
+// checked: a call whose arguments differ in any is checked again.
+func (a *class) key() string {
+	if a == nil {
+		return "?"
+	}
+	// A nil lit is written out here: fmt would call String on it and recover
+	// from the panic, which costs more than the rest of the check.
+	lit := "<nil>"
+	if a.lit != nil {
+		lit = a.lit.String()
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d%t%t%t%t%t%t%t%t%t%t%t%t%s%t%t%v%t%t%t", a.t, a.handle, a.handles, a.links, a.possible, a.sure, a.id, a.num, a.scalar,
+		a.cmpElem, a.fbElem, a.empty, a.unk, lit, a.bare, a.gated, a.fb, a.fbOpen, a.cmp != nil, a.fields != nil)
+	for i := range a.cmp {
+		sb.WriteString("<" + a.cmp[i].key() + ">")
+	}
+	if a.count != nil {
+		sb.WriteString("#" + a.count.key())
+	}
+	if a.elem != nil {
+		sb.WriteString("[" + a.elem.key() + "]")
+	}
+	for _, k := range slices.Sorted(maps.Keys(a.fields)) {
+		f := a.fields[k]
+		sb.WriteString("{" + k + ":" + f.key() + "}")
+	}
+	for i := range a.items {
+		sb.WriteString("(" + a.items[i].key() + ")")
+	}
+	return sb.String()
+}
+
+// form is a checked form the check rejects, at a term of the module.
+type form struct {
+	loc            *ast.Location
+	name, reason   string
+	code, via, txt string
+}
+
+// formsState is what the forms check records while the checker walks a
+// results rule and the functions it calls.
+type formsState struct {
+	// on is set while the checker walks what a results rule evaluates, and
+	// record while it checks the expressions of a body, not while it binds
+	// their variables, which it does again once they are all bound.
+	on, record bool
+	// gate is set when a resource is read since it was last cleared.
+	gate bool
+	// bare are the refs that read a field that may be left out, since it was
+	// last cleared.
+	bare map[string]bool
+	// libSite is the call, in the module, of the function of the library
+	// being checked: a form in the library is reported there.
+	libSite *ast.Term
+	// binds are the expressions x = y that bind a variable.
+	binds map[*ast.Expr]bool
+	sites map[string]*siteState
+	order []string
+}
+
+type siteState struct {
+	f  form
+	ok bool
+}
+
+// reject records the form name at term at, rejected for reason unless ok,
+// with the code of its diagnostic. A form is accepted at a place until one
+// walk rejects it.
+func (c *checker) reject(name string, at *ast.Location, text string, ok bool, reason string) {
+	c.rejectCode(codeUnknown, name, at, text, ok, reason)
+}
+
+func (c *checker) rejectCode(code, name string, at *ast.Location, text string, ok bool, reason string) {
+	if !c.fs.on || !c.fs.record || at == nil {
+		return
+	}
+	via := ""
+	if c.fs.libSite != nil && c.cur == c.lib {
+		via = fmt.Sprintf(" (in %s at %s:%d)", strings.Join(c.via, " → "), at.File, at.Row)
+		at = c.fs.libSite.Location
+	}
+	k := at.String() + " " + code + " " + name + via
+	s := c.fs.sites[k]
+	if s == nil {
+		s = &siteState{f: form{loc: at, name: name, code: code, via: via, txt: text}, ok: true}
+		c.fs.sites[k] = s
+		c.fs.order = append(c.fs.order, k)
+	}
+	if !ok && s.ok {
+		s.ok, s.f.reason = false, reason
+	}
+}
+
+// forms returns the rejected forms, in the order they were first seen.
+func (c *checker) forms() []Problem {
+	var out []Problem
+	for _, k := range c.fs.order {
+		s := c.fs.sites[k]
+		if s.ok {
+			continue
+		}
+		text := strings.Join(strings.Fields(s.f.txt), " ")
+		out = append(out, Problem{Location: s.f.loc, Code: s.f.code, Path: text, Reason: s.f.reason + s.f.via})
+	}
+	return out
+}
+
+// groundClass is what a ground term holds: its members and fields.
+func groundClass(t *ast.Term) class {
+	o := class{lit: t, empty: isEmpty(t)}
+	var members []*ast.Term
+	switch v := t.Value.(type) {
+	case ast.String, ast.Boolean:
+		o.scalar = true
+		return o
+	case ast.Number:
+		o.scalar, o.num = true, true
+		return o
+	case *ast.Array, ast.Set:
+		members, _ = membersOf(t)
+	case ast.Object:
+		o.fields = map[string]class{}
+		v.Foreach(func(k, x *ast.Term) {
+			members = append(members, x)
+			if s, ok := k.Value.(ast.String); ok {
+				o.fields[string(s)] = groundClass(x)
+			}
+		})
+	default:
+		return o
+	}
+	if len(members) > 0 {
+		e := groundClass(members[0])
+		for _, m := range members[1:] {
+			e = join(e, groundClass(m))
+		}
+		o.elem = &e
+	}
+	return o
+}
+
+// elemOf is what a member of d holds.
+func elemOf(d *class) class {
+	switch {
+	case d == nil:
+		return class{unk: true}
+	case d.handles:
+		return class{t: certain, handle: true}
+	case d.links || d.handle:
+		return class{t: partial}
+	case d.lit != nil:
+		return class{}
+	case d.elem != nil:
+		return *d.elem
+	}
+	return class{t: d.t, unk: d.unk}
+}
+
+// keyOf is what a key of d holds.
+func keyOf(d *class) class {
+	if d == nil {
+		return class{unk: true, scalar: true}
+	}
+	if d.t == pure && !d.unk {
+		return class{scalar: true}
+	}
+	// the key of a resource in the resources of its type is its address
+	return class{t: certain, unk: d.unk, scalar: true, id: d.handles}
+}
+
+// formBody checks the expressions of body, whose variables vars binds.
+func (c *checker) formBody(vars env, body ast.Body) {
+	for _, e := range body {
+		c.formExpr(vars, e)
+	}
+}
+
+var compareOps = map[string]bool{opEqual: true, opNeq: true, opLt: true, opGt: true, opLte: true, opGte: true}
+
+//nolint:gocyclo // a dispatch over the forms of an expression
+func (c *checker) formExpr(vars env, e *ast.Expr) {
+	if e.Negated {
+		c.formNot(vars, e)
+		return
+	}
+	switch t := e.Terms.(type) {
+	case *ast.Every:
+		d := c.cls(vars, t.Domain)
+		ok := !d.unsure() && (!d.handle || d.t == pure)
+		c.reject("every", e.Location, e.String(), ok, "every over a domain that is not certain is true when it lacks the members "+
+			"that are unknown: iterate dd.value(…), dd.keys(…) or dd.instances(…)")
+		if d.sure {
+			c.rejectCode(codePossible, "every-certain", t.Domain.Location, t.Domain.String(), false,
+				"this asserts every target in links(…).certain, which holds when no link is known")
+		}
+		for _, inner := range c.bindElement(vars, t.Key, t.Value, t.Domain) {
+			for _, body := range c.scope(inner, t.Body) {
+				c.formBody(body, t.Body)
+			}
+		}
+	case *ast.SomeDecl:
+		for _, s := range t.Symbols {
+			if call, ok := s.Value.(ast.Call); ok && len(call) >= 3 {
+				domain := call[len(call)-1]
+				if d := c.cls(vars, domain); d.possible {
+					c.rejectCode(codePossible, "possible", domain.Location, domain.String(), false, possibleReason)
+				}
+			}
+		}
+	case []*ast.Term:
+		switch {
+		case len(t) == 3 && e.IsAssignment():
+			c.cls(vars, t[2])
+			return
+		case len(t) == 3 && e.IsEquality() && c.fs.binds[e]:
+			if _, isVar := t[1].Value.(ast.Var); isVar {
+				c.cls(vars, t[2])
+			} else {
+				c.cls(vars, t[1])
+			}
+			return
+		case len(t) == 3 && e.IsEquality():
+			c.formCompare(e, opEqual, c.cls(vars, t[1]), c.cls(vars, t[2]))
+			return
+		case len(t) == 3 && isOperator(t[0], walkRef):
+			if x := c.cls(vars, t[1]); x.links || x.possible {
+				c.rejectCode(codePossible, "walk", t[1].Location, t[1].String(), false, possibleReason)
+			}
+			return
+		case len(t) == 3 && compareOps[t[0].String()]:
+			c.formCompare(e, t[0].String(), c.cls(vars, t[1]), c.cls(vars, t[2]))
+			return
+		}
+		ct := ast.CallTerm(t...)
+		ct.Location = e.Location
+		x := c.cls(vars, ct)
+		c.formAlone(e, &x)
+	case *ast.Term:
+		x := c.cls(vars, t)
+		c.formAlone(e, &x)
+	}
+}
+
+// formAlone checks an expression that is a term alone: a rule whose else or
+// default gives a truthy value when what it reads is unknown is true then.
+func (c *checker) formAlone(e *ast.Expr, i *class) {
+	if len(i.fb) == 0 && !i.fbOpen {
+		return
+	}
+	ok := !i.fbOpen
+	for _, f := range i.fb {
+		ok = ok && f.Equal(ast.BooleanTerm(false))
+	}
+	c.reject("fallback", e.Location, e.String(), ok, "a rule whose else or default gives a value that is not false when what it reads is "+
+		"unknown is true then: give no else or default, or make it false")
+}
+
+func isLit(t *ast.Term, v ast.Value) bool { return t != nil && t.Value.Compare(v) == 0 }
+
+//nolint:gocyclo,gocritic // a dispatch over the forms of a comparison of two classes
+func (c *checker) formCompare(e *ast.Expr, op string, a, b class) {
+	at, text := e.Location, e.String()
+	if a.count != nil || b.count != nil {
+		cnt, o, left := a, b, true
+		if a.count == nil {
+			cnt, o, left = b, a, false
+		}
+		ok := !cnt.count.unsure()
+		zero, one := isLit(o.lit, ast.Number("0")), isLit(o.lit, ast.Number("1"))
+		// A count that only grows when the unknown members are known: the
+		// comparison stays true.
+		monotone := (op == opGt && left && zero) || (op == opLt && !left && zero) || (op == opGte && left && one) ||
+			(op == opLte && !left && one) || (op == opNeq && zero)
+		c.reject(opCount, at, text, ok || monotone, "a count of a collection that may lack its unknown members, compared other than "+
+			"count(x) > 0: count a certain collection (dd.value(…), dd.keys(…), dd.instances(…), links(…).possible)")
+		return
+	}
+	if len(a.fb) > 0 || len(b.fb) > 0 || a.fbOpen || b.fbOpen {
+		f, o := a, b
+		if len(a.fb) == 0 && !a.fbOpen {
+			f, o = b, a
+		}
+		ok := op == opEqual && !f.fbOpen && o.lit != nil
+		for _, x := range f.fb {
+			ok = ok && !x.Equal(o.lit)
+		}
+		c.reject("fallback", at, text, ok, "a rule whose else or default stands for an unknown value, compared to that value or by "+op+
+			": compare it with == to a constant its else and default never give")
+		return
+	}
+	if op == opEqual && (isLit(a.lit, ast.Boolean(false)) || isLit(b.lit, ast.Boolean(false))) {
+		x := a
+		if isLit(a.lit, ast.Boolean(false)) {
+			x = b
+		}
+		ok := !x.unk
+		for i := range x.cmp {
+			ok = ok && !x.cmp[i].unsure()
+		}
+		c.reject("eqfalse", at, text, ok, "a comparison or membership over a term that may lack its unknown members, compared to false, "+
+			"is true when it lacks them: compare certain terms")
+		return
+	}
+	if op == opEqual && (a.cmp != nil || b.cmp != nil) {
+		// A comparison compared to a value, as true = count(x) == 0 is, asks
+		// what the comparison asks, out of the checks of a comparison alone:
+		// its operands must be certain.
+		x := a
+		if b.cmp != nil {
+			x = b
+		}
+		ok := !x.unk
+		for i := range x.cmp {
+			ok = ok && !x.cmp[i].unsure() && (x.cmp[i].count == nil || !x.cmp[i].count.unsure())
+		}
+		c.reject("eqcmp", at, text, ok, "a comparison or membership over a term that may lack its unknown members, compared to a "+
+			"value: compare certain terms in the body")
+		return
+	}
+	if op == opEqual && (a.empty || b.empty) {
+		x := a
+		if a.empty {
+			x = b
+		}
+		ok := !x.bad() && !x.handles && !x.bare
+		c.reject("eqempty", at, text, ok, "a term that may lack its unknown members compared to null or an "+
+			"empty collection: ask dd.absent(…), or compare dd.value(…) or dd.keys(…)")
+		return
+	}
+	if op == opNeq {
+		ok := !a.bad() && !b.bad() && !a.handles && !b.handles && (!a.lacks() || b.scalar) && (!b.lacks() || a.scalar)
+		c.reject(opNeq, at, text, ok, "!= over a term that may lack its unknown members is true then: compare "+
+			"certain terms, as v := dd.value(…) then v != …")
+		return
+	}
+	if a.lacks() || b.lacks() || a.unk || b.unk {
+		x, o := a, b
+		if b.lacks() || b.unk {
+			x, o = b, a
+		}
+		// A partial collection equals no scalar: only a scalar on the other
+		// side is sound.
+		name := "eqcoll"
+		if op != opEqual {
+			name = "order"
+		}
+		c.reject(name, at, text, !x.unk && !o.unk && o.scalar, op+" of a term that may lack its unknown members with a collection or "+
+			"another such term: compare certain terms, or compare it to a scalar")
+	}
+}
+
+// formNot checks a negation: each operand that reads resources must be
+// certain, and a negated call of a function of the module or of the library
+// must not read resources but through certain arguments.
+//
+//nolint:gocyclo // a dispatch over the forms of a negation
+func (c *checker) formNot(vars env, e *ast.Expr) {
+	at, text := e.Location, e.String()
+	const why = "not is true when what it negates is undefined, as it is when what it reads is unknown"
+	switch t := e.Terms.(type) {
+	case *ast.Term:
+		i := c.cls(vars, t)
+		v, isVar := t.Value.(ast.Var)
+		b, bound := vars[v]
+		ok := (isVar && bound && b.cl != nil && !i.unk) || (i.t == pure && !i.unk && !i.gated)
+		c.reject("not", at, text, ok, why+": negate a comparison of certain terms, ask dd.absent(…), or ask whether "+
+			"v := dd.value(…) is outside a constant set with not v in {…}")
+	case []*ast.Term:
+		call := ast.Call(t)
+		if c.function(call) != "" {
+			for _, a := range t[1:] {
+				c.cls(vars, a)
+			}
+			c.reject("not", at, text, false, why+": a function of data.datadog.scoped is undefined when it does not know")
+			return
+		}
+		ok := true
+		eq := call[0].String() == opEqual || call[0].String() == opEq
+		_, _, _, isFn := c.callee(call)
+		for _, a := range t[1:] {
+			x := c.cls(vars, a)
+			ok = ok && !x.by(func(f *class) bool {
+				// a function is checked with what it is passed: one that reads
+				// a field that may be left out is gated
+				return f.bad() || f.links || (f.handles && f.t == partial) || !isFn && eq && f.bare
+			})
+		}
+		if isFn {
+			ct := ast.CallTerm(t...)
+			ct.Location = e.Location
+			r := c.cls(vars, ct)
+			c.reject("not", at, text, ok && !r.gated && r.t != partial && !r.unk, why+": a function that reads resources itself, or that "+
+				"is passed a term that may lack its unknown members, is undefined then: negate a comparison of certain terms")
+			return
+		}
+		c.reject("not", at, text, ok, why+": negate a comparison of certain terms, or ask whether v := dd.value(…) is outside "+
+			"a constant set with not v in {…}")
+	default:
+		c.reject("not", at, text, false, why)
+	}
+}
+
+// cls is what term holds, for the forms check. It checks the forms in term:
+// the calls of builtins, collections and comprehensions.
+//
+//nolint:gocyclo // a dispatch over the kinds of term
+func (c *checker) cls(vars env, term *ast.Term) class {
+	switch v := term.Value.(type) {
+	case ast.Null:
+		return class{empty: true, lit: term}
+	case ast.Boolean, ast.String:
+		return class{lit: term, scalar: true}
+	case ast.Number:
+		return class{lit: term, num: true, scalar: true}
+	case ast.Var:
+		if v.IsWildcard() {
+			return class{}
+		}
+		if b, ok := vars[v]; ok {
+			if b.cl == nil {
+				return class{unk: true}
+			}
+			return *b.cl
+		}
+		return c.clsName(vars, term, c.cur, string(v), nil, 0)
+	case ast.Ref:
+		return c.clsRef(vars, term, v)
+	case ast.Call:
+		return c.clsCall(vars, term, v)
+	case *ast.Array:
+		var terms []*ast.Term
+		v.Foreach(func(x *ast.Term) { terms = append(terms, x) })
+		return c.clsCollection(vars, term, terms, true)
+	case ast.Set:
+		return c.clsCollection(vars, term, v.Slice(), false)
+	case ast.Object:
+		var o class
+		o.empty = v.Len() == 0
+		o.fields = map[string]class{}
+		v.Foreach(func(k, x *ast.Term) {
+			xi := c.cls(vars, x)
+			o = joinElem(joinElem(o, c.cls(vars, k)), xi)
+			if ks, ok := k.Value.(ast.String); ok && o.fields != nil {
+				o.fields[string(ks)] = xi
+			} else {
+				o.fields = nil
+			}
+		})
+		if ast.IsConstant(v) {
+			o = groundClass(term)
+		}
+		return c.noCmpMember(term, &o)
+	case *ast.ArrayComprehension:
+		return c.clsComp(vars, v.Body, v.Term)
+	case *ast.SetComprehension:
+		return c.clsComp(vars, v.Body, v.Term)
+	case *ast.ObjectComprehension:
+		o := c.clsComp(vars, v.Body, v.Key, v.Value)
+		o.fields = c.compFields(vars, v)
+		return o
+	}
+	return class{unk: true}
+}
+
+func (c *checker) clsCollection(vars env, term *ast.Term, terms []*ast.Term, array bool) class {
+	var o class
+	o.empty = len(terms) == 0
+	var e *class
+	for _, x := range terms {
+		xi := c.cls(vars, x)
+		o = joinElem(o, xi)
+		if array {
+			o.items = append(o.items, xi)
+		}
+		if e == nil {
+			e = &xi
+		} else {
+			j := join(*e, xi)
+			e = &j
+		}
+	}
+	o.elem = e
+	if ast.IsConstant(term.Value) {
+		o = groundClass(term)
+	}
+	return c.noCmpMember(term, &o)
+}
+
+func (c *checker) noCmpMember(term *ast.Term, o *class) class {
+	c.member(term, o, "collection")
+	return *o
+}
+
+// member rejects a comparison over resources, or a fallback, as a member of
+// a collection or a comprehension, of what: the collection holds false, or
+// the fallback, when what they read is unknown.
+func (c *checker) member(term *ast.Term, o *class, what string) {
+	if o.cmpElem {
+		c.reject("cmp", term.Location, term.String(), false, "a comparison over resources used as a member of a "+what+" is false, "+
+			"not undefined, when what it reads is unknown: compare in the body")
+	}
+	if o.fbElem {
+		c.reject("fallback", term.Location, term.String(), false, "a rule whose else or default stands for an unknown value, used as "+
+			"a member of a "+what+", which holds that value then: use it alone")
+	}
+	o.cmpElem, o.fbElem = false, false
+}
+
+// joinElem joins an element of a collection written out: the collection is
+// partial when an element is, certain when one is, and holds a comparison or
+// a fallback when one is.
+//
+//nolint:gocritic // a class is a value the forms check builds
+func joinElem(o, x class) class {
+	if x.cmp != nil && x.t != pure {
+		o.cmpElem = true
+	}
+	o.t = max(o.t, x.t)
+	o.unk = o.unk || x.unk
+	if x.handle || x.handles {
+		o.t = max(o.t, certain)
+	}
+	o.fbElem = o.fbElem || len(x.fb) > 0 || x.fbOpen
+	o.id = o.id || x.id
+	o.lit = nil
+	return o
+}
+
+// clsComp: a comprehension is pure when it reads no resource, certain when
+// the domains it iterates and all it reads were bound outside it to certain
+// values, and partial when its body reads a resource itself, which drops a
+// member when what it reads is unknown, or iterates a partial domain.
+//
+//nolint:gocyclo // the domains, heads and bindings of a comprehension
+func (c *checker) clsComp(outer env, body ast.Body, heads ...*ast.Term) class {
+	gate := c.fs.gate
+	c.fs.gate = false
+	var o class
+	var elem *class
+	for _, vars := range c.scope(outer, body) {
+		c.formBody(vars, body)
+		for _, e := range body {
+			if s, ok := e.Terms.(*ast.SomeDecl); ok {
+				for _, sym := range s.Symbols {
+					if call, ok := sym.Value.(ast.Call); ok && len(call) >= 3 {
+						d := c.cls(vars, call[len(call)-1])
+						o = joinElem(o, class{t: d.t, unk: d.unk})
+					}
+				}
+			}
+		}
+		for i, h := range heads {
+			x := c.cls(vars, h)
+			o = joinElem(o, x)
+			if i == len(heads)-1 {
+				e := x
+				if elem == nil {
+					elem = &e
+				} else {
+					j := join(*elem, e)
+					elem = &j
+				}
+			}
+		}
+		for v := range vars {
+			if _, was := outer[v]; !was {
+				x := class{unk: true}
+				if b := vars[v].cl; b != nil {
+					x = *b
+				}
+				o = joinElem(o, class{t: x.t, unk: x.unk})
+			}
+		}
+	}
+	inner := c.fs.gate
+	c.fs.gate = gate || inner
+	if inner {
+		o.t = partial
+	}
+	c.member(heads[len(heads)-1], &o, "comprehension")
+	o.lit, o.empty, o.elem = nil, false, elem
+	return o
+}
+
+// compFields: {f: v | some f in K; …} over a constant K of strings has the
+// fields of K, each what v holds. When the body reads a resource itself, a
+// field, even of a constant v, is left out when what it reads is unknown: its
+// read is undefined then, which not and object.get do not lift (bare).
+//
+//nolint:gocyclo // the constant fields of an object comprehension
+func (c *checker) compFields(outer env, v *ast.ObjectComprehension) map[string]class {
+	kv, ok := v.Key.Value.(ast.Var)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, e := range v.Body {
+		sd, ok := e.Terms.(*ast.SomeDecl)
+		if !ok {
+			continue
+		}
+		for _, sym := range sd.Symbols {
+			call, ok := sym.Value.(ast.Call)
+			if !ok || len(call) != 3 || !call[1].Equal(ast.NewTerm(kv)) {
+				continue
+			}
+			d := c.cls(outer, call[2])
+			ns, ok := stringsOf(d.lit)
+			if !ok {
+				return nil
+			}
+			names = append(names, ns...)
+		}
+	}
+	if names == nil {
+		return nil
+	}
+	gate, rec := c.fs.gate, c.fs.record
+	c.fs.gate, c.fs.record = false, false
+	var val *class
+	for _, vars := range c.scope(outer, v.Body) {
+		c.formBody(vars, v.Body)
+		x := c.cls(vars, v.Value)
+		if val == nil {
+			val = &x
+		} else {
+			j := join(*val, x)
+			val = &j
+		}
+	}
+	inner := c.fs.gate
+	c.fs.gate, c.fs.record = gate, rec
+	if val == nil {
+		return nil
+	}
+	if inner {
+		// a field of a constant value too is left out then
+		val.t, val.bare = max(val.t, certain), true
+	}
+	out := map[string]class{}
+	for _, n := range names {
+		out[n] = *val
+	}
+	return out
+}
+
+// stringsOf returns the strings of a ground collection of strings.
+func stringsOf(lit *ast.Term) ([]string, bool) {
+	if lit == nil {
+		return nil, false
+	}
+	ts, ok := membersOf(lit)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, 0, len(ts))
+	for _, t := range ts {
+		s, ok := t.Value.(ast.String)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, string(s))
+	}
+	return out, true
+}
+
+// clsName is what the name of a rule of mod, and the steps of ref from from
+// under it, hold.
+func (c *checker) clsName(vars env, term *ast.Term, mod *moduleInfo, name string, ref ast.Ref, from int) class {
+	var base class
+	switch t, rules := mod.named(name); {
+	case t != nil:
+		base = groundClass(t)
+	case len(rules) > 0:
+		base = c.invoke(vars, term, name, mod, rules, nil).cl
+	default:
+		return class{unk: true}
+	}
+	return c.clsSteps(vars, base, ref, from)
+}
+
+func (c *checker) clsRef(vars env, term *ast.Term, ref ast.Ref) class {
+	var o class
+	switch n := c.policyLen(ref); {
+	case ref[0].Equal(ast.InputRootDocument):
+		c.fs.gate = true
+		if len(ref) == 2 && isString(ref[1], "resources") {
+			// the resources of each type, by type
+			return class{t: partial, elem: &class{t: partial, handles: true}}
+		}
+		if len(ref) < 3 || !isString(ref[1], "resources") {
+			return class{t: partial}
+		}
+		c.clsStep(vars, ref[2], &class{})
+		o = c.clsSteps(vars, class{t: partial, handles: true}, ref, 3)
+	case n > 0 && len(ref) > n:
+		s, ok := ref[n].Value.(ast.String)
+		if !ok {
+			return class{unk: true}
+		}
+		return c.clsName(vars, term, c.lib, string(s), ref, n+1)
+	default:
+		o = c.clsSteps(vars, c.cls(vars, ref[0]), ref, 1)
+	}
+	return o
+}
+
+func (c *checker) clsStep(vars env, step *ast.Term, base *class) {
+	if v, ok := step.Value.(ast.Var); ok && !v.IsWildcard() {
+		if b, bound := vars[v]; !bound || b.cl == nil {
+			k := keyOf(base)
+			b.cl, b.none = &k, !bound || b.none
+			vars[v] = b
+		}
+	} else if x := c.cls(vars, step); x.cmp != nil && x.t != pure {
+		c.reject("cmp", step.Location, step.String(), false, "a comparison over resources used as a key is false, not undefined, when "+
+			"what it reads is unknown: compare in the body")
+	}
+}
+
+// clsSteps is what the steps of ref from from under b hold. A read of a field
+// that may be left out is recorded by the ref that reads it (c.fs.bare).
+//
+//nolint:gocyclo,gocritic // a dispatch over what a step reads; a class is a value
+func (c *checker) clsSteps(vars env, b class, ref ast.Ref, from int) class {
+	for i, s := range ref[from:] {
+		at := ref[:from+i+1].String()
+		switch {
+		case b.handles:
+			c.clsStep(vars, s, &class{})
+			b = class{t: certain, handle: true}
+		case b.handle:
+			if isString(s, "id") || isString(s, "type") {
+				b = class{t: certain, scalar: true, id: isString(s, "id")}
+			} else {
+				// attrs, computed or an internal field, which the payload
+				// check reports
+				c.fs.gate = true
+				b = class{t: partial}
+			}
+		case b.fields != nil && isStringTerm(s) && s.Value.Compare(ast.String("")) != 0:
+			f, ok := b.fields[string(s.Value.(ast.String))]
+			if !ok {
+				f = class{t: certain}
+			}
+			if f.t == partial {
+				c.fs.gate = true
+			}
+			if f.bare {
+				c.fs.readBare(at)
+			}
+			b = f
+		case b.links:
+			switch {
+			case isString(s, "possible"):
+				b = class{t: certain, possible: true, elem: &class{t: certain, scalar: true, id: true}}
+			case isString(s, "certain"):
+				// the ids certainly linked: the set may lack some, each is exact,
+				// so that one is not in it says nothing
+				b = class{t: partial, sure: true, elem: &class{t: certain, scalar: true, id: true}}
+			default:
+				c.rejectCode(codePossible, linksFunction, s.Location, s.String(), false,
+					"this reads the answer of links other than by .possible or .certain, at a literal step")
+				b = class{t: partial}
+			}
+		case b.possible:
+			c.rejectCode(codePossible, "possible", s.Location, s.String(), false, possibleReason)
+			c.clsStep(vars, s, &b)
+			b = *b.elem
+		case b.elem != nil:
+			// a member of a built collection, by its key or index
+			c.clsStep(vars, s, &b)
+			b = *b.elem
+		default:
+			c.clsStep(vars, s, &b)
+			b = class{t: b.t, unk: b.unk}
+		}
+	}
+	return b
+}
+
+const possibleReason = "this iterates links(…).possible, every target a reference may point to, so a finding about one may be " +
+	"about a target that is not linked: ask whether a target is outside it with not x in …possible, or iterate certain"
+
+func isStringTerm(t *ast.Term) bool { _, ok := t.Value.(ast.String); return ok }
+
+// certainScoped are the functions of data.datadog.scoped whose answer is
+// certain: undefined unless what they read is known, exact when defined.
+var certainScoped = map[string]bool{valueFunction: true, keysFunction: true}
+
+//nolint:gocyclo // a dispatch over the functions and builtins a call calls
+func (c *checker) clsCall(vars env, term *ast.Term, call ast.Call) class {
+	if name := c.function(call); name != "" {
+		for _, a := range call[1:] {
+			c.cls(vars, a)
+		}
+		c.fs.gate = true
+		switch {
+		case name == instancesFunction:
+			return class{t: certain, handles: true}
+		case name == linksFunction:
+			return class{t: certain, links: true}
+		case !ruleAPI[name]:
+			c.rejectCode(codePayload, "api", term.Location, term.String(), false, fmt.Sprintf("%s is not a function a rule calls: "+
+				"ask value, absent, keys, fields, starts_with, ends_with, present, instances or links, each undefined "+
+				"unless it knows, or iterate some_keys", name))
+			return class{unk: true}
+		case name == fieldsFunction:
+			// the fields of names at path that are present, each known; with
+			// names that may lack members, it lacks their fields
+			fs := map[string]class{}
+			if len(call) == fieldsArity {
+				// names that are not ground are a problem of Analyze
+				ns, _ := stringsOf(c.cls(vars, call[4]).lit)
+				for _, n := range ns {
+					fs[n] = class{t: certain}
+				}
+			}
+			return class{t: certain, fields: fs}
+		case name == startsFunction || name == endsFunction || name == absentFunction || name == presentFunction:
+			return class{t: certain, scalar: true}
+		case certainScoped[name]:
+			return class{t: certain}
+		case name == someKeysFunction:
+			// the keys the payload holds, which may lack some: the payload
+			// check keeps it to the domain of some
+			return class{t: partial}
+		}
+		return class{unk: true}
+	}
+	if c.isOutput(call) {
+		// The parts of a finding read nothing themselves, but hold what they
+		// are given: a set of a partial value is partial, and a fallback
+		// stays one, so comparing them is checked as comparing what they hold.
+		rec := c.fs.record
+		c.fs.record = false
+		var o class
+		for _, a := range call[1:] {
+			x := c.cls(vars, a)
+			o.t, o.unk, o.id = max(o.t, x.t), o.unk || x.unk, o.id || x.id
+			o.fb, o.fbOpen = append(o.fb, x.fb...), o.fbOpen || x.fbOpen
+		}
+		c.fs.record = rec
+		return o
+	}
+	if name, mod, rules, ok := c.callee(call); ok {
+		return c.invoke(vars, term, name, mod, rules, call[1:]).cl
+	}
+	args := make([]class, len(call)-1)
+	for i, a := range call[1:] {
+		args[i] = c.cls(vars, a)
+	}
+	op := call[0].String()
+	var all class
+	for i := range args {
+		all = joinElem(all, args[i])
+	}
+	switch op {
+	case opMember:
+		x, set := args[0], args[1]
+		if set.possible {
+			// x in possible asks whether x may be linked: a positive use.
+			return class{t: all.t, unk: all.unk, cmp: args}
+		}
+		if len(x.fb) > 0 || x.fbOpen {
+			ok := !x.fbOpen && set.lit != nil
+			if ok {
+				ms, _ := membersOf(set.lit)
+				for _, m := range ms {
+					for _, f := range x.fb {
+						ok = ok && !f.Equal(m)
+					}
+				}
+			}
+			c.reject("fallback", term.Location, term.String(), ok, "a rule whose else or default stands for an unknown value, tested "+
+				"for membership in a set that holds that value")
+		} else if x.lacks() && !x.unk {
+			// a partial collection may equal a member it lacks members of
+			c.reject("member", term.Location, term.String(), set.elem != nil && set.elem.scalar, "a term that may lack its unknown "+
+				"members, tested for membership in a set that may hold collections: test it in a set of scalars")
+		}
+		return class{t: all.t, unk: all.unk, cmp: args}
+	case opEqual, opNeq, opLt, opGt, opLte, opGte, opKeyedMember:
+		return class{t: all.t, unk: all.unk, cmp: args}
+	case opCount:
+		return class{t: all.t, unk: all.unk, num: true, scalar: true, count: &args[0]}
+	case "minus":
+		if args[0].num || args[1].num || args[0].count != nil || args[1].count != nil {
+			c.countArith(term, args)
+			return class{t: all.t, unk: all.unk, num: true, scalar: true}
+		}
+		b := args[1]
+		c.reject("minus", term.Location, term.String(), !b.unsure() && !b.handle, "A - B holds what B lacks, so it negates B, and a "+
+			"set that may lack its unknown members lacks them: subtract a certain set, a constant or dd.value(…)")
+		return class{t: max(args[0].t, b.t), unk: all.unk}
+	case "plus", "mul", "div", "rem", "abs", "round":
+		c.countArith(term, args)
+		return class{t: all.t, unk: all.unk, num: true, scalar: true}
+	case "object.union":
+		if args[0].fields != nil && args[1].fields != nil {
+			fs := maps.Clone(args[0].fields)
+			maps.Copy(fs, args[1].fields)
+			return class{t: all.t, unk: all.unk, fields: fs}
+		}
+		// the right operand's keys win: one it lacks shows the left's value
+		r := args[1]
+		c.reject("agg", term.Location, term.String(), !r.unsure() && !r.handle && !r.handles, "object.union with a right operand "+
+			"that may lack its unknown members shows the left's value for them")
+		return class{t: all.t, unk: all.unk}
+	case "or", "and", "array.concat":
+		o := class{t: all.t, unk: all.unk, id: all.id}
+		if len(args) == 2 && args[0].elem != nil && args[1].elem != nil {
+			e := join(*args[0].elem, *args[1].elem)
+			o.elem = &e
+		}
+		return o
+	case "net.cidr_merge", "graph.reachable", "graph.reachable_paths":
+		return class{t: all.t, unk: all.unk}
+	case opObjectGet:
+		o := args[0]
+		if k, ok := call[2].Value.(ast.String); ok && o.fields != nil {
+			f, has := o.fields[string(k)]
+			if !has {
+				// a key the object never has: the default is exact
+				return args[2]
+			}
+			c.reject("objget", term.Location, term.String(), !f.bad() && !f.bare, "object.get of a field that may be left out because it is "+
+				"unknown gives the default for it")
+			if f.t == partial {
+				c.fs.gate = true
+			}
+			return join(f, args[2])
+		}
+		c.reject("objget", term.Location, term.String(), !o.unsure() && !o.handle && !o.handles, "object.get over a value that may "+
+			"lack its unknown members gives the default for them: read the field with dd.value(…)")
+		return class{t: max(all.t, certain), unk: all.unk}
+	}
+	if readsNothing[op] {
+		return class{t: all.t, unk: all.unk}
+	}
+	decl := ast.BuiltinMap[op]
+	if decl == nil {
+		// a function no module defines: the compiler rejects the rule
+		return class{unk: true}
+	}
+	// A count of a partial collection is only compared, as count(x) > 0: a
+	// builtin over it, even one of numbers as floor or to_number, may turn
+	// a count that grows into one that does not.
+	c.countArith(term, args)
+	for i := range args {
+		a := &args[i]
+		switch {
+		case a.cmp != nil && a.t != pure:
+			c.reject("cmp", term.Location, term.String(), false, "a comparison over resources used as a value of "+op+
+				" is false, not undefined, when what it reads is unknown: compare in the body")
+		case len(a.fb) > 0 || a.fbOpen:
+			c.reject("fallback", term.Location, term.String(), false, "the value of a rule's else or default, which stands for an "+
+				"unknown, passed to "+op)
+		case (a.lacks() || a.unk || a.handle || a.handles || a.links) && !scalarParam(decl, i):
+			c.reject("agg", term.Location, term.String(), false, fmt.Sprintf("a term that may lack its unknown members passed to %s, "+
+				"which reads it whole: pass a certain term", op))
+		}
+	}
+	// a string built from an id, as sprintf and concat build one, is one too,
+	// and so are the keys of the resources of a type
+	o := class{unk: all.unk, id: all.id || op == "object.keys" && args[0].handles}
+	if all.t != pure {
+		o.t = certain
+	}
+	if decl != nil && decl.Decl != nil && scalarType(decl.Decl.Result()) {
+		o.scalar = true
+	}
+	return o
+}
+
+// membersOf returns the members of a ground collection.
+func membersOf(t *ast.Term) ([]*ast.Term, bool) {
+	switch v := t.Value.(type) {
+	case ast.Set:
+		return v.Slice(), true
+	case *ast.Array:
+		var out []*ast.Term
+		v.Foreach(func(x *ast.Term) { out = append(out, x) })
+		return out, true
+	case ast.Object:
+		var out []*ast.Term
+		v.Foreach(func(_, x *ast.Term) { out = append(out, x) })
+		return out, true
+	}
+	return nil, false
+}
+
+// countArith rejects a count of a partial collection in arithmetic.
+func (c *checker) countArith(term *ast.Term, args []class) {
+	for i := range args {
+		a := &args[i]
+		if a.count != nil && a.count.unsure() {
+			c.reject(opCount, term.Location, term.String(), false, "a count of a collection that may lack its unknown members, in "+
+				"arithmetic: count a certain collection")
+		}
+	}
+}
+
+func scalarParam(decl *ast.Builtin, i int) bool {
+	if decl == nil || decl.Decl == nil {
+		return false
+	}
+	fa := decl.Decl.FuncArgs()
+	var t types.Type
+	switch {
+	case i < len(fa.Args):
+		t = fa.Args[i]
+	case fa.Variadic != nil:
+		t = fa.Variadic
+	default:
+		return false
+	}
+	return scalarType(t)
+}
+
+func scalarType(t types.Type) bool {
+	if nt, ok := t.(*types.NamedType); ok {
+		t = nt.Type
+	}
+	switch x := t.(type) {
+	case types.String, types.Number, types.Boolean:
+		return true
+	case types.Any:
+		if len(x) == 0 {
+			return false
+		}
+		for _, m := range x {
+			if !scalarType(m) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (fs *formsState) readBare(at string) {
+	if fs.bare == nil {
+		fs.bare = map[string]bool{}
+	}
+	fs.bare[at] = true
+}

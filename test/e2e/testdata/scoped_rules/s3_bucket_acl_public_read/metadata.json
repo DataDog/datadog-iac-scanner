@@ -1,0 +1,8 @@
+{
+  "id": "seed-s3_bucket_acl_public_read",
+  "queryName": "Seed s3_bucket_acl_public_read",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A seed results rule of the scanner's tests."
+}

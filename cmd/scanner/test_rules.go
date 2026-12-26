@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/runner"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scan"
 	tfengine "github.com/DataDog/datadog-iac-scanner/pkg/terraform/engine"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	scanUtils "github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 	cli "github.com/urfave/cli/v3"
@@ -182,6 +184,127 @@ func finishTests(results []ruleOutcome, allPass bool) error {
 	return nil
 }
 
+// stageScoped writes the fixtures of a results rule under dir as the rules'
+// harness does, each in a root of its own, so that each is evaluated as a
+// Terraform root without the declarations of the others: dir/<polarity>/<group>
+// holds the files of a fixture group (fixtureGroup) and every support file,
+// those that are neither positive nor negative, so its module calls and file
+// reads resolve. A top-level support configuration documents a known gap and
+// is left out. Each root gets the lock file of facts.FixtureLock. It returns
+// the positive and negative groups, each its files, in the order of files.
+func stageScoped(ctx context.Context, dir string, files []datadog.TestFile) (positive, negative [][]string, err error) {
+	var support []datadog.TestFile
+	groups := map[string][]string{}
+	var order []string
+	for _, tf := range files {
+		rel := filepath.ToSlash(tf.FileName)
+		base := path.Base(rel)
+		polarity := ""
+		switch {
+		case base == "positive_expected_result.json":
+			continue
+		case strings.HasPrefix(base, "positive"):
+			polarity = "positive"
+		case strings.HasPrefix(base, "negative"):
+			polarity = "negative"
+		case !strings.Contains(rel, "/") && (strings.HasSuffix(base, ".tf") || strings.HasSuffix(base, ".json")):
+			continue
+		default:
+			support = append(support, tf)
+			continue
+		}
+		group := filepath.Join(dir, polarity, fixtureGroup(rel, files))
+		if _, ok := groups[group]; !ok {
+			order = append(order, group)
+		}
+		dest := filepath.Join(group, filepath.FromSlash(rel))
+		if err := writeFixture(dest, tf.Content); err != nil {
+			return nil, nil, err
+		}
+		groups[group] = append(groups[group], dest)
+	}
+	for _, group := range order {
+		for _, tf := range support {
+			if err := writeFixture(filepath.Join(group, filepath.FromSlash(tf.FileName)), tf.Content); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := lockRoots(ctx, groups[group]); err != nil {
+			return nil, nil, err
+		}
+		if strings.HasPrefix(group, filepath.Join(dir, "positive")+string(filepath.Separator)) {
+			positive = append(positive, groups[group])
+		} else {
+			negative = append(negative, groups[group])
+		}
+	}
+	return positive, negative, nil
+}
+
+// lockRoots writes, in each directory of files that holds a configuration,
+// the lock file of facts.FixtureLock.
+func lockRoots(ctx context.Context, files []string) error {
+	roots := map[string]bool{}
+	for _, f := range files {
+		if isTerraformConfig(f) {
+			roots[filepath.Dir(f)] = true
+		}
+	}
+	for root := range roots {
+		if lock := facts.FixtureLock(ctx, vfs.DiskFS{}, root); lock != nil {
+			if err := os.WriteFile(filepath.Join(root, ".terraform.lock.hcl"), lock, fixtureFilePerm); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// fixtureGroup is the group of the fixture file rel, as the rules' harness
+// groups them: the directory of a file in a subdirectory, the stem before
+// _providers or _resources of a split fixture, else the file itself. A plan
+// is in the group of the configuration it is the twin of: X.tf for X.json,
+// X_main.tf for X_plan.json.
+func fixtureGroup(rel string, files []datadog.TestFile) string {
+	if !strings.Contains(rel, "/") && strings.HasSuffix(rel, ".json") && !strings.HasSuffix(rel, ".tf.json") {
+		stem := strings.TrimSuffix(rel, ".json")
+		twins := []string{stem + ".tf"}
+		if s, ok := strings.CutSuffix(stem, "_plan"); ok {
+			twins = append(twins, s+"_main.tf")
+		}
+		for _, f := range files {
+			if slices.Contains(twins, filepath.ToSlash(f.FileName)) {
+				rel = filepath.ToSlash(f.FileName)
+				break
+			}
+		}
+	}
+	if top, _, ok := strings.Cut(rel, "/"); ok {
+		return "sub_" + top
+	}
+	stem := strings.TrimSuffix(strings.TrimSuffix(rel, ".json"), ".tf")
+	for _, sep := range []string{"_providers", "_resources"} {
+		if i := strings.Index(stem, sep); i > 0 {
+			return stem[:i]
+		}
+	}
+	return rel
+}
+
+// isTerraformConfig reports whether name is a Terraform configuration file,
+// not a plan.
+func isTerraformConfig(name string) bool {
+	return strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json")
+}
+
+// writeFixture writes a fixture file and its directory.
+func writeFixture(dest string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
+		return err
+	}
+	return os.WriteFile(dest, content, fixtureFilePerm)
+}
+
 // runRule materializes a rule's fixtures into a temp directory and runs them.
 func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSource) ([]string, error) {
 	// Bound each rule's test run so a non-terminating or pathologically slow rule
@@ -196,25 +319,32 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	}
 	defer os.RemoveAll(tmpDir) // nolint:errcheck
 
-	var positiveFiles, negativeFiles []string
-	for _, tf := range rule.Tests.Files {
-		dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
-		if err := os.MkdirAll(filepath.Dir(dest), fixtureDirPerm); err != nil {
+	query := source.ConvertRule(rule)
+	var positive, negative [][]string
+	if scan.IsScopedRuleSource(query.Content) {
+		if positive, negative, err = stageScoped(ctx, tmpDir, rule.Tests.Files); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(dest, tf.Content, fixtureFilePerm); err != nil {
-			return nil, err
+	} else {
+		// A rule of the legacy contract reads each file alone: its fixtures
+		// share one directory.
+		var positiveFiles, negativeFiles []string
+		for _, tf := range rule.Tests.Files {
+			dest := filepath.Join(tmpDir, filepath.FromSlash(tf.FileName))
+			if err := writeFixture(dest, tf.Content); err != nil {
+				return nil, err
+			}
+			base := filepath.Base(tf.FileName)
+			switch {
+			case strings.HasPrefix(base, "positive"):
+				positiveFiles = append(positiveFiles, dest)
+			case strings.HasPrefix(base, "negative"):
+				negativeFiles = append(negativeFiles, dest)
+			}
 		}
-		base := filepath.Base(tf.FileName)
-		switch {
-		case strings.HasPrefix(base, "positive"):
-			positiveFiles = append(positiveFiles, dest)
-		case strings.HasPrefix(base, "negative"):
-			negativeFiles = append(negativeFiles, dest)
-		}
+		positive, negative = [][]string{positiveFiles}, [][]string{negativeFiles}
 	}
-
-	if len(positiveFiles) == 0 && len(negativeFiles) == 0 {
+	if !slices.ContainsFunc(append(slices.Clone(positive), negative...), func(g []string) bool { return len(g) > 0 }) {
 		return nil, nil
 	}
 
@@ -228,15 +358,13 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 		}
 	}
 
-	query := source.ConvertRule(rule)
-
 	var mismatches []string
 
-	positiveGot, positiveShape, err := runFiles(ctx, tmpDir, rule.ID, &query, positiveFiles, libSource)
+	positiveGot, positiveShape, err := runGroups(ctx, tmpDir, rule.ID, &query, positive, libSource)
 	if err != nil {
 		return nil, err
 	}
-	negativeGot, negativeShape, err := runFiles(ctx, tmpDir, rule.ID, &query, negativeFiles, libSource)
+	negativeGot, negativeShape, err := runGroups(ctx, tmpDir, rule.ID, &query, negative, libSource)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +375,46 @@ func runRule(ctx context.Context, rule *datadog.Rule, libSource source.QueriesSo
 	mismatches = append(mismatches, compareFindings([]ruleFinding{}, negativeGot)...)
 
 	return mismatches, nil
+}
+
+// runGroups is runFiles over groups of fixture files, as the rules' harness
+// runs them: the groups with a configuration file share one scan, and a group
+// of plans only is scanned alone, so that it merges with no other fixture's
+// root. A problem of the rule shows in each scan, and is reported once.
+func runGroups(
+	ctx context.Context,
+	rootPath, ruleID string,
+	query *model.QueryMetadata,
+	groups [][]string,
+	libSource source.QueriesSource,
+) ([]ruleFinding, []string, error) {
+	var shared []string
+	var plans [][]string
+	for _, g := range groups {
+		if slices.ContainsFunc(g, isTerraformConfig) {
+			shared = append(shared, g...)
+		} else {
+			plans = append(plans, g)
+		}
+	}
+	var findings []ruleFinding
+	var shape []string
+	for _, files := range append([][]string{shared}, plans...) {
+		if len(files) == 0 {
+			continue
+		}
+		got, runShape, err := runFiles(ctx, rootPath, ruleID, query, files, libSource)
+		if err != nil {
+			return nil, nil, err
+		}
+		findings = append(findings, got...)
+		for _, e := range runShape {
+			if !slices.Contains(shape, e) {
+				shape = append(shape, e)
+			}
+		}
+	}
+	return findings, shape, nil
 }
 
 // runFiles evaluates the rule against the given files and returns findings
@@ -286,6 +454,9 @@ func runFiles(
 		RepoPath:      rootPath,
 		FlagEvaluator: featureflags.NewLocalEvaluator(),
 		FS:            vfs.DiskFS{},
+		// The same validation and libraries as a scan: the rule loader runs the
+		// Regal rules and the schema paths, then compiles with ScopedModules.
+		ScopedValidator: scan.ScopedContract(),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -297,6 +468,13 @@ func runFiles(
 	vulns, err := inspector.Inspect(ctx, "test", allFiles, []string{platformStr})
 	if err != nil {
 		return nil, nil, err
+	}
+	if scan.IsScopedRuleSource(query.Content) {
+		// A results rule that fails validation, compilation or evaluation is
+		// left out of the scan, so its tests fail on the error, not on findings.
+		for name, failure := range inspector.GetFailedQueries() {
+			shapeErrs = append(shapeErrs, fmt.Sprintf("%s: %v", name, failure))
+		}
 	}
 
 	out := make([]ruleFinding, len(vulns))
@@ -476,6 +654,7 @@ func (s *singleRuleSource) GetQueries(_ context.Context, _ *source.QueryInspecto
 	return []model.QueryMetadata{*s.query}, nil
 }
 
+// GetQueryLibrary returns the library of librarySource.
 func (s *singleRuleSource) GetQueryLibrary(ctx context.Context, platform string) (source.RegoLibraries, error) {
 	return s.librarySource.GetQueryLibrary(ctx, platform)
 }

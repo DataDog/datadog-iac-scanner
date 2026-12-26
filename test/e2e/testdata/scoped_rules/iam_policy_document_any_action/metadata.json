@@ -1,0 +1,8 @@
+{
+  "id": "seed-iam_policy_document_any_action",
+  "queryName": "Seed iam_policy_document_any_action",
+  "severity": "HIGH",
+  "category": "Insecure Configurations",
+  "platform": "Terraform",
+  "descriptionText": "A seed results rule of the scanner's tests."
+}

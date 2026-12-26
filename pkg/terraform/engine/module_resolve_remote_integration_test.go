@@ -78,10 +78,6 @@ func writeRemoteCaller(t *testing.T, callerRoot, moduleBlock string) string {
 	return callerPath
 }
 
-func remoteModuleKey(callerRoot string) string {
-	return RemoteModuleKey(callerRoot, remoteBucketSource, remoteBucketVersion)
-}
-
 func registerRemoteBucket(hook *Orchestrator, callerRoot, cacheDir string) {
 	provenance := RemoteModuleProvenance{
 		Source:          remoteBucketSource,

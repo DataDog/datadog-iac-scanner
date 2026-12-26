@@ -1,0 +1,12 @@
+{
+  "id": "terraform-aws-cloudwatch-vpc-changes-alarm-missing",
+  "queryName": "CloudWatch VPC changes alarm missing",
+  "severity": "MEDIUM",
+  "category": "Observability",
+  "descriptionText": "A log metric filter should match CreateVpc events.",
+  "descriptionUrl": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/cloudwatch_log_metric_filter",
+  "platform": "Terraform",
+  "descriptionID": "c5d6e7f8",
+  "cloudProvider": "aws",
+  "cwe": ""
+}

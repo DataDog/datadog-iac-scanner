@@ -166,7 +166,7 @@ func TestBuildRemoteResolverUsesVersion(t *testing.T) {
 		},
 	}
 
-	resolver := orch.buildRemoteResolver(repoPath)
+	resolver := orch.RemoteResolver(repoPath)
 	got, packageRoot, ok := resolver("terraform-aws-modules/vpc/aws", "2.0.0", callerFile, "vpc")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -193,7 +193,7 @@ func TestBuildRemoteResolverPrefersCallSpecificMapping(t *testing.T) {
 		},
 	}
 
-	resolver := orch.buildRemoteResolver(repoPath)
+	resolver := orch.RemoteResolver(repoPath)
 	got, _, ok := resolver("same/source/aws", "1.0.0", callerFile, "call")
 	if !ok {
 		t.Fatal("expected resolver hit")
@@ -1204,7 +1204,7 @@ module "bucket" {
 	}
 
 	// Only the missing root stack is in the scan input so no other directory
-	// is misclassified as an unevaluated "root" when CalledLocalDirs cannot run.
+	// is misclassified as an unevaluated "root" when CalledModuleDirs cannot run.
 	files := model.FileMetadatas{
 		fileMeta("root-id", filepath.Join("stack", "main.tf")),
 	}
