@@ -8,33 +8,30 @@ package inventory
 
 import "github.com/DataDog/datadog-iac-scanner/pkg/model"
 
-// ProjectResource creates a schema v1 row from one declaration instance.
+// ProjectResource creates an inventory row from one declaration instance.
 func ProjectResource(o *model.ResourceOccurrence) Resource {
 	row := Resource{
-		occurrence:   o,
-		ResourcePath: o.ResourcePath,
-		Platform:     o.Platform,
-		ResourceType: o.ResourceType,
-		ResourceName: o.ResourceName,
-		Provider:     o.Provider,
-		File:         o.File,
-		LineStart:    o.Source.Start.Line,
-		LineEnd:      o.Source.End.Line,
-		ColumnStart:  o.Source.Start.Col,
-		ColumnEnd:    o.Source.End.Col,
-		Completeness: CompletenessComplete,
+		occurrence:              o,
+		ResourceAddress:         o.ResourcePath,
+		Platform:                o.Platform,
+		ResourceType:            o.ResourceType,
+		ResourceName:            o.ResourceName,
+		Provider:                o.Provider,
+		CodeLocationFilename:    o.File,
+		CodeLocationLineStart:   o.Source.Start.Line,
+		CodeLocationLineEnd:     o.Source.End.Line,
+		CodeLocationColumnStart: o.Source.Start.Col,
+		CodeLocationColumnEnd:   o.Source.End.Col,
+		Completeness:            CompletenessComplete,
 	}
 	if o.Helm != nil {
-		row.OriginGenerator = "helm"
-		row.OriginChartPath = o.Helm.ChartPath
-		row.OriginChartName = o.Helm.ChartName
-		row.OriginChartVersion = o.Helm.ChartVersion
-		row.OriginTemplate = o.Helm.Template
+		row.HelmChartPath = o.Helm.ChartPath
+		row.HelmChartName = o.Helm.ChartName
+		row.HelmChartVersion = o.Helm.ChartVersion
 	}
 	if o.Terraform != nil {
-		row.RootModule = o.Terraform.Root
-		row.ResourcePath = o.Terraform.Address
-		row.ModuleCall = o.Terraform.ModuleCall
+		row.TerraformRootModule = o.Terraform.Root
+		row.ResourceAddress = o.Terraform.Address
 		if !o.Terraform.Complete {
 			row.Completeness = CompletenessInstanceUnresolved
 		}

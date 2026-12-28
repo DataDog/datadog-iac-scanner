@@ -99,55 +99,53 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 	rows := rowsByPath(inv)
 
 	require.Equal(t, inventory.Resource{
-		ResourceRef:  "k8s/web.yaml|apps/v1/Deployment/shop/web",
-		ResourcePath: "apps/v1/Deployment/shop/web",
-		Platform:     "kubernetes",
-		ResourceType: "Deployment",
-		ResourceName: "web",
-		Provider:     "kubernetes",
-		File:         "k8s/web.yaml",
-		LineStart:    1,
-		LineEnd:      7,
-		Completeness: inventory.CompletenessComplete,
+		ResourceRef:           "k8s/web.yaml|apps/v1/Deployment/shop/web",
+		ResourceAddress:       "apps/v1/Deployment/shop/web",
+		Platform:              "kubernetes",
+		ResourceType:          "Deployment",
+		ResourceName:          "web",
+		Provider:              "kubernetes",
+		CodeLocationFilename:  "k8s/web.yaml",
+		CodeLocationLineStart: 1,
+		CodeLocationLineEnd:   7,
+		Completeness:          inventory.CompletenessComplete,
 	}, rows["apps/v1/Deployment/shop/web"])
 
 	service := rows["v1/Service/shop/web"]
-	require.Equal(t, lineOf(t, inventoryK8sYAML, "apiVersion: v1"), service.LineStart)
-	require.Equal(t, lineOf(t, inventoryK8sYAML, "- port: 80"), service.LineEnd)
+	require.Equal(t, lineOf(t, inventoryK8sYAML, "apiVersion: v1"), service.CodeLocationLineStart)
+	require.Equal(t, lineOf(t, inventoryK8sYAML, "- port: 80"), service.CodeLocationLineEnd)
 
 	helm, ok := rows["apps/v1/Deployment//api-api"]
 	require.True(t, ok, "rows: %v", rows)
 	require.Equal(t, inventory.Resource{
-		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//api-api",
-		ResourcePath:       "apps/v1/Deployment//api-api",
-		Platform:           "kubernetes",
-		ResourceType:       "Deployment",
-		ResourceName:       "api-api",
-		Provider:           "kubernetes",
-		File:               "charts/api/templates/deployment.yaml",
-		LineStart:          1,
-		Completeness:       inventory.CompletenessComplete,
-		OriginGenerator:    "helm",
-		OriginChartPath:    "charts/api",
-		OriginChartName:    "api",
-		OriginChartVersion: "0.1.0",
-		OriginTemplate:     "templates/deployment.yaml",
+		ResourceRef:           "charts/api/templates/deployment.yaml|apps/v1/Deployment//api-api",
+		ResourceAddress:       "apps/v1/Deployment//api-api",
+		Platform:              "kubernetes",
+		ResourceType:          "Deployment",
+		ResourceName:          "api-api",
+		Provider:              "kubernetes",
+		CodeLocationFilename:  "charts/api/templates/deployment.yaml",
+		CodeLocationLineStart: 1,
+		Completeness:          inventory.CompletenessComplete,
+		HelmChartPath:         "charts/api",
+		HelmChartName:         "api",
+		HelmChartVersion:      "0.1.0",
 	}, helm)
 
 	require.Equal(t, inventory.Resource{
-		ResourceRef:  "services/api/Dockerfile|Dockerfile",
-		ResourcePath: "Dockerfile",
-		Platform:     "dockerfile",
-		ResourceType: "dockerfile_container",
-		ResourceName: "dockerfile_container",
-		File:         "services/api/Dockerfile",
-		LineStart:    1,
-		LineEnd:      lineOf(t, inventoryDockerfile, "ENTRYPOINT"),
-		Completeness: inventory.CompletenessComplete,
+		ResourceRef:           "services/api/Dockerfile|Dockerfile",
+		ResourceAddress:       "Dockerfile",
+		Platform:              "dockerfile",
+		ResourceType:          "dockerfile_container",
+		ResourceName:          "dockerfile_container",
+		CodeLocationFilename:  "services/api/Dockerfile",
+		CodeLocationLineStart: 1,
+		CodeLocationLineEnd:   lineOf(t, inventoryDockerfile, "ENTRYPOINT"),
+		Completeness:          inventory.CompletenessComplete,
 	}, rows["Dockerfile"])
 	templated := rows["apps/v1/Deployment//{{ .ServiceName }}"]
 	require.Equal(t, "{{ .ServiceName }}", templated.ResourceName)
-	require.Equal(t, "dev/manifest.yaml", templated.File)
+	require.Equal(t, "dev/manifest.yaml", templated.CodeLocationFilename)
 	commented, ok := rows["apps/v1/Deployment//{{ .WorkerName }}"]
 	require.True(t, ok, "a trailing comment stays out of the name: %v", rows)
 	require.Equal(t, "{{ .WorkerName }}", commented.ResourceName)
@@ -156,24 +154,24 @@ func TestInventoryKubernetesAndDockerfileRows(t *testing.T) {
 	require.Equal(t, "{{ .FlowName }}", flow.ResourceName)
 	multiline, ok := rows["apps/v1/Deployment//{{\n    .LongName }}"]
 	require.True(t, ok, "a multiline templated name is kept whole, as written: %v", rows)
-	require.Equal(t, "dev/multiline.yaml", multiline.File)
+	require.Equal(t, "dev/multiline.yaml", multiline.CodeLocationFilename)
 	generated, ok := rows["batch/v1/Job/shop/migrate-"]
 	require.True(t, ok, "a generated name gives its prefix: %v", rows)
 	require.Equal(t, "migrate-", generated.ResourceName)
-	require.Equal(t, 1, generated.LineStart)
+	require.Equal(t, 1, generated.CodeLocationLineStart)
 	settings, api := rows["v1/ConfigMap//settings"], rows["v1/Service/shop/api"]
-	require.Equal(t, "k8s/list.yaml", settings.File)
-	require.Equal(t, [2]int{4, 9}, [2]int{settings.LineStart, settings.LineEnd})
-	require.Equal(t, [2]int{10, 14}, [2]int{api.LineStart, api.LineEnd})
+	require.Equal(t, "k8s/list.yaml", settings.CodeLocationFilename)
+	require.Equal(t, [2]int{4, 9}, [2]int{settings.CodeLocationLineStart, settings.CodeLocationLineEnd})
+	require.Equal(t, [2]int{10, 14}, [2]int{api.CodeLocationLineStart, api.CodeLocationLineEnd})
 	pod, ok := rows["v1/Pod//web"]
 	require.True(t, ok, "a typed list member: %v", rows)
-	require.Equal(t, [2]int{4, 7}, [2]int{pod.LineStart, pod.LineEnd})
+	require.Equal(t, [2]int{4, 7}, [2]int{pod.CodeLocationLineStart, pod.CodeLocationLineEnd})
 	inner, ok := rows["v1/ConfigMap//inner"]
 	require.True(t, ok, "a member of a nested list: %v", rows)
-	require.Equal(t, [2]int{7, 10}, [2]int{inner.LineStart, inner.LineEnd})
+	require.Equal(t, [2]int{7, 10}, [2]int{inner.CodeLocationLineStart, inner.CodeLocationLineEnd})
 	templatedMember, ok := rows["v1/ConfigMap//{{ .SettingsName }}"]
 	require.True(t, ok, "a list member with a templated name: %v", rows)
-	require.Equal(t, "k8s/templated-list.yaml", templatedMember.File)
+	require.Equal(t, "k8s/templated-list.yaml", templatedMember.CodeLocationFilename)
 	require.Len(t, inv.Resources, 14)
 	for _, row := range inv.Resources {
 		if row.Platform == platforms.Kubernetes {
@@ -277,7 +275,7 @@ func TestInventoryKeyedRows(t *testing.T) {
 	}
 	got := make(map[string]want, len(inv.Resources))
 	for _, r := range inv.Resources {
-		got[r.ResourceRef] = want{r.ResourceRef, r.ResourceType, r.ResourceName, r.LineStart, r.LineEnd}
+		got[r.ResourceRef] = want{r.ResourceRef, r.ResourceType, r.ResourceName, r.CodeLocationLineStart, r.CodeLocationLineEnd}
 	}
 	for _, w := range []want{
 		{"cfn/stack.yaml|LogsBucket", "AWS::S3::Bucket", "acme-logs", 3, 6},
@@ -440,7 +438,7 @@ func TestInventoryAnsibleCatalogueContract(t *testing.T) {
 			got := make(map[string][2]string)
 			for _, row := range inv.Resources {
 				if row.Platform == platforms.Ansible {
-					got[row.ResourcePath] = [2]string{row.ResourceType, row.Provider}
+					got[row.ResourceAddress] = [2]string{row.ResourceType, row.Provider}
 				}
 			}
 			require.Equal(t, want, got)
@@ -480,8 +478,8 @@ func TestInventoryGitLabDeclaredJobs(t *testing.T) {
 						require.Equal(t, "gitlab_ci_job", row.ResourceType)
 						require.Equal(t, "gitlab", row.Provider)
 						require.Equal(t, "cicd", row.Platform)
-						require.Greater(t, row.LineStart, 0)
-						require.Equal(t, row.LineStart, row.LineEnd)
+						require.Greater(t, row.CodeLocationLineStart, 0)
+						require.Equal(t, row.CodeLocationLineStart, row.CodeLocationLineEnd)
 					}
 				})
 			}
@@ -509,14 +507,14 @@ func TestInventoryGitLabDeclaredJobsInHelmChart(t *testing.T) {
 				case "gitlab_ci_job":
 					jobs++
 					require.Equal(t, "build", row.ResourceName)
-					require.Equal(t, "build", row.ResourcePath)
+					require.Equal(t, "build", row.ResourceAddress)
 					require.Equal(t, "cicd", row.Platform)
-					require.Equal(t, "chart/templates/ci/.gitlab-ci.yml", row.File)
+					require.Equal(t, "chart/templates/ci/.gitlab-ci.yml", row.CodeLocationFilename)
 				case "Pod":
 					pods++
 					require.Equal(t, "worker", row.ResourceName)
 					require.Equal(t, "kubernetes", row.Platform)
-					require.Equal(t, "chart/templates/pod.yaml", row.File)
+					require.Equal(t, "chart/templates/pod.yaml", row.CodeLocationFilename)
 				default:
 					t.Fatalf("unexpected resource: %+v", row)
 				}
@@ -544,8 +542,8 @@ func TestInventoryActionNamesPreservePlatforms(t *testing.T) {
 			require.Equal(t, inventory.StatusComplete, inv.Status)
 			var files []string
 			for _, row := range inv.Resources {
-				files = append(files, row.File)
-				if row.File == "roles/web/tasks/action.yml" {
+				files = append(files, row.CodeLocationFilename)
+				if row.CodeLocationFilename == "roles/web/tasks/action.yml" {
 					require.Equal(t, "ansible", row.Platform)
 				} else {
 					require.Equal(t, "kubernetes", row.Platform)

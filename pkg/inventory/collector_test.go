@@ -139,8 +139,8 @@ func TestBuildIsFinal(t *testing.T) {
 	first := c.Build(testMetadata())
 	require.Equal(t, []FindingLink{{FindingFingerprint: "kept-once", ResourceRef: "k8s/dup.yaml|v1/ConfigMap//cm#2"}}, first.FindingLinks)
 
-	c.AddResource(&Resource{ResourcePath: "v1/Secret//late", Platform: platforms.Kubernetes, File: "k8s/late.yaml",
-		LineStart: 1, Completeness: CompletenessComplete})
+	c.AddResource(&Resource{ResourceAddress: "v1/Secret//late", Platform: platforms.Kubernetes, CodeLocationFilename: "k8s/late.yaml",
+		CodeLocationLineStart: 1, Completeness: CompletenessComplete})
 	again := c.Build(testMetadata())
 	require.Equal(t, []FindingLink{{FindingFingerprint: "kept-once", ResourceRef: "k8s/dup.yaml|v1/ConfigMap//cm#2"}}, again.FindingLinks,
 		"building again does not move the link")
@@ -151,12 +151,12 @@ func TestBuildIsFinal(t *testing.T) {
 func TestBuildIsSortedAndDeduplicated(t *testing.T) {
 	c := NewCollector(t.TempDir())
 	rows := []Resource{
-		{ResourceRef: "b.yaml|v1/Service//web", ResourcePath: "v1/Service//web", Platform: "kubernetes",
-			ResourceType: "Service", ResourceName: "web", File: "b.yaml", LineStart: 1, Completeness: CompletenessComplete},
-		{ResourceRef: ".|aws_s3_bucket.b", ResourcePath: "aws_s3_bucket.b", Platform: "terraform",
-			ResourceType: "aws_s3_bucket", ResourceName: "b", File: "main.tf", LineStart: 9, Completeness: CompletenessComplete},
-		{ResourceRef: ".|aws_s3_bucket.a", ResourcePath: "aws_s3_bucket.a", Platform: "terraform",
-			ResourceType: "aws_s3_bucket", ResourceName: "a", File: "main.tf", LineStart: 1, Completeness: CompletenessComplete},
+		{ResourceRef: "b.yaml|v1/Service//web", ResourceAddress: "v1/Service//web", Platform: "kubernetes",
+			ResourceType: "Service", ResourceName: "web", CodeLocationFilename: "b.yaml", CodeLocationLineStart: 1, Completeness: CompletenessComplete},
+		{ResourceRef: ".|aws_s3_bucket.b", ResourceAddress: "aws_s3_bucket.b", Platform: "terraform",
+			ResourceType: "aws_s3_bucket", ResourceName: "b", CodeLocationFilename: "main.tf", CodeLocationLineStart: 9, Completeness: CompletenessComplete},
+		{ResourceRef: ".|aws_s3_bucket.a", ResourceAddress: "aws_s3_bucket.a", Platform: "terraform",
+			ResourceType: "aws_s3_bucket", ResourceName: "a", CodeLocationFilename: "main.tf", CodeLocationLineStart: 1, Completeness: CompletenessComplete},
 	}
 	a, b := &model.ResourceOccurrence{}, &model.ResourceOccurrence{}
 	rows[1].occurrence, rows[2].occurrence = b, a
@@ -232,42 +232,41 @@ func TestSchemaAcceptsAFullRow(t *testing.T) {
 	c.RecordFile("infra/main.tf", "terraform", FileScanned, "")
 	c.RecordFile("k8s/worker.yaml", "", FileFailed, "parse_error")
 	c.AddResource(&Resource{
-		ResourceRef:          `infra|module.logging["prod"].aws_s3_bucket.this`,
-		ResourcePath:         `module.logging["prod"].aws_s3_bucket.this`,
-		Platform:             "terraform",
-		ResourceType:         "aws_s3_bucket",
-		ResourceName:         "this",
-		Provider:             "aws",
-		File:                 "infra/modules/logging/main.tf",
-		LineStart:            5,
-		LineEnd:              7,
-		ColumnStart:          1,
-		ColumnEnd:            2,
-		ModuleCall:           `module.logging["prod"]`,
-		ModuleSource:         "infra/modules/logging",
-		ModuleSourceType:     "local",
-		ModuleDependencyType: "direct",
-		CallSiteFile:         "infra/main.tf",
-		CallSiteLineStart:    16,
-		CallSiteLineEnd:      20,
-		ModulePath:           `[{"name":"logging","source":"infra/modules/logging","source_type":"local"}]`,
-		ModuleDefinitionPath: "infra/modules/logging/main.tf",
-		Completeness:         CompletenessComplete,
+		ResourceRef:                   `infra|module.logging["prod"].aws_s3_bucket.this`,
+		ResourceAddress:               `module.logging["prod"].aws_s3_bucket.this`,
+		Platform:                      "terraform",
+		ResourceType:                  "aws_s3_bucket",
+		ResourceName:                  "this",
+		Provider:                      "aws",
+		CodeLocationFilename:          "infra/main.tf",
+		CodeLocationLineStart:         16,
+		CodeLocationLineEnd:           20,
+		CodeLocationColumnStart:       1,
+		CodeLocationColumnEnd:         2,
+		TerraformRootModule:           "infra",
+		ModuleSource:                  "infra/modules/logging",
+		ModuleSourceType:              "local",
+		ModuleDependencyType:          "direct",
+		ModulePath:                    `[{"name":"logging","source":"infra/modules/logging","source_type":"local"}]`,
+		ModuleCodeLocationFilename:    "infra/modules/logging/main.tf",
+		ModuleCodeLocationLineStart:   5,
+		ModuleCodeLocationLineEnd:     7,
+		ModuleCodeLocationColumnStart: 1,
+		ModuleCodeLocationColumnEnd:   2,
+		Completeness:                  CompletenessComplete,
 	})
 	c.AddResource(&Resource{
-		ResourceRef:        "charts/api/templates/deployment.yaml|apps/v1/Deployment//dd-helm-api",
-		ResourcePath:       "apps/v1/Deployment//dd-helm-api",
-		Platform:           "kubernetes",
-		ResourceType:       "Deployment",
-		ResourceName:       "dd-helm-api",
-		File:               "charts/api/templates/deployment.yaml",
-		LineStart:          1,
-		Completeness:       CompletenessComplete,
-		OriginGenerator:    "helm",
-		OriginChartPath:    "charts/api",
-		OriginChartName:    "api",
-		OriginChartVersion: "0.1.0",
-		OriginTemplate:     "templates/deployment.yaml",
+		ResourceRef:           "charts/api/templates/deployment.yaml|apps/v1/Deployment//dd-helm-api",
+		ResourceAddress:       "apps/v1/Deployment//dd-helm-api",
+		Platform:              "kubernetes",
+		ResourceType:          "Deployment",
+		ResourceName:          "dd-helm-api",
+		CodeLocationFilename:  "charts/api/templates/deployment.yaml",
+		CodeLocationLineStart: 1,
+		Completeness:          CompletenessComplete,
+		HelmChartPath:         "charts/api",
+		HelmChartName:         "api",
+		HelmChartVersion:      "0.1.0",
 	})
 	requireValid(t, c.Build(testMetadata()))
 }

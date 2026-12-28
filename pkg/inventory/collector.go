@@ -79,17 +79,17 @@ func (c *Collector) resourcePath(path string) string {
 
 // finish names the paths of r and builds its reference.
 func (c *Collector) finish(r *Resource) {
-	r.File = c.resourcePath(r.File)
-	r.CallSiteFile = c.resourcePath(r.CallSiteFile)
-	r.OriginChartPath = c.resourcePath(r.OriginChartPath)
-	scope := r.File
-	if r.RootModule != "" {
-		scope = c.resourcePath(r.RootModule)
+	r.CodeLocationFilename = c.resourcePath(r.CodeLocationFilename)
+	r.ModuleCodeLocationFilename = c.resourcePath(r.ModuleCodeLocationFilename)
+	r.HelmChartPath = c.resourcePath(r.HelmChartPath)
+	r.TerraformRootModule = c.resourcePath(r.TerraformRootModule)
+	scope := r.CodeLocationFilename
+	if r.TerraformRootModule != "" {
+		scope = r.TerraformRootModule
 	}
 	if r.ResourceRef == "" {
-		r.ResourceRef = scope + "|" + r.ResourcePath
+		r.ResourceRef = scope + "|" + r.ResourceAddress
 	}
-	r.RootModule = ""
 }
 
 // NewCollector returns a collector for a scan of the repository at repoRoot.
@@ -295,20 +295,21 @@ func compareResources(a, b *Resource) int {
 	aType, aProvider := originalTypeAndProvider(a)
 	bType, bProvider := originalTypeAndProvider(b)
 	return cmp.Or(
-		strings.Compare(a.File, b.File),
-		cmp.Compare(a.LineStart, b.LineStart),
-		strings.Compare(a.ResourcePath, b.ResourcePath),
+		strings.Compare(a.CodeLocationFilename, b.CodeLocationFilename),
+		cmp.Compare(a.CodeLocationLineStart, b.CodeLocationLineStart),
+		strings.Compare(a.ResourceAddress, b.ResourceAddress),
 		strings.Compare(a.ResourceRef, b.ResourceRef),
-		strings.Compare(a.ModuleCall, b.ModuleCall),
 		strings.Compare(a.Platform, b.Platform),
 		strings.Compare(aType, bType),
 		strings.Compare(a.ResourceName, b.ResourceName),
-		cmp.Compare(a.LineEnd, b.LineEnd),
-		cmp.Compare(a.ColumnStart, b.ColumnStart),
-		cmp.Compare(a.ColumnEnd, b.ColumnEnd),
-		strings.Compare(a.CallSiteFile, b.CallSiteFile),
-		cmp.Compare(a.CallSiteLineStart, b.CallSiteLineStart),
-		cmp.Compare(a.CallSiteLineEnd, b.CallSiteLineEnd),
+		cmp.Compare(a.CodeLocationLineEnd, b.CodeLocationLineEnd),
+		cmp.Compare(a.CodeLocationColumnStart, b.CodeLocationColumnStart),
+		cmp.Compare(a.CodeLocationColumnEnd, b.CodeLocationColumnEnd),
+		strings.Compare(a.ModuleCodeLocationFilename, b.ModuleCodeLocationFilename),
+		cmp.Compare(a.ModuleCodeLocationLineStart, b.ModuleCodeLocationLineStart),
+		cmp.Compare(a.ModuleCodeLocationLineEnd, b.ModuleCodeLocationLineEnd),
+		cmp.Compare(a.ModuleCodeLocationColumnStart, b.ModuleCodeLocationColumnStart),
+		cmp.Compare(a.ModuleCodeLocationColumnEnd, b.ModuleCodeLocationColumnEnd),
 		strings.Compare(aProvider, bProvider),
 		strings.Compare(a.Completeness, b.Completeness),
 		strings.Compare(a.ModuleSource, b.ModuleSource),
@@ -316,13 +317,10 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.ModuleVersion, b.ModuleVersion),
 		strings.Compare(a.ModuleDependencyType, b.ModuleDependencyType),
 		strings.Compare(a.ModulePath, b.ModulePath),
-		strings.Compare(a.OriginGenerator, b.OriginGenerator),
-		strings.Compare(a.OriginChartPath, b.OriginChartPath),
-		strings.Compare(a.OriginChartName, b.OriginChartName),
-		strings.Compare(a.OriginChartVersion, b.OriginChartVersion),
-		strings.Compare(a.OriginTemplate, b.OriginTemplate),
+		strings.Compare(a.HelmChartPath, b.HelmChartPath),
+		strings.Compare(a.HelmChartName, b.HelmChartName),
+		strings.Compare(a.HelmChartVersion, b.HelmChartVersion),
 		compareRowOccurrences(a.occurrence, b.occurrence),
-		strings.Compare(a.ModuleDefinitionPath, b.ModuleDefinitionPath),
 	)
 }
 

@@ -509,42 +509,48 @@ func helmDocumentStart(f *model.FileMetadata) int {
 	return 1
 }
 
-// addHelmOrigin fills the origin of a document rendered from a chart: the
-// chart holding the template and the template's path in it.
+// addHelmOrigin fills the chart a rendered document comes from. A document
+// the resolver renders always lives under the templates/ or crds/ of its chart,
+// so its path always gives the chart; a path with neither names no chart, and
+// the row then carries none.
 func (e *documentEnumerator) addHelmOrigin(row *model.ResourceOccurrence, f *model.FileMetadata) {
-	origin := &model.HelmResourceOrigin{}
-	row.Helm = origin
-	path := filepath.ToSlash(f.FilePath)
-	dir, rel, ok := splitChartPath(path)
+	dir, ok := splitChartPath(filepath.ToSlash(f.FilePath))
 	if !ok {
 		return
 	}
-	origin.ChartPath = filepath.FromSlash(dir)
-	origin.Template = rel
 	info, cached := e.charts[dir]
 	if !cached {
 		info = readChart(filepath.FromSlash(dir))
 		e.charts[dir] = info
 	}
-	origin.ChartName = info.name
-	origin.ChartVersion = info.version
+	row.Helm = &model.HelmResourceOrigin{
+		ChartPath: filepath.FromSlash(dir), ChartName: info.name, ChartVersion: info.version,
+	}
 }
 
-// splitChartPath splits a template path into its chart directory and the
-// template's path in the chart.
-func splitChartPath(path string) (chartDir, template string, ok bool) {
-	for _, dir := range []string{"/templates/", "/crds/"} {
-		if i := strings.LastIndex(path, dir); i > 0 {
-			return path[:i], path[i+1:], true
+// splitChartPath returns the directory of the chart a template path belongs
+// to: "." when the path starts at the chart's templates/ or crds/, as a chart
+// at the root of the scanned files does.
+func splitChartPath(path string) (chartDir string, ok bool) {
+	for _, dir := range []string{"templates/", "crds/"} {
+		if i := strings.LastIndex(path, "/"+dir); i > 0 {
+			return path[:i], true
+		}
+		if strings.HasPrefix(path, dir) {
+			return ".", true
 		}
 	}
-	return "", "", false
+	return "", false
 }
 
 // readChart reads a chart's name and version from its Chart.yaml, falling
 // back to the directory name when the chart is not on disk, as for a packaged
-// dependency.
+// dependency. The directory "." is a chart at the root of files that are not on
+// disk: nothing is known of it.
 func readChart(dir string) chartInfo {
+	if dir == "." {
+		return chartInfo{}
+	}
 	info := chartInfo{name: filepath.Base(dir)}
 	data, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "Chart.yaml")))
 	if err != nil {

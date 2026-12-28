@@ -80,7 +80,7 @@ func (run *inventoryRun) writes() bool {
 }
 
 // sink is where the engine reports resources, nil without an inventory. It drops the
-// Terraform resources of out-of-scope files unless their call site is in scope; the
+// Terraform resources whose declaring file or call site is out of scope; the
 // inspector filters document resources by every path of their document.
 func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 	// An inventory that already failed is not written: nothing is evaluated
@@ -95,8 +95,8 @@ func (run *inventoryRun) sink(s *scope.Scope) engine.InventorySink {
 }
 
 // scopedSink drops the Terraform resources the configuration's path filters exclude, by the rule
-// their findings follow: the file declaring a resource, unless a fetched module's, and the root
-// call site reaching it must both be in scope.
+// their findings follow: the file declaring a resource and the root call site reaching it must
+// both be in scope.
 type scopedSink struct {
 	engine.InventorySink
 	scope *scope.Scope
@@ -104,7 +104,9 @@ type scopedSink struct {
 
 func (s *scopedSink) AddResource(r *inventory.Resource) {
 	if r.Platform == platforms.Terraform {
-		if s.scope.Excludes(r.File) || (r.CallSiteFile != "" && s.scope.Excludes(r.CallSiteFile)) {
+		// A module resource is at its call site and declared in the module.
+		declaring := cmp.Or(r.DeclaredIn, r.CodeLocationFilename)
+		if s.scope.Excludes(declaring) || s.scope.Excludes(r.CodeLocationFilename) {
 			return
 		}
 	}

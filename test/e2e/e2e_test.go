@@ -3,6 +3,7 @@ package test
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -745,9 +746,9 @@ func Test_E2EGlobalPathFiltersInventoryMatchesFindings(t *testing.T) {
 			require.NoError(t, json.Unmarshal(data, &inv))
 			var rows []string
 			for _, r := range inv.Resources {
-				row := r.ResourcePath + "@" + r.File
-				if r.CallSiteFile != "" {
-					row += ">" + r.CallSiteFile
+				row := r.ResourceAddress + "@" + cmp.Or(r.ModuleCodeLocationFilename, r.CodeLocationFilename)
+				if r.ModuleCodeLocationFilename != "" {
+					row += ">" + r.CodeLocationFilename
 				}
 				rows = append(rows, row)
 			}
@@ -2229,7 +2230,7 @@ func Test_E2EKustomize(t *testing.T) {
 			if r.ResourceType == "Secret" {
 				generatedSecret = true
 			}
-			if r.File == "base/deployment.yaml" {
+			if r.CodeLocationFilename == "base/deployment.yaml" {
 				fromBase++
 			}
 		}

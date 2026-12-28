@@ -283,7 +283,9 @@ func jsonBlockLines(r *tfeval.ResolvedResource) (start, end int) {
 	return start, end
 }
 
-// addModuleFields uses the finding attribution for locations. External
+// addModuleFields moves the row of a module resource to its root call site, where
+// its findings are reported, and keeps the declaration inside the module as the
+// module code location. It uses the finding attribution for locations. External
 // registry siblings inherit the source and resolved version of their package.
 func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *model.ModuleAttribution, siblingPackage *modulePackage) {
 	sarif := model.ModuleAttributionForSARIF(attr)
@@ -304,11 +306,18 @@ func (inv *terraformInventory) addModuleFields(row *inventory.Resource, attr *mo
 		row.ModuleVersion = siblingPackage.version
 	}
 	row.ModuleDependencyType = sarif.DependencyType
-	row.ModuleDefinitionPath = sarif.ModuleCodeLocation.Filename
+	row.DeclaredIn = row.CodeLocationFilename
+	row.ModuleCodeLocationFilename = sarif.ModuleCodeLocation.Filename
+	row.ModuleCodeLocationLineStart = row.CodeLocationLineStart
+	row.ModuleCodeLocationLineEnd = row.CodeLocationLineEnd
+	row.ModuleCodeLocationColumnStart = row.CodeLocationColumnStart
+	row.ModuleCodeLocationColumnEnd = row.CodeLocationColumnEnd
 	callSite := hops[0].CodeLocation
-	row.CallSiteFile = callSite.Filename
-	row.CallSiteLineStart = callSite.LineStart
-	row.CallSiteLineEnd = callSite.LineEnd
+	row.CodeLocationFilename = callSite.Filename
+	row.CodeLocationLineStart = callSite.LineStart
+	row.CodeLocationLineEnd = callSite.LineEnd
+	row.CodeLocationColumnStart = callSite.ColumnStart
+	row.CodeLocationColumnEnd = callSite.ColumnEnd
 	if encoded, err := json.Marshal(hops); err == nil {
 		row.ModulePath = inv.intern(string(encoded))
 	}

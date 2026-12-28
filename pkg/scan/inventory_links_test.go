@@ -125,12 +125,12 @@ func requireModuleDefinitionParity(t *testing.T, inv *inventory.Inventory, param
 			require.True(t, ok, "missing inventory row %s", ref)
 			module, ok := finding.ResultProperties["module"]
 			if !ok {
-				require.Empty(t, row.ModuleDefinitionPath, "root resource %s", ref)
+				require.Empty(t, row.ModuleCodeLocationFilename, "root resource %s", ref)
 				continue
 			}
 			attr := decodeSARIFModule(t, module)
 			require.NotEmpty(t, attr.ModuleCodeLocation.Filename, "missing SARIF filename for %s", ref)
-			require.Equal(t, attr.ModuleCodeLocation.Filename, row.ModuleDefinitionPath, ref)
+			require.Equal(t, attr.ModuleCodeLocation.Filename, row.ModuleCodeLocationFilename, ref)
 			require.Equal(t, attr.Version, row.ModuleVersion, ref)
 			if attr.Source != "" {
 				require.Equal(t, attr.Source, row.ModuleSource, ref)
@@ -290,8 +290,8 @@ func TestInventoryLinksTerraformFindings(t *testing.T) {
 		})
 		inv, fingerprints := scanLinks(t, terraformParams(root), terraformPublicACLRule)
 		require.Len(t, inv.Resources, 1)
-		require.Equal(t, "infra/main.tf", inv.Resources[0].File)
-		require.Equal(t, 1, inv.Resources[0].LineStart)
+		require.Equal(t, "infra/main.tf", inv.Resources[0].CodeLocationFilename)
+		require.Equal(t, 1, inv.Resources[0].CodeLocationLineStart)
 		require.Zero(t, inv.Stats.FindingsUnlinked)
 		require.Len(t, fingerprints, 1)
 		require.Equal(t, []string{"infra|aws_s3_bucket.example"}, linkedRefs(inv)[fingerprints[0]])
@@ -791,7 +791,7 @@ resource "aws_s3_bucket" "other" {
 	require.Contains(t, warnings, "sub/z_override.tf")
 	rows := make(map[string]string)
 	for _, row := range inv.Resources {
-		rows[row.ResourceRef] = row.File
+		rows[row.ResourceRef] = row.CodeLocationFilename
 	}
 	require.Equal(t, map[string]string{
 		".|aws_s3_bucket.base":     "main.tf",
@@ -803,9 +803,9 @@ resource "aws_s3_bucket" "other" {
 	const file = "sub/z_override.tf"
 	const ref = "sub|aws_s3_bucket.orphan"
 	require.Equal(t, inventory.Resource{
-		ResourceRef: ref, ResourcePath: "aws_s3_bucket.orphan", Platform: "terraform",
+		ResourceRef: ref, ResourceAddress: "aws_s3_bucket.orphan", Platform: "terraform", TerraformRootModule: "sub",
 		ResourceType: "aws_s3_bucket", ResourceName: "orphan", Provider: "aws",
-		File: file, LineStart: 1, LineEnd: 4, ColumnStart: 1, ColumnEnd: 2,
+		CodeLocationFilename: file, CodeLocationLineStart: 1, CodeLocationLineEnd: 4, CodeLocationColumnStart: 1, CodeLocationColumnEnd: 2,
 		Completeness: inventory.CompletenessComplete,
 	}, rowsByPath(inv)["aws_s3_bucket.orphan"])
 	links := linkedRefs(inv)
@@ -856,7 +856,7 @@ func TestTerraformOverrideWithAmbiguousBase(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"a.tf", "b.tf", "override.tf"}, files)
 	require.Len(t, inv.Resources, 1)
-	require.Equal(t, "a.tf", inv.Resources[0].File)
+	require.Equal(t, "a.tf", inv.Resources[0].CodeLocationFilename)
 	fingerprint := model.GetDatadogFingerprintHash(model.SCIInfo{}, "a.tf", "Terraform",
 		"aws_s3_bucket", "example", "test-public-acl", "", "")
 	require.Equal(t, []inventory.FindingLink{{FindingFingerprint: fingerprint, ResourceRef: ".|aws_s3_bucket.example"}}, inv.FindingLinks)
@@ -895,8 +895,8 @@ func TestTerraformHCLOverridesOfJSONBase(t *testing.T) {
 	params := terraformParams(root)
 	inv, fingerprints := scanLinks(t, params, rule)
 	require.Len(t, inv.Resources, 1)
-	require.Equal(t, "main.tf.json", inv.Resources[0].File)
-	require.Equal(t, 4, inv.Resources[0].LineStart)
+	require.Equal(t, "main.tf.json", inv.Resources[0].CodeLocationFilename)
+	require.Equal(t, 4, inv.Resources[0].CodeLocationLineStart)
 	require.Len(t, fingerprints, 1)
 	require.Equal(t, []string{".|aws_s3_bucket.example"}, linkedRefs(inv)[fingerprints[0]])
 	results := readSARIFRun(t, params).Results
@@ -950,7 +950,7 @@ func TestTerraformDataOverrideFinding(t *testing.T) {
 			params := terraformParams(root)
 			inv, fingerprints := scanLinks(t, params, rule)
 			require.Len(t, inv.Resources, 1)
-			require.Equal(t, "main.tf", inv.Resources[0].File)
+			require.Equal(t, "main.tf", inv.Resources[0].CodeLocationFilename)
 			require.Len(t, fingerprints, 1)
 			require.Equal(t, model.GetDatadogFingerprintHash(model.SCIInfo{}, tc.file, "Terraform",
 				"aws_iam_policy_document", "example", "test-iam-statement", "", ""), fingerprints[0])
@@ -986,7 +986,8 @@ variable "effective_acl" {}
 	inv, fingerprints := scanLinks(t, terraformParams(root), terraformPublicACLRule)
 	require.Len(t, inv.Resources, 1)
 	require.Len(t, fingerprints, 1)
-	require.Equal(t, "child/main.tf", inv.Resources[0].File)
+	require.Equal(t, "child/main.tf", inv.Resources[0].ModuleCodeLocationFilename)
+	require.Equal(t, "main.tf", inv.Resources[0].CodeLocationFilename, "the call site")
 	require.Equal(t, []string{".|module.child.aws_s3_bucket.example"}, linkedRefs(inv)[fingerprints[0]])
 
 	sarif := sarifResults(t, terraformParams(root), terraformPublicACLRule)
@@ -1043,7 +1044,7 @@ variable "base_name" {}
 	}, linkedRefs(inv)[fingerprint])
 	require.Len(t, inv.Resources, 2)
 	for _, row := range inv.Resources {
-		require.Equal(t, "child/main.tf", row.File)
+		require.Equal(t, "child/main.tf", row.ModuleCodeLocationFilename)
 	}
 
 	result := readSARIFRun(t, params).Results[0]
@@ -1081,7 +1082,7 @@ func TestInventoryModuleDefinitionPathWithOverride(t *testing.T) {
 	inv, fingerprints := scanLinks(t, params, bucketRule, terraformPublicACLRule)
 	require.Len(t, inv.Resources, 1)
 	require.Len(t, fingerprints, 2)
-	require.Equal(t, "child/main.tf", inv.Resources[0].ModuleDefinitionPath)
+	require.Equal(t, "child/main.tf", inv.Resources[0].ModuleCodeLocationFilename)
 	refs := linkedRefs(inv)
 	var filenames []string
 	for _, result := range readSARIFRun(t, params).Results {
@@ -1150,7 +1151,7 @@ func TestInventoryLinksDocumentFindings(t *testing.T) {
 			require.Equal(t, "kubernetes", r.Provider, "links do not require the rule's empty cloudProvider")
 		}
 		if r.ResourceRef == "cfn/stack.yaml|Queue" {
-			require.Equal(t, 7, r.LineEnd, "the last entry ends with its collection")
+			require.Equal(t, 7, r.CodeLocationLineEnd, "the last entry ends with its collection")
 		}
 	}
 	tagsByRule := make(map[string]interface{})
@@ -1302,10 +1303,10 @@ func TestInventoryDuplicateDocumentsGetTheirOwnRows(t *testing.T) {
 	require.Len(t, fingerprints, 3)
 	require.Len(t, inv.Resources, 2)
 	require.Equal(t, "k8s/dup.yaml|v1/ConfigMap//cm", inv.Resources[0].ResourceRef)
-	require.Equal(t, 1, inv.Resources[0].LineStart)
+	require.Equal(t, 1, inv.Resources[0].CodeLocationLineStart)
 	require.Equal(t, "k8s/dup.yaml|v1/ConfigMap//cm#2", inv.Resources[1].ResourceRef)
-	require.Equal(t, lineOf(t, dup, "---")+1, inv.Resources[1].LineStart)
-	require.Equal(t, "v1/ConfigMap//cm", inv.Resources[1].ResourcePath, "the path stays as the document names it")
+	require.Equal(t, lineOf(t, dup, "---")+1, inv.Resources[1].CodeLocationLineStart)
+	require.Equal(t, "v1/ConfigMap//cm", inv.Resources[1].ResourceAddress, "the path stays as the document names it")
 
 	refs := linkedRefs(inv)
 	var linked [][]string
@@ -1355,7 +1356,7 @@ func TestInventoryLinksTerraformJSONFindings(t *testing.T) {
 	// own object instead.
 	lines := make(map[string][2]int)
 	for _, r := range inv.Resources {
-		lines[r.ResourceRef] = [2]int{r.LineStart, r.LineEnd}
+		lines[r.ResourceRef] = [2]int{r.CodeLocationLineStart, r.CodeLocationLineEnd}
 	}
 	require.Equal(t, map[string][2]int{
 		"infra|aws_s3_bucket.logs":    {lineOf(t, tfjson, `"logs"`), lineOf(t, tfjson, `"bucket": "logs"`)},
@@ -1483,8 +1484,8 @@ Resources:
 			for _, id := range []string{"BucketBlue", "BucketGreen"} {
 				require.Contains(t, rows, id)
 				require.Equal(t, "AWS::S3::Bucket", rows[id].ResourceType)
-				require.Equal(t, 3, rows[id].LineStart)
-				require.Equal(t, tc.loopEnd, rows[id].LineEnd)
+				require.Equal(t, 3, rows[id].CodeLocationLineStart)
+				require.Equal(t, tc.loopEnd, rows[id].CodeLocationLineEnd)
 			}
 			require.Len(t, fingerprints, 2)
 			require.NotEqual(t, fingerprints[0], fingerprints[1])
@@ -1529,9 +1530,9 @@ Parameters:
 
 	require.Len(t, inv.Resources, 1)
 	row := inv.Resources[0]
-	require.Equal(t, "GreenWebBucket", row.ResourcePath)
-	require.Equal(t, 3, row.LineStart)
-	require.Equal(t, 10, row.LineEnd)
+	require.Equal(t, "GreenWebBucket", row.ResourceAddress)
+	require.Equal(t, 3, row.CodeLocationLineStart)
+	require.Equal(t, 10, row.CodeLocationLineEnd)
 	require.Len(t, fingerprints, 1)
 	require.Equal(t, []string{"stack.yaml|GreenWebBucket"}, linkedRefs(inv)[fingerprints[0]])
 	findings := readSARIFRun(t, params).Results
@@ -1825,7 +1826,7 @@ func TestInventoryCIUnicodeLocationsAndSuppressions(t *testing.T) {
 					continue
 				}
 				text := plain
-				if row.File == tc.path {
+				if row.CodeLocationFilename == tc.path {
 					text = source
 				}
 				marker := "unsafe:"
@@ -1833,8 +1834,8 @@ func TestInventoryCIUnicodeLocationsAndSuppressions(t *testing.T) {
 					marker = "job: unsafe"
 				}
 				start := strings.Count(text[:strings.Index(text, marker)], "\n") + 1
-				require.Equal(t, start, row.LineStart)
-				require.LessOrEqual(t, row.LineStart, row.LineEnd)
+				require.Equal(t, start, row.CodeLocationLineStart)
+				require.LessOrEqual(t, row.CodeLocationLineStart, row.CodeLocationLineEnd)
 			}
 			require.Len(t, inv.FindingLinks, 2)
 			refs := linkedRefs(inv)
