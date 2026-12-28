@@ -219,6 +219,26 @@ resource "aws_s3_bucket" "disabled_by_override" {
 		"the module's for_each is unknown, so its instance key is left out")
 }
 
+// A JSON file's module calls share one "module" key: each row is at the object of its own call.
+func TestInventoryTerraformJSONModuleCalls(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"main.tf.json": `{
+  "module": {
+    "a": {
+      "source": "./m"
+    },
+    "b": {
+      "source": "./m"
+    }
+  }
+}`,
+		"m/main.tf": inventoryModuleTF,
+	})
+	rows := rowsByPath(scanInventory(t, terraformParams(root)))
+	require.Equal(t, [2]int{3, 4}, [2]int{rows[`module.a.aws_s3_bucket.this`].CodeLocationLineStart, rows[`module.a.aws_s3_bucket.this`].CodeLocationLineEnd})
+	require.Equal(t, [2]int{6, 7}, [2]int{rows[`module.b.aws_s3_bucket.this`].CodeLocationLineStart, rows[`module.b.aws_s3_bucket.this`].CodeLocationLineEnd})
+}
+
 func TestInventoryTerraformRemoteModule(t *testing.T) {
 	root := t.TempDir()
 	_, manifestPath := writeRemoteModuleFixture(t, root)

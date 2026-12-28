@@ -9,6 +9,7 @@ package tfeval
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform"
@@ -49,15 +50,21 @@ func (e *Evaluator) resolveModuleCall(
 }
 
 func (c *moduleCall) site(scope *ModuleScope) CallSite {
+	start, end := c.block.TypeRange.Start, c.block.Range().End
+	if strings.HasSuffix(c.block.TypeRange.Filename, ".json") {
+		// Every call under one "module" key shares the key's range: the call
+		// is the object of its own label.
+		start, end = jsonBodyRange(c.block.Body, start, end)
+	}
 	return CallSite{
 		ModuleName:      c.label,
 		Source:          c.source,
 		Version:         c.version,
 		CalledFrom:      c.block.TypeRange.Filename,
-		CalledLine:      c.block.TypeRange.Start.Line,
-		CalledEndLine:   c.block.Range().End.Line,
-		CalledColumn:    c.block.TypeRange.Start.Column,
-		CalledEndColumn: c.block.Range().End.Column,
+		CalledLine:      start.Line,
+		CalledEndLine:   end.Line,
+		CalledColumn:    start.Column,
+		CalledEndColumn: end.Column,
 		Body:            c.block.Body,
 		Caller:          scope,
 	}
@@ -496,4 +503,25 @@ func (r *moduleCallResources[T]) finish(call int) {
 
 func (r *moduleCallResources[T]) values() []T {
 	return r.resources
+}
+
+// jsonBodyRange returns where the object of a JSON block starts, at its brace,
+// and where its last attribute or block ends, or the given range when the body
+// has no usable position.
+func jsonBodyRange(body *hclsyntax.Body, start, end hcl.Pos) (hcl.Pos, hcl.Pos) {
+	if body == nil || body.SrcRange.Start.Line < 1 {
+		return start, end
+	}
+	start, end = body.SrcRange.Start, body.SrcRange.Start
+	for _, attr := range body.Attributes {
+		if attr.SrcRange.End.Line > end.Line || (attr.SrcRange.End.Line == end.Line && attr.SrcRange.End.Column > end.Column) {
+			end = attr.SrcRange.End
+		}
+	}
+	for _, block := range body.Blocks {
+		if r := block.Range().End; r.Line > end.Line || (r.Line == end.Line && r.Column > end.Column) {
+			end = r
+		}
+	}
+	return start, end
 }
