@@ -113,7 +113,7 @@
       ],
       "properties": {
         "resource_ref": {
-          "description": "<root module>|<resource address> for Terraform, <file>|<resource address> otherwise. Unique in the inventory: rows that would share a reference, such as two documents of a file with the same name, get #2, #3... after the first in the list.",
+          "description": "<root module>|<resource address> for Terraform, <kustomize root>|<resource address> for a Kustomize object, <file>|<resource address> otherwise. Unique in the inventory: rows that would share a reference, such as two documents of a file with the same name, get #2, #3... after the first in the list.",
           "type": "string",
           "minLength": 1
         },
@@ -133,7 +133,7 @@
           "type": "string"
         },
         "code_location_filename": {
-          "description": "Where the resource is used, as findings report it. For a Terraform module resource, the call of the root module that reaches it; otherwise the resource's own declaration. Relative to the repository root.",
+          "description": "Where the resource is used, as findings report it. For a Terraform module resource, the call of the root module that reaches it; for a Kustomize object loaded through another kustomization, the entry of the root kustomization that loads it; otherwise the resource's own declaration. Relative to the repository root.",
           "type": "string",
           "minLength": 1
         },
@@ -162,6 +162,20 @@
         "module_code_location_column_start": { "$ref": "#/definitions/line" },
         "module_code_location_column_end": { "$ref": "#/definitions/line" },
         "completeness": { "enum": ["complete", "instance_unresolved"] },
+        "kustomize_root": {
+          "description": "The directory of the kustomization that rendered a Kustomize object, relative to the repository root. Set on every rendered object, and scopes resource_ref.",
+          "type": "string"
+        },
+        "kustomize_path": {
+          "description": "JSON encoding of the kustomization files from the render root's to the one that loaded the object's source. Set only for an object reported at a caller.",
+          "type": "string"
+        },
+        "kustomize_source_filename": {
+          "description": "Where a Kustomize object is written, a resource document or a generator entry, when code_location is the root kustomization entry that loads it.",
+          "type": "string"
+        },
+        "kustomize_source_line_start": { "$ref": "#/definitions/line" },
+        "kustomize_source_line_end": { "$ref": "#/definitions/line" },
         "helm_chart_path": {
           "description": "The directory of the chart that holds the template of a rendered Helm resource.",
           "type": "string"

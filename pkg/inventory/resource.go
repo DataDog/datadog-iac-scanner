@@ -29,6 +29,18 @@ func ProjectResource(o *model.ResourceOccurrence) Resource {
 		row.HelmChartName = o.Helm.ChartName
 		row.HelmChartVersion = o.Helm.ChartVersion
 	}
+	if k := o.Kustomize; k != nil {
+		row.KustomizeRoot = k.Root
+		if c := k.CallSite; c != nil {
+			row.KustomizeSourceFilename = o.File
+			if o.Source.Start.Line >= 1 {
+				row.KustomizeSourceLineStart, row.KustomizeSourceLineEnd = o.Source.Start.Line, o.Source.End.Line
+			}
+			row.kustomizeChain = k.Chain
+			row.CodeLocationFilename, row.CodeLocationLineStart, row.CodeLocationLineEnd = c.Filename, c.LineStart, c.LineEnd
+			row.CodeLocationColumnStart, row.CodeLocationColumnEnd = c.ColumnStart, c.ColumnEnd
+		}
+	}
 	if o.Terraform != nil {
 		row.TerraformRootModule = o.Terraform.Root
 		row.ResourceAddress = o.Terraform.Address

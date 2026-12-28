@@ -369,3 +369,55 @@ func TestBuildMakesReferencesUnique(t *testing.T) {
 		return again[2:]
 	}(), "building again keeps the references")
 }
+
+func TestKustomizeRowsAreAtTheirCallerAndScopedByRoot(t *testing.T) {
+	repo := t.TempDir()
+	abs := func(path string) string { return filepath.Join(repo, path) }
+	row := func(root, document string, site *model.SourceLocation, line int) (*model.ResourceOccurrence, Resource) {
+		o := &model.ResourceOccurrence{ResourcePath: "apps/v1/Deployment//web", Platform: platforms.Kubernetes,
+			ResourceType: "Deployment", ResourceName: "web", File: abs("base/deploy.yaml"), DocumentID: document,
+			Source: model.ResourceLocation{Start: model.ResourceLine{Line: line}, End: model.ResourceLine{Line: line + 5}},
+			Kustomize: &model.KustomizeResourceOccurrence{Root: abs(root), CallSite: site,
+				Chain: []string{abs(root + "/kustomization.yaml"), abs("base/kustomization.yaml")}}}
+		return o, ProjectResource(o)
+	}
+	site := func(line int) *model.SourceLocation {
+		return &model.SourceLocation{Filename: "dev/kustomization.yaml", LineStart: line, LineEnd: line, ColumnStart: 3, ColumnEnd: 9}
+	}
+	// One base object rendered by two overlays, each with its own entry.
+	dev, devRow := row("dev", "dev", site(4), 10)
+	prod, prodRow := row("prod", "prod", &model.SourceLocation{Filename: "prod/kustomization.yaml", LineStart: 7, LineEnd: 7}, 10)
+	c := NewCollector(repo)
+	c.AddResource(&devRow)
+	c.AddResource(&prodRow)
+	for _, o := range []*model.ResourceOccurrence{dev, prod} {
+		c.AddFinding(&Finding{Fingerprint: o.DocumentID, Occurrences: []*model.ResourceOccurrence{o}})
+	}
+	inv := c.Build(testMetadata())
+
+	require.Len(t, inv.Resources, 2)
+	d := inv.Resources[0]
+	require.Equal(t, "dev|apps/v1/Deployment//web", d.ResourceRef)
+	require.Equal(t, "prod|apps/v1/Deployment//web", inv.Resources[1].ResourceRef)
+	require.Equal(t, "dev", d.KustomizeRoot)
+	require.Equal(t, `["dev/kustomization.yaml","base/kustomization.yaml"]`, d.KustomizePath)
+	require.Equal(t, "dev/kustomization.yaml", d.CodeLocationFilename)
+	require.Equal(t, [4]int{4, 4, 3, 9}, [4]int{d.CodeLocationLineStart, d.CodeLocationLineEnd, d.CodeLocationColumnStart, d.CodeLocationColumnEnd})
+	require.Equal(t, "base/deploy.yaml", d.KustomizeSourceFilename)
+	require.Equal(t, [2]int{10, 15}, [2]int{d.KustomizeSourceLineStart, d.KustomizeSourceLineEnd})
+	require.Equal(t, []FindingLink{
+		{FindingFingerprint: "dev", ResourceRef: "dev|apps/v1/Deployment//web"},
+		{FindingFingerprint: "prod", ResourceRef: "prod|apps/v1/Deployment//web"},
+	}, inv.FindingLinks)
+	requireValid(t, inv)
+
+	// Written by the root itself, the object stays at its source, which the
+	// row does not repeat; unknown source lines are omitted, never zero.
+	_, ownRow := row("dev", "own", nil, 10)
+	require.Equal(t, abs("base/deploy.yaml"), ownRow.CodeLocationFilename)
+	require.Empty(t, ownRow.KustomizeSourceFilename)
+	_, unknown := row("dev", "unknown", site(4), 0)
+	require.Zero(t, unknown.KustomizeSourceLineStart)
+	require.Zero(t, unknown.KustomizeSourceLineEnd)
+	require.Equal(t, abs("base/deploy.yaml"), unknown.KustomizeSourceFilename)
+}

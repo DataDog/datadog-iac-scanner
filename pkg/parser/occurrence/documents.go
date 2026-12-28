@@ -211,12 +211,11 @@ func (e *documentEnumerator) kubernetesOccurrence(
 	case f.Kind == model.KindHELM:
 		row.Source = lineSource(helmDocumentStart(f), 0)
 		e.addHelmOrigin(&row, f)
+	case f.Kind == model.KindKUSTOMIZE:
+		e.kustomizeLocation(&row, f, object)
 	case object.node != nil && object.aligned:
 		row.Source = lineSource(object.span.start, object.span.end)
 		row.LegacySource = row.Source
-	case f.Kind == model.KindKUSTOMIZE:
-		// An unattributed rendered object, or one whose source document does not
-		// structurally align, must not borrow a neighboring source range.
 	default:
 		row.Source = lineSource(e.firstKeyLine(f), 0)
 	}
@@ -629,4 +628,100 @@ func writtenSpan(span lineRange, known bool) model.ResourceLocation {
 		return model.ResourceLocation{}
 	}
 	return lineSource(span.start, span.end)
+}
+
+// kustomizeLocation locates a rendered Kustomize object where it is written:
+// its source document, or the entry of the generator that makes it. An object
+// whose source is not known must not borrow a neighboring source range: it is
+// at the first line of its file as findings are, unless it is reported at a
+// caller, which then gives the row its location and leaves the lines of its
+// source unknown.
+func (e *documentEnumerator) kustomizeLocation(row *model.ResourceOccurrence, f *model.FileMetadata, object *kubernetesObject) {
+	a := f.Kustomize
+	var callSite *model.SourceLocation
+	var generator *model.KustomizeGenerator
+	if a != nil {
+		callSite, generator = a.CallSite, a.Generator
+		row.Kustomize = &model.KustomizeResourceOccurrence{Root: a.RenderRoot, Chain: a.Chain, CallSite: callSite}
+	}
+	switch {
+	case generator != nil:
+		if span, ok := e.generatorSpan(f, generator); ok {
+			row.Source = lineSource(span.start, span.end)
+		}
+	case object.node != nil && object.aligned:
+		row.Source = lineSource(object.span.start, object.span.end)
+		row.LegacySource = row.Source
+	case a != nil:
+		if span, ok := e.provenDocument(f, a); ok {
+			row.Source = lineSource(span.start, span.end)
+		}
+	}
+	if row.Source.Start.Line < 1 && callSite == nil {
+		row.Source = lineSource(1, 0)
+	}
+}
+
+// provenDocument returns the lines of the document of its source file an
+// object not mapped to a document comes from all the same: the one the render
+// proves, or the only one of a file that is not a kustomization. An object
+// renamed by a transformer is not mapped, yet nothing else in a file of one
+// document can have made it.
+func (e *documentEnumerator) provenDocument(f *model.FileMetadata, a *model.KustomizeAttribution) (lineRange, bool) {
+	file := e.yamlFile(f)
+	switch {
+	case a.ObjectDocument > 0 && a.ObjectDocument <= len(file.nodes):
+		return file.ranges[a.ObjectDocument-1], true
+	case a.ObjectDocument == 0 && len(file.nodes) == 1 && !isKustomizationFile(f.FilePath) &&
+		!strings.HasSuffix(scalarValue(file.nodes[0], "kind"), "List"):
+		return file.ranges[0], true
+	}
+	return lineRange{}, false
+}
+
+// isKustomizationFile reports whether path names a kustomization file, which
+// holds no object.
+func isKustomizationFile(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "kustomization.yaml", "kustomization.yml", "kustomization":
+		return true
+	}
+	return false
+}
+
+// generatorSpan returns the lines of the entry of a kustomization that makes
+// an object: the one at its recorded position, else the only one of its name.
+func (e *documentEnumerator) generatorSpan(f *model.FileMetadata, g *model.KustomizeGenerator) (lineRange, bool) {
+	section := map[string]string{
+		"ConfigMapGenerator": "configMapGenerator", "SecretGenerator": "secretGenerator", "HelmChart": "helmCharts",
+	}[g.Kind]
+	file := e.yamlFile(f)
+	if section == "" || len(file.nodes) != 1 {
+		return lineRange{}, false
+	}
+	root, bound := file.nodes[0], file.ranges[0].end
+	_, entries := mappingEntry(root, section)
+	if entries == nil || entries.Kind != yaml.SequenceNode {
+		return lineRange{}, false
+	}
+	// An entry the render could not tell, as one a merge or replace goes
+	// through, is the only one of its kind in its file when there is one.
+	named := func(item *yaml.Node) bool { return g.Name == "" || scalarValue(item, "name") == g.Name }
+	at := g.Entry - 1
+	if g.Name == "" || at < 0 || at >= len(entries.Content) || !named(entries.Content[at]) {
+		at = -1
+		for i, item := range entries.Content {
+			if named(item) {
+				if at >= 0 {
+					return lineRange{}, false
+				}
+				at = i
+			}
+		}
+	}
+	if at < 0 {
+		return lineRange{}, false
+	}
+	end := sectionEnd(childSpans(root, bound, file.lines), section, bound)
+	return itemSpans(entries, end, file.lines)[at], true
 }

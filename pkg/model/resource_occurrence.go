@@ -32,6 +32,9 @@ type ResourceOccurrence struct {
 
 	Helm      *HelmResourceOrigin
 	Terraform *TerraformResourceOccurrence
+	// Kustomize is set for an object rendered by Kustomize. File and Source
+	// then locate where the object is written.
+	Kustomize *KustomizeResourceOccurrence
 
 	// LegacySource is the written span available for legacy location-only
 	// results. A zero span means that only a structural path identifies
@@ -40,6 +43,17 @@ type ResourceOccurrence struct {
 	// Generated CloudFormation resources retain the collection's written
 	// line for legacy collection-level results.
 	LegacyCollectionLine int
+}
+
+// KustomizeResourceOccurrence is where a rendered Kustomize object comes from.
+type KustomizeResourceOccurrence struct {
+	// Root is the render root directory and Chain the kustomization files from
+	// the root's to the one that loaded the source; both are absolute.
+	Root  string
+	Chain []string
+	// CallSite is where findings on the object are reported when it is loaded
+	// through another kustomization (see KustomizeAttribution.CallSite).
+	CallSite *SourceLocation
 }
 
 type HelmResourceOrigin struct {

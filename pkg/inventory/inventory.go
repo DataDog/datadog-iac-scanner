@@ -128,8 +128,9 @@ type UnresolvedSource struct {
 // the reference.
 type Resource struct {
 	// ResourceRef identifies the resource within the repository:
-	// "<root module>|<resource address>" for Terraform, "<file>|<resource address>"
-	// for every other platform. Consumers derive their keys from it, so it is
+	// "<root module>|<resource address>" for Terraform, "<render root>|<resource
+	// address>" for a Kustomize object, "<file>|<resource address>" for every
+	// other resource. Consumers derive their keys from it, so it is
 	// unique: rows that would share one, such as two documents of a file with
 	// the same name, get "#2", "#3"... after the first in the list.
 	ResourceRef string `json:"resource_ref"`
@@ -154,8 +155,9 @@ type Resource struct {
 	Provider string `json:"provider,omitempty"`
 
 	// CodeLocation is where the resource is used, as findings report it: the
-	// call of the module that declares a Terraform module resource, otherwise
-	// the resource's own declaration. The filename is relative to the
+	// call of the module that declares a Terraform module resource, the entry
+	// of the root kustomization that loads a Kustomize object, otherwise the
+	// resource's own declaration. The filename is relative to the
 	// repository root, with slash separators.
 	CodeLocationFilename    string `json:"code_location_filename"`
 	CodeLocationLineStart   int    `json:"code_location_line_start"`
@@ -181,6 +183,22 @@ type Resource struct {
 	ModuleCodeLocationLineEnd     int    `json:"module_code_location_line_end,omitempty"`
 	ModuleCodeLocationColumnStart int    `json:"module_code_location_column_start,omitempty"`
 	ModuleCodeLocationColumnEnd   int    `json:"module_code_location_column_end,omitempty"`
+
+	// KustomizeRoot is the directory of the kustomization that rendered a
+	// Kustomize object, relative to the repository root.
+	KustomizeRoot string `json:"kustomize_root,omitempty"`
+	// KustomizePath is the JSON encoding of the kustomization files from the
+	// render root's to the one that loaded the object's source. It is set only
+	// for an object reported at a caller, like the source below.
+	KustomizePath string `json:"kustomize_path,omitempty"`
+	// KustomizeSource is where the object is written, a resource document or a
+	// generator entry, when that is not CodeLocation. The lines are omitted
+	// when they are not known.
+	KustomizeSourceFilename  string `json:"kustomize_source_filename,omitempty"`
+	KustomizeSourceLineStart int    `json:"kustomize_source_line_start,omitempty"`
+	KustomizeSourceLineEnd   int    `json:"kustomize_source_line_end,omitempty"`
+	// kustomizeChain is KustomizePath before its paths are named.
+	kustomizeChain []string
 
 	// DeclaredIn is the file declaring a module resource, as the scan reads it.
 	// The scan's path filters match it; it is not part of the document.
