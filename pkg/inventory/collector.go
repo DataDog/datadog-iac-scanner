@@ -8,6 +8,7 @@ package inventory
 
 import (
 	"cmp"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -83,10 +84,20 @@ func (c *Collector) finish(r *Resource) {
 	r.ModuleCodeLocationFilename = c.resourcePath(r.ModuleCodeLocationFilename)
 	r.HelmChartPath = c.resourcePath(r.HelmChartPath)
 	r.TerraformRootModule = c.resourcePath(r.TerraformRootModule)
-	scope := r.CodeLocationFilename
-	if r.TerraformRootModule != "" {
-		scope = r.TerraformRootModule
+	r.KustomizeRoot = c.resourcePath(r.KustomizeRoot)
+	r.KustomizeSourceFilename = c.resourcePath(r.KustomizeSourceFilename)
+	if len(r.kustomizeChain) > 0 {
+		chain := make([]string, len(r.kustomizeChain))
+		for i, path := range r.kustomizeChain {
+			chain[i] = c.resourcePath(path)
+		}
+		// Strings cannot fail to encode.
+		encoded, _ := json.Marshal(chain)
+		r.KustomizePath = string(encoded)
+		r.kustomizeChain = nil
 	}
+	// The scope of a reference: where the resource's address is unique.
+	scope := cmp.Or(r.TerraformRootModule, r.KustomizeRoot, r.CodeLocationFilename)
 	if r.ResourceRef == "" {
 		r.ResourceRef = scope + "|" + r.ResourceAddress
 	}
@@ -320,6 +331,9 @@ func compareResources(a, b *Resource) int {
 		strings.Compare(a.HelmChartPath, b.HelmChartPath),
 		strings.Compare(a.HelmChartName, b.HelmChartName),
 		strings.Compare(a.HelmChartVersion, b.HelmChartVersion),
+		strings.Compare(a.KustomizeRoot, b.KustomizeRoot),
+		strings.Compare(a.KustomizeSourceFilename, b.KustomizeSourceFilename),
+		cmp.Compare(a.KustomizeSourceLineStart, b.KustomizeSourceLineStart),
 		compareRowOccurrences(a.occurrence, b.occurrence),
 	)
 }

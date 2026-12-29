@@ -2230,7 +2230,11 @@ func Test_E2EKustomize(t *testing.T) {
 			if r.ResourceType == "Secret" {
 				generatedSecret = true
 			}
-			if r.CodeLocationFilename == "base/deployment.yaml" {
+			require.NotEmpty(t, r.KustomizeRoot)
+			require.Equal(t, r.KustomizeRoot+"|"+r.ResourceAddress, r.ResourceRef, "a reference is scoped by its render root")
+			require.GreaterOrEqual(t, r.CodeLocationLineStart, 1)
+			if r.KustomizeSourceFilename == "base/deployment.yaml" {
+				require.Equal(t, r.KustomizeRoot+"/kustomization.yaml", r.CodeLocationFilename, "reported at the root's entry")
 				fromBase++
 			}
 		}

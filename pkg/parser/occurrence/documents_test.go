@@ -382,10 +382,74 @@ metadata:
 				Document: object("rendered")}
 			got := collectDocumentResources(model.FileMetadatas{file})
 			require.Len(t, got, 1)
-			require.Equal(t, model.ResourceLocation{}, got[0].Source,
-				"unknown or structurally unaligned source must not borrow another document's range")
+			require.Equal(t, model.ResourceLocation{Start: model.ResourceLine{Line: 1}}, got[0].Source,
+				"unknown or structurally unaligned source must not borrow another document's range: "+
+					"it is at the first line of its file, as findings are")
 		})
 	}
+}
+
+func TestKustomizeGeneratedObjectsAreAtTheirGeneratorEntry(t *testing.T) {
+	kustomization := `resources:
+- base
+configMapGenerator:
+- name: first
+  literals:
+  - a=1
+- name: second
+  literals:
+  - b=2
+secretGenerator:
+- name: second
+`
+	configMap := model.Document{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]interface{}{"name": "second-hash"}}
+	row := func(generator *model.KustomizeGenerator, callSite *model.SourceLocation) *model.ResourceOccurrence {
+		file := &model.FileMetadata{ID: "generated", FilePath: "kustomization.yaml", OriginalData: kustomization,
+			Kind: model.KindKUSTOMIZE, SourceDocumentIndex: -1, Platform: platforms.Kubernetes, Document: configMap,
+			Kustomize: &model.KustomizeAttribution{RenderRoot: "/repo", Generator: generator, CallSite: callSite}}
+		rows := collectDocumentResources(model.FileMetadatas{file})
+		require.Len(t, rows, 1)
+		return &rows[0]
+	}
+	caller := &model.SourceLocation{Filename: "kustomization.yaml", LineStart: 2, LineEnd: 2}
+	lines := func(o *model.ResourceOccurrence) [2]int { return [2]int{o.Source.Start.Line, o.Source.End.Line} }
+
+	// The entry at the recorded position, which is not the first of its name.
+	got := row(&model.KustomizeGenerator{Kind: "ConfigMapGenerator", Name: "second", Entry: 2}, caller)
+	require.Equal(t, [2]int{7, 9}, lines(got))
+	require.Equal(t, caller, got.Kustomize.CallSite)
+	// A position that names another entry is not trusted: the name decides.
+	require.Equal(t, [2]int{7, 9}, lines(row(&model.KustomizeGenerator{Kind: "ConfigMapGenerator", Name: "second", Entry: 1}, caller)))
+
+	// No entry is proven: the lines are unknown behind a caller, and the first
+	// line of the file where findings put the object otherwise.
+	cleared := &model.KustomizeGenerator{Kind: "ConfigMapGenerator"}
+	require.Equal(t, [2]int{}, lines(row(cleared, caller)))
+	require.Equal(t, [2]int{1, 0}, lines(row(cleared, nil)))
+	// Unless the file holds a single entry of the kind, which then is the one.
+	require.Equal(t, [2]int{11, 11}, lines(row(&model.KustomizeGenerator{Kind: "SecretGenerator"}, caller)))
+}
+
+func TestKustomizeRenamedObjectIsAtTheOnlyDocumentOfItsFile(t *testing.T) {
+	file := func(path, original string, a model.KustomizeAttribution) *model.ResourceOccurrence {
+		f := &model.FileMetadata{ID: "renamed", FilePath: path, OriginalData: original, Kind: model.KindKUSTOMIZE,
+			SourceDocumentIndex: -1, Platform: platforms.Kubernetes, Kustomize: &a,
+			Document: model.Document{"apiVersion": "batch/v1", "kind": "Job",
+				"metadata": map[string]interface{}{"name": "init-hash"}}}
+		rows := collectDocumentResources(model.FileMetadatas{f})
+		require.Len(t, rows, 1)
+		return &rows[0]
+	}
+	caller := &model.SourceLocation{Filename: "kustomization.yaml", LineStart: 2, LineEnd: 2}
+	job := "# comment\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: init\n"
+	only := file("job.yaml", job, model.KustomizeAttribution{CallSite: caller})
+	require.Equal(t, [2]int{2, 5}, [2]int{only.Source.Start.Line, only.Source.End.Line})
+	// Several documents tell nothing, unless the render proves one.
+	two := job + "---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n"
+	require.Zero(t, file("jobs.yaml", two, model.KustomizeAttribution{CallSite: caller}).Source.Start.Line)
+	require.Equal(t, 7, file("jobs.yaml", two, model.KustomizeAttribution{CallSite: caller, ObjectDocument: 2}).Source.Start.Line)
+	// A kustomization holds no object.
+	require.Zero(t, file("kustomization.yaml", "resources: [a]\n", model.KustomizeAttribution{CallSite: caller}).Source.Start.Line)
 }
 
 func TestCommentStart(t *testing.T) {
