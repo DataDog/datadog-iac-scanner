@@ -93,22 +93,18 @@ metadata:
 }
 
 func TestSplitChartPath(t *testing.T) {
-	dir, rel, ok := splitChartPath("/repo/charts/api/templates/deployment.yaml")
-	require.True(t, ok)
-	require.Equal(t, "/repo/charts/api", dir)
-	require.Equal(t, "templates/deployment.yaml", rel)
-
-	dir, rel, ok = splitChartPath("/repo/charts/api/charts/redis/templates/sts.yaml")
-	require.True(t, ok)
-	require.Equal(t, "/repo/charts/api/charts/redis", dir, "a subchart's template belongs to the subchart")
-	require.Equal(t, "templates/sts.yaml", rel)
-
-	dir, rel, ok = splitChartPath("/repo/charts/api/crds/crd.yaml")
-	require.True(t, ok)
-	require.Equal(t, "/repo/charts/api", dir)
-	require.Equal(t, "crds/crd.yaml", rel)
-
-	_, _, ok = splitChartPath("/repo/k8s/web.yaml")
+	for path, want := range map[string]string{
+		"/repo/charts/api/templates/deployment.yaml":     "/repo/charts/api",
+		"/repo/charts/api/charts/redis/templates/s.yaml": "/repo/charts/api/charts/redis", // a subchart's template belongs to the subchart
+		"/repo/charts/api/crds/crd.yaml":                 "/repo/charts/api",
+		"templates/deployment.yaml":                      ".", // a chart at the root of relative paths
+		"crds/crd.yaml":                                  ".",
+	} {
+		dir, ok := splitChartPath(path)
+		require.True(t, ok, path)
+		require.Equal(t, want, dir, path)
+	}
+	_, ok := splitChartPath("/repo/k8s/web.yaml")
 	require.False(t, ok)
 }
 

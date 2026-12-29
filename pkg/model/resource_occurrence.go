@@ -43,7 +43,7 @@ type ResourceOccurrence struct {
 }
 
 type HelmResourceOrigin struct {
-	ChartPath, ChartName, ChartVersion, Template string
+	ChartPath, ChartName, ChartVersion string
 }
 
 type TerraformResourceOccurrence struct {

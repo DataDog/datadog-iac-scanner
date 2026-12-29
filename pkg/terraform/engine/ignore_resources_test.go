@@ -235,10 +235,11 @@ func inventoryRows(t *testing.T, sink *collectingSink, root string) []string {
 	rows := make([]string, 0, len(sink.rows))
 	for i := range sink.rows {
 		row := sink.rows[i]
-		row.File = relativeTo(t, root, row.File)
+		row.CodeLocationFilename = relativeTo(t, root, row.CodeLocationFilename)
+		row.TerraformRootModule = relativeTo(t, root, row.TerraformRootModule)
 		encoded, err := json.Marshal(&row)
 		require.NoError(t, err)
-		rows = append(rows, string(encoded)+" "+relativeTo(t, root, row.RootModule))
+		rows = append(rows, string(encoded))
 	}
 	sort.Strings(rows)
 	return rows

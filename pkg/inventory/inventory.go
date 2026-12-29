@@ -123,24 +123,25 @@ type UnresolvedSource struct {
 
 // Resource is one inventory row.
 //
-// A producer may give File, CallSiteFile, OriginChartPath and RootModule as
-// absolute paths and leave ResourceRef empty: the collector makes the paths
-// relative and builds the reference.
+// A producer may give the filenames and the chart path as absolute paths and
+// leave ResourceRef empty: the collector makes the paths relative and builds
+// the reference.
 type Resource struct {
 	// ResourceRef identifies the resource within the repository:
-	// "<root module>|<resource path>" for Terraform, "<file>|<resource path>"
+	// "<root module>|<resource address>" for Terraform, "<file>|<resource address>"
 	// for every other platform. Consumers derive their keys from it, so it is
 	// unique: rows that would share one, such as two documents of a file with
 	// the same name, get "#2", "#3"... after the first in the list.
 	ResourceRef string `json:"resource_ref"`
-	// RootModule is the root module directory of a Terraform resource. It is
-	// part of the reference, not of the document.
-	RootModule string `json:"-"`
 	// occurrence ties this row to the findings that affect it.
 	occurrence *model.ResourceOccurrence
 
-	ResourcePath string `json:"resource_path"`
-	Platform     string `json:"platform"`
+	// ResourceAddress is the resource's address in its scope, in the syntax of
+	// its platform: "aws_s3_bucket.logs[0]" for Terraform,
+	// "apps/v1/Deployment/<namespace>/<name>" for Kubernetes, the logical ID
+	// for CloudFormation, "services.web" for Docker Compose.
+	ResourceAddress string `json:"resource_address"`
+	Platform        string `json:"platform"`
 	// ResourceType uses the rules' vocabulary, including canonical Ansible
 	// module names.
 	ResourceType string `json:"resource_type"`
@@ -152,34 +153,48 @@ type Resource struct {
 	// Finding links use occurrence identity and fingerprints, not provider equality.
 	Provider string `json:"provider,omitempty"`
 
-	// File is relative to the repository root, with slash separators.
-	File        string `json:"file"`
-	LineStart   int    `json:"line_start"`
-	LineEnd     int    `json:"line_end,omitempty"`
-	ColumnStart int    `json:"column_start,omitempty"`
-	ColumnEnd   int    `json:"column_end,omitempty"`
+	// CodeLocation is where the resource is used, as findings report it: the
+	// call of the module that declares a Terraform module resource, otherwise
+	// the resource's own declaration. The filename is relative to the
+	// repository root, with slash separators.
+	CodeLocationFilename    string `json:"code_location_filename"`
+	CodeLocationLineStart   int    `json:"code_location_line_start"`
+	CodeLocationLineEnd     int    `json:"code_location_line_end,omitempty"`
+	CodeLocationColumnStart int    `json:"code_location_column_start,omitempty"`
+	CodeLocationColumnEnd   int    `json:"code_location_column_end,omitempty"`
 
-	ModuleCall           string `json:"module_call,omitempty"`
+	// TerraformRootModule is the directory of the root module a Terraform
+	// resource belongs to, relative to the repository root.
+	TerraformRootModule string `json:"terraform_root_module,omitempty"`
+
 	ModuleSource         string `json:"module_source,omitempty"`
 	ModuleSourceType     string `json:"module_source_type,omitempty"`
 	ModuleVersion        string `json:"module_version,omitempty"`
 	ModuleDependencyType string `json:"module_dependency_type,omitempty"`
-	CallSiteFile         string `json:"call_site_file,omitempty"`
-	CallSiteLineStart    int    `json:"call_site_line_start,omitempty"`
-	CallSiteLineEnd      int    `json:"call_site_line_end,omitempty"`
 	// ModulePath is the JSON encoding of the module call hops, for display.
 	ModulePath string `json:"module_path,omitempty"`
-	// ModuleDefinitionPath is the Terraform declaration filename in SARIF
-	// path coordinates. A finding can point to an override of the declaration.
-	ModuleDefinitionPath string `json:"module_definition_path,omitempty"`
+	// ModuleCodeLocation is where the resource is declared inside its module,
+	// as findings report it: a fetched module's filename is relative to its
+	// package. It is empty for a resource outside any module.
+	ModuleCodeLocationFilename    string `json:"module_code_location_filename,omitempty"`
+	ModuleCodeLocationLineStart   int    `json:"module_code_location_line_start,omitempty"`
+	ModuleCodeLocationLineEnd     int    `json:"module_code_location_line_end,omitempty"`
+	ModuleCodeLocationColumnStart int    `json:"module_code_location_column_start,omitempty"`
+	ModuleCodeLocationColumnEnd   int    `json:"module_code_location_column_end,omitempty"`
+
+	// DeclaredIn is the file declaring a module resource, as the scan reads it.
+	// The scan's path filters match it; it is not part of the document.
+	DeclaredIn string `json:"-"`
 
 	Completeness string `json:"completeness"`
 
-	OriginGenerator    string `json:"origin_generator,omitempty"`
-	OriginChartPath    string `json:"origin_chart_path,omitempty"`
-	OriginChartName    string `json:"origin_chart_name,omitempty"`
-	OriginChartVersion string `json:"origin_chart_version,omitempty"`
-	OriginTemplate     string `json:"origin_template,omitempty"`
+	// HelmChartPath is the directory of the chart that holds the template of
+	// a rendered Helm resource; HelmChartName and HelmChartVersion come from
+	// its Chart.yaml. The version is empty for a chart without one, and for a
+	// dependency packaged as an archive.
+	HelmChartPath    string `json:"helm_chart_path,omitempty"`
+	HelmChartName    string `json:"helm_chart_name,omitempty"`
+	HelmChartVersion string `json:"helm_chart_version,omitempty"`
 }
 
 // FindingLink maps a finding, by its SARIF DATADOG_FINGERPRINT, to a resource.

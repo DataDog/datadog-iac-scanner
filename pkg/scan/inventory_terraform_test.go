@@ -117,7 +117,7 @@ func terraformParams(root string) *Parameters {
 func rowsByPath(inv *inventory.Inventory) map[string]inventory.Resource {
 	rows := make(map[string]inventory.Resource, len(inv.Resources))
 	for _, r := range inv.Resources {
-		rows[r.ResourcePath] = r
+		rows[r.ResourceAddress] = r
 	}
 	return rows
 }
@@ -167,18 +167,19 @@ resource "aws_s3_bucket" "disabled_by_override" {
 
 	web := rows["aws_instance.web[0]"]
 	require.Equal(t, inventory.Resource{
-		ResourceRef:  "infra|aws_instance.web[0]",
-		ResourcePath: "aws_instance.web[0]",
-		Platform:     "terraform",
-		ResourceType: "aws_instance",
-		ResourceName: "web",
-		Provider:     "aws",
-		File:         "infra/main.tf",
-		LineStart:    lineOf(t, inventoryRootTF, `resource "aws_instance" "web"`),
-		LineEnd:      lineOf(t, inventoryRootTF, `instance_type`) + 1,
-		ColumnStart:  1,
-		ColumnEnd:    2,
-		Completeness: inventory.CompletenessComplete,
+		ResourceRef:             "infra|aws_instance.web[0]",
+		ResourceAddress:         "aws_instance.web[0]",
+		Platform:                "terraform",
+		ResourceType:            "aws_instance",
+		ResourceName:            "web",
+		Provider:                "aws",
+		TerraformRootModule:     "infra",
+		CodeLocationFilename:    "infra/main.tf",
+		CodeLocationLineStart:   lineOf(t, inventoryRootTF, `resource "aws_instance" "web"`),
+		CodeLocationLineEnd:     lineOf(t, inventoryRootTF, `instance_type`) + 1,
+		CodeLocationColumnStart: 1,
+		CodeLocationColumnEnd:   2,
+		Completeness:            inventory.CompletenessComplete,
 	}, web)
 
 	data := rows["data.aws_ami.ubuntu"]
@@ -193,21 +194,20 @@ resource "aws_s3_bucket" "disabled_by_override" {
 
 	extra := rows["aws_s3_bucket.extra"]
 	require.Equal(t, inventory.CompletenessInstanceUnresolved, extra.Completeness)
-	require.Equal(t, "infra/main.tf", extra.File, "the block as written, not the override")
+	require.Equal(t, "infra/main.tf", extra.CodeLocationFilename, "the block as written, not the override")
 
 	prod := rows[`module.logging["prod"].aws_s3_bucket.this`]
 	require.Equal(t, `infra|module.logging["prod"].aws_s3_bucket.this`, prod.ResourceRef)
-	require.Equal(t, "infra/modules/logging/main.tf", prod.File)
-	require.Equal(t, "infra/modules/logging/main.tf", prod.ModuleDefinitionPath)
-	require.Equal(t, lineOf(t, inventoryModuleTF, `resource "aws_s3_bucket" "this"`), prod.LineStart)
-	require.Equal(t, `module.logging["prod"]`, prod.ModuleCall)
+	require.Equal(t, "infra", prod.TerraformRootModule)
+	require.Equal(t, "infra/main.tf", prod.CodeLocationFilename, "a module resource is at its call site")
+	require.Equal(t, lineOf(t, inventoryRootTF, `module "logging"`), prod.CodeLocationLineStart)
+	require.Equal(t, lineOf(t, inventoryRootTF, `module "dyn"`)-2, prod.CodeLocationLineEnd)
+	require.Equal(t, "infra/modules/logging/main.tf", prod.ModuleCodeLocationFilename)
+	require.Equal(t, lineOf(t, inventoryModuleTF, `resource "aws_s3_bucket" "this"`), prod.ModuleCodeLocationLineStart)
 	require.Equal(t, "infra/modules/logging", prod.ModuleSource)
 	require.Equal(t, "local", prod.ModuleSourceType)
 	require.Equal(t, "direct", prod.ModuleDependencyType)
 	require.Empty(t, prod.ModuleVersion)
-	require.Equal(t, "infra/main.tf", prod.CallSiteFile)
-	require.Equal(t, lineOf(t, inventoryRootTF, `module "logging"`), prod.CallSiteLineStart)
-	require.Equal(t, lineOf(t, inventoryRootTF, `module "dyn"`)-2, prod.CallSiteLineEnd)
 	require.Equal(t, inventory.CompletenessComplete, prod.Completeness)
 	var hops []model.ModulePathHop
 	require.NoError(t, json.Unmarshal([]byte(prod.ModulePath), &hops))
@@ -215,9 +215,28 @@ resource "aws_s3_bucket" "disabled_by_override" {
 	require.Equal(t, "logging", hops[0].Name)
 
 	dyn := rows["module.dyn.aws_s3_bucket.this"]
-	require.Equal(t, "module.dyn", dyn.ModuleCall)
 	require.Equal(t, inventory.CompletenessInstanceUnresolved, dyn.Completeness,
 		"the module's for_each is unknown, so its instance key is left out")
+}
+
+// A JSON file's module calls share one "module" key: each row is at the object of its own call.
+func TestInventoryTerraformJSONModuleCalls(t *testing.T) {
+	root := writeRepo(t, map[string]string{
+		"main.tf.json": `{
+  "module": {
+    "a": {
+      "source": "./m"
+    },
+    "b": {
+      "source": "./m"
+    }
+  }
+}`,
+		"m/main.tf": inventoryModuleTF,
+	})
+	rows := rowsByPath(scanInventory(t, terraformParams(root)))
+	require.Equal(t, [2]int{3, 4}, [2]int{rows[`module.a.aws_s3_bucket.this`].CodeLocationLineStart, rows[`module.a.aws_s3_bucket.this`].CodeLocationLineEnd})
+	require.Equal(t, [2]int{6, 7}, [2]int{rows[`module.b.aws_s3_bucket.this`].CodeLocationLineStart, rows[`module.b.aws_s3_bucket.this`].CodeLocationLineEnd})
 }
 
 func TestInventoryTerraformRemoteModule(t *testing.T) {
@@ -232,14 +251,11 @@ func TestInventoryTerraformRemoteModule(t *testing.T) {
 	vpc, ok := rows["module.vpc.aws_vpc.this"]
 	require.True(t, ok, "rows: %v", rows)
 	require.Equal(t, ".|module.vpc.aws_vpc.this", vpc.ResourceRef, "the repository root is the root module")
-	require.Equal(t, "registry.terraform.io/terraform-aws-modules/vpc/aws@5.0.0/main.tf", vpc.File,
-		"a fetched module's file is named after where it came from, as in the reports")
-	require.Equal(t, "main.tf", vpc.ModuleDefinitionPath)
-	require.Equal(t, "module.vpc", vpc.ModuleCall)
+	require.Equal(t, "main.tf", vpc.ModuleCodeLocationFilename, "relative to its package")
 	require.Equal(t, "registry", vpc.ModuleSourceType)
 	require.Equal(t, "5.0.0", vpc.ModuleVersion)
 	require.Contains(t, vpc.ModuleSource, "terraform-aws-modules/vpc/aws")
-	require.Equal(t, "main.tf", vpc.CallSiteFile)
+	require.Equal(t, "main.tf", vpc.CodeLocationFilename, "the call site")
 
 	for _, f := range inv.Files {
 		require.NotContains(t, f.Path, "downloaded-vpc", "a fetched module is not a file of the repository")
@@ -396,9 +412,9 @@ resource "aws_s3_bucket" "nested" {}
 	requireModuleDefinitionParity(t, inv, params)
 
 	rows := rowsByPath(inv)
-	require.Equal(t, "main.tf", rows["module.example.aws_s3_bucket.root"].ModuleDefinitionPath)
+	require.Equal(t, "main.tf", rows["module.example.aws_s3_bucket.root"].ModuleCodeLocationFilename)
 	nested := rows["module.example.module.nested.aws_s3_bucket.nested"]
-	require.Equal(t, "nested/main.tf", nested.ModuleDefinitionPath)
+	require.Equal(t, "nested/main.tf", nested.ModuleCodeLocationFilename)
 	require.Equal(t, "git", nested.ModuleSourceType)
 	require.Equal(t, "v1.2.3", nested.ModuleVersion)
 }
@@ -473,7 +489,7 @@ resource "aws_sns_topic" "shared" {}
 				_, address, ok := strings.Cut(matching[0], "|")
 				require.True(t, ok)
 				attr := decodeSARIFModule(t, finding.ResultProperties["module"])
-				require.Equal(t, attr.ModuleCodeLocation.Filename, rows[address].ModuleDefinitionPath, address)
+				require.Equal(t, attr.ModuleCodeLocation.Filename, rows[address].ModuleCodeLocationFilename, address)
 			}
 			require.ElementsMatch(t, [][]string{
 				{".|module.example.aws_s3_bucket.entry"},
@@ -481,14 +497,14 @@ resource "aws_sns_topic" "shared" {}
 				{".|module.example.module.shared.aws_sns_topic.shared"},
 			}, linked)
 			entry := rows["module.example.aws_s3_bucket.entry"]
-			require.Equal(t, "main.tf", entry.ModuleDefinitionPath)
+			require.Equal(t, "main.tf", entry.ModuleCodeLocationFilename)
 			require.Equal(t, registryVersion, entry.ModuleVersion)
 			for _, address := range []string{
 				"module.example.module.shared.aws_s3_bucket.shared",
 				"module.example.module.shared.aws_sns_topic.shared",
 			} {
 				sibling := rows[address]
-				require.Equal(t, tc.siblingDefinition, sibling.ModuleDefinitionPath, address)
+				require.Equal(t, tc.siblingDefinition, sibling.ModuleCodeLocationFilename, address)
 				require.Equal(t, tc.source, sibling.ModuleSource, address)
 				require.Equal(t, tc.sourceType, sibling.ModuleSourceType, address)
 				require.Equal(t, tc.version, sibling.ModuleVersion, address)

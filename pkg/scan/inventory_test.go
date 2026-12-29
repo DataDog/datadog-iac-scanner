@@ -269,9 +269,9 @@ metadata:
 	} {
 		row, ok := rows["v1/Pod//"+want.name]
 		require.True(t, ok, "missing rendered Pod %q: %v", want.name, rows)
-		require.Equal(t, "k8s/pods.yaml", row.File)
-		require.Equal(t, want.start, row.LineStart, want.name)
-		require.Equal(t, want.end, row.LineEnd, want.name)
+		require.Equal(t, "k8s/pods.yaml", row.CodeLocationFilename)
+		require.Equal(t, want.start, row.CodeLocationLineStart, want.name)
+		require.Equal(t, want.end, row.CodeLocationLineEnd, want.name)
 	}
 
 	data, err := os.ReadFile(params.InventoryPath)

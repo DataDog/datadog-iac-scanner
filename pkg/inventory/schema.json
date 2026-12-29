@@ -103,21 +103,25 @@
       "additionalProperties": false,
       "required": [
         "resource_ref",
-        "resource_path",
+        "resource_address",
         "platform",
         "resource_type",
         "resource_name",
-        "file",
-        "line_start",
+        "code_location_filename",
+        "code_location_line_start",
         "completeness"
       ],
       "properties": {
         "resource_ref": {
-          "description": "<root module>|<resource path> for Terraform, <file>|<resource path> otherwise. Unique in the inventory: rows that would share a reference, such as two documents of a file with the same name, get #2, #3... after the first in the list.",
+          "description": "<root module>|<resource address> for Terraform, <file>|<resource address> otherwise. Unique in the inventory: rows that would share a reference, such as two documents of a file with the same name, get #2, #3... after the first in the list.",
           "type": "string",
           "minLength": 1
         },
-        "resource_path": { "type": "string", "minLength": 1 },
+        "resource_address": {
+          "description": "The resource's address in its scope, in the syntax of its platform: aws_s3_bucket.logs[0] for Terraform, apps/v1/Deployment/<namespace>/<name> for Kubernetes, the logical ID for CloudFormation, services.web for Docker Compose.",
+          "type": "string",
+          "minLength": 1
+        },
         "platform": { "type": "string", "minLength": 1 },
         "resource_type": {
           "description": "The resource type in the rules' vocabulary. Ansible uses the canonical module name from the rules library, or the last segment of the module as written if no match is available. GitHub Actions jobs use github_job and Dockerfiles use dockerfile_container. Finding associations are recorded in finding_links.",
@@ -128,33 +132,45 @@
           "description": "The inventory provider, omitted when unknown or inapplicable. Terraform uses the type prefix, mapping awscc to aws, azurerm, azuread and azapi to azure, and google and google-beta to gcp; other prefixes, including kubectl and helm, are kept as written. CloudFormation uses aws. Kubernetes manifests, including rendered Helm and Kustomize resources and list members, use kubernetes even though native Kubernetes rules have an empty cloudProvider. Finding links use occurrence identity, resource references and fingerprints, not provider equality. CI/CD uses github, gitlab or azure_pipelines. Ansible derives aws, azure or gcp from the namespaces of the canonical module's library variants, or from the written namespace if no library match is available.",
           "type": "string"
         },
-        "file": { "type": "string", "minLength": 1 },
-        "line_start": { "$ref": "#/definitions/line" },
-        "line_end": { "$ref": "#/definitions/line" },
-        "column_start": { "$ref": "#/definitions/line" },
-        "column_end": { "$ref": "#/definitions/line" },
-        "module_call": { "type": "string" },
+        "code_location_filename": {
+          "description": "Where the resource is used, as findings report it. For a Terraform module resource, the call of the root module that reaches it; otherwise the resource's own declaration. Relative to the repository root.",
+          "type": "string",
+          "minLength": 1
+        },
+        "code_location_line_start": { "$ref": "#/definitions/line" },
+        "code_location_line_end": { "$ref": "#/definitions/line" },
+        "code_location_column_start": { "$ref": "#/definitions/line" },
+        "code_location_column_end": { "$ref": "#/definitions/line" },
+        "terraform_root_module": {
+          "description": "The directory of the root module a Terraform resource belongs to, relative to the repository root.",
+          "type": "string"
+        },
         "module_source": { "type": "string" },
         "module_source_type": { "type": "string" },
         "module_version": { "type": "string" },
         "module_dependency_type": { "type": "string" },
-        "call_site_file": { "type": "string" },
-        "call_site_line_start": { "$ref": "#/definitions/line" },
-        "call_site_line_end": { "$ref": "#/definitions/line" },
         "module_path": {
           "description": "JSON encoding of the module call hops, for display.",
           "type": "string"
         },
-        "module_definition_path": {
-          "description": "Terraform resource declaration filename in SARIF path coordinates. Package-relative for fetched modules and repository-relative for local modules. A finding may point to an override file.",
+        "module_code_location_filename": {
+          "description": "Where a Terraform module resource is declared inside its module, as findings report it: relative to the repository for a local module and to its package for a fetched one.",
           "type": "string"
         },
+        "module_code_location_line_start": { "$ref": "#/definitions/line" },
+        "module_code_location_line_end": { "$ref": "#/definitions/line" },
+        "module_code_location_column_start": { "$ref": "#/definitions/line" },
+        "module_code_location_column_end": { "$ref": "#/definitions/line" },
         "completeness": { "enum": ["complete", "instance_unresolved"] },
-        "origin_generator": { "type": "string" },
-        "origin_chart_path": { "type": "string" },
-        "origin_chart_name": { "type": "string" },
-        "origin_chart_version": { "type": "string" },
-        "origin_template": { "type": "string" }
+        "helm_chart_path": {
+          "description": "The directory of the chart that holds the template of a rendered Helm resource.",
+          "type": "string"
+        },
+        "helm_chart_name": { "type": "string" },
+        "helm_chart_version": {
+          "description": "Empty for a chart without a version, and for a dependency packaged as an archive.",
+          "type": "string"
+        }
       }
     },
     "finding_link": {

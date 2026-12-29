@@ -147,7 +147,7 @@ func TestInventoryEvaluatesRootsNoRuleTargets(t *testing.T) {
 	with := resolveModuleDocuments(context.Background(), files, repo, nil, targets, nil, nil, vfs.DiskFS{}, nil, inv, nil)
 	require.Equal(t, without, with, "the inventory changes nothing the findings use")
 	require.Len(t, sink.rows, 1)
-	require.Equal(t, "random_id.x", sink.rows[0].ResourcePath)
+	require.Equal(t, "random_id.x", sink.rows[0].ResourceAddress)
 	require.Empty(t, sink.failure)
 }
 
