@@ -508,9 +508,9 @@ func (r *moduleCallResources[T]) values() []T {
 // jsonBodyRange returns where the object of a JSON block starts, at its brace,
 // and where its last attribute or block ends, or the given range when the body
 // has no usable position.
-func jsonBodyRange(body *hclsyntax.Body, start, end hcl.Pos) (hcl.Pos, hcl.Pos) {
+func jsonBodyRange(body *hclsyntax.Body, fallbackStart, fallbackEnd hcl.Pos) (start, end hcl.Pos) {
 	if body == nil || body.SrcRange.Start.Line < 1 {
-		return start, end
+		return fallbackStart, fallbackEnd
 	}
 	start, end = body.SrcRange.Start, body.SrcRange.Start
 	for _, attr := range body.Attributes {
