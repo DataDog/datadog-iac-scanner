@@ -41,6 +41,48 @@ var inputs = []struct {
 		wantErr:  true,
 	},
 	{
+		name:  "simple_selector_equal_regex",
+		input: `{ $.message = %CreateCustomerGateway% }`,
+		expected: parser.AWSJSONFilter{
+			FilterExpression: parser.FilterSelector{
+				Selector: "$.message",
+				Op:       "=",
+				Value:    "%CreateCustomerGateway%",
+				Kind:     parser.RegexKind,
+			},
+		},
+	},
+	{
+		name:  "regex_with_spaces_and_an_escaped_percent_sign",
+		input: `{ ($.eventName = %Create.* Gateway\%%) && $.awsRegion != "us-east-1" }`,
+		expected: parser.AWSJSONFilter{
+			FilterExpression: parser.FilterExp{
+				Op: "&&",
+				Left: parser.FilterSelector{
+					Selector: "$.eventName",
+					Op:       "=",
+					Value:    `%Create.* Gateway\%%`,
+					Kind:     parser.RegexKind,
+				},
+				Right: parser.FilterSelector{
+					Selector: "$.awsRegion",
+					Op:       "!=",
+					Value:    `"us-east-1"`,
+				},
+			},
+		},
+	},
+	{
+		name:    "unterminated_regex",
+		input:   `{ $.message = %Create }`,
+		wantErr: true,
+	},
+	{
+		name:    "empty_regex",
+		input:   `{ $.message = %% }`,
+		wantErr: true,
+	},
+	{
 		name:  "simple_selector_equal_string",
 		input: `{ $.eventType = "UpdateTrail" }`,
 		expected: parser.AWSJSONFilter{
@@ -719,9 +761,9 @@ func TestJSONFilterExpressions(t *testing.T) {
 				visitor := parser.NewJSONFilterPrinterVisitor()
 				got := visitor.VisitAll(tree)
 
-			if !reflect.DeepEqual(tc.expected.FilterExpression, got.FilterExpression) {
-				t.Errorf("test[%s]:\ninput    %v\nexpected %v\ngot      %v", tc.name, tc.input, tc.expected.FilterExpression, got.FilterExpression)
-			}
+				if !reflect.DeepEqual(tc.expected.FilterExpression, got.FilterExpression) {
+					t.Errorf("test[%s]:\ninput    %v\nexpected %v\ngot      %v", tc.name, tc.input, tc.expected.FilterExpression, got.FilterExpression)
+				}
 			} else {
 				require.True(t, errorListener.HasErrors(), "test[%s] Expected error but got none", tc.name)
 			}

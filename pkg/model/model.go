@@ -1249,6 +1249,9 @@ type Vulnerability struct {
 	// ResourceOccurrences records every declaration instance this finding
 	// represents when inventory is enabled.
 	ResourceOccurrences []*ResourceOccurrence `json:"-"`
+	// Fix is the fix of a results rule, which the scanner rendered as an edit
+	// of FileName; the report sets its artifact location.
+	Fix *SarifFix `json:"-"`
 	// TerraformBlock identifies the written declaration independently of the
 	// displayed resource name and the attribute highlighted by line detection.
 	TerraformBlock    TerraformBlock            `json:"-"`

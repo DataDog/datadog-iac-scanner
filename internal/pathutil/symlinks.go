@@ -2,10 +2,12 @@ package pathutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -34,19 +36,60 @@ func resolvedPathCacheFrom(ctx context.Context) *sync.Map {
 
 func EvalSymlinksCached(ctx context.Context, path string) (string, error) {
 	clean := filepath.Clean(path)
-	if cache := resolvedPathCacheFrom(ctx); cache != nil {
-		if v, ok := cache.Load(clean); ok {
-			return v.(string), nil
-		}
+	cache := resolvedPathCacheFrom(ctx)
+	if cache == nil {
+		return filepath.EvalSymlinks(clean)
 	}
-	resolved, err := filepath.EvalSymlinks(clean)
+	return resolveCached(cache, clean)
+}
+
+// lstat is os.Lstat, which a test counts.
+var lstat = os.Lstat
+
+// resolveCached is filepath.EvalSymlinks of clean, a clean path, through
+// cache: the parent of clean is resolved through the cache, then the last
+// element alone is read, so the directories of one parent cost a read each,
+// not one per element of their path. That matters when many workers resolve
+// the root modules of one repository at once: the reads of the elements they
+// share wait on each other. An absolute path's elements are resolved this
+// way; a relative one, and a last element that is a link, as
+// filepath.EvalSymlinks resolves them. So is every path on Windows, where
+// filepath.EvalSymlinks also expands the short names and fixes the case of
+// the elements, which a read of the last element alone does not.
+func resolveCached(cache *sync.Map, clean string) (string, error) {
+	if v, ok := cache.Load(clean); ok {
+		return v.(string), nil
+	}
+	parent, base := filepath.Dir(clean), filepath.Base(clean)
+	var resolved string
+	var err error
+	if runtime.GOOS == "windows" || !filepath.IsAbs(clean) || parent == clean {
+		resolved, err = filepath.EvalSymlinks(clean)
+	} else {
+		resolved, err = resolveLast(cache, parent, base, clean)
+	}
 	if err != nil {
 		return "", err
 	}
-	if cache := resolvedPathCacheFrom(ctx); cache != nil {
-		cache.Store(clean, resolved)
-	}
+	cache.Store(clean, resolved)
 	return resolved, nil
+}
+
+// resolveLast resolves clean, base in parent, from the resolved parent.
+func resolveLast(cache *sync.Map, parent, base, clean string) (string, error) {
+	realParent, err := resolveCached(cache, parent)
+	if err != nil {
+		return "", err
+	}
+	joined := filepath.Join(realParent, base)
+	info, err := lstat(joined)
+	if err != nil {
+		return "", &fs.PathError{Op: "lstat", Path: clean, Err: errors.Unwrap(err)}
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return filepath.EvalSymlinks(joined)
+	}
+	return joined, nil
 }
 
 func PathEscapesDir(rel string) bool {

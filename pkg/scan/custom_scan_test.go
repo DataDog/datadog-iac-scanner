@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -12,13 +13,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 )
 
-// stubLibSource returns minimal Rego stubs sufficient for OPA compilation in tests.
-type stubLibSource struct{}
+// stubLibSource returns minimal Rego stubs sufficient for OPA compilation in tests,
+// with policy as terraform_policy, or stubPolicyLibrary when it is empty, and
+// facts as its input data, "{}" when empty.
+type stubLibSource struct{ policy, facts string }
 
 func (s *stubLibSource) GetQueries(_ context.Context, _ *source.QueryInspectorParameters) ([]model.QueryMetadata, error) {
 	return nil, nil
@@ -50,17 +54,27 @@ is_privileged(container) := container.securityContext.privileged
 `,
 			LibraryInputData: "{}",
 		}, nil
+	case engine.PolicyLibrary:
+		return source.RegoLibraries{LibraryCode: cmp.Or(s.policy, stubPolicyLibrary), LibraryInputData: cmp.Or(s.facts, "{}")}, nil
 	case "dockercompose", "ansible":
 		return source.RegoLibraries{
 			LibraryCode:      fmt.Sprintf("package generic.%s\nimport rego.v1\n", strings.ToLower(platform)),
 			LibraryInputData: "{}",
 		}, nil
 	default:
-		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q", platform)
+		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q: %w", platform, source.ErrLibraryNotFound)
 	}
 }
 
 func testLibSource() source.QueriesSource { return &stubLibSource{} }
+
+// stubPolicyLibrary stands for terraform_policy, which results rules import.
+const stubPolicyLibrary = `package datadog.policy
+
+import data.datadog.scoped as dd
+
+public(r) if dd.value(r, "attrs", ["acl"]) == "public-read"
+`
 
 func TestCustomTerraformModuleFindingKeepsSourceLocation(t *testing.T) {
 	const sample = `module "example" {
@@ -209,6 +223,33 @@ func validate(t *testing.T, platform, rego string) []RegoValidationError {
 	errs, err := ValidateCustomRegoQuery(context.Background(), platform, rego, testLibSource())
 	require.NoError(t, err)
 	return errs
+}
+
+// validateWithPolicy is validate of a Terraform rule, with policy as terraform_policy.
+func validateWithPolicy(t *testing.T, rego, policy string) []RegoValidationError {
+	t.Helper()
+	errs, err := ValidateCustomRegoQuery(context.Background(), "Terraform", rego, &stubLibSource{policy: policy})
+	require.NoError(t, err)
+	return errs
+}
+
+// TestValidateScopedRuleAgainstFacts: custom validation checks a results rule
+// against the facts of the library, as a scan does.
+func TestValidateScopedRuleAgainstFacts(t *testing.T) {
+	const rule = `package datadog
+
+import data.datadog.scoped as dd
+
+results contains lb.id if {
+	some lb in input.resources.aws_lb
+	dd.absent(lb, "attrs", ["idle_timeout"])
+}
+`
+	facts := `{"terraform_facts": [{"types": ["aws_lb"], "path": "idle_timeout", "value": 60, "majors": [5, 6]}]}`
+	errs, err := ValidateCustomRegoQuery(context.Background(), "Terraform", rule, &stubLibSource{facts: facts})
+	require.NoError(t, err)
+	assert.True(t, errorCodes(errs)[codeAbsentFact], "%v", errs)
+	assert.Empty(t, validate(t, "Terraform", rule))
 }
 
 func errorCodes(errs []RegoValidationError) map[string]bool {

@@ -29,6 +29,9 @@ type identityVirtualCache struct {
 	stack []*identityVirtualCacheElem
 }
 
+// identityVirtualCacheElem is a node of the cache. Its children are nil until
+// it has one: most nodes are the last term of a ref, a function's last
+// argument for one, and a map for each was most of what the cache allocated.
 type identityVirtualCacheElem struct {
 	value     *ast.Term
 	children  *util.HasherMap[*ast.Term, *identityVirtualCacheElem]
@@ -42,7 +45,16 @@ func newIdentityVirtualCache() topdown.VirtualCache {
 }
 
 func newIdentityVirtualCacheElem() *identityVirtualCacheElem {
-	return &identityVirtualCacheElem{children: util.NewHasherMap[*ast.Term, *identityVirtualCacheElem](identicalOrEqualTerms)}
+	return &identityVirtualCacheElem{}
+}
+
+// child is the child of node at key, nil for none.
+func (node *identityVirtualCacheElem) child(key *ast.Term) *identityVirtualCacheElem {
+	if node.children == nil {
+		return nil
+	}
+	x, _ := node.children.Get(key)
+	return x
 }
 
 // identicalOrEqualTerms is ast.TermValueEqual, answering without a walk for
@@ -79,11 +91,9 @@ func (c *identityVirtualCache) Pop() {
 func (c *identityVirtualCache) Get(ref ast.Ref) (*ast.Term, bool) {
 	node := c.stack[len(c.stack)-1]
 	for i := range ref {
-		x, ok := node.children.Get(ref[i])
-		if !ok {
+		if node = node.child(ref[i]); node == nil {
 			return nil, false
 		}
-		node = x
 	}
 	if node.undefined {
 		return nil, true
@@ -94,9 +104,12 @@ func (c *identityVirtualCache) Get(ref ast.Ref) (*ast.Term, bool) {
 func (c *identityVirtualCache) Put(ref ast.Ref, value *ast.Term) {
 	node := c.stack[len(c.stack)-1]
 	for i := range ref {
-		x, ok := node.children.Get(ref[i])
-		if !ok {
+		x := node.child(ref[i])
+		if x == nil {
 			x = newIdentityVirtualCacheElem()
+			if node.children == nil {
+				node.children = util.NewHasherMap[*ast.Term, *identityVirtualCacheElem](identicalOrEqualTerms)
+			}
 			node.children.Put(ref[i], x)
 		}
 		node = x
@@ -114,12 +127,15 @@ func (c *identityVirtualCache) Keys() []ast.Ref {
 
 func identityVirtualCacheKeys(root ast.Ref, node *identityVirtualCacheElem) []ast.Ref {
 	var keys []ast.Ref
+	if node.children == nil {
+		return nil
+	}
 	node.children.Iter(func(k *ast.Term, v *identityVirtualCacheElem) bool {
 		ref := root.Append(k)
 		if v.value != nil {
 			keys = append(keys, ref)
 		}
-		if v.children.Len() > 0 {
+		if v.children != nil && v.children.Len() > 0 {
 			keys = append(keys, identityVirtualCacheKeys(ref, v)...)
 		}
 		return false

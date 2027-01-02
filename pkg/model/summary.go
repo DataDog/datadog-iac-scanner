@@ -63,6 +63,8 @@ type VulnerableFile struct {
 	FileID string `json:"-"`
 	// ResourceOccurrences carries the declarations the reported finding represents.
 	ResourceOccurrences []*ResourceOccurrence `json:"-"`
+	// Fix mirrors Vulnerability.Fix.
+	Fix *SarifFix `json:"-"`
 }
 
 // QueryResult contains a query that tested positive ID, name, severity and a list of files that tested vulnerable
@@ -410,6 +412,7 @@ func CreateSummary(ctx context.Context, counters Counters, vulnerabilities []Vul
 			ResourceLocation:         item.VulnerabilityLocation,
 			LineWithVulnerability:    item.LineWithVulnerability,
 			RemediationLocation:      item.RemediationLocation,
+			Fix:                      item.Fix,
 			ResourceSource:           item.ResourceSource,
 			FileSource:               item.FileSource,
 			BlockLocation:            item.BlockLocation,

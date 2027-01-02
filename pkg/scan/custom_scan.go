@@ -6,6 +6,7 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -18,8 +19,10 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine/source"
 	"github.com/DataDog/datadog-iac-scanner/pkg/featureflags"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	jsonParser "github.com/DataDog/datadog-iac-scanner/pkg/parser/json"
 	"github.com/DataDog/datadog-iac-scanner/pkg/platforms"
 	"github.com/DataDog/datadog-iac-scanner/pkg/printer"
+	"github.com/DataDog/datadog-iac-scanner/pkg/terraform/facts"
 	"github.com/DataDog/datadog-iac-scanner/pkg/utils"
 	"github.com/DataDog/datadog-iac-scanner/pkg/vfs"
 )
@@ -66,17 +69,24 @@ func RunCustomRegoQuery(
 func runCustomRegoQuery(ctx context.Context, platform, regoContent string, fileContent []byte,
 	libSource source.QueriesSource) ([]model.Vulnerability, map[string]error, error) {
 	scanTargetPath := platformTempFileName(platform)
+	// A results rule reads a Terraform plan or configuration, as the sample
+	// is: a plan is scanned as JSON, a configuration as the platform's file.
+	scoped := IsScopedRuleSource(regoContent)
+	if kind, ok := (&jsonParser.Parser{}).KindForContent(fileContent); scoped && ok && kind == model.KindTerraformPlan {
+		scanTargetPath = scanTargetJSON
+	}
 	memfs := vfs.NewMemFS(map[string][]byte{scanTargetPath: fileContent})
 
 	params := &Parameters{
-		Path:             memfs.Paths(),
-		PreviewLines:     3,
-		Platform:         []string{platform},
-		MaxFileSizeFlag:  5,
-		ScanID:           "console",
-		MaxResolverDepth: 15,
-		FlagEvaluator:    featureflags.NewLocalEvaluator(),
-		ExcludeGitIgnore: true,
+		Path:              memfs.Paths(),
+		PreviewLines:      3,
+		Platform:          []string{platform},
+		MaxFileSizeFlag:   5,
+		ScanID:            "console",
+		MaxResolverDepth:  15,
+		FlagEvaluator:     featureflags.NewLocalEvaluator(),
+		ExcludeGitIgnore:  true,
+		ShouldScanTfPlans: scoped,
 	}
 
 	c, err := NewClient(ctx, params, (*printer.Printer)(nil),
@@ -124,7 +134,6 @@ func ValidateCustomRegoQuery(
 	if err != nil {
 		return nil, err
 	}
-
 	module, parseErrs := parseRegoModule(regoContent)
 	if module == nil {
 		return finalizeDiagnostics(
@@ -155,12 +164,18 @@ func ValidateRegoStructure(regoContent string) []RegoValidationError {
 func validateParsedModule(
 	ctx context.Context, regoContent string, module *ast.Module, libs regoLibraries,
 ) ([]RegoValidationError, error) {
+	scoped := engine.IsScopedRule(module)
 	contractErrs, err := lintWithRegal(ctx, regoContent)
 	if err != nil {
 		return nil, err
 	}
+	if scoped {
+		contractErrs = append(contractErrs, schemaPathErrors(module, libs.scoped)...)
+		// As a scan does, a rule is checked against the facts of the library.
+		contractErrs = append(contractErrs, absentFactErrors(module, libs.scoped, libs.facts)...)
+	}
 
-	compileErrs := compileAgainstLibraries(ctx, regoContent, libs)
+	compileErrs := compileAgainstLibraries(ctx, regoContent, module, libs, scoped)
 	if len(compileErrs) > 0 {
 		compileErrs = dropConsequentialErrors(contractErrs, compileErrs)
 		compileErrs = enrichCompileDiagnostics(module, libs.definitions(), compileErrs)
@@ -224,10 +239,13 @@ func shiftLines(errs []RegoValidationError, delta int) {
 }
 
 // regoLibraries are the only libraries a custom rule can draw on: the shared one and
-// the one for the platform being validated.
+// the one for the platform being validated, or for a results rule those of
+// engine.ScopedModules.
 type regoLibraries struct {
 	common   string
 	platform string
+	scoped   string
+	facts    facts.Table
 }
 
 func loadLibraries(
@@ -243,20 +261,42 @@ func loadLibraries(
 		return regoLibraries{}, fmt.Errorf("loading platform library: %w", err)
 	}
 
-	return regoLibraries{common: commonLib.LibraryCode, platform: platformLib.LibraryCode}, nil
+	libs := regoLibraries{common: commonLib.LibraryCode, platform: platformLib.LibraryCode}
+	lib, ok, err := engine.ScopedLibrary(ctx, libSource)
+	if err != nil {
+		return regoLibraries{}, err
+	}
+	if ok {
+		libs.scoped = lib.LibraryCode
+		if libs.facts, err = facts.Parse([]byte(cmp.Or(lib.LibraryInputData, "{}"))); err != nil {
+			return regoLibraries{}, fmt.Errorf("library %s: %w", engine.PolicyLibrary, err)
+		}
+	}
+	return libs, nil
 }
 
-// compileAgainstLibraries compiles regoContent together with the platform libraries
-// using the same OPA setup as a real scan.
-func compileAgainstLibraries(ctx context.Context, regoContent string, libs regoLibraries) []RegoValidationError {
-	_, compileErr := rego.New(
-		rego.Query(utils.RegoQuery),
-		rego.SetRegoVersion(ast.RegoV1),
-		rego.Module("Common", libs.common),
-		rego.Module("Generic", libs.platform),
-		rego.Module(customRuleFileName, regoContent),
-		rego.UnsafeBuiltins(engine.UnsafeRegoBuiltins()),
-	).PrepareForEval(ctx)
+// compileAgainstLibraries compiles regoContent, parsed in module, together with the
+// platform libraries using the same OPA setup as a real scan, or, for a results rule,
+// with the scoped ones as a scan compiles it (engine.CompileScopedRule).
+func compileAgainstLibraries(
+	ctx context.Context, regoContent string, module *ast.Module, libs regoLibraries, scoped bool,
+) []RegoValidationError {
+	var compileErr error
+	if scoped {
+		mods, err := engine.ScopedModules(libs.scoped)
+		if err != nil {
+			return []RegoValidationError{{Code: ast.CompileErr, Message: err.Error()}}
+		}
+		_, compileErr = engine.CompileScopedRule(ctx, module, mods)
+	} else {
+		_, compileErr = rego.New(
+			rego.Query(utils.RegoQuery),
+			rego.SetRegoVersion(ast.RegoV1),
+			rego.Module(customRuleFileName, regoContent),
+			rego.UnsafeBuiltins(engine.UnsafeRegoBuiltins()),
+			rego.Module("Common", libs.common), rego.Module("Generic", libs.platform),
+		).PrepareForEval(ctx)
+	}
 
 	if compileErr == nil {
 		return nil

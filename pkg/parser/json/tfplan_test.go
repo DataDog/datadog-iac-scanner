@@ -2688,10 +2688,10 @@ func keysOf(doc model.Document) []string {
 	return keys
 }
 
-// The expected evaluation document was produced by main at 221479ff2,
-// independently of both parser paths below. Line-marker changes are tested
+// The expected evaluation document is the one the legacy parser gives,
+// written independently of both parser paths below. Line-marker changes are tested
 // separately: the rule-facing document must keep the existing contract.
-func TestTFPlanEvaluationContractMatchesMain(t *testing.T) {
+func TestTFPlanEvaluationContractUnchanged(t *testing.T) {
 	baseline, err := os.ReadFile("testdata/tfplan_eval_contract.json")
 	require.NoError(t, err)
 	var expected []model.Document

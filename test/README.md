@@ -29,6 +29,23 @@ The unit command is the one CI runs. It excludes both end-to-end packages.
   - `Test_E2EOfflineBundle` runs without network access.
 - **`modules/`** holds legacy rule fixtures. No test references them any more.
 
+## Conformance plans
+
+The Terraform plans and states of `testdata/conformance/` and of the seed
+fixtures in `e2e/testdata/scoped_rules/` are not committed. Terraform writes
+them:
+
+```bash
+TERRAFORM=<terraform of pkg/terraform/schema/versions.tf> TF_PLUGIN_CACHE_DIR=<dir> make conformance-plans
+```
+
+`testdata/conformance/generate.sh` describes each kind of case. A test that
+reads these files calls `RequireConformancePlans`. Without the files, it skips
+and prints the command. Under CI, or with `CI_REQUIRE_CONFORMANCE_PLANS=1`, it
+fails. In CI, the `conformance-plans` workflow generates the files and caches
+them under a hash of their inputs. Each test job restores them with
+`.github/actions/conformance-plans`.
+
 ## Make targets
 
 `make test-short`, `make test-unit`, `make test-cover`, `make test-race` and
@@ -39,6 +56,7 @@ they can change `go.mod` and `go.sum`. CI calls `go test` directly.
 
 | Workflow | What it runs |
 |---|---|
+| `.github/workflows/conformance-plans.yml` | Generates the conformance plans for the workflows that run tests. It is called by `go-ci.yml`, `go-test-race.yml`, `coverage.yml` and `test-gate.yml` |
 | `.github/workflows/go-ci.yml` | Unit tests on Linux, Windows and macOS |
 | `.github/workflows/test-gate.yml` | A selected set of packages in short mode, including `./test/...` |
 | `.github/workflows/go-e2e.yaml` | Binary end-to-end tests. The job does not fail on test failures. |

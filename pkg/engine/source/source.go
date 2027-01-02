@@ -32,6 +32,11 @@ type QueryFilter struct {
 	BySeverities []string
 }
 
+// ErrLibraryNotFound is the error a source wraps when it has no library of the
+// name it is asked for, so a caller tells a library that is absent, which is
+// often expected, from one the source failed to fetch.
+var ErrLibraryNotFound = errors.New("library not found")
+
 // RegoLibraries is a struct that contains the library code and its input data
 type RegoLibraries struct {
 	LibraryCode      string

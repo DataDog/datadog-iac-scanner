@@ -400,18 +400,18 @@ func (s *resourceSchedule) reference(unit int) cty.Value {
 		}
 		return cty.NilVal
 	}
-	for i := range instances {
-		r := &instances[i]
-		if r.InstanceKey != cty.NilVal && !r.InstanceKey.IsKnown() {
-			return cty.DynamicVal
+	if r := unknownKey(instances); r != nil {
+		if s.e.tracer != nil {
+			return s.e.tracer.Instances(r)
 		}
+		return cty.DynamicVal
 	}
 	ctx := &hcl.EvalContext{Variables: map[string]cty.Value{}}
 	var referenced map[string][]string
 	if b.Type == scheduledResource {
 		referenced = s.scope.static.resourceAttrs
 	}
-	injectResourceRefs(ctx, instances, referenced)
+	injectResourceRefs(ctx, instances, referenced, s.e.tracer)
 	// Reference injection groups expanded instance names under their base name.
 	// A malformed declaration may itself use instance-like labels, so its
 	// declared name is not guaranteed to exist in that namespace.
@@ -422,6 +422,17 @@ func (s *resourceSchedule) reference(unit int) cty.Value {
 	}
 	s.references[unit] = v
 	return v
+}
+
+// unknownKey returns the instance of instances whose key is unknown, which
+// stands for the instances of its block, or nil when there is none.
+func unknownKey(instances []ResolvedResource) *ResolvedResource {
+	for i := range instances {
+		if r := &instances[i]; r.InstanceKey != cty.NilVal && !r.InstanceKey.IsKnown() {
+			return r
+		}
+	}
+	return nil
 }
 
 func (s *resourceSchedule) populateContextUnits(ctx *hcl.EvalContext, units []int) {
@@ -555,6 +566,16 @@ func (s *resourceSchedule) cycle(component []int) {
 			copyBody.Attributes[name] = &copyAttr
 		}
 		copyBlock.Body = &copyBody
+		// Uncount the instances an earlier evaluation of the data block
+		// counted against the instance limit, such as the one before the
+		// module calls, since the representative of a cycle replaces them.
+		if s.data != nil {
+			if cached, ok := s.data.evalCache[b]; ok {
+				s.e.expanded -= cached.expanded
+				cached.expanded = 0
+				s.data.evalCache[b] = cached
+			}
+		}
 		rs := s.e.expandBlock(s.ctx, &copyBlock, s.base, s.addr, s.chain, b.Type == blockTypeData, nil)
 		for i := range rs {
 			rs[i].Body = b.Body

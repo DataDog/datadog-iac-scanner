@@ -8,7 +8,9 @@ package tfeval
 
 import (
 	"context"
+	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/partial"
 	"github.com/hashicorp/hcl/v2"
@@ -60,7 +62,7 @@ func (e *Evaluator) memoizedValue(
 ) cty.Value {
 	// Lookups already reuse their input value. Building a memo key would
 	// walk collections that evaluating the reference itself does not copy.
-	if reusesInputValue(expr) {
+	if reusesInputValue(expr) || literal(expr) {
 		return evaluate(expr, ctx)
 	}
 	reads := e.localReadsOf(expr)
@@ -109,6 +111,35 @@ func reusesInputValue(expr hclsyntax.Expression) bool {
 	}
 }
 
+// literal reports whether expr is a literal, a template of literal parts, or
+// a tuple or object of literals: it reads nothing, not even the module's
+// directory as a function may, so its value is the same in every context, and
+// building its memo key, which holds the module's path, costs more than
+// evaluating it.
+func literal(expr hclsyntax.Expression) bool {
+	switch expr := expr.(type) {
+	case *hclsyntax.LiteralValueExpr:
+		return true
+	case *hclsyntax.TemplateExpr:
+		return !slices.ContainsFunc(expr.Parts, func(p hclsyntax.Expression) bool { return !literal(p) })
+	case *hclsyntax.TemplateWrapExpr:
+		return literal(expr.Wrapped)
+	case *hclsyntax.ParenthesesExpr:
+		return literal(expr.Expression)
+	case *hclsyntax.TupleConsExpr:
+		return !slices.ContainsFunc(expr.Exprs, func(e hclsyntax.Expression) bool { return !literal(e) })
+	case *hclsyntax.ObjectConsExpr:
+		return !slices.ContainsFunc(expr.Items, func(item hclsyntax.ObjectConsItem) bool {
+			return !literal(item.KeyExpr) || !literal(item.ValueExpr)
+		})
+	case *hclsyntax.ObjectConsKeyExpr:
+		// A bare name is the string of the name, unless the key is forced to be
+		// an expression.
+		return !expr.ForceNonLiteral && hcl.ExprAsKeyword(expr.Wrapped) != "" || literal(expr.Wrapped)
+	}
+	return false
+}
+
 func evalLocal(expr hclsyntax.Expression, ctx *hcl.EvalContext) cty.Value {
 	v, diags := expr.Value(ctx)
 	if diags.HasErrors() {
@@ -122,7 +153,7 @@ func (e *Evaluator) localReadsOf(expr hclsyntax.Expression) localReads {
 		return reads
 	}
 	reads := localReads{shareable: true}
-	for _, t := range expr.Variables() {
+	for _, t := range e.static.variables(expr) {
 		switch t.RootName() {
 		case rootVar, rootLocal:
 			reads.refs = append(reads.refs, t)
@@ -231,4 +262,35 @@ func contextVariable(ctx *hcl.EvalContext, name string) (cty.Value, bool) {
 		}
 	}
 	return cty.NilVal, false
+}
+
+// staticReads holds the variables of each expression an evaluation reads,
+// which the expression alone decides: an evaluation reads them for each
+// instance of a block and for each memo that asks them. Each evaluator has its
+// own, which ReleaseEvalCache drops with the evaluation. A nil staticReads
+// reads them from the expression each time.
+type staticReads struct {
+	mu   sync.Mutex
+	vars map[hclsyntax.Expression][]hcl.Traversal
+}
+
+func newStaticReads() *staticReads {
+	return &staticReads{vars: map[hclsyntax.Expression][]hcl.Traversal{}}
+}
+
+// variables is expr.Variables(), which the caller does not change.
+func (s *staticReads) variables(expr hclsyntax.Expression) []hcl.Traversal {
+	if s == nil {
+		return expr.Variables()
+	}
+	s.mu.Lock()
+	vars, ok := s.vars[expr]
+	s.mu.Unlock()
+	if !ok {
+		vars = expr.Variables()
+		s.mu.Lock()
+		s.vars[expr] = vars
+		s.mu.Unlock()
+	}
+	return vars
 }

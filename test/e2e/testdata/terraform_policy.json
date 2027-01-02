@@ -1,0 +1,5 @@
+{
+  "terraform_facts": [
+    {"types": ["aws_ebs_volume"], "path": "encrypted", "unknown": true, "majors": [5, 6], "reason": "aws 5 and 6 plan it unknown when omitted: the region's default encryption decides it"}
+  ]
+}

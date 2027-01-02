@@ -87,6 +87,8 @@ core,github.com/apparentlymart/go-textseg/v15/textseg,MIT,"COPYRIGHT AND PERMISS
 core,github.com/apparentlymart/go-textseg/v17/textseg,MIT,Copyright (c) 2017 Martin Atkins
 core,github.com/apparentlymart/go-textseg/v17/textseg/internal/charprops,MIT,Copyright (c) 2017 Martin Atkins
 core,github.com/apparentlymart/go-textseg/v17/textseg/internal/machine,MIT,Copyright (c) 2017 Martin Atkins
+core,github.com/apparentlymart/go-versions/versions,MIT,Copyright (c) 2018 Martin Atkins
+core,github.com/apparentlymart/go-versions/versions/constraints,MIT,Copyright (c) 2018 Martin Atkins
 core,github.com/asaskevich/govalidator,MIT,Copyright (c) 2014-2020 Alex Saskevich
 core,github.com/aws/aws-sdk-go-v2/aws,Apache-2.0,"Copyright 2014-2015 Stripe, Inc. | Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved."
 core,github.com/aws/aws-sdk-go-v2/aws/arn,Apache-2.0,"Copyright 2014-2015 Stripe, Inc. | Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved."
@@ -483,8 +485,10 @@ core,github.com/hashicorp/hcl/json/scanner,MPL-2.0,"Copyright © 2014-2018 Hashi
 core,github.com/hashicorp/hcl/json/token,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/ext/customdecode,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
+core,github.com/hashicorp/hcl/v2/ext/dynblock,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/ext/tryfunc,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/ext/typeexpr,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
+core,github.com/hashicorp/hcl/v2/hcldec,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/hclsyntax,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/hclwrite,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"
 core,github.com/hashicorp/hcl/v2/json,MPL-2.0,"Copyright © 2014-2018 HashiCorp, Inc"

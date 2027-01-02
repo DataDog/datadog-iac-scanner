@@ -16,6 +16,50 @@ import (
 // canonical JSON AST representation, returning the original string unchanged
 // if it is not a valid JSON filter pattern.
 func Resolve(jsonFilter string) string {
+	parsed, ok := parse(jsonFilter)
+	if !ok {
+		return jsonFilter
+	}
+	parsedByte, err := json.Marshal(parsed)
+	if err != nil {
+		return jsonFilter
+	}
+	return string(parsedByte)
+}
+
+// ParseExpr parses an AWS CloudWatch Logs JSON filter pattern into the tree
+// Resolve writes under _dd_filter_expr, as JSON values a results rule reads,
+// so its keys have no leading _, which names the payload's internal fields:
+// an object with op, left and right joins two patterns, and one with
+// selector, op and value compares a selector with a value, and has kind
+// "regex" when the value is a regular expression between percent signs, as
+// %Create.*Gateway%, which value holds with them. ok is false when
+// jsonFilter is not a JSON filter pattern.
+func ParseExpr(jsonFilter string) (expr any, ok bool) {
+	parsed, ok := parse(jsonFilter)
+	if !ok || parsed.FilterExpression == nil {
+		return nil, false
+	}
+	return node(parsed.FilterExpression), true
+}
+
+// node is the JSON value of a node of the tree of the visitor.
+func node(n any) any {
+	switch n := n.(type) {
+	case parser.FilterExp:
+		return map[string]any{"op": n.Op, "left": node(n.Left), "right": node(n.Right)}
+	case parser.FilterSelector:
+		out := map[string]any{"selector": n.Selector, "op": n.Op, "value": n.Value}
+		if n.Kind != "" {
+			out["kind"] = n.Kind
+		}
+		return out
+	}
+	return n
+}
+
+// parse parses jsonFilter, and is not ok when it is not a JSON filter pattern.
+func parse(jsonFilter string) (parser.AWSJSONFilter, bool) {
 	is := antlr.NewInputStream(jsonFilter)
 
 	lexer := parser.NewJSONFilterLexer(is)
@@ -30,15 +74,8 @@ func Resolve(jsonFilter string) string {
 	p.BuildParseTrees = true
 	tree := p.Awsjsonfilter()
 
-	visitor := parser.NewJSONFilterPrinterVisitor()
 	if errorListener.HasErrors() {
-		return jsonFilter
+		return parser.AWSJSONFilter{}, false
 	}
-
-	parsed := visitor.VisitAll(tree)
-	parsedByte, err := json.Marshal(parsed)
-	if err != nil {
-		return jsonFilter
-	}
-	return string(parsedByte)
+	return parser.NewJSONFilterPrinterVisitor().VisitAll(tree), true
 }

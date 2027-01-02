@@ -12,6 +12,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/logger"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/DataDog/datadog-iac-scanner/pkg/scope"
 	tffindings "github.com/DataDog/datadog-iac-scanner/pkg/terraform/findings"
 )
@@ -55,6 +56,53 @@ func newFindingRouting(
 		}
 	}
 	return &findingRouting{extras: extras, moduleFiles: moduleFiles, callers: callers, external: outside}
+}
+
+// ModuleCallRouter implements engine.TerraformRoots: the findings of the
+// results rules on an instance a module call declares get the call chain and
+// attribution the legacy documents of that instance carry, and the routing of
+// the legacy findings.
+func (o *Orchestrator) ModuleCallRouter(files model.FileMetadatas, repoPath string) engine.ModuleCallRouter {
+	routing := newFindingRouting(nil, nil, files, repoPath, o.IsExternalPath)
+	routing.scope = o.scope
+	routing.resources = o.resources
+	return &moduleCallRouter{
+		routing:  routing,
+		repoPath: repoPath,
+		lookup:   o.buildModuleProvenanceLookup(),
+	}
+}
+
+var _ engine.TerraformRoots = (*Orchestrator)(nil)
+
+type moduleCallRouter struct {
+	routing  *findingRouting
+	repoPath string
+	lookup   moduleProvenanceLookup
+}
+
+// Route implements engine.ModuleCallRouter. Its attribution cache is the
+// unit's: the HCL nodes it is keyed by are those of one root.
+func (m *moduleCallRouter) Route(
+	ctx context.Context, ruleConfigs map[string]config.IacRuleConfig, vulns []model.Vulnerability,
+	resources []*tfeval.ResolvedResource,
+) []model.Vulnerability {
+	var attributions *moduleAttributionCache
+	for i := range vulns {
+		r := resources[i]
+		if r == nil || len(r.CallChain) == 0 {
+			continue
+		}
+		if attributions == nil {
+			attributions = newModuleAttributionCache()
+		}
+		v := &vulns[i]
+		v.ModuleCallChain = callChainKey(r, m.repoPath)
+		v.TerraformBlock = moduleAttributionKey(blockKind(r), tfeval.ResourceBaseName(r.Name))
+		v.ModuleAttribution = tffindings.ModuleAttributionForResource(
+			map[model.TerraformBlock]*model.ModuleAttribution{v.TerraformBlock: attributions.attribution(r, m.repoPath, m.lookup)}, v)
+	}
+	return m.routing.Route(ctx, ruleConfigs, vulns)
 }
 
 // Route turns one rule's decoded findings into the findings the scan reports

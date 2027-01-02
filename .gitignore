@@ -71,3 +71,10 @@ module_support
 
 # local scanner binary
 /scanner
+
+# Terraform-written plans and states of the conformance cases and of the seed
+# results rules (make conformance-plans; CI generates them)
+/testdata/conformance/*/*/plan.json
+/testdata/conformance/*/*/runs/
+/testdata/conformance/*/*/states/
+/test/e2e/testdata/scoped_rules/*/test/*/plan.json

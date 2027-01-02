@@ -1,0 +1,22 @@
+name: conformance-plans
+description: >-
+  Restores the plans and states that the conformance-plans workflow generated
+  into the checkout. They are not committed, and a test that reads one fails
+  under CI without it.
+inputs:
+  key:
+    description: The cache-key output of the conformance-plans workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore the conformance plans
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: conformance-plans.tar
+        key: ${{ inputs.key }}
+        enableCrossOsArchive: true
+        fail-on-cache-miss: true
+    - name: Unpack the conformance plans
+      shell: bash
+      run: tar -xf conformance-plans.tar && rm conformance-plans.tar

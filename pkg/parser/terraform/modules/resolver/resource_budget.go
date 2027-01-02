@@ -25,6 +25,9 @@ const (
 	// cap would reject the whole package over one such file.
 	DefaultMaxFileBytes    = DefaultMaxPackageBytes
 	DefaultMaxPackageFiles = 100_000
+	// DefaultMaxInstances is the instance limit of a Terraform unit: the most
+	// instances of resource, data and module blocks its evaluation expands.
+	DefaultMaxInstances = 100_000
 )
 
 type ResourceLimits struct {

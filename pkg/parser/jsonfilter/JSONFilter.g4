@@ -7,7 +7,9 @@ filter_expr:
 	| lhs = filter_expr AND rhs = filter_expr	# filter_expr_and
 	| lhs = filter_expr OR rhs = filter_expr	# filter_expr_or
 	| exp										# filter_expr_exp;
-exp: selector operator (literal | qualifiedidentifier);
+exp: selector operator (literal | qualifiedidentifier | regex);
+// A regular expression between percent signs, as %Create.*Gateway%.
+regex: REGEX;
 selector: SEL_START qualifiedidentifier;
 qualifiedidentifier: member ( DOT member)*;
 member: INDENTIFIER | INDENTIFIER (LBRACKET NUMBER RBRACKET)+;
@@ -48,6 +50,7 @@ TRUE: 'TRUE';
 FALSE: 'FALSE';
 INDENTIFIER: [a-zA-Z][a-zA-Z0-9]*;
 STRING: '"' (ESC | SAFECODEPOINT)* '"';
+REGEX: '%' ('\\' . | ~[%\\\r\n])+ '%';
 fragment ESC: '\\' (["\\/bfnrt] | UNICODE);
 fragment UNICODE: 'u' HEX HEX HEX HEX;
 fragment HEX: [0-9a-fA-F];

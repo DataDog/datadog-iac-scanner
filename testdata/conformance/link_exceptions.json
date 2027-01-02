@@ -1,0 +1,31 @@
+[
+  {
+    "case": "links/expressions",
+    "from": "terraform_data.template",
+    "path": "input",
+    "to": "terraform_data.t[1]",
+    "reason": "a template holds the id of its target without equaling it; a plan does not show the shape of the expression"
+  },
+  {
+    "case": "links/conditional",
+    "from": "terraform_data.x",
+    "path": "input",
+    "to": "terraform_data.b",
+    "form": "plan",
+    "reason": "a plan does not know the ids a conditional chooses between, nor shows its condition"
+  },
+  {
+    "case": "links/conditional",
+    "from": "terraform_data.y",
+    "path": "input",
+    "to": "terraform_data.a",
+    "reason": "the condition reads an id that never equals its literal, which neither the configuration nor the plan can know"
+  },
+  {
+    "case": "links/unknown_reference",
+    "from": "aws_s3_bucket_versioning.either",
+    "path": "bucket",
+    "to": "aws_s3_bucket.b",
+    "reason": "coalesce takes the variable, which every run sets; the id is the bucket of a run that leaves it empty"
+  }
+]

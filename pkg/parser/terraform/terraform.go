@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/DataDog/datadog-iac-scanner/pkg/ctyutil"
@@ -308,6 +309,35 @@ func registerJSONAddresses(ctx context.Context, src []byte, filePath string, reg
 	}
 }
 
+var ddIgnoreCommentRe = regexp.MustCompile("(?i)dd-iac-scan")
+
+func skipLegacyDoc(ctx context.Context) bool {
+	return model.IsSkipLegacyDocument(ctx) && !model.IsLineInfoOnly(ctx)
+}
+
+// skipsBeforeParse reports whether a file of resolved needs no parse at all:
+// no document is read, no address is registered, and no scanner comment
+// needs the lines it ignores.
+func (p *Parser) skipsBeforeParse(ctx context.Context, resolved []byte) bool {
+	return skipLegacyDoc(ctx) && p.registry == nil && !ddIgnoreCommentRe.Match(resolved)
+}
+
+// parseJSONFile is Parse of resolved, the content of the .tf.json file at path.
+func (p *Parser) parseJSONFile(ctx context.Context, resolved []byte, path string, inputVariables VariableMap,
+	resolvedFiles map[string]model.ResolvedFile,
+) (out []byte, documents []model.Document, ignoreLines []int, files map[string]model.ResolvedFile, err error) {
+	registerJSONAddresses(ctx, resolved, path, p.registry)
+	if skipLegacyDoc(ctx) {
+		return resolved, []model.Document{{}}, nil, resolvedFiles, nil
+	}
+	fc, parseErr := parseJSONConfig(resolved, path, inputVariables)
+	json, extraErr := p.addExtraInfo(ctx, []model.Document{fc}, path)
+	if extraErr != nil {
+		return []byte{}, json, []int{}, map[string]model.ResolvedFile{}, errors.Wrap(extraErr, "failed terraform parse")
+	}
+	return resolved, json, nil, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
+}
+
 // Parse execute parser for the content in a file
 func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	maxResolverDepth int) (
@@ -329,13 +359,11 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 	}
 
 	if tfpath.IsJSONConfig(path) {
-		registerJSONAddresses(ctx, resolved, path, p.registry)
-		fc, parseErr := parseJSONConfig(resolved, path, inputVariables)
-		json, extraErr := p.addExtraInfo(ctx, []model.Document{fc}, path)
-		if extraErr != nil {
-			return []byte{}, json, []int{}, map[string]model.ResolvedFile{}, errors.Wrap(extraErr, "failed terraform parse")
-		}
-		return resolved, json, nil, resolvedFiles, errors.Wrap(parseErr, "failed terraform parse")
+		return p.parseJSONFile(ctx, resolved, path, inputVariables, resolvedFiles)
+	}
+
+	if p.skipsBeforeParse(ctx, resolved) {
+		return resolved, []model.Document{{}}, nil, resolvedFiles, nil
 	}
 
 	file, diagnostics := hclsyntax.ParseConfig(resolved, path, hcl.InitialPos)
@@ -362,6 +390,10 @@ func (p *Parser) Parse(ctx context.Context, fileContent []byte, path string,
 			contextLogger.Err(err).Msg("failed to parse comments")
 		}
 		linesToIgnore = GetIgnoreLines(ignore, file.Body.(*hclsyntax.Body))
+	}
+
+	if skipLegacyDoc(ctx) {
+		return resolved, []model.Document{{}}, linesToIgnore, resolvedFiles, nil
 	}
 
 	fc, parseErr := p.convertFunc(ctx, file, inputVariables, Options{

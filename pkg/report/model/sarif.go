@@ -481,7 +481,15 @@ func (sr *sarifReport) BuildSarifIssue(ctx context.Context, issue *model.QueryRe
 			remediationAllowed := moduleAttribution == nil ||
 				(moduleAttribution.ModuleCodeOwned &&
 					moduleAttribution.ArgumentControl == model.ArgumentControlModule)
-			if vulnerability.Remediation != "" && vulnerability.RemediationType != "" && remediationAllowed &&
+			if fix := vulnerability.Fix; fix != nil && remediationAllowed {
+				changes := make([]model.ArtifactChange, len(fix.ArtifactChanges))
+				for i, change := range fix.ArtifactChanges {
+					changes[i] = model.ArtifactChange{
+						ArtifactLocation: model.ArtifactLocation{URI: vulnerability.FileName}, Replacements: change.Replacements,
+					}
+				}
+				result.ResultFixes = append(result.ResultFixes, model.SarifFix{ArtifactChanges: changes, Description: fix.Description})
+			} else if vulnerability.Remediation != "" && vulnerability.RemediationType != "" && remediationAllowed &&
 				remediationStartLocation.Line >= 1 {
 				sarifFix, err := remediationsHelper.TransformToSarifFix(
 					ctx,

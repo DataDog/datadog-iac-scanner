@@ -7,6 +7,7 @@ require (
 	github.com/DataDog/jsonapi v0.13.0
 	github.com/agnivade/levenshtein v1.2.1
 	github.com/antlr4-go/antlr/v4 v4.13.1
+	github.com/apparentlymart/go-versions v1.0.2
 	github.com/bigkevmcd/go-configparser v0.0.0-20251110123434-de62ed489b4f
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/emicklei/proto v1.14.3

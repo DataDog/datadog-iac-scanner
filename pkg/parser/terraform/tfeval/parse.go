@@ -44,17 +44,20 @@ var reservedModuleAttrs = map[string]bool{
 
 // parseDir parses HCL and JSON config in dir (non-recursively) and returns
 // their bodies, with the source of each parsed file by the filename its ranges
-// carry (the real file behind it, see vfs.Source). Files that fail to parse are skipped. Reads go through fsys so
+// carry (the real file behind it, see vfs.Source). Files that fail to read or
+// parse are skipped, and returned in unparsed. A file whose source wants,
+// when not nil, rejects is read and skipped. Reads go through fsys so
 // content-push scans only ever see pushed files.
 func parseDir(
 	ctx context.Context, dir, packageRoot string, allow map[string]struct{}, fsys vfs.FS,
-) ([]*hclsyntax.Body, map[string][]byte, error) {
+	wants func(src []byte, path string) bool,
+) (bodies []*hclsyntax.Body, sources map[string][]byte, unparsed []string, err error) {
 	if fsys == nil {
 		fsys = vfs.Default()
 	}
 	entries, err := fsys.ReadDir(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	selected := tfmodules.SelectConfigEntries(entries, dir, allow, "")
@@ -63,8 +66,8 @@ func parseDir(
 	// defaults and module attributes they set win over the directory's other
 	// files, matching the order module discovery assembles the same directory in.
 	selected = tfpath.OrderOverrideLast(selected, func(entry fs.DirEntry) string { return entry.Name() })
-	bodies := make([]*hclsyntax.Body, 0, len(selected))
-	sources := make(map[string][]byte, len(selected))
+	bodies = make([]*hclsyntax.Body, 0, len(selected))
+	sources = make(map[string][]byte, len(selected))
 	for _, entry := range selected {
 		path, ok := tfmodules.ConfinedFilePath(ctx, entry, dir, packageRoot)
 		if !ok {
@@ -72,15 +75,21 @@ func parseDir(
 		}
 		src, rErr := tfmodules.ReadConfigFile(ctx, fsys, path, packageRoot)
 		if rErr != nil {
+			unparsed = append(unparsed, vfs.Source(fsys, path))
 			continue
 		}
 		name := vfs.Source(fsys, path)
+		if wants != nil && !wants(src, name) {
+			continue
+		}
 		if body, ok := parseConfigBody(src, name); ok {
 			bodies = append(bodies, body)
 			sources[name] = src
+		} else {
+			unparsed = append(unparsed, name)
 		}
 	}
-	return bodies, sources, nil
+	return bodies, sources, unparsed, nil
 }
 
 // rootNonResourceMarkers are HCL block keywords that a root directory's module
@@ -268,6 +277,7 @@ func (e *Evaluator) parseRootDirForModules(ctx context.Context, dir, packageRoot
 		resources:  resources,
 		outputs:    outputs,
 	}
+	dp.trace(e.tracer)
 	dp.resourceTypes = declaredResourceTypes(dp.resources)
 	dp.locals = newLocalGraph(dp.localExprs, dp.resourceTypes, dataBlocks)
 	dp.static = newDirStatic(&dp)
@@ -293,6 +303,7 @@ type variableDecl struct {
 	ty          cty.Type
 	defaults    *typeexpr.Defaults
 	nonNullable bool
+	sensitive   bool
 }
 
 func newVariableDecl(body *hclsyntax.Body) variableDecl {
@@ -306,6 +317,11 @@ func newVariableDecl(body *hclsyntax.Body) variableDecl {
 	if attr, ok := body.Attributes["nullable"]; ok {
 		if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.Type() == cty.Bool && ctyutil.Materialized(v) {
 			decl.nonNullable = v.False()
+		}
+	}
+	if attr, ok := body.Attributes["sensitive"]; ok {
+		if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.Type() == cty.Bool && ctyutil.Materialized(v) {
+			decl.sensitive = v.True()
 		}
 	}
 	return decl
@@ -373,7 +389,7 @@ func collectBlocks(bodies []*hclsyntax.Body) (
 					continue
 				}
 				resources = append(resources, block)
-			case "output":
+			case blockTypeOutput:
 				if len(block.Labels) != 1 {
 					continue
 				}

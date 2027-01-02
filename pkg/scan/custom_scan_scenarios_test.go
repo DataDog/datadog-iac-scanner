@@ -42,7 +42,7 @@ func (s *multiPlatformLibSource) GetQueryLibrary(_ context.Context, platform str
 		"cicd":           {pkg: "generic.cicd", body: "get_name(resource, name) := name\n"},
 	}[platform]
 	if spec.pkg == "" {
-		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q", platform)
+		return source.RegoLibraries{}, fmt.Errorf("no stub library for platform %q: %w", platform, source.ErrLibraryNotFound)
 	}
 	return source.RegoLibraries{
 		LibraryCode:      "package " + spec.pkg + "\nimport rego.v1\n" + spec.body,

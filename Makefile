@@ -62,6 +62,16 @@ generate: mod-tidy ## go generate
 	$(call print-target)
 	@go generate ./...
 
+.PHONY: provider-schemas
+provider-schemas: ## regenerate the embedded provider schemas (needs the Terraform of pkg/terraform/schema/versions.tf and network)
+	$(call print-target)
+	@go run ./pkg/terraform/schema/gen -force -terraform $(or $(TERRAFORM),terraform) -versions pkg/terraform/schema/versions.tf -out pkg/terraform/schema/providers.json.gz
+
+.PHONY: conformance-plans
+conformance-plans: ## write the git-ignored plans of testdata/conformance and of the seed rules of test/e2e, and the applied states of the cases of testdata/conformance/links (needs jq, TERRAFORM at the version of pkg/terraform/schema/versions.tf and TF_PLUGIN_CACHE_DIR)
+	$(call print-target)
+	@TERRAFORM=$(or $(TERRAFORM),terraform) sh testdata/conformance/generate.sh
+
 .PHONY: generate-antlr
 generate-antlr: ## generate parser with ANTLRv4, needs JRE (Java Runtime Environment) on the system
 	@cd pkg/parser/jsonfilter/ && java -jar $(LIB)/antlr-4.13.1-complete.jar -Dlanguage=Go -visitor -no-listener -o parser JSONFilter.g4

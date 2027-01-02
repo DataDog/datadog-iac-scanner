@@ -193,7 +193,7 @@ func TestResolvedResourceTerraformAddressQuotesForEachKeysAsHCL(t *testing.T) {
 		{"雪", `aws_s3_bucket.web["雪"]`},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			resource := makeForEachResource("web", tc.key, cty.StringVal(tc.key), cty.StringVal(tc.key), &hcl.EvalContext{},
+			resource := makeForEachResource("web", tc.key, cty.StringVal(tc.key), cty.StringVal(tc.key), nil, &hcl.EvalContext{},
 				func(name string, _ *hcl.EvalContext) ResolvedResource {
 					return ResolvedResource{Type: "aws_s3_bucket", Name: name}
 				})

@@ -125,6 +125,20 @@ func IsLazyLineInfo(ctx context.Context) bool {
 	return v
 }
 
+type skipLegacyDocumentKey struct{}
+
+// WithSkipLegacyDocument marks a parse whose legacy document map will never be
+// read by any rule (for example, Terraform files scanned only by scoped rules).
+func WithSkipLegacyDocument(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipLegacyDocumentKey{}, true)
+}
+
+// IsSkipLegacyDocument reports whether ctx was marked with WithSkipLegacyDocument.
+func IsSkipLegacyDocument(ctx context.Context) bool {
+	v, _ := ctx.Value(skipLegacyDocumentKey{}).(bool)
+	return v
+}
+
 // WithoutFileReferences marks a parse of content that must be read as written:
 // scalars naming a file are values, never references to read and inline.
 // Rendered Kustomize output is parsed this way, as it is the only input whose

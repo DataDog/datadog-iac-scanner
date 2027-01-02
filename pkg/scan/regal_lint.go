@@ -6,18 +6,26 @@
 package scan
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 
+	"github.com/open-policy-agent/opa/v1/ast"
+	"github.com/open-policy-agent/opa/v1/bundle"
+	rbundle "github.com/open-policy-agent/regal/bundle"
 	"github.com/open-policy-agent/regal/pkg/linter"
 	"github.com/open-policy-agent/regal/pkg/report"
 	"github.com/open-policy-agent/regal/pkg/rules"
 )
 
-// regalRulesFS holds the Datadog custom-rule contract expressed as Regal rules. Only
-// conventions Regal cannot know about belong here.
+// regalRulesFS holds the syntactic part of the Datadog custom-rule contract
+// expressed as Regal rules: the package, the entry point and its result. What a
+// results rule reads is checked by package schemapath, which follows the rule
+// and the library it calls.
 //
 //go:embed regalrules
 var regalRulesFS embed.FS
@@ -57,7 +65,8 @@ var regalIgnoredRules = []string{"sprintf-arguments-mismatch"}
 // depend on the module being checked. The prepared query is read-only during evaluation,
 // so reusing it across calls is safe and roughly an order of magnitude cheaper.
 var preparedLinter = sync.OnceValues(func() (linter.Linter, error) {
-	l, err := linter.NewLinter().
+	l, err := linter.NewEmptyLinter().
+		WithAddedBundle(regalBundle()).
 		WithCustomRulesFromFS(regalRulesFS, "regalrules").
 		WithDisableAll(true).
 		WithEnabledCategories(enabledRegalCategories...).
@@ -70,8 +79,46 @@ var preparedLinter = sync.OnceValues(func() (linter.Linter, error) {
 	return l, nil
 })
 
-// lintWithRegal runs Regal over regoContent and returns its violations as diagnostics.
+// regalBundle is Regal's bundle with the built-in rules the linter disables, all but
+// enabledRegalBugRules, emptied: each of their modules is an empty package of its
+// path. Preparing the linter compiled them all for nothing; an empty package costs
+// nothing to compile and keeps its rule known, as the configuration Regal checks
+// names every rule.
+func regalBundle() *bundle.Bundle {
+	embedded := rbundle.Loaded()
+	b := *embedded
+	b.Modules = slices.Clone(embedded.Modules)
+	for i := range b.Modules {
+		m := &b.Modules[i]
+		path := m.Parsed.Package.Path
+		if len(path) != 5 || !path[2].Equal(ast.InternedTerm("rules")) {
+			continue
+		}
+		if title, ok := path[4].Value.(ast.String); ok && slices.Contains(enabledRegalBugRules, string(title)) {
+			continue
+		}
+		m.Raw = []byte("package " + strings.TrimPrefix(path.String(), "data."))
+		m.Parsed = &ast.Module{Package: m.Parsed.Package}
+	}
+	return &b
+}
+
+// lintWithRegal runs Regal over regoContent, a rule, and returns its violations as
+// diagnostics.
 func lintWithRegal(ctx context.Context, regoContent string) ([]RegoValidationError, error) {
+	violations, err := regalViolations(ctx, regoContent)
+	if err != nil {
+		return nil, err
+	}
+	errs := make([]RegoValidationError, 0, len(violations))
+	for i := range violations {
+		errs = append(errs, regoValidationErrorFromViolation(&violations[i]))
+	}
+	return errs, nil
+}
+
+// regalViolations runs Regal over regoContent and returns its violations.
+func regalViolations(ctx context.Context, regoContent string) ([]report.Violation, error) {
 	prepared, err := preparedLinter()
 	if err != nil {
 		return nil, err
@@ -81,17 +128,18 @@ func lintWithRegal(ctx context.Context, regoContent string) ([]RegoValidationErr
 	if err != nil {
 		return nil, fmt.Errorf("preparing Regal input: %w", err)
 	}
+	// The module is untrusted: Regal would skip the violations a "# regal ignore:"
+	// comment names, so they are dropped: nothing waives a check.
+	mod := input.Modules[customRuleFileName]
+	mod.Comments = slices.DeleteFunc(mod.Comments, func(c *ast.Comment) bool {
+		return bytes.Contains(c.Text, []byte("regal ignore:"))
+	})
 
 	result, err := prepared.WithInputModules(&input).Lint(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("linting with Regal: %w", err)
 	}
-
-	errs := make([]RegoValidationError, 0, len(result.Violations))
-	for i := range result.Violations {
-		errs = append(errs, regoValidationErrorFromViolation(&result.Violations[i]))
-	}
-	return errs, nil
+	return result.Violations, nil
 }
 
 // regoValidationErrorFromViolation maps a Regal violation onto the scanner's diagnostic

@@ -172,7 +172,7 @@ func (d *DetectKindLine) DetectLine(ctx context.Context, file *model.FileMetadat
 	lines := file.Lines()
 
 	if tfpath.IsJSONConfig(file.FilePath) {
-		return detectJSONConfigLine(ctx, file, keyParts, extracted, outputLines)
+		return d.detectJSONConfigLine(ctx, file, keyParts, extracted, outputLines)
 	}
 
 	parse := func() (*hclsyntax.Body, error) {
@@ -181,7 +181,27 @@ func (d *DetectKindLine) DetectLine(ctx context.Context, file *model.FileMetadat
 	detection = detectKeyParts(ctx, detection, keyParts, extracted, lines, file.Kind, file.Document, file.LineInfoDocument, parse, d)
 
 	if detection.FoundAtLeastOne {
-		line := detection.CurrentLine + 1
+		return d.LocateLine(ctx, file, detection.CurrentLine+1, outputLines)
+	}
+
+	contextLogger.Warn().Msgf("Failed to detect Terraform line, query response %s", normalizedKey)
+	return buildEmptyVulnerabilityLines(file)
+}
+
+// LocateLine returns the location of line, 1-based, in file, as DetectLine
+// returns that of the line a search key detects: in HCL, the block holding it
+// and the point a fix is inserted at (locateTerraformBlock); in JSON, the line.
+// A line out of the file, or a file that does not parse, is undetected.
+func (d *DetectKindLine) LocateLine(ctx context.Context, file *model.FileMetadata, line, outputLines int) model.VulnerabilityLines {
+	lines := file.Lines()
+	if line < 1 || line > len(lines) {
+		return buildEmptyVulnerabilityLines(file)
+	}
+	var vulnLines model.VulnerabilityLines
+	if tfpath.IsJSONConfig(file.FilePath) {
+		vulnLines = syntheticVulnerabilityLines(line, lines)
+	} else {
+		contextLogger := logger.FromContext(ctx)
 		body, parseErr := d.cachedParseBody(file.OriginalData, file.FilePath)
 		if parseErr != nil {
 			contextLogger.Error().Err(parseErr).Msgf("Failed to parse block at line %d in file %s", line, file.FilePath)
@@ -191,20 +211,18 @@ func (d *DetectKindLine) DetectLine(ctx context.Context, file *model.FileMetadat
 		if ok && heredocs == nil {
 			heredocs = []int{}
 		}
-		vulnLines, err := locateTerraformBlock(ctx, body, line, lines, heredocs)
+		var err error
+		vulnLines, err = locateTerraformBlock(ctx, body, line, lines, heredocs)
 		if err != nil {
 			contextLogger.Error().Err(err).Msgf("Failed to locate block at line %d in file %s", line, file.FilePath)
 			return buildEmptyVulnerabilityLines(file)
 		}
-		vulnLines.Line = line
-		vulnLines.VulnLines = detector.GetAdjacentVulnLines(detection.CurrentLine, outputLines, lines)
-		vulnLines.ResolvedFile = file.FilePath
-		vulnLines.FileSource = lines
-		return vulnLines
 	}
-
-	contextLogger.Warn().Msgf("Failed to detect Terraform line, query response %s", normalizedKey)
-	return buildEmptyVulnerabilityLines(file)
+	vulnLines.Line = line
+	vulnLines.VulnLines = detector.GetAdjacentVulnLines(line-1, outputLines, lines)
+	vulnLines.ResolvedFile = file.FilePath
+	vulnLines.FileSource = lines
+	return vulnLines
 }
 
 // detectKeyParts walks the search key part by part. A search key names one
@@ -256,7 +274,7 @@ func detectKeyParts(
 	return detection
 }
 
-func detectJSONConfigLine(
+func (d *DetectKindLine) detectJSONConfigLine(
 	ctx context.Context, file *model.FileMetadata, keyParts []string, extracted [][]string, outputLines int,
 ) model.VulnerabilityLines {
 	lines := file.Lines()
@@ -283,16 +301,7 @@ func detectJSONConfigLine(
 	if !found {
 		return buildEmptyVulnerabilityLines(file)
 	}
-	line := current + 1
-	if line < 1 || line > len(lines) {
-		return buildEmptyVulnerabilityLines(file)
-	}
-	got := syntheticVulnerabilityLines(line, lines)
-	got.Line = line
-	got.VulnLines = detector.GetAdjacentVulnLines(current, outputLines, lines)
-	got.ResolvedFile = file.FilePath
-	got.FileSource = lines
-	return got
+	return d.LocateLine(ctx, file, current+1, outputLines)
 }
 
 func findJSONKeyLine(lines []string, from int, key string) (int, bool) {

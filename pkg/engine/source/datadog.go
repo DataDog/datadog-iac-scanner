@@ -101,7 +101,7 @@ func (s *DatadogSource) GetQueryLibrary(ctx context.Context, platform string) (R
 	if lib, ok := libs[strings.ToLower(platform)]; ok {
 		return lib, nil
 	}
-	return RegoLibraries{}, fmt.Errorf("library %q not found in backend", platform)
+	return RegoLibraries{}, fmt.Errorf("library %q not found in backend: %w", platform, ErrLibraryNotFound)
 }
 
 // filterRules selects the rules from the given ruleset according to the selection criteria.

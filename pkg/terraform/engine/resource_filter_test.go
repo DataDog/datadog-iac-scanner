@@ -13,6 +13,7 @@ import (
 	"github.com/DataDog/datadog-iac-scanner/pkg/config"
 	"github.com/DataDog/datadog-iac-scanner/pkg/engine"
 	"github.com/DataDog/datadog-iac-scanner/pkg/model"
+	"github.com/DataDog/datadog-iac-scanner/pkg/parser/terraform/tfeval"
 	"github.com/stretchr/testify/require"
 )
 
@@ -326,6 +327,32 @@ func TestDroppedByResourceFiltersFallbackKeepsTheRoutedCall(t *testing.T) {
 	require.False(t, scoped("/repo/stack-a/**").droppedByResourceFilters(ctx, finding("stack-b/main.tf|module.m"), index))
 	require.True(t, scoped("/repo/stack-a/**").droppedByResourceFilters(ctx, finding("stack-a/main.tf|module.m"), index))
 	require.True(t, scoped("/repo/stack-b/**").droppedByResourceFilters(ctx, finding("stack-b/main.tf|module.m"), index))
+}
+
+// The router of the results rules applies the scan's entries to their
+// findings, each by the resource it stands for.
+func TestModuleCallRouterResourceFilters(t *testing.T) {
+	ctx := context.Background()
+	finding := func(address string) model.Vulnerability {
+		return model.Vulnerability{Platform: "Terraform", QueryID: "q", FileName: "/repo/main.tf",
+			ResourceOccurrences: []*model.ResourceOccurrence{tfOccurrence("/repo", address, true)}}
+	}
+	for name, tc := range map[string]struct {
+		ignore, only []config.IacResourceEntry
+		kept         string
+	}{
+		"only-resources":   {only: []config.IacResourceEntry{entry("aws_s3_bucket.a")}, kept: "aws_s3_bucket.a"},
+		"ignore-resources": {ignore: []config.IacResourceEntry{entry("aws_s3_bucket.a")}, kept: "aws_s3_bucket.b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := NewOrchestrator()
+			o.SetResourceSettings(tc.ignore, tc.only)
+			got := o.ModuleCallRouter(nil, "/repo").Route(ctx, nil,
+				[]model.Vulnerability{finding("aws_s3_bucket.a"), finding("aws_s3_bucket.b")}, make([]*tfeval.ResolvedResource, 2))
+			require.Len(t, got, 1)
+			require.Equal(t, tc.kept, got[0].ResourceOccurrences[0].Terraform.Address)
+		})
+	}
 }
 
 // entry returns the entry of a pattern, as the configuration parses it.

@@ -84,8 +84,9 @@ func (d decoder) expand(block *hcl.Block, typ string) []scopedBlock {
 
 // bind returns a decoder evaluating in the scope of vars as well.
 func (d decoder) bind(vars map[string]cty.Value) decoder {
-	parent := d.eval
-	return decoder{ctx: d.ctx, skipped: d.skipped, eval: func(expr hcl.Expression) (cty.Value, bool) {
+	parent, bound := d.eval, d
+	bound.eval = func(expr hcl.Expression) (cty.Value, bool) {
 		return parent(partial.Bind(expr, vars))
-	}}
+	}
+	return bound
 }

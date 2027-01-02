@@ -25,11 +25,19 @@ type FilterExp struct {
 	Right interface{} `json:"_right"`
 }
 
+// FilterSelector compares a selector with a value. Kind is RegexKind when the
+// value is a regular expression between percent signs, which Value holds
+// with them, and "" for any other literal or an identifier.
 type FilterSelector struct {
 	Selector interface{} `json:"_selector"`
 	Op       interface{} `json:"_op"`
 	Value    interface{} `json:"_value"`
+	Kind     string      `json:"_kind,omitempty"`
 }
+
+// RegexKind is the Kind of a comparison with a regular expression, as
+// { $.message = %Create.*Gateway% }.
+const RegexKind = "regex"
 
 type JSONFilterTreeVisitor struct {
 	*antlr.BaseParseTreeVisitor
@@ -99,15 +107,20 @@ func (v *JSONFilterTreeVisitor) VisitQualifiedidentifier(ctx *Qualifiedidentifie
 
 func (v *JSONFilterTreeVisitor) VisitExp(ctx *ExpContext) interface{} {
 	var value interface{}
-	if ctx.Literal() != nil {
+	kind := ""
+	switch {
+	case ctx.Literal() != nil:
 		value = v.Visit(ctx.Literal())
-	} else {
+	case ctx.Regex() != nil:
+		value, kind = v.Visit(ctx.Regex()), RegexKind
+	default:
 		value = v.Visit(ctx.Qualifiedidentifier())
 	}
 	selector := FilterSelector{
 		Selector: v.Visit(ctx.Selector()),
 		Op:       v.Visit(ctx.Operator()),
 		Value:    value,
+		Kind:     kind,
 	}
 
 	return selector
@@ -126,5 +139,9 @@ func (v *JSONFilterTreeVisitor) VisitOperator(ctx *OperatorContext) interface{} 
 }
 
 func (v *JSONFilterTreeVisitor) VisitLiteral(ctx *LiteralContext) interface{} {
+	return ctx.GetText()
+}
+
+func (v *JSONFilterTreeVisitor) VisitRegex(ctx *RegexContext) interface{} {
 	return ctx.GetText()
 }

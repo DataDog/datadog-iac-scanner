@@ -29,6 +29,9 @@ type JSONFilterVisitor interface {
 	// Visit a parse tree produced by JSONFilterParser#exp.
 	VisitExp(ctx *ExpContext) interface{}
 
+	// Visit a parse tree produced by JSONFilterParser#regex.
+	VisitRegex(ctx *RegexContext) interface{}
+
 	// Visit a parse tree produced by JSONFilterParser#selector.
 	VisitSelector(ctx *SelectorContext) interface{}
 
